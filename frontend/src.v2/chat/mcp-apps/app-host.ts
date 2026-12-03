@@ -4,6 +4,12 @@ import { z } from "zod/v4";
 import { apiBase, authHeaders, fetchWithTimeout } from "../../protocol/api";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 
+export interface McpAppHostResource {
+  uri: string;
+  writable: boolean;
+  subscribable: boolean;
+}
+
 export interface McpAppView {
   viewId: string;
   frameUrl: string;
@@ -12,10 +18,83 @@ export interface McpAppView {
   prefersBorder: boolean;
   readOnly: boolean;
   csp: McpUiResourceCsp;
+  hostResource?: McpAppHostResource | null;
   toolInput: Record<string, unknown>;
   toolResult: Parameters<AppBridge["sendToolResult"]>[0];
   toolDefinition: NonNullable<McpUiHostContext["toolInfo"]>["tool"];
   widgetState: unknown;
+}
+
+export interface McpAppNotificationEvent {
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export function connectAppEventStream(
+  appId: string,
+  conversationId: string,
+  viewId: string,
+  onNotification: (notification: McpAppNotificationEvent) => void,
+): () => void {
+  const controller = new AbortController();
+  const query = new URLSearchParams({
+    conversation_id: conversationId,
+    view_id: viewId,
+  });
+  const url = `${apiBase()}/api/mcp/apps/${encodeURIComponent(appId)}/events?${query.toString()}`;
+  void (async () => {
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: authHeaders({ Accept: "text/event-stream" }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) return;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (!controller.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split("\n")) {
+            if (rawLine.startsWith("data:")) {
+              dataLines.push(rawLine.slice(5).trimStart());
+            }
+          }
+          if (dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join("\n")) as {
+                method?: unknown;
+                params?: unknown;
+              };
+              if (typeof parsed.method === "string") {
+                onNotification({
+                  method: parsed.method,
+                  params: parsed.params && typeof parsed.params === "object"
+                    ? parsed.params as Record<string, unknown>
+                    : undefined,
+                });
+              }
+            } catch {
+              // Ignore malformed SSE payload frames.
+            }
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } catch {
+      // Aborted or disconnected cleanly.
+    }
+  })();
+  return () => {
+    controller.abort();
+  };
 }
 
 export async function appHostRequest<T>(appId: string, operation: "open" | "request" | "close", body: object): Promise<T> {
@@ -110,14 +189,32 @@ export function appHostContext(view: McpAppView, container: HTMLElement, fullscr
 
 export { moveAppContainer } from "./app-container";
 
+const hostResourceWriteParamsSchema = z.object({
+  uri: z.string().min(1),
+  ifMatch: z.string().min(1).optional(),
+  text: z.string().optional(),
+  blob: z.string().optional(),
+}).refine(
+  value => (value.text !== undefined) !== (value.blob !== undefined),
+  { message: "Expected exactly one of text or blob" },
+);
+
+const resourceSubscriptionParamsSchema = z.object({
+  uri: z.string().min(1),
+});
+
 export function createAppBridge(app: McpAppReceipt, conversationId: string, view: McpAppView, context: McpUiHostContext) {
   const request = <T,>(method: string, params: object) => appHostRequest<T>(app.id, "request", {
     conversation_id: conversationId, view_id: view.viewId, method, params,
   });
+  const hostResourceWritable = Boolean(view.hostResource?.writable && !view.readOnly);
+  const hostResourceSubscribable = Boolean(view.hostResource?.subscribable);
+  const experimental = hostResourceWritable ? { "openai/resource": { write: {} } } : undefined;
   const bridge = new AppBridge(null, { name: "MiniCode", version: "0.2.0" }, {
     openLinks: {}, downloadFile: {}, serverTools: {}, serverResources: {}, logging: {},
     updateModelContext: view.readOnly ? undefined : { text: {}, image: {}, resource: {}, resourceLink: {}, structuredContent: {} },
     message: view.readOnly ? undefined : { text: {} }, sandbox: { permissions: {}, csp: view.csp },
+    ...(experimental ? { experimental } : {}),
   }, { hostContext: context });
   bridge.oncalltool = params => request("tools/call", params);
   bridge.setRequestHandler("tools/list", { params: z.object({ cursor: z.string().optional() }).optional() },
@@ -125,6 +222,47 @@ export function createAppBridge(app: McpAppReceipt, conversationId: string, view
   bridge.onreadresource = params => request("resources/read", params);
   bridge.onlistresources = params => request("resources/list", params || {});
   bridge.onlistresourcetemplates = params => request("resources/templates/list", params || {});
+  if (hostResourceWritable) {
+    bridge.setRequestHandler("openai/resources/write", { params: hostResourceWriteParamsSchema },
+      params => request<Record<string, unknown>>("openai/resources/write", params));
+  }
+  if (hostResourceSubscribable) {
+    let disconnectEvents: (() => void) | null = null;
+    const subscribedUris = new Set<string>();
+    const stopEvents = () => {
+      if (disconnectEvents) {
+        disconnectEvents();
+        disconnectEvents = null;
+      }
+    };
+    const ensureEvents = () => {
+      if (disconnectEvents) return;
+      disconnectEvents = connectAppEventStream(app.id, conversationId, view.viewId, notification => {
+        if (notification.method !== "notifications/resources/updated") return;
+        const uri = typeof notification.params?.uri === "string" ? notification.params.uri : "";
+        if (!uri || !subscribedUris.has(uri)) return;
+        void bridge.notification({ method: "notifications/resources/updated", params: { uri } }).catch(() => {});
+      });
+    };
+    bridge.setRequestHandler("resources/subscribe", { params: resourceSubscriptionParamsSchema }, async params => {
+      const result = await request<Record<string, unknown>>("resources/subscribe", params);
+      subscribedUris.add(params.uri);
+      ensureEvents();
+      return result;
+    });
+    bridge.setRequestHandler("resources/unsubscribe", { params: resourceSubscriptionParamsSchema }, async params => {
+      const result = await request<Record<string, unknown>>("resources/unsubscribe", params);
+      subscribedUris.delete(params.uri);
+      if (subscribedUris.size === 0) stopEvents();
+      return result;
+    });
+    const originalClose = bridge.close.bind(bridge);
+    bridge.close = async () => {
+      subscribedUris.clear();
+      stopEvents();
+      await originalClose();
+    };
+  }
   bridge.onupdatemodelcontext = params => request("ui/update-model-context", params);
   bridge.setRequestHandler("ui/legacy/set-widget-state", { params: z.object({ state: z.unknown() }) },
     params => request<Record<string, unknown>>("ui/legacy/set-widget-state", params));

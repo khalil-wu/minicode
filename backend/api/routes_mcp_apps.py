@@ -1,6 +1,7 @@
 """Authenticated App host RPC and single-invocation HTML capabilities."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -221,6 +222,45 @@ async def open_app(invocation_id: str, scope: AppScope, request: Request):
 async def app_request(invocation_id: str, body: AppRequest):
     async with _app_operation():
         return await _runtime().request(invocation_id, body.conversation_id, body.view_id, body.method, body.params)
+
+
+@router.get("/api/mcp/apps/{invocation_id}/events")
+async def app_events(
+    invocation_id: str,
+    request: Request,
+    conversation_id: str = Query(..., min_length=1),
+    view_id: str = Query(..., min_length=1),
+):
+    async with _app_operation():
+        queue, cleanup = _runtime().open_view_event_stream(invocation_id, conversation_id, view_id)
+
+    async def _stream():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if event is None:
+                    break
+                payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                yield f"event: notification\ndata: {payload}\n\n"
+        finally:
+            cleanup()
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/api/mcp/apps/{invocation_id}/close")
