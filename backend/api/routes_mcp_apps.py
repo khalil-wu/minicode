@@ -34,6 +34,14 @@ class AppRequest(AppView):
     params: dict[str, Any]
 
 
+class ViewerHostResource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resource_uri: str
+    path: str
+    host_id: str | None = None
+    extension: str | None = None
+
+
 class OpenViewerAppRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_id: str
@@ -42,6 +50,27 @@ class OpenViewerAppRequest(BaseModel):
     resource_uri: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     workspace_root: str | None = None
+    host_resource: ViewerHostResource | None = None
+
+
+def _extract_tool_error_message(result: Any, fallback: str) -> str:
+    content = getattr(result, "content", None)
+    if content is None and isinstance(getattr(result, "wire_result", None), dict):
+        content = result.wire_result.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+            elif isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+        if parts:
+            return "\n".join(parts)
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    return fallback
 
 
 def _runtime():
@@ -119,7 +148,34 @@ async def open_viewer_app(body: OpenViewerAppRequest):
                 code="source_unavailable",
                 status=502,
             )
+        if body.host_resource is not None:
+            if not body.host_resource.resource_uri.startswith("codex-resource://"):
+                raise MCPAppError(
+                    "host_resource.resource_uri must use the codex-resource:// scheme",
+                    code="invalid_host_resource",
+                    status=400,
+                )
+            if not body.host_resource.path.strip() or "\x00" in body.host_resource.path:
+                raise MCPAppError(
+                    "host_resource.path must be a valid file path",
+                    code="invalid_host_resource",
+                    status=400,
+                )
         result = await client.call_tool(body.tool, body.arguments)
+        wire_error = (
+            bool(result.wire_result.get("isError"))
+            if isinstance(getattr(result, "wire_result", None), dict)
+            else False
+        )
+        if bool(getattr(result, "is_error", False)) or wire_error:
+            raise MCPAppError(
+                _extract_tool_error_message(
+                    result,
+                    f"Viewer tool '{body.server}/{body.tool}' returned an error",
+                ),
+                code="viewer_tool_error",
+                status=502,
+            )
         receipt = _runtime().capture_viewer_invocation(
             conversation_id=body.conversation_id,
             manager=manager,
@@ -130,6 +186,11 @@ async def open_viewer_app(body: OpenViewerAppRequest):
             arguments=body.arguments,
             result=result,
             workspace_root=body.workspace_root or "",
+            host_resource=(
+                body.host_resource.model_dump(exclude_none=True)
+                if body.host_resource is not None
+                else None
+            ),
         )
         return receipt.public_fields()["mcp_app"]
 

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import mimetypes
 from pathlib import Path
 import secrets
 from typing import Any, Callable
@@ -131,6 +133,7 @@ class _Invocation:
     open_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closing: bool = False
     repository: Any = None
+    host_resource: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -268,6 +271,7 @@ class MCPAppRuntime:
         arguments: dict[str, Any],
         result: Any,
         workspace_root: str = "",
+        host_resource: dict[str, Any] | None = None,
     ) -> MCPAppReceipt:
         """Capture a direct plugin file/URL viewer invocation into the app runtime."""
         repo = None
@@ -343,6 +347,7 @@ class MCPAppRuntime:
             tool_definition,
             origin_key,
             repository=repo if (repo is not None and getattr(repo, "storage_root", None) is not None and callable(getattr(repo, "_safe_id", None))) else None,
+            host_resource=deepcopy(host_resource) if isinstance(host_resource, dict) else None,
         )
         return receipt
 
@@ -613,7 +618,10 @@ class MCPAppRuntime:
                 if invocation.closing or self._scope_is_closing(invocation.scope):
                     raise MCPAppError("MCP App source connection is unavailable", code="source_unavailable", status=410)
                 if method == "resources/read":
-                    return await client.read_resource_result(params["uri"])
+                    uri = str(params.get("uri") or "")
+                    if uri.startswith("codex-resource://"):
+                        return await self._read_host_resource(invocation, uri, params.get("_meta"))
+                    return await client.read_resource_result(uri)
                 if method == "resources/list":
                     return await client.list_resources_result(params.get("cursor"))
                 if method == "resources/templates/list":
@@ -621,6 +629,99 @@ class MCPAppRuntime:
             raise MCPAppError(f"Unsupported MCP App method: {method}", code="unsupported_method", status=422)
         finally:
             invocation.requests.discard(task)
+
+    @staticmethod
+    def _matches_host_resource_uri(uri: str, bound_uri: str) -> bool:
+        return bound_uri.startswith("codex-resource://") and (
+            uri == bound_uri or uri.startswith(f"{bound_uri}/")
+        )
+
+    @staticmethod
+    def _extract_representation(meta: Any) -> str:
+        if not isinstance(meta, dict):
+            return "auto"
+        for value in meta.values():
+            if isinstance(value, dict):
+                rep = value.get("representation")
+                if isinstance(rep, str) and rep.strip():
+                    return rep.strip().lower()
+        rep = meta.get("representation")
+        if isinstance(rep, str) and rep.strip():
+            return rep.strip().lower()
+        return "auto"
+
+    async def _read_host_resource(
+        self,
+        invocation: _Invocation,
+        uri: str,
+        meta: Any = None,
+    ) -> dict[str, Any]:
+        binding = invocation.host_resource
+        if not isinstance(binding, dict):
+            raise MCPAppError(
+                "Host resource URI is not bound to this viewer invocation",
+                code="resource_forbidden",
+                status=403,
+            )
+        bound_uri = str(binding.get("resource_uri") or "")
+        if not self._matches_host_resource_uri(uri, bound_uri):
+            raise MCPAppError(
+                "Host resource URI is not authorized for this viewer invocation",
+                code="resource_forbidden",
+                status=403,
+            )
+        raw_path = str(binding.get("path") or "").strip()
+        if not raw_path or "\x00" in raw_path:
+            raise MCPAppError("Bound host resource path is invalid", code="resource_not_found", status=404)
+        file_path = Path(raw_path).expanduser()
+        if not file_path.exists() or not file_path.is_file():
+            raise MCPAppError(
+                f"Host resource file not found: {file_path.name}",
+                code="resource_not_found",
+                status=404,
+            )
+        try:
+            data = await asyncio.to_thread(file_path.read_bytes)
+        except OSError as exc:
+            raise MCPAppError(
+                f"Failed to read host resource: {exc}",
+                code="resource_unavailable",
+                status=500,
+            ) from exc
+
+        etag = hashlib.sha256(data).hexdigest()
+        mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        representation = self._extract_representation(meta)
+        if representation not in {"auto", "text", "blob", "binary"}:
+            raise MCPAppError(
+                f"Unsupported host resource representation: {representation}",
+                code="invalid_params",
+                status=400,
+            )
+        content_item: dict[str, Any] = {"uri": uri, "mimeType": mime_type}
+        if representation in {"blob", "binary"}:
+            content_item["blob"] = base64.b64encode(data).decode("ascii")
+        elif representation == "text":
+            try:
+                content_item["text"] = data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise MCPAppError(
+                    "Host resource is not valid UTF-8 text",
+                    code="invalid_params",
+                    status=422,
+                ) from exc
+        else:
+            try:
+                content_item["text"] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                content_item["blob"] = base64.b64encode(data).decode("ascii")
+        item_meta: dict[str, Any] = {"etag": etag}
+        if isinstance(binding.get("extension"), str) and binding["extension"].strip():
+            item_meta["extension"] = binding["extension"].strip()
+        if isinstance(binding.get("host_id"), str) and binding["host_id"].strip():
+            item_meta["hostId"] = binding["host_id"].strip()
+        content_item["_meta"] = item_meta
+        return {"contents": [content_item]}
 
     async def close_view(self, invocation_id: str, conversation_id: str, view_id: str) -> None:
         invocation = self.invocation(invocation_id, conversation_id)

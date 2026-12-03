@@ -3502,6 +3502,8 @@ class ContextBuilder:
             ),
             raw_content=content,
         )
+        if tool_name == "update_plan" and not result.is_error:
+            self._clear_stale_post_compaction_plan_note()
         # Thread context can arrive while the tool runs (for example the
         # terminal Realtime tail). Keep its real result next to the call,
         # before that context, as the streamed-tool consumer already does.
@@ -4292,6 +4294,27 @@ class ContextBuilder:
         }
         return format_command_session_delta(delta, max_chars=max_chars)
 
+    def _clear_stale_post_compaction_plan_note(self) -> None:
+        """Retire any prior post-compaction Active plan snapshot once a newer update_plan succeeds."""
+        updated: list[dict[str, str]] = []
+        for note in self._persistent_notes:
+            if note.get("kind") != "post_compaction_structured_state":
+                updated.append(note)
+                continue
+            content = str(note.get("content") or "")
+            sections = [
+                section
+                for section in re.split(
+                    r"\n\n(?=### (?:Active plan snapshot|Owned command state)\n)",
+                    content,
+                )
+                if not section.startswith("### Active plan snapshot\n")
+            ]
+            remaining = "\n\n".join(section for section in sections if section.strip())
+            if remaining:
+                updated.append({**note, "content": remaining})
+        self._persistent_notes[:] = updated
+
     @staticmethod
     def _latest_plan_snapshot(state: AgentState) -> dict[str, Any] | None:
         """Recover the turn's checklist from its own ``update_plan`` record.
@@ -4299,7 +4322,9 @@ class ContextBuilder:
         Compaction rewrites the message history, which is where the plan the
         model wrote would otherwise live. ``state.tool_calls`` is the durable
         ledger of what the turn actually did, so the last accepted plan call is
-        the authoritative checkpoint to restore.
+        the authoritative checkpoint to restore. A legitimate empty plan
+        explicitly clears the checklist and must terminate backward scanning
+        rather than resurrecting an earlier non-empty plan.
         """
         for record in reversed(state.tool_calls):
             if record.status != "success" or record.tool_name != "update_plan":
@@ -4316,7 +4341,7 @@ class ContextBuilder:
                     continue
                 plan.append({"step": step, "status": str(item.get("status") or "")})
             if not plan:
-                continue
+                return None
             explanation = record.tool_input.get("explanation")
             return {
                 "plan": plan,

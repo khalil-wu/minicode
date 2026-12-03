@@ -149,6 +149,7 @@ async function tryOpenWithPluginUrlViewer(
   if (!resolved) return false;
   await openPluginUrlViewerApp(resolved.viewer, {
     url,
+    workspaceRoot: workspaceRoot || undefined,
     conversationId,
     hostId,
   });
