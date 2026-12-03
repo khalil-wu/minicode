@@ -219,6 +219,85 @@ def _parse_page_limit(raw: Any, *, default: int, maximum: int) -> int:
     return max(1, min(maximum, raw))
 
 
+def _parse_defer_output(raw: Any) -> dict[str, bool] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise JsonRpcError(INVALID_PARAMS, "deferOutput must be an object")
+    command_execution = raw.get("commandExecution", False)
+    if command_execution is None:
+        command_execution = False
+    if not isinstance(command_execution, bool):
+        raise JsonRpcError(INVALID_PARAMS, "deferOutput.commandExecution must be a boolean")
+    mcp_tool_call = raw.get("mcpToolCall", False)
+    if mcp_tool_call is None:
+        mcp_tool_call = False
+    if not isinstance(mcp_tool_call, bool):
+        raise JsonRpcError(INVALID_PARAMS, "deferOutput.mcpToolCall must be a boolean")
+    if not command_execution and not mcp_tool_call:
+        return None
+    return {
+        "commandExecution": command_execution,
+        "mcpToolCall": mcp_tool_call,
+    }
+
+
+def _is_deferrable_mcp_result(result: Any) -> bool:
+    if not isinstance(result, Mapping):
+        return False
+    if result.get("structuredContent") is not None or result.get("_meta") is not None:
+        return False
+    content = result.get("content")
+    if not isinstance(content, list) or not content:
+        return False
+    has_text = False
+    for block in content:
+        if not isinstance(block, Mapping):
+            return False
+        if block.get("type") != "text":
+            return False
+        if block.get("annotations") is not None or block.get("_meta") is not None:
+            return False
+        text = block.get("text")
+        if not isinstance(text, str):
+            return False
+        if text:
+            has_text = True
+    return has_text
+
+
+def _defer_item_output(item: dict[str, Any], options: Mapping[str, bool]) -> bool:
+    item_type = item.get("type")
+    if (
+        item_type == "commandExecution"
+        and options.get("commandExecution")
+        and item.get("status") == "completed"
+        and type(item.get("exitCode")) is int
+        and item.get("exitCode") == 0
+        and isinstance(item.get("aggregatedOutput"), str)
+        and len(item["aggregatedOutput"]) > 0
+    ):
+        item["aggregatedOutput"] = None
+        return True
+    if (
+        item_type == "mcpToolCall"
+        and options.get("mcpToolCall")
+        and item.get("status") == "completed"
+        and item.get("server") != "codex_app"
+        and item.get("error") is None
+        and item.get("mcpAppResourceUri") is None
+        and item.get("mcpAppUi") is None
+    ):
+        app_ctx = item.get("appContext")
+        if app_ctx is not None and (not isinstance(app_ctx, Mapping) or app_ctx.get("resourceUri") is not None):
+            return False
+        result = item.get("result")
+        if isinstance(result, dict) and _is_deferrable_mcp_result(result):
+            result["content"] = []
+            return True
+    return False
+
+
 def _parse_items_view(raw: Any) -> str:
     if raw is None:
         return "summary"
@@ -1173,6 +1252,69 @@ def _is_compaction_transcript_message(msg: dict[str, Any]) -> bool:
     )
 
 
+_FREEFORM_CUSTOM_TOOL_INPUT_FIELDS: dict[str, str] = {
+    "tool_exec": "code",
+    "apply_patch": "patch",
+}
+
+
+def _extract_legacy_tool_call_args(
+    call: Mapping[str, Any],
+    tool_name: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Extract persisted tool arguments and optional freeform custom input.
+
+    Returns ``(arguments_dict, custom_input_str)`` on success, or ``(None, None)``
+    when the persisted record is missing argument metadata or uses an unknown/corrupt
+    legacy shape so callers explicitly degrade instead of fabricating empty ``{}`` args.
+    """
+    present_keys = [key for key in ("args", "arguments", "input") if key in call]
+    if not present_keys:
+        return None, None
+
+    parsed_args: dict[str, Any] | None = None
+    explicit_custom_input: str | None = None
+    freeform_field = _FREEFORM_CUSTOM_TOOL_INPUT_FIELDS.get(tool_name)
+
+    for key in ("args", "arguments", "input"):
+        if key not in call:
+            continue
+        raw_val = call.get(key)
+        if isinstance(raw_val, Mapping):
+            parsed_args = copy.deepcopy(dict(raw_val))
+            break
+        if key == "arguments" and isinstance(raw_val, str):
+            text = raw_val.strip()
+            if text:
+                try:
+                    decoded = json.loads(text)
+                except (TypeError, ValueError):
+                    return None, None
+                if isinstance(decoded, dict):
+                    parsed_args = copy.deepcopy(decoded)
+                    break
+            return None, None
+        if key == "input" and isinstance(raw_val, str) and freeform_field is not None:
+            parsed_args = {freeform_field: raw_val}
+            explicit_custom_input = raw_val
+            break
+        # Present key has an unknown or unsupported shape (e.g. list/int/None/str on function tool).
+        return None, None
+
+    if parsed_args is None:
+        return None, None
+
+    if explicit_custom_input is None and freeform_field is not None:
+        candidate = parsed_args.get(freeform_field)
+        if not isinstance(candidate, str) or not candidate.strip():
+            return None, None
+        call_type = str(call.get("type") or call.get("call_type") or call.get("format") or "").strip().lower()
+        if len(parsed_args) == 1 or call_type == "custom_tool_call":
+            explicit_custom_input = candidate
+
+    return parsed_args, explicit_custom_input
+
+
 def _synthesize_clean_snapshot_from_transcript(
     kept_transcript: list[dict[str, Any]],
     *,
@@ -1200,6 +1342,7 @@ def _synthesize_clean_snapshot_from_transcript(
 
         calls = _transcript_tool_calls(msg)
         emitted_structured_tools = False
+        degraded_notes: list[str] = []
         if calls:
             call_ids = {
                 str(c.get("id") or c.get("tool_call_id") or c.get("toolCallId") or "").strip()
@@ -1207,7 +1350,7 @@ def _synthesize_clean_snapshot_from_transcript(
             }
             call_ids.discard("")
             has_outer_tool_exec = any(
-                str(c.get("name") or "").strip() == "tool_exec"
+                str(c.get("name") or c.get("tool_name") or c.get("toolName") or "").strip() == "tool_exec"
                 for c in calls
             )
             top_level_calls: list[dict[str, Any]] = []
@@ -1220,34 +1363,59 @@ def _synthesize_clean_snapshot_from_transcript(
                 if parent_id and parent_id in call_ids:
                     continue
                 cid = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip()
-                cname = str(call.get("name") or "").strip()
+                cname = str(call.get("name") or call.get("tool_name") or call.get("toolName") or "").strip()
                 if has_outer_tool_exec and cname != "tool_exec" and cid.startswith("code_"):
                     continue
                 top_level_calls.append(call)
 
             tool_calls_payload: list[dict[str, Any]] = []
+            provider_items_payload: list[dict[str, Any]] = []
             tool_results_payload: list[dict[str, Any]] = []
             for idx, call in enumerate(top_level_calls):
-                cname = str(call.get("name") or "").strip()
-                if not cname:
-                    continue
+                cname = str(call.get("name") or call.get("tool_name") or call.get("toolName") or "").strip()
                 cid = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip() or f"restored_call_{idx}"
-                raw_args = call.get("arguments")
-                if not isinstance(raw_args, Mapping):
-                    raw_args = call.get("input") if isinstance(call.get("input"), Mapping) else {}
                 raw_output = call.get("output")
                 if raw_output is None:
-                    raw_output = call.get("error") if call.get("error") is not None else (call.get("summary") or "")
+                    raw_output = call.get("error")
+                if raw_output is None:
+                    raw_output = call.get("summary")
+                if raw_output is None:
+                    raw_output = call.get("content")
+                if raw_output is None:
+                    raw_output = call.get("result")
+                if raw_output is None:
+                    raw_output = ""
                 output_text = raw_output if isinstance(raw_output, str) else json.dumps(raw_output, ensure_ascii=False)
+                if not cname:
+                    degraded_notes.append(
+                        f"[Legacy tool record degraded ({cid}): missing tool name"
+                        + (f"; output: {output_text}]" if output_text else "]")
+                    )
+                    continue
+                parsed_args, custom_input = _extract_legacy_tool_call_args(call, cname)
+                if parsed_args is None:
+                    degraded_notes.append(
+                        f"[Legacy tool record degraded: {cname} ({cid}) had unsupported or missing arguments"
+                        + (f"; output: {output_text}]" if output_text else "]")
+                    )
+                    continue
                 is_error = (
                     str(call.get("status") or "").strip().lower() in {"failed", "error"}
                     or bool(call.get("is_error"))
+                    or bool(call.get("isError"))
                 )
                 tool_calls_payload.append({
                     "id": cid,
                     "name": cname,
-                    "arguments": copy.deepcopy(dict(raw_args)),
+                    "arguments": parsed_args,
                 })
+                if custom_input is not None:
+                    provider_items_payload.append({
+                        "type": "custom_tool_call",
+                        "call_id": cid,
+                        "name": cname,
+                        "input": custom_input,
+                    })
                 tool_results_payload.append({
                     "role": "tool",
                     "tool_call_id": cid,
@@ -1258,16 +1426,22 @@ def _synthesize_clean_snapshot_from_transcript(
                 })
 
             if tool_calls_payload:
-                synthesized.append({
+                assistant_tool_msg: dict[str, Any] = {
                     "role": "assistant",
                     "content": "",
                     "tool_calls": tool_calls_payload,
                     "is_user_input": False,
-                })
+                }
+                if provider_items_payload:
+                    assistant_tool_msg["provider_items"] = provider_items_payload
+                synthesized.append(assistant_tool_msg)
                 synthesized.extend(tool_results_payload)
                 emitted_structured_tools = True
 
-        if not content.strip() and not emitted_structured_tools and calls:
+        if degraded_notes:
+            degraded_text = "\n".join(degraded_notes)
+            content = f"{degraded_text}\n{content}".strip() if content.strip() else degraded_text
+        elif not content.strip() and not emitted_structured_tools and calls:
             summaries = [
                 f"{c.get('name', 'tool')}: {c.get('summary') or c.get('output') or ''}"
                 for c in calls
@@ -4367,6 +4541,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "turnId cannot be empty")
             turn_id_filter = params["turnId"].strip()
 
+        raw_defer_output = _parse_defer_output(params.get("deferOutput"))
+        defer_output = raw_defer_output if turn_id_filter is not None else None
+
         raw_cursor = params.get("cursor")
         raw_anchor = params.get("anchor")
         if raw_cursor is not None and raw_anchor is not None:
@@ -4477,8 +4654,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if more_available and page_pairs
             else None
         )
+        response_entries: list[dict[str, Any]] = []
+        for _, entry in page_pairs:
+            copied_entry = copy.deepcopy(entry)
+            if defer_output is not None and copied_entry.get("completedAtMs") is not None:
+                if _defer_item_output(copied_entry["item"], defer_output):
+                    copied_entry["outputDeferred"] = True
+            response_entries.append(copied_entry)
         return {
-            "data": [copy.deepcopy(entry) for _, entry in page_pairs],
+            "data": response_entries,
             "nextCursor": next_cursor,
             "backwardsCursor": backwards_cursor,
         }

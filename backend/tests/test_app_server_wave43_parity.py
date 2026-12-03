@@ -560,3 +560,513 @@ def test_reset_memory_route_maps_lock_timeout_to_503(monkeypatch: pytest.MonkeyP
     resp = client.post("/api/settings/memory/reset", json={"confirmed": True})
     assert resp.status_code == 503
     assert "lock" in resp.json()["detail"].lower()
+
+
+# ---------------------------------------------------------------------------
+# H-APP-LEGACY-REVERT-TOOL-INPUT-LOST
+# ---------------------------------------------------------------------------
+
+
+def test_legacy_compacted_revert_preserves_custom_and_function_tool_args_and_degrades_unknown(
+    tmp_path: Path,
+) -> None:
+    """Legacy compacted history (no compaction checkpoints) preserves call.args for both
+    freeform custom tools (tool_exec) and function tools (update_plan), replays custom_tool_call
+    wire format when supported, excludes post-boundary turns, and degrades corrupt/missing args
+    instead of fabricating empty {} tool arguments."""
+    from backend.app_server.service import _defer_item_output  # noqa: F401
+    from backend.config import LLMSettings
+    from backend.conversations.models import ConversationRecord
+    from backend.llm.openai_adapter import OpenAIAdapter
+
+    js_code = 'const r = await tools.read_file({file_path: "evidence.txt"}); text(r.content);'
+    plan_args = {
+        "explanation": "Execute audit steps",
+        "plan": [
+            {"step": "Read evidence", "status": "completed"},
+            {"step": "Verify output", "status": "in_progress"},
+        ],
+    }
+
+    legacy_transcript: list[dict[str, Any]] = [
+        {
+            "id": "u_a",
+            "role": "user",
+            "turn_id": "turn_a",
+            "content": "USER_LEGACY_KEEP_A",
+        },
+        {
+            "id": "a_a",
+            "role": "assistant",
+            "turn_id": "turn_a",
+            "content": "Completed Turn A.",
+            "blocks": [
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "call_v8_exec",
+                        "name": "tool_exec",
+                        "args": {"code": js_code},
+                        "status": "completed",
+                        "isError": False,
+                        "summary": "EVIDENCE_PAYLOAD_ALPHA",
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "code_inner_read",
+                        "name": "read_file",
+                        "parent_tool_call_id": "call_v8_exec",
+                        "args": {"file_path": "evidence.txt"},
+                        "status": "completed",
+                        "summary": "EVIDENCE_PAYLOAD_ALPHA",
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "call_plan_a",
+                        "name": "update_plan",
+                        "args": plan_args,
+                        "status": "completed",
+                        "isError": False,
+                        "summary": "Plan updated",
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "call_zero_arg",
+                        "name": "get_status",
+                        "args": {},
+                        "status": "completed",
+                        "isError": False,
+                        "summary": "OK",
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "call_empty_tool_exec",
+                        "name": "tool_exec",
+                        # Freeform custom tool with missing/empty code must degrade, not replay {}
+                        "args": {},
+                        "status": "completed",
+                        "summary": "CORRUPT_EMPTY_EXEC",
+                    },
+                },
+            ],
+        },
+        {
+            "id": "u_b",
+            "role": "user",
+            "turn_id": "turn_b",
+            "content": "USER_LEGACY_DROP_B",
+        },
+        {
+            "id": "a_b",
+            "role": "assistant",
+            "turn_id": "turn_b",
+            "content": "DROP_B_REPLY",
+        },
+        {
+            "id": "sys_compact",
+            "role": "system",
+            "turn_id": "turn_b",
+            "content": "Compacted",
+            "blocks": [{"type": "process", "itemKind": "context_compaction", "content": "Compacted"}],
+        },
+    ]
+
+    async def _run() -> None:
+        repo = ConversationRepository(tmp_path / "conversations")
+        record = ConversationRecord(
+            id="conv_a1b2c3d4e5f6",
+            title="Legacy Compacted",
+            workspace_root=str(tmp_path),
+            transcript=legacy_transcript,
+            context_snapshot={
+                # Legacy compacted snapshot WITHOUT app_server_compaction_checkpoints
+                "history": [
+                    {"role": "user", "content": "Compacted summary mentioning USER_LEGACY_DROP_B"},
+                ],
+            },
+            compaction_state="compacted",
+        )
+        repo.save_conversation(record)
+
+        llm = _ScriptedLLM([_Step(content="After revert reply.")])
+        service, session = _make_service(tmp_path, llm, repo=repo)
+
+        # 1. Test thread/fork before reverting so we validate fork synthesis too
+        fork_res = await service.handle_thread_fork(
+            {"threadId": "conv_a1b2c3d4e5f6", "beforeTurnId": "turn_b"},
+            session,
+        )
+        fork_rec = repo.get_conversation(fork_res["thread"]["id"])
+        assert fork_rec is not None
+        fork_hist = (fork_rec.context_snapshot or {}).get("history") or []
+        fork_assistant_tc = [m for m in fork_hist if m.get("role") == "assistant" and m.get("tool_calls")]
+        assert len(fork_assistant_tc) == 1
+        assert [tc["id"] for tc in fork_assistant_tc[0]["tool_calls"]] == [
+            "call_v8_exec",
+            "call_plan_a",
+            "call_zero_arg",
+        ]
+        assert fork_assistant_tc[0]["tool_calls"][0]["arguments"] == {"code": js_code}
+        assert fork_assistant_tc[0]["tool_calls"][1]["arguments"] == plan_args
+        assert fork_assistant_tc[0]["tool_calls"][2]["arguments"] == {}
+
+        # 2. Revert the original thread before turn_b and run Turn D
+        await service.handle_thread_revert(
+            {"threadId": "conv_a1b2c3d4e5f6", "beforeTurnId": "turn_b"},
+            session,
+        )
+        reverted = repo.get_conversation("conv_a1b2c3d4e5f6")
+        assert reverted is not None
+        assert reverted.compaction_state == "clean"
+        hist = (reverted.context_snapshot or {}).get("history") or []
+        assert all("USER_LEGACY_DROP_B" not in str(m.get("content") or "") for m in hist)
+        assert all("DROP_B_REPLY" not in str(m.get("content") or "") for m in hist)
+
+        # Unknown/corrupt legacy calls MUST NOT be synthesized as empty-argument tool_calls
+        all_synthesized_tc_ids = [
+            tc["id"] for m in hist if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])
+        ]
+        assert "call_empty_tool_exec" not in all_synthesized_tc_ids
+        assert any(
+            m.get("role") == "assistant" and "call_empty_tool_exec" in str(m.get("content") or "")
+            and "degraded" in str(m.get("content") or "").lower()
+            for m in hist
+        )
+
+        # Direct synthesis check for unprojected older on-disk records missing args or non-dict args
+        raw_legacy_snapshot = _synthesize_clean_snapshot_from_transcript(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "Done.",
+                    "tool_calls": [
+                        {"id": "call_missing_args", "name": "legacy_mystery_tool", "summary": "OLD_RESULT"},
+                        {"id": "call_list_args", "name": "update_plan", "args": ["bad"], "summary": "BAD"},
+                        {"id": "call_bad_json", "name": "update_plan", "arguments": "{broken", "summary": "BAD2"},
+                        {"id": "call_json_str", "name": "update_plan", "arguments": '{"explanation":"ok","plan":[]}', "summary": "OK"},
+                        {"id": "call_raw_input", "name": "apply_patch", "input": "*** Begin Patch\n*** End Patch", "summary": "Patched"},
+                    ],
+                },
+            ],
+            cwd=tmp_path,
+        )
+        raw_hist = raw_legacy_snapshot.get("history") or []
+        raw_tc_ids = [
+            tc["id"] for m in raw_hist if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])
+        ]
+        assert raw_tc_ids == ["call_json_str", "call_raw_input"]
+        raw_tcs = next(m["tool_calls"] for m in raw_hist if m.get("role") == "assistant" and m.get("tool_calls"))
+        assert raw_tcs[0]["arguments"] == {"explanation": "ok", "plan": []}
+        assert raw_tcs[1]["arguments"] == {"patch": "*** Begin Patch\n*** End Patch"}
+        raw_provider_items = next(
+            m.get("provider_items") for m in raw_hist if m.get("role") == "assistant" and m.get("tool_calls")
+        )
+        assert raw_provider_items == [{
+            "type": "custom_tool_call",
+            "call_id": "call_raw_input",
+            "name": "apply_patch",
+            "input": "*** Begin Patch\n*** End Patch",
+        }]
+        assert any(
+            m.get("role") == "assistant"
+            and "call_missing_args" in str(m.get("content") or "")
+            and "call_list_args" in str(m.get("content") or "")
+            and "call_bad_json" in str(m.get("content") or "")
+            for m in raw_hist
+        )
+
+        # Start Turn D and inspect the serialized Responses API payload through OpenAIAdapter
+        turn_d = await service.handle_turn_start(
+            {"threadId": "conv_a1b2c3d4e5f6", "input": [{"type": "text", "text": "USER_NEW_D"}]},
+            session,
+        )
+        await _wait_for_turn_completed(session, turn_d["turn"]["id"])
+        sent_messages = llm.calls[0]
+
+        custom_adapter = OpenAIAdapter(
+            LLMSettings(
+                provider="openai",
+                api_key="test-key",
+                model="gpt-5",
+                wire_api="responses",
+                supports_custom_tools=True,
+            ),
+        )
+        wire_custom = custom_adapter._build_responses_input(sent_messages)
+        v8_items = [item for item in wire_custom if item.get("call_id") == "call_v8_exec"]
+        assert any(
+            item.get("type") == "custom_tool_call"
+            and item.get("name") == "tool_exec"
+            and item.get("input") == js_code
+            for item in v8_items
+        )
+        assert any(
+            item.get("type") == "custom_tool_call_output"
+            and "EVIDENCE_PAYLOAD_ALPHA" in str(item.get("output") or "")
+            for item in v8_items
+        )
+        plan_items = [item for item in wire_custom if item.get("call_id") == "call_plan_a"]
+        assert any(
+            item.get("type") == "function_call"
+            and item.get("name") == "update_plan"
+            and '"Execute audit steps"' in str(item.get("arguments") or "")
+            and '"Read evidence"' in str(item.get("arguments") or "")
+            for item in plan_items
+        )
+        assert any(
+            item.get("type") == "function_call_output"
+            and "Plan updated" in str(item.get("output") or "")
+            for item in plan_items
+        )
+        # Fallback when custom tools are disabled still carries full {"code": js_code}, never "{}"
+        fn_adapter = OpenAIAdapter(
+            LLMSettings(
+                provider="openai",
+                api_key="test-key",
+                model="gpt-5",
+                wire_api="responses",
+                supports_custom_tools=False,
+            ),
+        )
+        wire_fn = fn_adapter._build_responses_input(sent_messages)
+        v8_fn_call = next(
+            item for item in wire_fn if item.get("type") == "function_call" and item.get("call_id") == "call_v8_exec"
+        )
+        assert "evidence.txt" in str(v8_fn_call.get("arguments") or "")
+        assert str(v8_fn_call.get("arguments") or "").strip() != "{}"
+
+    asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# B-RPC-ITEM-OUTPUT-DEFERRAL
+# ---------------------------------------------------------------------------
+
+
+def test_thread_items_list_defer_output_contract_and_items_read_fidelity(tmp_path: Path) -> None:
+    """thread/items/list honors deferOutput per Codex thread_processor.rs while
+    thread/items/read returns the exact full saved body."""
+    from backend.app_server.protocol import JsonRpcError
+    from backend.app_server.service import _defer_item_output
+    from backend.conversations.models import ConversationRecord
+
+    long_output = "A" * 50_000
+    transcript: list[dict[str, Any]] = [
+        {
+            "id": "u_1",
+            "role": "user",
+            "turn_id": "turn_1",
+            "content": "run checks",
+            "timestamp": "2026-12-03T10:00:00Z",
+        },
+        {
+            "id": "a_1",
+            "role": "assistant",
+            "turn_id": "turn_1",
+            "content": "done",
+            "timestamp": "2026-12-03T10:00:05Z",
+            "blocks": [
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "cmd_ok_long",
+                        "name": "run_command",
+                        "args": {"command": "/bin/cat long.txt", "cwd": str(tmp_path)},
+                        "status": "completed",
+                        "exitCode": 0,
+                        "summary": long_output,
+                        "startedAtMs": 1700000001000,
+                        "completedAtMs": 1700000002000,
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "cmd_failed_7",
+                        "name": "run_command",
+                        "args": {"command": "exit 7", "cwd": str(tmp_path)},
+                        "status": "failed",
+                        "isError": True,
+                        "exitCode": 7,
+                        "summary": "command failed with 7",
+                        "startedAtMs": 1700000002100,
+                        "completedAtMs": 1700000002200,
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "cmd_ok_empty",
+                        "name": "run_command",
+                        "args": {"command": "true", "cwd": str(tmp_path)},
+                        "status": "completed",
+                        "exitCode": 0,
+                        "summary": "",
+                        "startedAtMs": 1700000002300,
+                        "completedAtMs": 1700000002400,
+                    },
+                },
+                {
+                    "type": "tool_call",
+                    "record": {
+                        "id": "dyn_outer",
+                        "name": "tool_exec",
+                        "args": {"code": "text('hi')"},
+                        "status": "completed",
+                        "summary": "DYNAMIC_BODY",
+                        "startedAtMs": 1700000002500,
+                        "completedAtMs": 1700000002600,
+                    },
+                },
+            ],
+        },
+    ]
+
+    async def _run() -> None:
+        repo = ConversationRepository(tmp_path / "conversations")
+        repo.save_conversation(
+            ConversationRecord(
+                id="conv_f6e5d4c3b2a1",
+                title="Defer Test",
+                workspace_root=str(tmp_path),
+                transcript=transcript,
+            )
+        )
+        llm = _ScriptedLLM([])
+        service, session = _make_service(tmp_path, llm, repo=repo)
+
+        # 1. Single-turn list WITH deferOutput -> only successful nonempty completed command is deferred
+        deferred_res = await service.handle_thread_items_list(
+            {
+                "threadId": "conv_f6e5d4c3b2a1",
+                "turnId": "turn_1",
+                "deferOutput": {"commandExecution": True, "mcpToolCall": True},
+            },
+            session,
+        )
+        by_id = {entry["item"]["id"]: entry for entry in deferred_res["data"]}
+        assert by_id["cmd_ok_long"]["outputDeferred"] is True
+        assert by_id["cmd_ok_long"]["item"]["aggregatedOutput"] is None
+        assert by_id["cmd_ok_long"]["item"]["exitCode"] == 0
+        assert by_id["cmd_ok_long"]["completedAtMs"] == 1700000002000
+
+        # Boundary controls MUST NOT be deferred
+        assert "outputDeferred" not in by_id["cmd_failed_7"]
+        assert by_id["cmd_failed_7"]["item"]["aggregatedOutput"] == "command failed with 7"
+        assert "outputDeferred" not in by_id["cmd_ok_empty"]
+        assert by_id["cmd_ok_empty"]["item"]["aggregatedOutput"] == ""
+        assert "outputDeferred" not in by_id["dyn_outer"]
+        assert by_id["dyn_outer"]["item"]["aggregatedOutput"] == "DYNAMIC_BODY"
+
+        # 2. Same-ID thread/items/read returns the exact full 50,000-char saved body
+        read_res = await service.handle_thread_items_read(
+            {"threadId": "conv_f6e5d4c3b2a1", "turnId": "turn_1", "itemIds": ["cmd_ok_long"]},
+            session,
+        )
+        assert len(read_res["data"]) == 1
+        assert read_res["data"][0]["item"]["aggregatedOutput"] == long_output
+
+        # 3. Inline control (deferOutput omitted or commandExecution=False) returns full body
+        inline_res = await service.handle_thread_items_list(
+            {"threadId": "conv_f6e5d4c3b2a1", "turnId": "turn_1"},
+            session,
+        )
+        inline_by_id = {entry["item"]["id"]: entry for entry in inline_res["data"]}
+        assert "outputDeferred" not in inline_by_id["cmd_ok_long"]
+        assert inline_by_id["cmd_ok_long"]["item"]["aggregatedOutput"] == long_output
+
+        disabled_res = await service.handle_thread_items_list(
+            {
+                "threadId": "conv_f6e5d4c3b2a1",
+                "turnId": "turn_1",
+                "deferOutput": {"commandExecution": False, "mcpToolCall": True},
+            },
+            session,
+        )
+        disabled_by_id = {entry["item"]["id"]: entry for entry in disabled_res["data"]}
+        assert "outputDeferred" not in disabled_by_id["cmd_ok_long"]
+        assert disabled_by_id["cmd_ok_long"]["item"]["aggregatedOutput"] == long_output
+
+        # 4. No turnId filter -> deferOutput ignored per Codex thread_processor.rs
+        unscoped_res = await service.handle_thread_items_list(
+            {
+                "threadId": "conv_f6e5d4c3b2a1",
+                "deferOutput": {"commandExecution": True, "mcpToolCall": True},
+            },
+            session,
+        )
+        unscoped_by_id = {entry["item"]["id"]: entry for entry in unscoped_res["data"]}
+        assert "outputDeferred" not in unscoped_by_id["cmd_ok_long"]
+        assert unscoped_by_id["cmd_ok_long"]["item"]["aggregatedOutput"] == long_output
+
+        # 5. Cold reload from fresh repository & service behaves identically
+        cold_repo = ConversationRepository(tmp_path / "conversations")
+        cold_service, cold_session = _make_service(tmp_path, llm, repo=cold_repo)
+        cold_res = await cold_service.handle_thread_items_list(
+            {
+                "threadId": "conv_f6e5d4c3b2a1",
+                "turnId": "turn_1",
+                "deferOutput": {"commandExecution": True, "mcpToolCall": True},
+            },
+            cold_session,
+        )
+        cold_by_id = {entry["item"]["id"]: entry for entry in cold_res["data"]}
+        assert cold_by_id["cmd_ok_long"]["outputDeferred"] is True
+        assert cold_by_id["cmd_ok_long"]["item"]["aggregatedOutput"] is None
+
+        # 6. Invalid deferOutput raises INVALID_PARAMS
+        with pytest.raises(JsonRpcError):
+            await service.handle_thread_items_list(
+                {"threadId": "conv_f6e5d4c3b2a1", "turnId": "turn_1", "deferOutput": "yes"},
+                session,
+            )
+
+    asyncio.run(_run())
+
+    # 7. Unit checks for MCP tool call deferral parity with thread_processor.rs
+    mcp_plain = {
+        "id": "mcp_1",
+        "type": "mcpToolCall",
+        "server": "docs",
+        "tool": "search",
+        "status": "completed",
+        "error": None,
+        "result": {"content": [{"type": "text", "text": "big docs output"}]},
+    }
+    assert _defer_item_output(mcp_plain, {"commandExecution": False, "mcpToolCall": True}) is True
+    assert mcp_plain["result"]["content"] == []
+
+    mcp_codex_app = {
+        "id": "mcp_2",
+        "type": "mcpToolCall",
+        "server": "codex_app",
+        "tool": "viewer",
+        "status": "completed",
+        "error": None,
+        "result": {"content": [{"type": "text", "text": "body"}]},
+    }
+    assert _defer_item_output(mcp_codex_app, {"commandExecution": False, "mcpToolCall": True}) is False
+
+    mcp_structured = {
+        "id": "mcp_3",
+        "type": "mcpToolCall",
+        "server": "docs",
+        "tool": "search",
+        "status": "completed",
+        "error": None,
+        "result": {
+            "content": [{"type": "text", "text": "body"}],
+            "structuredContent": {"k": 1},
+        },
+    }
+    assert _defer_item_output(mcp_structured, {"commandExecution": False, "mcpToolCall": True}) is False
+
