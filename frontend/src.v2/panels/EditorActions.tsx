@@ -84,7 +84,7 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
       const target = event.currentTarget;
       setMenuAnchor((current) => (current ? null : target));
     }}><MoreHorizontal size={15} /></button>
-    {menuAnchor && <ContextMenu position={{ x: 0, y: 0 }} anchor={menuAnchor} returnFocusTo={menuAnchor} side="bottom" align="end" onClose={() => setMenuAnchor(null)} items={[
+    {menuAnchor && <ContextMenu className="mc-editor-menu-surface" position={{ x: 0, y: 0 }} anchor={menuAnchor} returnFocusTo={menuAnchor} side="bottom" align="end" onClose={() => setMenuAnchor(null)} items={[
       ...(compactOverflowItems.length > 0 ? [...compactOverflowItems, { label: "", separator: true }] : []),
       { label: tr("保存全部（{v0}）", { v0: dirtyCount }), icon: <SaveAll size={15} />, shortcut: saveAllShortcut || undefined, disabled: dirtyCount === 0, onClick: onSaveAll },
       ...(supports("definition") ? [{ label: tr("转到定义"), shortcut: definitionShortcut || undefined, onClick: () => onAction("definition") }] : []),

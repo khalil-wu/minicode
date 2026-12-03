@@ -50,6 +50,7 @@ def get_feature_flag_settings() -> dict[str, Any]:
         # Their real config values stay available in `effective`; they do not
         # create new desktop switches when a runtime capability is added.
         if name in {
+            "unified_exec",
             "memories",
             "multi_agent", "goals", "sleep_tool", "current_time_reminder", "send_message_to_user_async",
             "content_item_kinds",
@@ -118,6 +119,11 @@ async def update_feature_flag_settings(
                 requirements.ensure_feature_value(name, value)
             except RequirementViolation as exc:
                 raise FeatureFlagSettingsError(str(exc), status_code=409) from exc
+            if name == "unified_exec" and value is False and requirements.feature_requirements.get("unified_exec") is not False:
+                raise FeatureFlagSettingsError(
+                    "Feature flag 'unified_exec' is stable and cannot be disabled by user settings.",
+                    status_code=409,
+                )
         normalized_updates[name] = value
 
     # Gate the live settings mutation before writing the user layer.  Managed

@@ -304,3 +304,29 @@ test("Review routes the unchanged request to the original main window without an
   assert.deepEqual(h.taskActions, []);
   assert.equal(h.manager.getState().activity.tasks.length, 1);
 });
+
+test("FE-PETS-FAILED-SIZE-PREFERENCE-LEAKS: failed atomic size write does not leak into memory or subsequent unrelated preference saves", async t => {
+  const h = harness(t);
+  await h.manager.initialize();
+  await h.manager.update({ size: 112, selectedPetId: "codex" });
+  const prefFile = path.join(h.root, "pets-settings.json");
+  const backupFile = path.join(h.root, "pets-settings.backup.json");
+  fs.renameSync(prefFile, backupFile);
+  fs.mkdirSync(prefFile);
+
+  await assert.rejects(() => h.manager.update({ size: 224 }), /EISDIR|directory/i);
+  assert.equal(h.manager.getState().size, 112);
+  assert.equal(h.manager.getState().selectedPetId, "codex");
+
+  fs.rmdirSync(prefFile);
+  fs.renameSync(backupFile, prefFile);
+  assert.equal(JSON.parse(fs.readFileSync(prefFile, "utf8")).size, 112);
+
+  // Subsequent unrelated selection update must not carry over failed size=224.
+  const next = await h.manager.update({ selectedPetId: "dewey" });
+  assert.equal(next.selectedPetId, "dewey");
+  assert.equal(next.size, 112);
+  const persisted = JSON.parse(fs.readFileSync(prefFile, "utf8"));
+  assert.equal(persisted.selectedPetId, "dewey");
+  assert.equal(persisted.size, 112);
+});

@@ -139,13 +139,18 @@ export const writeWorkspaceFile = async (
   path: string,
   content: string,
   workspaceRoot: string,
-): Promise<void> => {
+): Promise<WorkspaceFileResponse | undefined> => {
   const r = await fetchWithTimeout(ws("/file", workspaceRoot), {
     method: "PUT",
     headers: authHeaders({ "content-type": "application/json" }),
     body: JSON.stringify({ path: workspaceRequestPath(path, workspaceRoot), content }),
   });
   if (!r.ok) throw new Error(await errorMessageFromWorkspaceResponse(r));
+  try {
+    return (await r.json()) as WorkspaceFileResponse;
+  } catch {
+    return undefined;
+  }
 };
 
 const conflictPayload = async (response: Response): Promise<WorkspaceCompareWriteResult> => {

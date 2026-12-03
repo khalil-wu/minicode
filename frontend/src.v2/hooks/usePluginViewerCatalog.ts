@@ -25,7 +25,7 @@ export interface PluginViewerCatalogState {
 
 export function usePluginViewerCatalog(hostId: string, enabled = true): PluginViewerCatalogState {
   const workspaceRoot = useAppStore((s) => s.workingDirectory) || null;
-  const cached = getCachedPluginViewerCatalog(hostId);
+  const cached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
   const [catalog, setCatalog] = useState<PluginViewerCatalog>(
     () => cached ?? emptyPluginViewerCatalog(hostId),
   );
@@ -43,7 +43,7 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
     if (!enabled) return;
     const reqId = ++requestIdRef.current;
     const controller = new AbortController();
-    const initialCached = getCachedPluginViewerCatalog(hostId);
+    const initialCached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
     if (initialCached) {
       setCatalog(initialCached);
       setIsPending(false);

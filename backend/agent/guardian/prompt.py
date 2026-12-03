@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from backend.llm.base import LLMMessage, estimate_llm_message_tokens
 RESOURCE_DIR = Path(__file__).with_name("resources")
 POLICY_TEMPLATE = (RESOURCE_DIR / "policy-template.md").read_text(encoding="utf-8")
 POLICY = (RESOURCE_DIR / "policy.md").read_text(encoding="utf-8")
+NODE_REPL_POLICY = (RESOURCE_DIR / "node-repl-policy.md").read_text(encoding="utf-8")
 FOLLOWUP_REMINDER = (
     'Use prior reviews as context, not binding precedent. Follow the Workspace Policy. '
     'If the user explicitly approves a previously rejected action after being informed of the '
@@ -31,16 +33,62 @@ BUDGET_OMISSION = ("<guardian_context_omission>Conversation evidence, tool descr
     "User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>")
 
 
+def _normalize_guardian_policy_config(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    return trimmed if trimmed else None
+
+
+def _first_present(*values: Any, default: str) -> str:
+    for value in values:
+        if value is not None:
+            return value
+    return default
+
+
 def build_guardian_policy(settings: dict[str, Any], model_info: Any | None = None) -> str:
     auto_review = settings.get("auto_review") or {}
-    messages = (model_info.extra.get("model_messages", {}).get("auto_review", {}) if model_info is not None else {}) or {}
-    tenant = settings.get("guardian_policy_config") or auto_review.get("policy") or messages.get("policy") or POLICY
-    extra = settings.get("guardian_extra_policy") or auto_review.get("extra_policy") or ""
-    template = auto_review.get("policy_template") or messages.get("policy_template") or POLICY_TEMPLATE
+    model_messages = getattr(model_info, "model_messages", None)
+    if model_messages is None and model_info is not None:
+        extra_meta = getattr(model_info, "extra", None)
+        if isinstance(extra_meta, Mapping):
+            model_messages = extra_meta.get("model_messages")
+    messages = (model_messages.get("auto_review") if isinstance(model_messages, Mapping) else None) or {}
+    tenant = _first_present(
+        _normalize_guardian_policy_config(settings.get("guardian_policy_config")),
+        _normalize_guardian_policy_config(auto_review.get("policy")),
+        messages.get("policy"),
+        default=POLICY,
+    )
+    extra = _first_present(
+        _normalize_guardian_policy_config(settings.get("guardian_extra_policy")),
+        _normalize_guardian_policy_config(auto_review.get("extra_policy")),
+        default="",
+    )
+    template = _first_present(
+        _normalize_guardian_policy_config(auto_review.get("experimental_policy_template")),
+        _normalize_guardian_policy_config(auto_review.get("policy_template")),
+        messages.get("policy_template"),
+        default=POLICY_TEMPLATE,
+    )
     # Source replaces only literal template text; replacement policy strings
     # can themselves contain placeholders without being reinterpreted.
     prompt = tenant.strip().join(part.replace("{{ extra_policy }}", extra.strip()) for part in template.rstrip().split("{{ tenant_policy_config }}"))
     return prompt + "\n\n" + GUARDIAN_OUTPUT_CONTRACT + "\n"
+
+
+def build_guardian_node_repl_policy(model_info: Any | None = None) -> str:
+    model_messages = getattr(model_info, "model_messages", None)
+    if model_messages is None and model_info is not None:
+        extra_meta = getattr(model_info, "extra", None)
+        if isinstance(extra_meta, Mapping):
+            model_messages = extra_meta.get("model_messages")
+    messages = (model_messages.get("auto_review") if isinstance(model_messages, Mapping) else None) or {}
+    override = messages.get("node_repl_policy")
+    if isinstance(override, str):
+        return override
+    return NODE_REPL_POLICY
 
 
 @dataclass(frozen=True)

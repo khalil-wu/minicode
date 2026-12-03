@@ -56,7 +56,14 @@ from .executor_editor import ExecutorEditorService
 from .text_search import WorkspaceTextSearchRequest, search_workspace_text
 from .file_content_search import WorkspaceFileContentSearchRequest, file_search_directory, resolve_file_search_roots, stream_file_content_search
 from .file_search_ripgrep import RemoteRipgrep
-from .editor_language import EditorLanguageRequest, EditorLanguageLifecycleOperation, editor_language_request, editor_language_lifecycle
+from .editor_language import (
+    EditorLanguageApplyEditResultRequest,
+    EditorLanguageLifecycleOperation,
+    EditorLanguageRequest,
+    editor_language_apply_edit_result,
+    editor_language_lifecycle,
+    editor_language_request,
+)
 from .editor_ai import (
     EditorCompletionRequest,
     EditorNextEditRequest,
@@ -438,14 +445,14 @@ def create_workspace_router() -> APIRouter:
     ) -> dict:
         return await file_search_directory(service, path)
 
-    @router.post("/language")
+    @router.post("/language", response_model=None)
     async def workspace_language_api(
         request: EditorLanguageRequest,
         http_request: Request,
         workspace_root: str = Query(..., min_length=1),
         window_binding_token: str = Header(default="", alias="x-minicode-window-binding-token"),
         service=Depends(_request_service),
-    ) -> dict:
+    ) -> Any:
         from .editor_language import editor_language_http_request
         target = service if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote else _local_service(service)
         return await editor_language_http_request(http_request, target, request, binding_token=window_binding_token)
@@ -676,6 +683,13 @@ def create_workspace_router() -> APIRouter:
         desktop_lifecycle_token: str = Header(default="", alias="x-minicode-desktop-lifecycle-token"),
     ) -> dict:
         return await editor_language_lifecycle(request, binding_token=window_binding_token, desktop_lifecycle_token=desktop_lifecycle_token)
+
+    @router.post("/language/apply-edit-result")
+    async def workspace_language_apply_edit_result_api(
+        request: EditorLanguageApplyEditResultRequest,
+        window_binding_token: str = Header(default="", alias="x-minicode-window-binding-token"),
+    ) -> dict:
+        return await editor_language_apply_edit_result(request, binding_token=window_binding_token)
 
     @router.post("/inline-completion")
     async def workspace_inline_completion_api(

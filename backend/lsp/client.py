@@ -142,11 +142,22 @@ class LSPClient:
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
+        self._server_request_lock = asyncio.Lock()
+        self._server_request_tasks: set[asyncio.Task[Any]] = set()
         self.startup_cleanup_pending = False
         self.capabilities: dict[str, Any] = {}
         self.settings: dict[str, Any] = {}
         self.diagnostics: dict[str, dict[str, Any]] = {}
         self.diagnostics_changed = asyncio.Event()
+        self._apply_edit_handler: Callable[[dict[str, Any]], Any] | None = None
+
+    def set_apply_edit_handler(
+        self, handler: Callable[[dict[str, Any]], Any] | None
+    ) -> Callable[[dict[str, Any]], Any] | None:
+        previous = self._apply_edit_handler
+        self._apply_edit_handler = handler
+        return previous
 
     def is_running(self) -> bool:
         return (
@@ -250,6 +261,11 @@ class LSPClient:
             except asyncio.CancelledError:
                 pass
             setattr(self, task_attr, None)
+        for req_task in list(self._server_request_tasks):
+            req_task.cancel()
+        if self._server_request_tasks:
+            await asyncio.gather(*list(self._server_request_tasks), return_exceptions=True)
+            self._server_request_tasks.clear()
         for future in self._pending.values():
             if not future.done():
                 future.cancel()
@@ -299,6 +315,10 @@ class LSPClient:
                     "documentSymbol": {"dynamicRegistration": False, "hierarchicalDocumentSymbolSupport": True},
                     "codeAction": {
                         "dynamicRegistration": False,
+                        "isPreferredSupport": True,
+                        "disabledSupport": True,
+                        "dataSupport": True,
+                        "resolveSupport": {"properties": ["edit", "command"]},
                         "codeActionLiteralSupport": {
                             "codeActionKind": {
                                 "valueSet": [
@@ -325,6 +345,13 @@ class LSPClient:
                     },
                 },
                 "workspace": {
+                    "applyEdit": True,
+                    "workspaceEdit": {
+                        "documentChanges": True,
+                        "resourceOperations": ["create", "rename", "delete"],
+                        "failureHandling": "undo",
+                    },
+                    "executeCommand": {"dynamicRegistration": False},
                     "symbol": {"dynamicRegistration": False},
                     "didChangeWatchedFiles": {"dynamicRegistration": False},
                 },
@@ -556,12 +583,19 @@ class LSPClient:
     async def _write_message(self, message: dict[str, Any]) -> None:
         body = json.dumps(message).encode("utf-8")
         header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
-        try:
-            self._stdin.write(header + body)
-            await self._stdin.drain()
-        except OSError:
-            self._initialized = False
-            raise
+        async with self._write_lock:
+            if not self._stdin:
+                raise LSPTransportClosed("LSP client not running")
+            try:
+                self._stdin.write(header + body)
+                await self._stdin.drain()
+            except OSError:
+                self._initialized = False
+                raise
+
+    async def _dispatch_server_request(self, message: dict[str, Any]) -> None:
+        async with self._server_request_lock:
+            await self._respond_to_server_request(message)
 
     async def _respond_to_server_request(self, message: dict[str, Any]) -> None:
         response: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
@@ -573,6 +607,28 @@ class LSPClient:
                 for part in section.split(".") if section else ():
                     value = value.get(part) if isinstance(value, dict) else None
                 response["result"].append(value)
+        elif message["method"] == "workspace/applyEdit":
+            handler = self._apply_edit_handler
+            if handler is None:
+                response["result"] = {
+                    "applied": False,
+                    "failureReason": "Client does not accept workspace/applyEdit in this session",
+                }
+            else:
+                try:
+                    raw = handler(message.get("params") or {})
+                    if asyncio.iscoroutine(raw) or isinstance(raw, asyncio.Future):
+                        raw = await raw
+                    if isinstance(raw, dict):
+                        applied = bool(raw.get("applied", False))
+                        payload: dict[str, Any] = {"applied": applied}
+                        if not applied and isinstance(raw.get("failureReason"), str) and raw["failureReason"]:
+                            payload["failureReason"] = raw["failureReason"]
+                        response["result"] = payload
+                    else:
+                        response["result"] = {"applied": bool(raw)}
+                except Exception as exc:
+                    response["result"] = {"applied": False, "failureReason": str(exc)}
         else:
             response["error"] = {"code": -32601, "message": f"Unsupported client method: {message['method']}"}
         await self._write_message(response)
@@ -605,7 +661,9 @@ class LSPClient:
                     # legitimately share an ID with one of our pending queries.
                     if "method" in message:
                         if msg_id is not None:
-                            await self._respond_to_server_request(message)
+                            req_task = asyncio.create_task(self._dispatch_server_request(message))
+                            self._server_request_tasks.add(req_task)
+                            req_task.add_done_callback(self._server_request_tasks.discard)
                         elif message["method"] == "textDocument/publishDiagnostics":
                             params = message["params"]
                             path_key = self._file_key(self._file_path_from_uri(params["uri"]))
@@ -629,6 +687,8 @@ class LSPClient:
         except Exception as exc:
             logger.debug("LSP read loop error: %s", exc)
         finally:
+            for req_task in list(self._server_request_tasks):
+                req_task.cancel()
             for future in self._pending.values():
                 if not future.done():
                     future.set_exception(RuntimeError("Language server connection closed"))

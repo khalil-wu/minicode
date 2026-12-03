@@ -211,6 +211,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     # Prompt previews only read history/evidence; branch clones still own them.
     cloned._history_store = builder._history_store.clone() if copy_history else builder._history_store
     cloned._recovery_snapshot = None
+    cloned._last_pre_compaction_snapshot = None
     cloned.guardian_evidence = deepcopy(builder.guardian_evidence) if copy_history else builder.guardian_evidence
     cloned._withheld_media_timestamps = set()
     cloned._tool_execution_context = None
@@ -915,6 +916,7 @@ class ContextBuilder:
         self._context_window_model_info: Any = None
         self._context_window_state = ContextWindowState()
         self._inactive_context_windows: list[dict[str, Any]] = []
+        self._last_pre_compaction_snapshot: dict[str, Any] | None = None
         self._history_notes_backend = None
         self._history_notes_hint: dict[str, Any] = {}
         self._consecutive_autocompact_failures = 0
@@ -3500,6 +3502,8 @@ class ContextBuilder:
             ),
             raw_content=content,
         )
+        if tool_name == "update_plan" and not result.is_error:
+            self._clear_stale_post_compaction_plan_note()
         # Thread context can arrive while the tool runs (for example the
         # terminal Realtime tail). Keep its real result next to the call,
         # before that context, as the streamed-tool consumer already does.
@@ -4290,6 +4294,27 @@ class ContextBuilder:
         }
         return format_command_session_delta(delta, max_chars=max_chars)
 
+    def _clear_stale_post_compaction_plan_note(self) -> None:
+        """Retire any prior post-compaction Active plan snapshot once a newer update_plan succeeds."""
+        updated: list[dict[str, str]] = []
+        for note in self._persistent_notes:
+            if note.get("kind") != "post_compaction_structured_state":
+                updated.append(note)
+                continue
+            content = str(note.get("content") or "")
+            sections = [
+                section
+                for section in re.split(
+                    r"\n\n(?=### (?:Active plan snapshot|Owned command state)\n)",
+                    content,
+                )
+                if not section.startswith("### Active plan snapshot\n")
+            ]
+            remaining = "\n\n".join(section for section in sections if section.strip())
+            if remaining:
+                updated.append({**note, "content": remaining})
+        self._persistent_notes[:] = updated
+
     @staticmethod
     def _latest_plan_snapshot(state: AgentState) -> dict[str, Any] | None:
         """Recover the turn's checklist from its own ``update_plan`` record.
@@ -4297,7 +4322,9 @@ class ContextBuilder:
         Compaction rewrites the message history, which is where the plan the
         model wrote would otherwise live. ``state.tool_calls`` is the durable
         ledger of what the turn actually did, so the last accepted plan call is
-        the authoritative checkpoint to restore.
+        the authoritative checkpoint to restore. A legitimate empty plan
+        explicitly clears the checklist and must terminate backward scanning
+        rather than resurrecting an earlier non-empty plan.
         """
         for record in reversed(state.tool_calls):
             if record.status != "success" or record.tool_name != "update_plan":
@@ -4314,7 +4341,7 @@ class ContextBuilder:
                     continue
                 plan.append({"step": step, "status": str(item.get("status") or "")})
             if not plan:
-                continue
+                return None
             explanation = record.tool_input.get("explanation")
             return {
                 "plan": plan,
@@ -4652,6 +4679,7 @@ class ContextBuilder:
         """Install initial context, keeping the old window as durable evidence."""
         previous = self.export_snapshot()
         previous.pop("inactive_context_windows", None)
+        self._last_pre_compaction_snapshot = deepcopy(previous)
         self._inactive_context_windows.append(previous)
         self._context_window_state.advance()
         self._history_notes_hint = {}
@@ -4801,6 +4829,9 @@ class ContextBuilder:
         self, history: list[LLMMessage], *, removed_prefix: int, recent_count: int, restore_state: AgentState | None,
     ) -> None:
         """Publish a successful replacement and reset its derived context state."""
+        pre_compact_snapshot = self.export_snapshot()
+        pre_compact_snapshot.pop("inactive_context_windows", None)
+        self._last_pre_compaction_snapshot = pre_compact_snapshot
         self._guideline_load_reason = "compact"
         self._compaction_count += 1
         self._consecutive_autocompact_failures = 0

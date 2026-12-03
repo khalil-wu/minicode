@@ -457,4 +457,59 @@ describe("FileContextMenu desktop deletion", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "复制相对路径" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expectedRelative));
   });
+
+  it("tags the portaled explorer context menu with the editor-scoped menu surface class", () => {
+    render(
+      <FileContextMenu
+        menu={{ path: "src/app.ts", isDir: false, x: 10, y: 10 }}
+        workingDirectory="C:/repo"
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const menu = screen.getByRole("menu");
+    expect(menu.classList.contains("mc-editor-menu-surface")).toBe(true);
+  });
+
+  it("exposes batch open, copy paths, and batch delete actions for multi-selected items", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onDeleteSelected = vi.fn();
+    const openEditorFile = vi.fn();
+    const originalOpen = useAppStore.getState().openEditorFile;
+    useAppStore.setState({ openEditorFile });
+    try {
+      const common = {
+        menu: { path: "src/a.ts", isDir: false, selectedPaths: ["src/a.ts", "src/b.ts", "src/dir"], x: 10, y: 10 },
+        workingDirectory: "C:/repo",
+        onRefresh: vi.fn(),
+        onDeleteSelected,
+        isDirPath: (path: string) => path === "src/dir",
+        onClose: vi.fn(),
+      };
+      const first = render(<FileContextMenu {...common} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "在编辑器中打开 (2)" }));
+      expect(openEditorFile).toHaveBeenCalledTimes(2);
+      expect(openEditorFile).toHaveBeenNthCalledWith(1, "src/a.ts", "a.ts", { exact: true, preview: false });
+      expect(openEditorFile).toHaveBeenNthCalledWith(2, "src/b.ts", "b.ts", { exact: true, preview: false });
+      first.unmount();
+
+      const second = render(<FileContextMenu {...common} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制路径 (3)" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("C:/repo/src/a.ts\nC:/repo/src/b.ts\nC:/repo/src/dir"));
+      second.unmount();
+
+      writeText.mockClear();
+      const third = render(<FileContextMenu {...common} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制相对路径 (3)" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("src/a.ts\nsrc/b.ts\nsrc/dir"));
+      third.unmount();
+
+      render(<FileContextMenu {...common} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "删除 (3)" }));
+      expect(onDeleteSelected).toHaveBeenCalledTimes(1);
+    } finally {
+      useAppStore.setState({ openEditorFile: originalOpen });
+    }
+  });
 });

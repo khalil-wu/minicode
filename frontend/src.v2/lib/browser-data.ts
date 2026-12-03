@@ -1,5 +1,10 @@
 import { createElement } from "react";
-import { embeddedBrowserClearBrowsingData, type BrowserDataType } from "../desktop/runtime";
+import {
+  embeddedBrowserClearBrowsingData,
+  embeddedBrowserGetBrowsingDataSummary,
+  type BrowserDataSummary,
+  type BrowserDataType,
+} from "../desktop/runtime";
 import { translateApp, type TranslationKey } from "../i18n";
 import { ClearBrowsingDataDialog } from "../overlays/ClearBrowsingDataDialog";
 import { mountDialog, showConfirm } from "../overlays/DialogService";
@@ -17,7 +22,23 @@ const DATA_LABEL_KEYS: Record<BrowserDataType, TranslationKey> = {
 
 export async function clearBrowserData(dataType?: BrowserDataType): Promise<boolean> {
   if (!dataType) {
-    return mountDialog<boolean>((finish) => createElement(ClearBrowsingDataDialog, { onResult: finish }));
+    let initialSummary: BrowserDataSummary | undefined;
+    try {
+      initialSummary = await embeddedBrowserGetBrowsingDataSummary("lastHour");
+    } catch (error) {
+      console.error("[browser-data] load_summary_failed", error);
+      pushToast(translateApp("无法清除浏览数据"), "error");
+      return false;
+    }
+    if (!initialSummary) {
+      console.error("[browser-data] load_summary_empty");
+      pushToast(translateApp("无法清除浏览数据"), "error");
+      return false;
+    }
+    return mountDialog<boolean>((finish) => createElement(ClearBrowsingDataDialog, {
+      initialSummary,
+      onResult: finish,
+    }));
   }
   const label = translateApp(DATA_LABEL_KEYS[dataType]);
   if (!await showConfirm({

@@ -51,15 +51,20 @@ export const FileContextMenu = ({
   workingDirectory,
   onRefresh,
   onNavigate,
+  onDeleteSelected,
+  isDirPath,
   onClose,
 }: {
   menu: ContextMenuState;
   workingDirectory: string;
   onRefresh: () => void;
   onNavigate?: () => void;
+  onDeleteSelected?: () => void;
+  isDirPath?: (path: string) => boolean;
   onClose: () => void;
 }) => {
   const { t: tr } = useI18n();
+  const clipboard = useFileTreeClipboard();
   // Dialogs can outlive the menu. Check the captured scope once at the UI action
   // boundary, before dispatching a mutation; workspace helpers keep that root.
   const continueMenuAction = () => {
@@ -67,21 +72,61 @@ export const FileContextMenu = ({
     pushToast(tr("工作区已切换，原文件操作已取消；请在当前工作区重新选择。"), "warning");
     return false;
   };
-  const copyPath = () => {
-    const resolved = normalizeWorkspacePath(joinWorkspacePath(workingDirectory, menu.path));
-    void copyText(resolved, tr("路径"), tr("已复制路径"));
-  };
-
-  const copyRelativePath = () => {
-    const normalized = normalizeWorkspacePath(menu.path);
+  const resolveAbsolutePath = (path: string) => normalizeWorkspacePath(joinWorkspacePath(workingDirectory, path));
+  const resolveRelativePath = (path: string) => {
+    const normalized = normalizeWorkspacePath(path);
     const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
-    let relative = normalizeChangePath(menu.path);
+    let relative = normalizeChangePath(path);
     if (isAbsolute && workingDirectory && workspacePathWithin(normalized, workingDirectory)) {
       const rootNorm = normalizeWorkspacePath(workingDirectory).replace(/\/+$/, "");
       relative = normalized.length === rootNorm.length ? "." : normalized.slice(rootNorm.length + 1);
     }
-    void copyText(relative, tr("相对路径"), tr("已复制相对路径"));
+    return relative;
   };
+  const copyPath = () => {
+    void copyText(resolveAbsolutePath(menu.path), tr("路径"), tr("已复制路径"));
+  };
+
+  const copyRelativePath = () => {
+    void copyText(resolveRelativePath(menu.path), tr("相对路径"), tr("已复制相对路径"));
+  };
+
+  const selectedBatch = menu.selectedPaths && menu.selectedPaths.length > 1 ? menu.selectedPaths : null;
+  if (selectedBatch) {
+    const editableBatch = selectedBatch.filter((path) => !(isDirPath?.(path) ?? false) && isTextMediaType("", path));
+    const openSelectedInEditor = () => {
+      if (!continueMenuAction()) return;
+      const store = useAppStore.getState();
+      for (const path of editableBatch) {
+        store.openEditorFile(path, path.split(/[/\\]/).pop() ?? path, { exact: true, preview: false });
+      }
+      onNavigate?.();
+    };
+    const copyBatchPaths = () => {
+      void copyText(selectedBatch.map(resolveAbsolutePath).join("\n"), tr("路径"), tr("已复制路径"));
+    };
+    const copyBatchRelativePaths = () => {
+      void copyText(selectedBatch.map(resolveRelativePath).join("\n"), tr("相对路径"), tr("已复制相对路径"));
+    };
+    const batchItems = [
+      ...(editableBatch.length > 0
+        ? [{ label: tr("在编辑器中打开 ({count})", { count: editableBatch.length }), action: openSelectedInEditor, icon: <FilePenLine size={14} /> }]
+        : []),
+      { label: tr("复制路径 ({count})", { count: selectedBatch.length }), action: copyBatchPaths, icon: <Copy size={14} /> },
+      { label: tr("复制相对路径 ({count})", { count: selectedBatch.length }), action: copyBatchRelativePaths, icon: <Copy size={14} /> },
+      ...(onDeleteSelected
+        ? [{ label: tr("删除 ({count})", { count: selectedBatch.length }), action: onDeleteSelected, icon: <Trash2 size={14} />, danger: true }]
+        : []),
+    ];
+    return (
+      <ContextMenu
+        className="mc-editor-menu-surface"
+        position={{ x: menu.x, y: menu.y }}
+        items={batchItems.map(({ action, ...item }) => ({ ...item, onClick: action }))}
+        onClose={onClose}
+      />
+    );
+  }
 
   const openInEditor = () => {
     useAppStore.getState().openEditorFile(menu.path, menu.path.split(/[/\\]/).pop() ?? menu.path, { exact: true });
@@ -218,7 +263,6 @@ export const FileContextMenu = ({
     }
   };
 
-  const clipboard = useFileTreeClipboard();
   const pasteTargetDir = menu.isDir ? menu.path : parentTreePath(menu.path, workingDirectory);
   const pasteTargetPath = clipboard && workspaceRootsEqual(clipboard.workspaceRoot, workingDirectory)
     ? resolveDropOrPasteTarget(
@@ -293,6 +337,7 @@ export const FileContextMenu = ({
 
   return (
     <ContextMenu
+      className="mc-editor-menu-surface"
       position={{ x: menu.x, y: menu.y }}
       items={items.map(({ action, ...item }) => ({ ...item, onClick: action }))}
       onClose={onClose}

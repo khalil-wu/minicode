@@ -580,23 +580,50 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const statusBarRef = useRef<HTMLDivElement>(null);
   const statusOverflowBtnRef = useRef<HTMLButtonElement>(null);
   const [statusBarWidth, setStatusBarWidth] = useState(0);
+  const [statusOverflowMinWidth, setStatusOverflowMinWidth] = useState(0);
   const [statusOverflowOpen, setStatusOverflowOpen] = useState(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [toolbarWidth, setToolbarWidth] = useState(0);
-  const compactStatus = statusBarWidth > 0 && statusBarWidth < 460;
+  const compactStatus = statusBarWidth > 0
+    && (statusBarWidth < 460 || (statusOverflowMinWidth > 0 && statusBarWidth < statusOverflowMinWidth));
+  const compactStatusRef = useRef(compactStatus);
+  compactStatusRef.current = compactStatus;
   useEffect(() => {
     if (!compactStatus) setStatusOverflowOpen(false);
   }, [compactStatus]);
   useEffect(() => {
+    setStatusOverflowMinWidth(0);
+  }, [workingDirectory, activeTabPath]);
+  useLayoutEffect(() => {
     const el = statusBarRef.current;
     if (!el) return;
-    const measure = () => setStatusBarWidth(el.clientWidth || Math.round(el.getBoundingClientRect().width));
+    const measure = () => {
+      const width = el.clientWidth || Math.round(el.getBoundingClientRect().width);
+      setStatusBarWidth(width);
+      if (width <= 0) return;
+      if (!compactStatusRef.current) {
+        const scrollWidth = el.scrollWidth;
+        if (scrollWidth > width + 1) {
+          setStatusOverflowMinWidth((prev) => Math.max(prev, Math.ceil(scrollWidth) + 16));
+        } else {
+          setStatusOverflowMinWidth((prev) => (prev !== 0 ? 0 : prev));
+        }
+      }
+    };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [editorExplorerOpen, activeTabPath]);
+    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    resizeObserver?.observe(el);
+    const mutationObserver = typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => {
+        if (!compactStatusRef.current) measure();
+      })
+      : null;
+    mutationObserver?.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [editorExplorerOpen, activeTabPath, workingDirectory, compactStatus]);
   useEffect(() => {
     if (!statusOverflowOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
@@ -3239,6 +3266,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               <>
                 <SelectMenu
                   className="mc-editor-indent-select"
+                  popoverClassName="mc-editor-select-popover"
                   ariaLabel={tr("缩进模式与宽度")}
                   title={bufferFormat.insertSpaces ? tr("Spaces: {v0}", { v0: bufferFormat.tabSize }) : tr("Tabs: {v0}", { v0: bufferFormat.tabSize })}
                   align="end"
@@ -3291,6 +3319,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             {activeTab && canAskAboutSelection && !canRenderMarkdown ? (
               <SelectMenu
                 className="mc-editor-language-select"
+                popoverClassName="mc-editor-select-popover"
                 ariaLabel={tr("文件语言")}
                 title={tr("更改文件语言模式；纯文本不会显示语法颜色")}
                 align="end"
@@ -3443,6 +3472,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const canCloseTabsToRight = ctxIndex >= 0 && tabs.slice(ctxIndex + 1).some((tab) => !tab.pinned);
         return (
         <ContextMenu
+          className="mc-editor-menu-surface"
           position={{ x: ctxMenu.x, y: ctxMenu.y }}
           onClose={() => setCtxMenu(null)}
           items={[

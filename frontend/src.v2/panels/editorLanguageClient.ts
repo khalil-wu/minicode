@@ -13,6 +13,20 @@ import {
   type CodeNavigationServerId,
   type CodeNavigationSettingsChangedDetail,
 } from "../protocol/code-navigation-settings";
+import {
+  executeMixedWorkspaceEditTransaction,
+  parseWorkspaceEditSteps,
+  validateWorkspaceEditSteps,
+  type ExecuteCommandResponsePayload,
+  type LanguageDocumentVersion,
+  type LiveApplyEditAck,
+  type LiveApplyEditEvent,
+  type LspCommand,
+  type LspWorkspaceEdit,
+  type TargetModelSnapshot,
+} from "./editorWorkspaceEditExecutor";
+
+export const EXECUTE_LSP_CODE_ACTION_COMMAND = "minicode.lsp.executeCodeAction";
 
 type Position = { line: number; character: number };
 type Range = { start: Position; end: Position };
@@ -23,15 +37,20 @@ type SymbolInformation = { name: string; kind: number; containerName?: string; l
 type WorkspaceSymbolItem = { name: string; kind?: number; containerName?: string; location?: { uri?: string; range?: Range } };
 type CompletionItem = { label: string; kind?: number; detail?: string; documentation?: string | { value: string }; insertText?: string; insertTextFormat?: number; textEdit?: TextEdit; additionalTextEdits?: TextEdit[]; filterText?: string; sortText?: string };
 type Diagnostic = { range: Range; message: string; severity?: number; code?: string | number; source?: string };
-type LspTextDocumentEdit = { textDocument?: { uri?: string; version?: number | null }; edits?: TextEdit[] };
-type LspResourceOperation = { kind?: string };
-type LspWorkspaceEdit = { changes?: Record<string, TextEdit[]>; documentChanges?: Array<LspTextDocumentEdit | LspResourceOperation> };
 type WorkspaceEditPlanEntry = { uri: string; edits: TextEdit[]; lspVersion?: number | null };
-type LspCodeAction = { title?: string; kind?: string; diagnostics?: Diagnostic[]; isPreferred?: boolean; disabled?: { reason?: string } | string; edit?: LspWorkspaceEdit; command?: unknown };
-type LanguageDocumentVersion = { uri: string; document_id: string; lsp_version: number; model_version: number };
+type LspCodeAction = {
+  title?: string;
+  kind?: string;
+  diagnostics?: Diagnostic[];
+  isPreferred?: boolean;
+  disabled?: { reason?: string } | string;
+  edit?: LspWorkspaceEdit;
+  command?: unknown;
+  arguments?: unknown[];
+  data?: unknown;
+};
 const workspaceEditDocumentVersions = new WeakMap<object, Map<string, LanguageDocumentVersion>>();
 const workspaceEditTargetHashes = new WeakMap<object, Map<string, string>>();
-type TargetModelSnapshot = { model: Monaco.editor.ITextModel; version: number };
 type LspDocumentHighlight = { range: Range; kind?: number };
 type LspInlayHintLabelPart = { value: string; tooltip?: string | { value: string } };
 type LspInlayHint = { position: Position; label: string | LspInlayHintLabelPart[]; kind?: number; textEdits?: TextEdit[]; tooltip?: string | { value: string }; paddingLeft?: boolean; paddingRight?: boolean };
@@ -92,7 +111,12 @@ type LanguageOwner = {
   pendingStatusRefreshLanguages: Set<string>;
   models: WeakMap<Monaco.editor.ITextModel, OwnedModel>;
   liveModels: Set<OwnedModel>;
-  pending: Set<{ controller: AbortController; models: OwnedModel[] }>;
+  pending: Set<{
+    controller: AbortController;
+    models: OwnedModel[];
+    selfEditDepth: number;
+    selfClosedRecords: Set<OwnedModel>;
+  }>;
   closes: Set<string>;
   closeFlight?: Promise<void>;
   unload: () => void;
@@ -175,15 +199,56 @@ function languageOwner(monaco: typeof Monaco): LanguageOwner {
   return owner;
 }
 
+async function sendApplyEditResult(
+  owner: LanguageOwner,
+  applyEditId: string,
+  ack: LiveApplyEditAck,
+  documents: Array<{
+    document_id: string;
+    model_version: number;
+    path: string;
+    content: string;
+    language: string;
+  }>,
+): Promise<void> {
+  const response = await fetchWithTimeout(new URL("/api/workspace/language/apply-edit-result", apiBase()), {
+    method: "POST",
+    headers: authHeaders({
+      "content-type": "application/json",
+      "x-minicode-window-binding-token": owner.windowBindingToken,
+    }),
+    body: JSON.stringify({
+      window_owner_id: owner.windowOwnerId,
+      window_instance_id: owner.windowInstanceId,
+      client_id: owner.clientId,
+      apply_edit_id: applyEditId,
+      applied: ack.applied,
+      failure_reason: ack.failureReason,
+      documents,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+  }
+}
+
 function retireModel(owner: LanguageOwner, record: OwnedModel): void {
   record.closed = true;
   record.subscriptions.forEach((subscription) => subscription.dispose());
   owner.liveModels.delete(record);
-  owner.pending.forEach(({ controller, models }) => {
-    if (models.includes(record)) controller.abort(new CancellationError());
+  let hasActiveSelfEdit = false;
+  owner.pending.forEach((entry) => {
+    if (entry.selfEditDepth > 0) {
+      hasActiveSelfEdit = true;
+      if (entry.models.includes(record)) entry.selfClosedRecords.add(record);
+      return;
+    }
+    if (entry.models.includes(record)) entry.controller.abort(new CancellationError());
   });
   owner.closes.add(record.documentId);
-  void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
+  if (!hasActiveSelfEdit) {
+    void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
+  }
 }
 
 function ownedModel(owner: LanguageOwner, model: Monaco.editor.ITextModel): OwnedModel {
@@ -198,8 +263,9 @@ function ownedModel(owner: LanguageOwner, model: Monaco.editor.ITextModel): Owne
   if (!record) {
     const created: OwnedModel = { model, documentId: crypto.randomUUID(), language: model.getLanguageId(), closed: false, subscriptions: [] };
     created.subscriptions.push(model.onDidChangeContent(() => {
-      owner.pending.forEach(({ controller, models }) => {
-        if (models.includes(created)) controller.abort(new CancellationError());
+      owner.pending.forEach((entry) => {
+        if (entry.selfEditDepth > 0) return;
+        if (entry.models.includes(created)) entry.controller.abort(new CancellationError());
       });
     }), model.onWillDispose(() => retireModel(owner, created)));
     owner.models.set(model, created);
@@ -218,9 +284,35 @@ function isWorkspaceLanguageModel(model: Monaco.editor.ITextModel, root: string)
   return model.uri.scheme === "file" && Boolean(root) && workspacePathWithin(model.uri.fsPath, root);
 }
 
-export async function requestEditorLanguage<T>(monaco: typeof Monaco, model: Monaco.editor.ITextModel, method: string, position?: Monaco.IPosition, extra = {}, signal?: AbortSignal, reportDisabled = true): Promise<T> {
+interface EditorLanguageDetailedResponse<T> {
+  result: T;
+  capabilities: Record<string, unknown>;
+  appliedEdits: Array<{ label?: string; edit: LspWorkspaceEdit }>;
+  appliedEditsAcknowledged?: boolean;
+  documentVersions: Map<string, LanguageDocumentVersion>;
+  targetHashes: Map<string, string>;
+}
+
+async function requestEditorLanguageDetailed<T>(
+  monaco: typeof Monaco,
+  model: Monaco.editor.ITextModel,
+  method: string,
+  position?: Monaco.IPosition,
+  extra = {},
+  signal?: AbortSignal,
+  reportDisabled = true,
+  onApplyEdit?: (event: LiveApplyEditEvent) => Promise<LiveApplyEditAck>,
+): Promise<EditorLanguageDetailedResponse<T>> {
   const root = useAppStore.getState().workingDirectory;
-  if (!isWorkspaceLanguageModel(model, root)) return null as T;
+  if (!isWorkspaceLanguageModel(model, root)) {
+    return {
+      result: null as T,
+      capabilities: {},
+      appliedEdits: [],
+      documentVersions: new Map(),
+      targetHashes: new Map(),
+    };
+  }
   const owner = languageOwner(monaco);
   const requestOwner = workspaceRequestOwner();
   const documents = [model, ...monaco.editor.getModels().filter((candidate) => candidate !== model && (candidate.getLanguageId() === model.getLanguageId()
@@ -234,7 +326,13 @@ export async function requestEditorLanguage<T>(monaco: typeof Monaco, model: Mon
   const abort = () => controller.abort(signal?.reason ?? new CancellationError());
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
-  const pending = { controller, models: records };
+  const selfClosedRecords = new Set<OwnedModel>();
+  const pending: {
+    controller: AbortController;
+    models: OwnedModel[];
+    selfEditDepth: number;
+    selfClosedRecords: Set<OwnedModel>;
+  } = { controller, models: records, selfEditDepth: 0, selfClosedRecords };
   owner.pending.add(pending);
   try {
     // Disposal has its own message. It must reach didClose before another
@@ -246,52 +344,256 @@ export async function requestEditorLanguage<T>(monaco: typeof Monaco, model: Mon
     const url = new URL("/api/workspace/language", apiBase());
     url.searchParams.set("workspace_root", root);
     appendWorkspaceOwner(url, requestOwner);
+    const interactiveApplyEdit = method === "executeCommand" && Boolean(onApplyEdit);
+    const requestHeaders: Record<string, string> = {
+      "content-type": "application/json",
+      "x-minicode-window-binding-token": owner.windowBindingToken,
+    };
+    if (interactiveApplyEdit) {
+      requestHeaders.accept = "application/x-ndjson, application/json";
+    }
     const response = await fetchWithTimeout(url, { method: "POST", signal: controller.signal,
-      headers: authHeaders({ "content-type": "application/json", "x-minicode-window-binding-token": owner.windowBindingToken }),
+      headers: authHeaders(requestHeaders),
       body: JSON.stringify({ method, window_owner_id: owner.windowOwnerId, window_instance_id: owner.windowInstanceId,
         client_id: owner.clientId, snapshot_revision: revision, documents: snapshot,
-        line: (position?.lineNumber ?? 1) - 1, character: (position?.column ?? 1) - 1, ...extra }),
+        line: (position?.lineNumber ?? 1) - 1, character: (position?.column ?? 1) - 1,
+        ...(interactiveApplyEdit ? { interactive_apply_edit: true } : {}),
+        ...extra }),
     });
     if (!response.ok) {
       const body = await response.text();
       if (response.status === 409 && JSON.parse(body).detail?.code === "editor.document_stale") throw new CancellationError();
       throw new Error(errorMessageFromResponseText(body, response.statusText));
     }
-    const payload = (await response.json()) as {
+    type LanguageResponsePayload = {
       result: T;
+      capabilities?: Record<string, unknown>;
+      applied_edits?: Array<{ label?: string; edit: LspWorkspaceEdit }>;
+      applied_edits_acknowledged?: boolean;
       disabled?: boolean;
       disabled_reason?: string;
       document_versions?: LanguageDocumentVersion[];
       target_file_hashes?: Record<string, string>;
     };
+    const buildVersionAndHashMaps = (
+      rawVersions: LanguageDocumentVersion[] | undefined,
+      rawHashes: Record<string, string> | undefined,
+    ) => {
+      const mappedVersions = new Map<string, LanguageDocumentVersion>();
+      const mappedHashes = new Map<string, string>();
+      for (const version of rawVersions ?? []) {
+        const index = snapshot.findIndex(
+          (doc) => doc.document_id === version.document_id && doc.model_version === version.model_version,
+        );
+        if (
+          index >= 0
+          && !selfClosedRecords.has(records[index])
+          && Number.isInteger(version.lsp_version)
+          && monaco.Uri.parse(version.uri).toString() === documents[index].uri.toString()
+        ) {
+          mappedVersions.set(documents[index].uri.toString(), version);
+        }
+      }
+      for (const [rawUri, hash] of Object.entries(rawHashes ?? {})) {
+        if (typeof hash === "string" && hash) {
+          mappedHashes.set(monaco.Uri.parse(rawUri).toString(), hash);
+        }
+      }
+      return { mappedVersions, mappedHashes };
+    };
+
+    const isLiveContextCurrent = () =>
+      !controller.signal.aborted
+      && !owner.released
+      && workspacePathsEqual(root, useAppStore.getState().workingDirectory)
+      && requestOwner?.session_id === workspaceRequestOwner()?.session_id
+      && requestOwner?.conversation_id === workspaceRequestOwner()?.conversation_id;
+    const areRecordsUnchanged = () =>
+      records.every(
+        (record, index) =>
+          selfClosedRecords.has(record)
+          || (!record.closed && !record.model.isDisposed() && record.model.getVersionId() === snapshot[index].model_version),
+      );
+    const runSelfEdit = <R>(fn: () => R): R => {
+      pending.selfEditDepth += 1;
+      try {
+        return fn();
+      } finally {
+        pending.selfEditDepth -= 1;
+      }
+    };
+
+    let payload: LanguageResponsePayload | undefined;
+    const responseContentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (responseContentType.includes("application/x-ndjson") && response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamCompleted = false;
+      const processLine = async (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const event = JSON.parse(trimmed) as
+          | {
+              type: "apply_edit";
+              apply_edit_id: string;
+              edit: LspWorkspaceEdit;
+              label?: string;
+              document_versions?: LanguageDocumentVersion[];
+              target_file_hashes?: Record<string, string>;
+            }
+          | { type: "result"; payload: LanguageResponsePayload }
+          | { type: "error"; status_code?: number; detail?: unknown };
+        if (event.type === "apply_edit") {
+          if (!isLiveContextCurrent() || !areRecordsUnchanged()) {
+            const staleAck: LiveApplyEditAck = {
+              applied: false,
+              failureReason: "Workspace context or document changed before edit could be applied.",
+            };
+            await sendApplyEditResult(owner, event.apply_edit_id, staleAck, []).catch(() => undefined);
+            throw new CancellationError();
+          }
+          const { mappedVersions, mappedHashes } = buildVersionAndHashMaps(
+            event.document_versions,
+            event.target_file_hashes,
+          );
+          let ack: LiveApplyEditAck;
+          if (!onApplyEdit) {
+            ack = { applied: false, failureReason: "Client cannot handle workspace/applyEdit." };
+          } else {
+            try {
+              ack = await onApplyEdit({
+                edit: event.edit,
+                label: event.label,
+                documentVersions: mappedVersions,
+                targetHashes: mappedHashes,
+                runSelfEdit,
+                isCurrent: isLiveContextCurrent,
+              });
+            } catch (error) {
+              ack = {
+                applied: false,
+                failureReason: error instanceof Error ? error.message : String(error),
+              };
+            }
+          }
+          if (!ack.applied || !isLiveContextCurrent()) {
+            const rejectedAck: LiveApplyEditAck = ack.applied
+              ? { applied: false, failureReason: "Workspace context changed while applying edit." }
+              : ack;
+            await sendApplyEditResult(owner, event.apply_edit_id, rejectedAck, []).catch((err) => {
+              if (isLiveContextCurrent()) throw err;
+            });
+            if (!isLiveContextCurrent()) {
+              throw new CancellationError();
+            }
+            return;
+          }
+          const updatedDocs: Array<{
+            document_id: string;
+            model_version: number;
+            path: string;
+            content: string;
+            language: string;
+          }> = [];
+          records.forEach((record, index) => {
+            if (record.closed || record.model.isDisposed()) {
+              selfClosedRecords.add(record);
+              return;
+            }
+            const currentVersion = record.model.getVersionId();
+            if (currentVersion !== snapshot[index].model_version) {
+              snapshot[index].model_version = currentVersion;
+              snapshot[index].content = record.model.getValue();
+              updatedDocs.push({
+                document_id: record.documentId,
+                model_version: currentVersion,
+                path: snapshot[index].path,
+                content: snapshot[index].content,
+                language: record.model.getLanguageId(),
+              });
+            }
+          });
+          await sendApplyEditResult(owner, event.apply_edit_id, ack, updatedDocs);
+        } else if (event.type === "error") {
+          const detail = event.detail;
+          if (
+            event.status_code === 409
+            && typeof detail === "object"
+            && detail !== null
+            && (detail as { code?: unknown }).code === "editor.document_stale"
+          ) {
+            throw new CancellationError();
+          }
+          throw new Error(
+            typeof detail === "string"
+              ? detail
+              : errorMessageFromResponseText(JSON.stringify({ detail }), "Language command failed"),
+          );
+        } else if (event.type === "result") {
+          payload = event.payload;
+        }
+      };
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            streamCompleted = true;
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIndex = buffer.indexOf("\n");
+          while (newlineIndex >= 0) {
+            const line = buffer.slice(0, newlineIndex);
+            buffer = buffer.slice(newlineIndex + 1);
+            await processLine(line);
+            newlineIndex = buffer.indexOf("\n");
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          await processLine(buffer);
+        }
+      } finally {
+        if (!streamCompleted) {
+          await reader.cancel().catch(() => undefined);
+        }
+        reader.releaseLock();
+      }
+      if (!payload) {
+        throw new Error("Language server stream closed before returning a result.");
+      }
+    } else {
+      payload = (await response.json()) as LanguageResponsePayload;
+    }
+
     if (controller.signal.aborted || owner.released || !workspacePathsEqual(root, useAppStore.getState().workingDirectory)
       || requestOwner?.session_id !== workspaceRequestOwner()?.session_id || requestOwner?.conversation_id !== workspaceRequestOwner()?.conversation_id
-      || records.some((record, index) => record.closed || record.model.getVersionId() !== snapshot[index].model_version)) throw new CancellationError();
-    if (["codeAction", "rename"].includes(method) && payload.result !== null && typeof payload.result === "object") {
-      const versions = new Map<string, LanguageDocumentVersion>();
-      for (const version of payload.document_versions ?? []) {
-        const index = snapshot.findIndex(doc => doc.document_id === version.document_id && doc.model_version === version.model_version);
-        if (index >= 0 && Number.isInteger(version.lsp_version)
-          && monaco.Uri.parse(version.uri).toString() === documents[index].uri.toString()) {
-          versions.set(documents[index].uri.toString(), version);
+      || records.some((record, index) => !selfClosedRecords.has(record) && (record.closed || record.model.getVersionId() !== snapshot[index].model_version))) throw new CancellationError();
+    let versions = new Map<string, LanguageDocumentVersion>();
+    let targetHashes = new Map<string, string>();
+    if (["codeAction", "codeActionResolve", "executeCommand", "rename"].includes(method)) {
+      const mapped = buildVersionAndHashMaps(payload.document_versions, payload.target_file_hashes);
+      versions = mapped.mappedVersions;
+      targetHashes = mapped.mappedHashes;
+      if (payload.result !== null && typeof payload.result === "object") {
+        workspaceEditDocumentVersions.set(payload.result, versions);
+        if (targetHashes.size > 0) {
+          workspaceEditTargetHashes.set(payload.result, targetHashes);
         }
-      }
-      workspaceEditDocumentVersions.set(payload.result, versions);
-      const targetHashes = new Map<string, string>();
-      for (const [rawUri, hash] of Object.entries(payload.target_file_hashes ?? {})) {
-        if (typeof hash === "string" && hash) {
-          targetHashes.set(monaco.Uri.parse(rawUri).toString(), hash);
-        }
-      }
-      if (targetHashes.size > 0) {
-        workspaceEditTargetHashes.set(payload.result, targetHashes);
       }
     }
     if (payload.disabled === true && ["documentSymbol", "workspaceSymbol", "formatting", "definition", "references", "rename"].includes(method)) {
       appendOutputLog("LSP", "info", `${primaryLanguage} ${method}: ${payload.disabled_reason ?? "language_disabled"}`);
       const error = new EditorLanguageDisabledError(payload.disabled_reason ?? "language_disabled", primaryLanguage, root);
       if (reportDisabled) throw error;
-      return attachEditorLanguageDisabled([], error) as T;
+      return {
+        result: attachEditorLanguageDisabled([], error) as T,
+        capabilities: payload.capabilities ?? {},
+        appliedEdits: [],
+        documentVersions: versions,
+        targetHashes,
+      };
     }
     if (
       payload.disabled !== true
@@ -303,11 +605,32 @@ export async function requestEditorLanguage<T>(monaco: typeof Monaco, model: Mon
         emitCodeNavigationStatusRefresh();
       }
     }
-    return payload.result;
+    const appliedEdits = Array.isArray(payload.applied_edits)
+      ? payload.applied_edits.filter(
+        (entry): entry is { label?: string; edit: LspWorkspaceEdit } =>
+          Boolean(entry && typeof entry === "object" && entry.edit && typeof entry.edit === "object"),
+      )
+      : [];
+    return {
+      result: payload.result,
+      capabilities: payload.capabilities && typeof payload.capabilities === "object" ? payload.capabilities : {},
+      appliedEdits,
+      appliedEditsAcknowledged: payload.applied_edits_acknowledged === true,
+      documentVersions: versions,
+      targetHashes,
+    };
   } finally {
     owner.pending.delete(pending);
     signal?.removeEventListener("abort", abort);
+    if (owner.closes.size > 0 && ![...owner.pending].some((entry) => entry.selfEditDepth > 0)) {
+      void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
+    }
   }
+}
+
+export async function requestEditorLanguage<T>(monaco: typeof Monaco, model: Monaco.editor.ITextModel, method: string, position?: Monaco.IPosition, extra = {}, signal?: AbortSignal, reportDisabled = true): Promise<T> {
+  const response = await requestEditorLanguageDetailed<T>(monaco, model, method, position, extra, signal, reportDisabled);
+  return response.result;
 }
 
 export function isEditorLanguageServerSupported(monaco: typeof Monaco, language: string): boolean {
@@ -374,11 +697,32 @@ export async function requestWorkspaceSymbols(
 
 export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.IDisposable {
   const disposables: Monaco.IDisposable[] = [];
-  const request = async <T>(model: Monaco.editor.ITextModel, method: string, token: Monaco.CancellationToken, position?: Monaco.IPosition, extra = {}) => {
+  const pendingCodeActionExecutions = new Map<string, () => Promise<void>>();
+  const registerCodeActionExecution = (run: () => Promise<void>): string => {
+    if (pendingCodeActionExecutions.size >= 64) {
+      const oldestKey = pendingCodeActionExecutions.keys().next().value;
+      if (oldestKey !== undefined) pendingCodeActionExecutions.delete(oldestKey);
+    }
+    const id = crypto.randomUUID();
+    pendingCodeActionExecutions.set(id, run);
+    return id;
+  };
+  if (typeof monaco.editor.registerCommand === "function") {
+    disposables.push(
+      monaco.editor.registerCommand(EXECUTE_LSP_CODE_ACTION_COMMAND, async (_accessor, executionId?: unknown) => {
+        if (typeof executionId !== "string") return;
+        const run = pendingCodeActionExecutions.get(executionId);
+        pendingCodeActionExecutions.delete(executionId);
+        if (!run) return;
+        await run();
+      }),
+    );
+  }
+  const requestDetailed = async <T>(model: Monaco.editor.ITextModel, method: string, token: Monaco.CancellationToken, position?: Monaco.IPosition, extra = {}) => {
     if (token.isCancellationRequested) throw new CancellationError();
     const controller = new AbortController();
     const subscription = token.onCancellationRequested(() => controller.abort(new CancellationError()));
-    try { return await requestEditorLanguage<T>(monaco, model, method, position, extra, controller.signal, !["documentSymbol", "formatting", "codeAction", "documentHighlight", "inlayHint", "semanticTokens"].includes(method)); }
+    try { return await requestEditorLanguageDetailed<T>(monaco, model, method, position, extra, controller.signal, !["documentSymbol", "formatting", "codeAction", "codeActionResolve", "documentHighlight", "inlayHint", "semanticTokens"].includes(method)); }
     catch (error) {
       if (error instanceof EditorLanguageDisabledError) {
         pushToast(error.message, "info");
@@ -391,6 +735,8 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
     }
     finally { subscription.dispose(); }
   };
+  const request = async <T>(model: Monaco.editor.ITextModel, method: string, token: Monaco.CancellationToken, position?: Monaco.IPosition, extra = {}) =>
+    (await requestDetailed<T>(model, method, token, position, extra)).result;
   const asLocations = (value: Location | Location[] | null): Monaco.languages.Location[] => (value == null ? [] : Array.isArray(value) ? value : [value])
     .map((location) => "targetUri" in location
       ? { uri: monaco.Uri.parse(location.targetUri), range: fromLspRange(location.targetSelectionRange) }
@@ -556,12 +902,116 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
         },
       }),
       monaco.languages.registerCodeActionProvider(language, (() => {
-        type DeferredCodeActionPlan = {
-          entries: WorkspaceEditPlanEntry[];
-          uris: Monaco.Uri[];
-          workspace: ReturnType<typeof captureWorkspaceEditContext>;
-        };
+        type DeferredCodeActionPlan =
+          | {
+              kind: "text";
+              entries: WorkspaceEditPlanEntry[];
+              uris: Monaco.Uri[];
+              targetHashes?: Map<string, string>;
+              workspace: ReturnType<typeof captureWorkspaceEditContext>;
+            }
+          | {
+              kind: "server-resolve";
+              model: Monaco.editor.ITextModel;
+              rawItem: LspCodeAction;
+              workspace: ReturnType<typeof captureWorkspaceEditContext>;
+            };
         const deferredPlans = new WeakMap<Monaco.languages.CodeAction, DeferredCodeActionPlan>();
+
+        const extractLspCommand = (item: LspCodeAction): LspCommand | null | "invalid" => {
+          if (item.command === undefined || item.command === null) return null;
+          if (typeof item.command === "string") {
+            if (!item.command.trim()) return "invalid";
+            if (item.arguments !== undefined && !Array.isArray(item.arguments)) return "invalid";
+            return { title: item.title, command: item.command, arguments: item.arguments };
+          }
+          if (typeof item.command === "object") {
+            const candidate = item.command as Record<string, unknown>;
+            if (typeof candidate.command !== "string" || !candidate.command.trim()) return "invalid";
+            if (candidate.arguments !== undefined && !Array.isArray(candidate.arguments)) return "invalid";
+            return {
+              title: typeof candidate.title === "string" ? candidate.title : item.title,
+              command: candidate.command,
+              arguments: candidate.arguments as unknown[] | undefined,
+            };
+          }
+          return "invalid";
+        };
+
+        const supportsCodeActionResolve = (capabilities: Record<string, unknown>): boolean => {
+          const cap = capabilities.codeActionProvider;
+          return Boolean(cap && typeof cap === "object" && (cap as { resolveProvider?: unknown }).resolveProvider === true);
+        };
+
+        const buildBaseAction = (item: LspCodeAction): Monaco.languages.CodeAction => ({
+          title: item.title!,
+          kind: item.kind,
+          isPreferred: item.isPreferred,
+          disabled: typeof item.disabled === "string" ? item.disabled : item.disabled?.reason,
+          diagnostics: item.diagnostics?.map((diag) => ({
+            ...fromLspRange(diag.range), message: diag.message, severity: fromLspSeverity(diag.severity),
+            source: diag.source, code: diag.code?.toString(),
+          })),
+        });
+
+        const buildTransactionalCommandAction = (
+          baseAction: Monaco.languages.CodeAction,
+          model: Monaco.editor.ITextModel,
+          workspace: ReturnType<typeof captureWorkspaceEditContext>,
+          initialEdit: LspWorkspaceEdit | undefined,
+          versions: Map<string, LanguageDocumentVersion> | undefined,
+          targetHashes: Map<string, string> | undefined,
+          command: LspCommand | undefined,
+        ): Monaco.languages.CodeAction => {
+          if (baseAction.disabled) {
+            return baseAction;
+          }
+          const runLspCommand = async (
+            lspCommand: LspCommand,
+            activeModel: Monaco.editor.ITextModel,
+            onApplyEdit?: (event: LiveApplyEditEvent) => Promise<LiveApplyEditAck>,
+          ): Promise<ExecuteCommandResponsePayload> => {
+            const detailed = await requestEditorLanguageDetailed<unknown>(
+              monaco,
+              activeModel,
+              "executeCommand",
+              undefined,
+              { command: lspCommand.command, arguments: lspCommand.arguments ?? [] },
+              undefined,
+              true,
+              onApplyEdit,
+            );
+            return {
+              result: detailed.result,
+              appliedEdits: detailed.appliedEdits,
+              appliedEditsAcknowledged: detailed.appliedEditsAcknowledged,
+              documentVersions: detailed.documentVersions,
+              targetHashes: detailed.targetHashes,
+            };
+          };
+          const executionId = registerCodeActionExecution(async () => {
+            await executeMixedWorkspaceEditTransaction({
+              monaco,
+              primaryModel: model,
+              workspace,
+              label: baseAction.title,
+              initialEdit,
+              initialVersions: versions,
+              initialTargetHashes: targetHashes,
+              command,
+              runLspCommand,
+            });
+          });
+          return {
+            ...baseAction,
+            command: {
+              id: EXECUTE_LSP_CODE_ACTION_COMMAND,
+              title: baseAction.title,
+              arguments: [executionId],
+            },
+          };
+        };
+
         return {
           async provideCodeActions(model, range, context, token) {
             const workspace = captureWorkspaceEditContext(model, token);
@@ -574,7 +1024,7 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
                 ? { code: typeof marker.code === "object" ? marker.code.value : marker.code }
                 : {}),
             }));
-            const result = await request<LspCodeAction[] | null>(
+            const detailed = await requestDetailed<LspCodeAction[] | null>(
               model,
               "codeAction",
               token,
@@ -587,41 +1037,103 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
                 trigger_kind: context.trigger,
               },
             );
+            const result = detailed.result;
             if (!workspace.isCurrent() || !Array.isArray(result) || result.length === 0) {
               return { actions: [], dispose() {} };
             }
-            const versions = workspaceEditDocumentVersions.get(result);
-            const plans = result.flatMap(item => {
-              if (!item || typeof item.title !== "string" || !item.title || !item.edit || item.command != null) return [];
-              const entries = extractWorkspaceEditPlan(item.edit);
-              if (!entries?.length) return [];
-              const uris = workspaceEditTargets(entries, workspace.root, workspace.snapshots, versions);
-              return uris ? [{ item, entries, uris }] : [];
-            });
-            if (!plans.length || !workspace.isCurrent()) return { actions: [], dispose() {} };
+            const versions = detailed.documentVersions.size > 0
+              ? detailed.documentVersions
+              : workspaceEditDocumentVersions.get(result);
+            const targetHashes = detailed.targetHashes.size > 0
+              ? detailed.targetHashes
+              : workspaceEditTargetHashes.get(result);
+            const canResolve = supportsCodeActionResolve(detailed.capabilities);
             const actions: Monaco.languages.CodeAction[] = [];
-            for (const { item, entries, uris } of plans) {
-              const hasUnloadedTargets = uris.some(
-                (uri) => uri.scheme === "file" && !monaco.editor.getModel(uri),
-              );
-              const baseAction: Monaco.languages.CodeAction = {
-                title: item.title!,
-                kind: item.kind,
-                isPreferred: item.isPreferred,
-                disabled: typeof item.disabled === "string" ? item.disabled : item.disabled?.reason,
-                diagnostics: item.diagnostics?.map((diag) => ({
-                  ...fromLspRange(diag.range), message: diag.message, severity: fromLspSeverity(diag.severity),
-                  source: diag.source, code: diag.code?.toString(),
-                })),
-              };
-              if (!hasUnloadedTargets) {
-                const edits = materializeWorkspaceTextEdits(entries, workspace.snapshots);
-                if (!edits) continue;
-                actions.push({ ...baseAction, edit: { edits } });
-              } else {
-                deferredPlans.set(baseAction, { entries, uris, workspace });
+
+            for (const item of result) {
+              if (!item || typeof item.title !== "string" || !item.title) continue;
+              const lspCommand = extractLspCommand(item);
+              if (lspCommand === "invalid") continue;
+              const baseAction = buildBaseAction(item);
+              const hasEdit = item.edit !== undefined && item.edit !== null;
+
+              if (!hasEdit && !lspCommand) {
+                if (!canResolve) continue;
+                deferredPlans.set(baseAction, { kind: "server-resolve", model, rawItem: item, workspace });
                 actions.push(baseAction);
+                continue;
               }
+
+              if (!hasEdit && lspCommand) {
+                actions.push(
+                  buildTransactionalCommandAction(
+                    baseAction,
+                    model,
+                    workspace,
+                    undefined,
+                    versions,
+                    targetHashes,
+                    lspCommand,
+                  ),
+                );
+                continue;
+              }
+
+              const steps = parseWorkspaceEditSteps(item.edit);
+              if (!steps) continue;
+              const validated = validateWorkspaceEditSteps(monaco, steps, workspace.root, workspace.snapshots, versions);
+              if (!validated) continue;
+
+              if (validated.steps.length === 0) {
+                if (lspCommand) {
+                  actions.push(
+                    buildTransactionalCommandAction(
+                      baseAction,
+                      model,
+                      workspace,
+                      undefined,
+                      versions,
+                      targetHashes,
+                      lspCommand,
+                    ),
+                  );
+                } else if (canResolve) {
+                  deferredPlans.set(baseAction, { kind: "server-resolve", model, rawItem: item, workspace });
+                  actions.push(baseAction);
+                }
+                continue;
+              }
+
+              if (!validated.hasResourceOps && !lspCommand) {
+                const entries = extractWorkspaceEditPlan(item.edit);
+                if (!entries?.length) continue;
+                const uris = workspaceEditTargets(entries, workspace.root, workspace.snapshots, versions);
+                if (!uris) continue;
+                const hasUnloadedTargets = uris.some(
+                  (uri) => uri.scheme === "file" && !monaco.editor.getModel(uri),
+                );
+                if (!hasUnloadedTargets) {
+                  const edits = materializeWorkspaceTextEdits(entries, workspace.snapshots);
+                  if (!edits) continue;
+                  actions.push({ ...baseAction, edit: { edits } });
+                } else {
+                  deferredPlans.set(baseAction, { kind: "text", entries, uris, targetHashes, workspace });
+                  actions.push(baseAction);
+                }
+                continue;
+              }
+
+              actions.push(
+                buildTransactionalCommandAction(
+                  baseAction,
+                  model,
+                  workspace,
+                  item.edit,
+                  versions,
+                  targetHashes,
+                  lspCommand ?? undefined,
+                ),
+              );
             }
             return { actions, dispose() {} };
           },
@@ -631,25 +1143,134 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
             if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
               return codeAction;
             }
-            const { ensureWorkspaceEditModels } = await import("./applyWorkspaceBufferEdits");
-            if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
+            if (deferred.kind === "text") {
+              const { ensureWorkspaceEditModels } = await import("./applyWorkspaceBufferEdits");
+              if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
+                return codeAction;
+              }
+              await ensureWorkspaceEditModels(
+                monaco,
+                deferred.workspace.root,
+                deferred.uris,
+                deferred.workspace,
+              );
+              if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
+                return codeAction;
+              }
+              const staleClosedTarget = [...deferred.workspace.newlyLoaded.keys()].some((key) => {
+                const expectedHash = deferred.targetHashes?.get(key);
+                if (!expectedHash) return false;
+                const actualHash = deferred.workspace.loadedHashes.get(key);
+                return !actualHash || actualHash !== expectedHash;
+              });
+              if (staleClosedTarget) {
+                return codeAction;
+              }
+              const edits = materializeWorkspaceTextEdits(
+                deferred.entries,
+                deferred.workspace.snapshots,
+              );
+              if (!edits) return codeAction;
+              return { ...codeAction, edit: { edits } };
+            }
+
+            const resolvedResponse = await requestDetailed<LspCodeAction | null>(
+              deferred.model,
+              "codeActionResolve",
+              token,
+              undefined,
+              { code_action: deferred.rawItem },
+            );
+            const resolved = resolvedResponse.result;
+            if (
+              token.isCancellationRequested
+              || !deferred.workspace.isCurrent()
+              || !resolved
+              || typeof resolved !== "object"
+            ) {
               return codeAction;
             }
-            await ensureWorkspaceEditModels(
+            const lspCommand = extractLspCommand(resolved);
+            if (lspCommand === "invalid") return codeAction;
+            const resolvedVersions = resolvedResponse.documentVersions;
+            const resolvedTargetHashes = resolvedResponse.targetHashes;
+            const hasEdit = resolved.edit !== undefined && resolved.edit !== null;
+            if (!hasEdit && !lspCommand) return codeAction;
+
+            if (!hasEdit && lspCommand) {
+              return buildTransactionalCommandAction(
+                codeAction,
+                deferred.model,
+                deferred.workspace,
+                undefined,
+                resolvedVersions,
+                resolvedTargetHashes,
+                lspCommand,
+              );
+            }
+
+            const steps = parseWorkspaceEditSteps(resolved.edit);
+            if (!steps) return codeAction;
+            const validated = validateWorkspaceEditSteps(
               monaco,
+              steps,
               deferred.workspace.root,
-              deferred.uris,
-              deferred.workspace,
-            );
-            if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
-              return codeAction;
-            }
-            const edits = materializeWorkspaceTextEdits(
-              deferred.entries,
               deferred.workspace.snapshots,
+              resolvedVersions,
             );
-            if (!edits) return codeAction;
-            return { ...codeAction, edit: { edits } };
+            if (!validated) return codeAction;
+
+            if (!validated.hasResourceOps && !lspCommand) {
+              const entries = extractWorkspaceEditPlan(resolved.edit);
+              if (!entries?.length) return codeAction;
+              const uris = workspaceEditTargets(
+                entries,
+                deferred.workspace.root,
+                deferred.workspace.snapshots,
+                resolvedVersions,
+              );
+              if (!uris) return codeAction;
+              const hasUnloadedTargets = uris.some(
+                (uri) => uri.scheme === "file" && !monaco.editor.getModel(uri),
+              );
+              if (hasUnloadedTargets) {
+                const { ensureWorkspaceEditModels } = await import("./applyWorkspaceBufferEdits");
+                if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
+                  return codeAction;
+                }
+                await ensureWorkspaceEditModels(
+                  monaco,
+                  deferred.workspace.root,
+                  uris,
+                  deferred.workspace,
+                );
+                if (token.isCancellationRequested || !deferred.workspace.isCurrent()) {
+                  return codeAction;
+                }
+                const staleClosedTarget = [...deferred.workspace.newlyLoaded.keys()].some((key) => {
+                  const expectedHash = resolvedTargetHashes.get(key);
+                  if (!expectedHash) return false;
+                  const actualHash = deferred.workspace.loadedHashes.get(key);
+                  return !actualHash || actualHash !== expectedHash;
+                });
+                if (staleClosedTarget) {
+                  return codeAction;
+                }
+              }
+              const edits = materializeWorkspaceTextEdits(entries, deferred.workspace.snapshots);
+              if (!edits) return codeAction;
+              return { ...codeAction, edit: { edits } };
+            }
+
+            return buildTransactionalCommandAction(
+              codeAction,
+              deferred.model,
+              deferred.workspace,
+              resolved.edit,
+              resolvedVersions,
+              resolvedTargetHashes,
+              lspCommand ?? undefined,
+            );
           },
         };
       })()),
@@ -1034,6 +1655,7 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
         window.removeEventListener(CODE_NAVIGATION_SETTINGS_CHANGED_EVENT, onCodeNavigationChanged);
       }
       disposables.forEach((item) => item.dispose());
+      pendingCodeActionExecutions.clear();
       modelSubscriptions.forEach((dispose) => dispose());
       modelControllers.clear();
     },

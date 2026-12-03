@@ -1,8 +1,25 @@
 import { AppLanguageBridge, useI18n } from "../i18n";
 import { createRoot } from "react-dom/client";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { synchronizeVisibleSpin } from "../components/loading-animation";
+import { GoalLoadingIcon } from "../composer/goal-source-icons";
 import "./DialogService.css";
+
+function DialogConfirmLoadingIndicator() {
+  const element = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => synchronizeVisibleSpin(element.current!), []);
+  return (
+    <span
+      ref={element}
+      className="mc-dialog-btn-spinner animate-spin"
+      data-loading-indicator=""
+      aria-hidden="true"
+    >
+      <GoalLoadingIcon size={12} />
+    </span>
+  );
+}
 
 const isImeComposing = (e: KeyboardEvent<HTMLElement>): boolean =>
   Boolean(
@@ -249,9 +266,11 @@ const ConfirmDialog = ({
           className="mc-dialog-btn"
           data-variant={danger ? "danger" : "primary"}
           disabled={pending}
+          aria-busy={pending || undefined}
           onClick={handleConfirm}
           autoFocus={initialFocus === "confirm"}
         >
+          {pending && <DialogConfirmLoadingIndicator />}
           {confirmLabel ?? tr("确认")}
         </button>
       </div>

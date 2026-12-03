@@ -285,3 +285,20 @@ def test_remove_worktree_archives_linked_chats_evicts_memory_and_keeps_snapshot_
     assert [o.thread_id for o in store.list_stage1_outputs(limit=None, max_unused_days=30)] == [main_chat.id]
     send_list.assert_awaited_once()
 
+
+def test_put_worktree_settings_oserror_hides_filesystem_path(monkeypatch):
+    from fastapi import HTTPException, Response
+    from backend.api import routes_worktree_settings
+    from backend.services.worktree_settings_service import WorktreePreferences
+
+    def fail_update(_req):
+        raise IsADirectoryError(21, "Is a directory", "/tmp/secret-user/worktree-settings.json")
+
+    monkeypatch.setattr(routes_worktree_settings, "update_worktree_preferences", fail_update)
+    with pytest.raises(HTTPException) as exc:
+        routes_worktree_settings.put_worktree_settings(WorktreePreferences(keep_count=12), Response())
+    assert exc.value.status_code == 500
+    assert exc.value.detail == "Failed to save worktree preferences"
+    assert "/tmp/secret-user" not in str(exc.value.detail)
+
+

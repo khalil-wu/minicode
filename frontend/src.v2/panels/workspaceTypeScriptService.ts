@@ -294,6 +294,25 @@ export class WorkspaceTypeScriptService implements TypeScriptWorkerRpc {
   }
   getEmitOutput(fileName: string, emitOnlyDtsFiles?: boolean, forceDtsEmit?: boolean) { return this.workerFor(fileName).getEmitOutput(fileName, emitOnlyDtsFiles, forceDtsEmit); }
   getCodeFixesAtPosition(fileName: string, start: number, end: number, codes: number[], options: object) { return this.workerFor(fileName).getCodeFixesAtPosition(fileName, start, end, codes, options); }
+  async getWorkspaceCodeFixesAtPosition(fileName: string, start: number, end: number, codes: number[], options: object): Promise<import("./workspaceTypeScriptContract").WorkspaceTypeScriptCodeFixResult> {
+    const worker = this.workerFor(fileName);
+    const snapshot = this.snapshot;
+    const workspaceRoot = snapshot.metadata.workspaceRoot;
+    const readOnly = new Set(snapshot.metadata.readOnlyFileNames.map(source => snapshot.key(source)));
+    const documents = new Map([...snapshot.fileNames(), ...[...snapshot.mirrors.values()].map(model => model.uri.toString())].map(source => {
+      const key = snapshot.key(source);
+      return [key, { fileName: source, content: snapshot.readFile(source),
+        modelVersion: snapshot.mirrors.get(key)?.version, readOnly: readOnly.has(key) || isDependency(source) }];
+    }));
+    // Native TS computes synchronously before returning its promise. Capture
+    // target contents before yielding to a later updateExtraLibs/mirror RPC.
+    const fixes: readonly TS.CodeFixAction[] = await worker.getCodeFixesAtPosition(fileName, start, end, codes, options);
+    const targets = new Set(fixes.flatMap(fix => fix.changes.map(change => snapshot.key(change.fileName))));
+    return { workspaceRoot, fixes, documents: [...targets].flatMap(key => {
+      const document = documents.get(key);
+      return document?.content === undefined ? [] : [{ ...document, content: document.content }];
+    }) };
+  }
   provideInlayHints(fileName: string, start: number, end: number) { return this.workerFor(fileName).provideInlayHints(fileName, start, end); }
   getScriptText(fileName: string) { return this.workerFor(fileName).getScriptText(fileName); }
   getLibFiles() { return this.workerFor(this.snapshot.sourceNames()[0] ?? this.snapshot.metadata.workspaceRoot).getLibFiles(); }

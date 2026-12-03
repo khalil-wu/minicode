@@ -217,7 +217,7 @@ export const TreeNode = memo(({
             });
             return;
           }
-          if (selectedPaths && selectedPaths.size > 0 && onMultiSelect) {
+          if (onMultiSelect) {
             onMultiSelect(targetNode.path, { metaKey: false, ctrlKey: false, shiftKey: false });
           }
           targetNode.is_dir ? toggle() : openFile(true);
@@ -282,25 +282,25 @@ export const TreeNode = memo(({
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 6,
+          gap: 4,
           height: ROW_HEIGHT[density],
-          margin: "1px 7px",
-          padding: "0 8px",
-          paddingLeft: 8 + depth * 15,
+          margin: "0 4px",
+          padding: "0 6px",
+          paddingLeft: 6 + depth * 8,
           cursor: "pointer",
           opacity: isCut ? 0.6 : undefined,
           color: isHighlighted ? "var(--text-primary)" : targetNode.is_dir ? "var(--text-primary)" : "var(--text-secondary)",
           background: isDropTarget ? "var(--surface-hover)" : isHighlighted ? "var(--surface-active)" : "transparent",
           border: "1px solid transparent",
           borderColor: isDropTarget ? "var(--accent-primary)" : "transparent",
-          borderRadius: 8,
+          borderRadius: 4,
           boxShadow: "none",
           transition: "background-color var(--transition-micro), border-color var(--transition-micro), box-shadow var(--transition-micro)",
         }}
       >
         <span className="file-tree-chevron" style={treeChevronStyle} aria-hidden={!hasNestedChildren || undefined}>
           {targetNode.is_dir ? (
-            <ChevronRight size={14} style={{ transform: expanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform var(--transition-fast)" }} />
+            <ChevronRight size={13} style={{ transform: expanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform var(--transition-fast)" }} />
           ) : hasNestedChildren ? (
             <span
               role="button"
@@ -313,17 +313,17 @@ export const TreeNode = memo(({
               }}
               style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
-              <ChevronRight size={14} style={{ transform: nestedExpanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform var(--transition-fast)" }} />
+              <ChevronRight size={13} style={{ transform: nestedExpanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform var(--transition-fast)" }} />
             </span>
           ) : (
-            <span style={{ width: 14 }} />
+            <span style={{ width: 13 }} />
           )}
         </span>
         <span style={{ ...treeIconStyle, color: iconColor(targetNode) }} aria-hidden="true">
           {targetNode.is_dir
             ? expanded
-              ? folderIcon(true, 18, targetNode.name)
-              : folderIcon(false, 18, targetNode.name)
+              ? folderIcon(true, 16, targetNode.name)
+              : folderIcon(false, 16, targetNode.name)
             : fileIcon(targetNode.name)}
         </span>
         {isRenaming ? (
@@ -374,15 +374,15 @@ export const TreeNode = memo(({
             style={{
               flex: 1,
               minWidth: 0,
-              height: 22,
-              padding: "0 6px",
-              fontSize: "var(--text-sm)",
-              lineHeight: "20px",
+              height: 20,
+              padding: "0 4px",
+              fontSize: "var(--text-xs)",
+              lineHeight: "18px",
               fontFamily: "var(--font-ui)",
               color: "var(--text-primary)",
               background: "var(--surface-input)",
               border: "1px solid var(--accent-primary)",
-              borderRadius: 4,
+              borderRadius: 3,
               outline: "none",
             }}
           />
@@ -392,11 +392,11 @@ export const TreeNode = memo(({
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
-            fontSize: "var(--text-sm)",
+            fontSize: "var(--text-xs)",
             lineHeight: "20px",
             fontFamily: "var(--font-ui)",
             color: gitStatus ? GIT_STATUS_COLOR[gitStatus] : undefined,
-            fontWeight: isHighlighted ? 620 : targetNode.is_dir ? 540 : 440,
+            fontWeight: isHighlighted ? 600 : targetNode.is_dir ? 520 : 440,
           }}>
             {displayName}
           </span>
@@ -423,7 +423,7 @@ export const TreeNode = memo(({
           {depth >= 0 && (
             <span style={{
               position: "absolute",
-              left: 21 + depth * 15,
+              left: 16 + depth * 8,
               top: 0,
               bottom: 0,
               width: 1,
@@ -466,7 +466,7 @@ export const TreeNode = memo(({
         <div style={{ position: "relative" }}>
           <span style={{
             position: "absolute",
-            left: 21 + depth * 15,
+            left: 16 + depth * 8,
             top: 0,
             bottom: 0,
             width: 1,

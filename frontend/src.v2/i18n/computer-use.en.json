@@ -11,6 +11,7 @@
   "MiniCode 将在下次电脑操作会话中询问是否使用“{displayName}”。": "MiniCode will ask to use “{displayName}” in the next computer use session.",
   "移除 {displayName}": "Remove {displayName}",
   "已移除允许的应用": "Allowed app removed",
+  "无法移除允许的应用。": "Unable to remove allowed app.",
   "控制": "Control",
   "任意应用": "Any App",
   "让 MiniCode 控制电脑上的应用。": "Allow MiniCode to control apps on your computer",

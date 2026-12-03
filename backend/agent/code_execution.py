@@ -223,7 +223,7 @@ class CodeExecutionRuntime:
                             await cell.replies.put({"id": request_ids[call_id], "error": post_output.feedback,
                                 "tool_call_id": call_id})
                             continue
-                        value = {item.name: getattr(result, item.name) for item in fields(result) if item.name not in {"runtime_metadata", "mcp_result", "code_mode_output", "native_tool_output", "tool_call_outcome", "post_tool_use_output"}}
+                        value = {item.name: getattr(result, item.name) for item in fields(result) if item.name not in {"runtime_metadata", "mcp_result", "code_mode_output", "native_tool_output", "tool_call_outcome", "post_tool_use_output", "external_context"}}
                         if result.images:
                             value["images"] = []
                             for image in result.images:

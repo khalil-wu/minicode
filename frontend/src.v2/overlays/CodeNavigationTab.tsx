@@ -31,6 +31,8 @@ const emptyPageState = (): CodeNavigationPageState => ({
 });
 
 const errorText = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason));
+const normalizeCodeNavigationErrorDetail = (reason: unknown): string =>
+  errorText(reason).replace(/^(?:无法保存代码导航设置：|无法停止语言服务器：)\s*/, "");
 
 const pendingCodeNavigationWrites = new Map<string, Promise<void>>();
 
@@ -88,6 +90,7 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
   const enqueueWrite = (
     pendingKey: string,
     operation: () => Promise<CodeNavigationSnapshot>,
+    errorKey: "无法保存代码导航设置：{error}" | "无法停止语言服务器：{error}" = "无法保存代码导航设置：{error}",
   ) => {
     const owner = pageId;
     const requestHost = hostId;
@@ -107,7 +110,7 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
       } catch (reason) {
         updatePage(owner, (current) => ({
           ...current,
-          saveError: t("无法保存代码导航设置：{error}", { error: errorText(reason) }),
+          saveError: t(errorKey, { error: normalizeCodeNavigationErrorDetail(reason) }),
         }));
       } finally {
         updatePage(owner, (current) => ({
@@ -138,7 +141,11 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
   const stopServer = (serverId: CodeNavigationServerId) => {
     const requestHost = hostId;
     const workspaceRoot = effectiveWorkspace;
-    void enqueueWrite(`server:${serverId}`, () => stopCodeNavigationServer(serverId, requestHost, workspaceRoot));
+    void enqueueWrite(
+      `server:${serverId}`,
+      () => stopCodeNavigationServer(serverId, requestHost, workspaceRoot),
+      "无法停止语言服务器：{error}",
+    );
   };
 
   const formatServerTitle = (name: string, version: string): string => {
@@ -357,17 +364,17 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
                 </button>
               </div>
             </div>
-          ) : !snapshot || snapshot.servers.length === 0 ? (
+          ) : !snapshot || snapshot.servers.filter((server) => server.installed || server.status === "running").length === 0 ? (
             <div className="settings-row settings-row-compact">
               <div className="settings-row-copy">
                 <div className="settings-row-title">{t("未安装任何语言服务器")}</div>
               </div>
             </div>
           ) : (
-            snapshot.servers.map((server) => {
+            snapshot.servers.filter((server) => server.installed || server.status === "running").map((server) => {
               const statusText = server.status === "running"
                 ? t("运行中（{count}）", { count: server.running_count })
-                : server.installed ? t("已安装") : t("未安装");
+                : t("已安装");
               return (
                 <div className="settings-row settings-row-compact" key={server.id}>
                   <div className="settings-row-copy">
@@ -394,7 +401,7 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
             })
           )}
         </div>
-        {snapshot && snapshot.servers.length > 0 && (
+        {snapshot && snapshot.servers.some((server) => server.installed || server.status === "running") && (
           <p className="settings-page-note">{t("内置或系统链接的语言服务器无法从设置中删除。")}</p>
         )}
       </section>

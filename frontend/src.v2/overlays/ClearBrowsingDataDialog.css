@@ -103,10 +103,21 @@
   cursor: inherit;
 }
 
+.mc-clear-data-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .mc-clear-data-error {
   margin: 0;
   color: var(--state-danger);
   font-size: var(--mc-font-secondary);
+}
+
+.mc-clear-data-retry-btn {
+  flex-shrink: 0;
 }
 
 .mc-clear-data-actions {

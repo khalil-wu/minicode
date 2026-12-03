@@ -32,6 +32,21 @@ const fixture = (files: IndexedFile[], root = "/project", caseSensitive = true) 
 };
 
 describe("workspace TypeScript service", () => {
+  it("binds real cross-file fixes to indexed content and dirty mirror versions before later index updates", async () => {
+    const main = 'import { Counter } from "./model";\nconst counter = new Counter();\ncounter.increment();\n';
+    const files = [{ path: "src/model.ts", content: "export class Counter {}\n" }, { path: "src/main.ts", content: main }];
+    const { service, mirrors, uri } = fixture(files);
+    const dirty = "// unsaved target\nexport class Counter {}\n";
+    mirrors.push({ uri: URI.parse(uri("src/model.ts")), version: 17, getValue: () => dirty });
+    const start = main.indexOf("increment");
+    const pending = service.getWorkspaceCodeFixesAtPosition(uri("src/main.ts"), start, start + 9, [2339], {});
+    files[0].content = "export class Counter { later = 1; }\n";
+    await service.updateExtraLibs(indexExtras(files));
+    const result = await pending;
+    expect(result.fixes.find(fix => fix.description === "Declare method 'increment'")?.changes[0].fileName).toBe(uri("src/model.ts"));
+    expect(result.documents).toContainEqual({ fileName: uri("src/model.ts"), content: dirty, modelVersion: 17, readOnly: false });
+  });
+
   it("keeps the native parsed project for a repeated versioned snapshot and rebuilds when source content changes", async () => {
     const files = [
       { path: "tsconfig.json", content: '{"compilerOptions":{"strict":true},"include":["src"]}' },

@@ -581,9 +581,10 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               border: 0,
               color: item.danger ? "var(--state-danger)" : "var(--text-primary)",
               cursor: item.disabled ? "default" : "pointer",
-              padding: "5px 8px",
-              fontSize: itemFontSize ?? "var(--text-chrome)",
-              lineHeight: 1.25 / .875,
+              padding: "var(--mc-menu-item-padding, 5px 8px)",
+              height: "var(--mc-menu-item-height, auto)",
+              fontSize: itemFontSize ?? "var(--mc-menu-item-font-size, var(--text-chrome))",
+              lineHeight: "var(--mc-menu-item-line-height, 1.4285714286)",
               opacity: item.disabled ? 0.5 : 1,
             }}
           >
@@ -617,7 +618,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       )}
     </div>
     {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
-      className={submenuEntry.item.submenuClassName}
+      className={[className?.split(/\s+/).includes("mc-editor-menu-surface") ? "mc-editor-menu-surface" : "", submenuEntry.item.submenuClassName].filter(Boolean).join(" ") || undefined}
       ariaLabel={typeof submenuEntry.item.label === "string" ? submenuEntry.item.label : undefined}
       focusFirst={submenu.focusFirst} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}
       itemFontSize={itemFontSize}

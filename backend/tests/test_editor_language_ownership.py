@@ -536,6 +536,7 @@ async def test_code_navigation_settings_persist_isolate_and_control_live_lsp(tmp
             scoped.setattr(code_nav, "_write_store", fail_write)
             failed = await client.put("/api/settings/code-navigation", json={"enabled": True})
             assert failed.status_code == 500
+            assert failed.json()["detail"] == "disk read-only"
         # Re-read still disabled; then re-enable everything and verify proj_a can revive language server!
         assert code_nav.get_code_navigation_snapshot(workspace_root=str(proj_a))["enabled"] is False
         assert (await client.put("/api/settings/code-navigation", json={"enabled": True})).status_code == 200
@@ -1014,3 +1015,39 @@ async def test_workspace_edit_response_maps_server_versions_to_the_captured_mode
         {"uri": Path(documents[1]["path"]).as_uri(), "document_id": "model-b", "lsp_version": 91, "model_version": 13},
     ]
     await servers.shutdown()
+
+
+def test_installed_servers_inventory_excludes_absent_servers_and_reflects_removal(tmp_path, monkeypatch):
+    import backend.lsp.editor as editor_lsp
+    import backend.services.code_navigation_settings as code_nav
+
+    manager = editor_lsp.EditorLanguageServers()
+    monkeypatch.setattr(code_nav, "editor_language_servers", manager)
+    monkeypatch.setattr(code_nav, "CODE_NAVIGATION_PREFERENCES_FILE", tmp_path / "code-navigation-preferences.json")
+    monkeypatch.setattr(code_nav, "RECENT_PROJECTS_STORE_PATH", tmp_path / "recent_projects.json")
+
+    installed_langs: set[str] = set()
+
+    def fake_resolve(lang: str) -> dict[str, object]:
+        if lang in installed_langs:
+            return {"installed": True, "version": "1.2.3", "entry_path": f"/opt/{lang}"}
+        return {"installed": False, "version": "", "entry_path": None}
+
+    monkeypatch.setattr(editor_lsp, "resolve_editor_language_server_binary", fake_resolve)
+
+    # 1. Zero installed servers -> empty inventory.
+    empty_snap = code_nav.get_code_navigation_snapshot(workspace_root=str(tmp_path))
+    assert empty_snap["servers"] == []
+
+    # 2. One installed server -> only that single server is returned.
+    installed_langs.add("python")
+    single_snap = code_nav.get_code_navigation_snapshot(workspace_root=str(tmp_path))
+    assert [row["id"] for row in single_snap["servers"]] == ["pyright"]
+    assert single_snap["servers"][0]["installed"] is True
+    assert single_snap["servers"][0]["status"] == "installed"
+
+    # 3. After removal -> cold-read returns empty inventory again.
+    installed_langs.clear()
+    removed_snap = code_nav.get_code_navigation_snapshot(workspace_root=str(tmp_path))
+    assert removed_snap["servers"] == []
+

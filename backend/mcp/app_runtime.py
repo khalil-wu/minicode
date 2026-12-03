@@ -2,20 +2,130 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import mimetypes
 from pathlib import Path
 import secrets
 from typing import Any, Callable
 from uuid import uuid4
 
-from backend.atomic_io import atomic_write_text, file_mutation_locks
+from backend.atomic_io import atomic_write_bytes, atomic_write_text, file_mutation_locks
 from backend.mcp.app_ui import MCPAppDeclaration, MCPAppError, MCPAppResource, app_can_call_tool, parse_app_resource
 
 logger = logging.getLogger(__name__)
+
+OPENAI_RESOURCE_META_KEY = "openai/resource"
+MAX_HOST_RESOURCE_WRITE_BYTES = 0x10000000  # 256 MiB (Codex workspaceFiles.write limit)
+_MAX_PENDING_VIEW_NOTIFICATIONS = 64
+
+
+class _HostResourceFileWatcher:
+    """Watch a single bound host resource file and invoke a callback on change."""
+
+    def __init__(
+        self,
+        file_path: Path,
+        on_changed: Callable[[], None],
+        *,
+        debounce_seconds: float = 0.05,
+    ) -> None:
+        self._target = file_path.resolve(strict=False)
+        self._parent = self._target.parent
+        self._on_changed = on_changed
+        self._debounce_seconds = max(0.0, float(debounce_seconds))
+        self._loop = asyncio.get_running_loop()
+        self._closed = False
+        self._pending_timer: asyncio.TimerHandle | None = None
+        self._observer: Any = None
+
+    def start(self) -> None:
+        from watchdog.events import FileSystemEvent, FileSystemEventHandler
+        from watchdog.observers import Observer
+
+        watcher = self
+        target = self._target
+
+        class _Handler(FileSystemEventHandler):
+            def on_any_event(self, event: FileSystemEvent) -> None:
+                if watcher._closed or getattr(event, "is_directory", False):
+                    return
+                if event.event_type not in ("modified", "created", "deleted", "moved"):
+                    return
+                candidates: list[str] = []
+                src = getattr(event, "src_path", "")
+                if src:
+                    candidates.append(str(src))
+                dest = getattr(event, "dest_path", "")
+                if dest:
+                    candidates.append(str(dest))
+                matched = False
+                for candidate in candidates:
+                    try:
+                        if Path(candidate).resolve(strict=False) == target:
+                            matched = True
+                            break
+                    except OSError:
+                        continue
+                if not matched:
+                    return
+                watcher._schedule_notify()
+
+        observer = Observer()
+        observer.schedule(_Handler(), str(self._parent), recursive=False)
+        observer.start()
+        self._observer = observer
+
+    def _schedule_notify(self) -> None:
+        if self._closed or self._loop.is_closed():
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._arm_debounce)
+        except RuntimeError:
+            return
+
+    def _arm_debounce(self) -> None:
+        if self._closed:
+            return
+        if self._pending_timer is not None:
+            self._pending_timer.cancel()
+        self._pending_timer = self._loop.call_later(self._debounce_seconds, self._fire)
+
+    def _fire(self) -> None:
+        self._pending_timer = None
+        if self._closed:
+            return
+        try:
+            self._on_changed()
+        except Exception:
+            logger.debug("Host resource watcher callback failed for %s", self._target, exc_info=True)
+
+    def stop(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._pending_timer is not None:
+            self._pending_timer.cancel()
+            self._pending_timer = None
+        observer = self._observer
+        self._observer = None
+        if observer is not None:
+            try:
+                observer.stop()
+                observer.join(timeout=1.0)
+            except Exception:
+                logger.debug("Failed to stop host resource watcher for %s", self._target, exc_info=True)
+
+
+@dataclass
+class _ResourceSubscription:
+    uri: str
+    path: Path
+    watcher: _HostResourceFileWatcher
 
 
 def _server_identity_key(config: Any) -> str:
@@ -131,6 +241,10 @@ class _Invocation:
     open_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closing: bool = False
     repository: Any = None
+    host_resource: dict[str, Any] | None = None
+    subscriptions: dict[str, dict[str, _ResourceSubscription]] = field(default_factory=dict)
+    notification_queues: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = field(default_factory=dict)
+    pending_notifications: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -268,6 +382,7 @@ class MCPAppRuntime:
         arguments: dict[str, Any],
         result: Any,
         workspace_root: str = "",
+        host_resource: dict[str, Any] | None = None,
     ) -> MCPAppReceipt:
         """Capture a direct plugin file/URL viewer invocation into the app runtime."""
         repo = None
@@ -343,6 +458,7 @@ class MCPAppRuntime:
             tool_definition,
             origin_key,
             repository=repo if (repo is not None and getattr(repo, "storage_root", None) is not None and callable(getattr(repo, "_safe_id", None))) else None,
+            host_resource=deepcopy(host_resource) if isinstance(host_resource, dict) else None,
         )
         return receipt
 
@@ -535,10 +651,20 @@ class MCPAppRuntime:
         view_id, token = uuid4().hex, secrets.token_urlsafe(32)
         invocation.views.add(view_id)
         self.frames[token] = _Frame(invocation.receipt.invocation_id, view_id)
+        host_resource_info: dict[str, Any] | None = None
+        if isinstance(invocation.host_resource, dict):
+            bound_uri = str(invocation.host_resource.get("resource_uri") or "")
+            if bound_uri.startswith("codex-resource://"):
+                host_resource_info = {
+                    "uri": bound_uri,
+                    "writable": not invocation.receipt.read_only,
+                    "subscribable": True,
+                }
         return {"viewId": view_id, "frameToken": token,
             "hostname": f"mcp-app-{invocation.origin_key}.localhost", "mimeType": invocation.resource.mime_type,
             "prefersBorder": invocation.resource.prefers_border, "readOnly": invocation.receipt.read_only,
             "csp": deepcopy(invocation.resource.csp),
+            "hostResource": host_resource_info,
             "toolInput": deepcopy(invocation.tool_input), "toolResult": deepcopy(invocation.tool_result),
             "toolDefinition": deepcopy(invocation.tool_definition), "widgetState": deepcopy(invocation.widget_state)}
 
@@ -613,7 +739,16 @@ class MCPAppRuntime:
                 if invocation.closing or self._scope_is_closing(invocation.scope):
                     raise MCPAppError("MCP App source connection is unavailable", code="source_unavailable", status=410)
                 if method == "resources/read":
-                    return await client.read_resource_result(params["uri"])
+                    uri = str(params.get("uri") or "")
+                    if uri.startswith("codex-resource://"):
+                        return await self._read_host_resource(invocation, uri, params.get("_meta"))
+                    return await client.read_resource_result(uri)
+                if method == "openai/resources/write":
+                    return await self._write_host_resource(invocation, params)
+                if method == "resources/subscribe":
+                    return await self._subscribe_host_resource(invocation, view_id, params)
+                if method == "resources/unsubscribe":
+                    return await self._unsubscribe_host_resource(invocation, view_id, params)
                 if method == "resources/list":
                     return await client.list_resources_result(params.get("cursor"))
                 if method == "resources/templates/list":
@@ -622,9 +757,357 @@ class MCPAppRuntime:
         finally:
             invocation.requests.discard(task)
 
+    @staticmethod
+    def _matches_host_resource_uri(uri: str, bound_uri: str) -> bool:
+        return bound_uri.startswith("codex-resource://") and (
+            uri == bound_uri or uri.startswith(f"{bound_uri}/")
+        )
+
+    @staticmethod
+    def _extract_representation(meta: Any) -> str:
+        if meta is None:
+            return "auto"
+        if not isinstance(meta, dict):
+            raise MCPAppError("Invalid MCP resource read params", code="invalid_params", status=400)
+        if OPENAI_RESOURCE_META_KEY in meta:
+            ns = meta.get(OPENAI_RESOURCE_META_KEY)
+            if ns is None:
+                return "auto"
+            if not isinstance(ns, dict):
+                raise MCPAppError("Invalid MCP resource read params", code="invalid_params", status=400)
+            rep = ns.get("representation")
+            if rep is None:
+                return "auto"
+            if not isinstance(rep, str) or rep.strip().lower() not in {"auto", "text", "blob"}:
+                raise MCPAppError(
+                    f"Unsupported host resource representation: {rep}",
+                    code="invalid_params",
+                    status=400,
+                )
+            return rep.strip().lower()
+        rep = meta.get("representation")
+        if rep is None:
+            return "auto"
+        if not isinstance(rep, str) or rep.strip().lower() not in {"auto", "text", "blob"}:
+            raise MCPAppError(
+                f"Unsupported host resource representation: {rep}",
+                code="invalid_params",
+                status=400,
+            )
+        return rep.strip().lower()
+
+    @staticmethod
+    def _resolve_host_resource_extension(binding: dict[str, Any], file_path: Path) -> str:
+        raw_ext = binding.get("extension")
+        if isinstance(raw_ext, str) and raw_ext.strip():
+            return raw_ext.strip().lstrip(".").lower()
+        return file_path.suffix.lstrip(".").lower()
+
+    @staticmethod
+    def _resolve_bound_host_file(
+        invocation: _Invocation,
+        uri: str,
+        *,
+        exact_uri: bool = False,
+    ) -> tuple[dict[str, Any], Path]:
+        binding = invocation.host_resource
+        if not isinstance(binding, dict):
+            raise MCPAppError(
+                "Host resource URI is not bound to this viewer invocation",
+                code="resource_forbidden",
+                status=403,
+            )
+        bound_uri = str(binding.get("resource_uri") or "")
+        authorized = (
+            (bound_uri.startswith("codex-resource://") and uri == bound_uri)
+            if exact_uri
+            else MCPAppRuntime._matches_host_resource_uri(uri, bound_uri)
+        )
+        if not authorized:
+            raise MCPAppError(
+                "Host resource URI is not authorized for this viewer invocation",
+                code="resource_forbidden",
+                status=403,
+            )
+        raw_path = str(binding.get("path") or "").strip()
+        if not raw_path or "\x00" in raw_path:
+            raise MCPAppError("Bound host resource path is invalid", code="resource_not_found", status=404)
+        return binding, Path(raw_path).expanduser()
+
+    async def _read_host_resource(
+        self,
+        invocation: _Invocation,
+        uri: str,
+        meta: Any = None,
+    ) -> dict[str, Any]:
+        binding, file_path = self._resolve_bound_host_file(invocation, uri)
+        if not file_path.exists() or not file_path.is_file():
+            raise MCPAppError(
+                f"Host resource file not found: {file_path.name}",
+                code="resource_not_found",
+                status=404,
+            )
+        try:
+            data = await asyncio.to_thread(file_path.read_bytes)
+        except OSError as exc:
+            raise MCPAppError(
+                f"Failed to read host resource: {exc}",
+                code="resource_unavailable",
+                status=500,
+            ) from exc
+
+        etag = hashlib.sha256(data).hexdigest()
+        extension = self._resolve_host_resource_extension(binding, file_path)
+        mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        representation = self._extract_representation(meta)
+        content_item: dict[str, Any] = {
+            "uri": uri,
+            "extension": extension,
+            "mimeType": mime_type,
+        }
+        if representation == "blob":
+            content_item["blob"] = base64.b64encode(data).decode("ascii")
+        elif representation == "text":
+            try:
+                content_item["text"] = data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise MCPAppError(
+                    "Host resource is not valid UTF-8 text",
+                    code="invalid_params",
+                    status=422,
+                ) from exc
+        else:
+            try:
+                content_item["text"] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                content_item["blob"] = base64.b64encode(data).decode("ascii")
+        resource_meta: dict[str, Any] = {"etag": etag}
+        if not invocation.receipt.read_only:
+            resource_meta["writable"] = True
+        content_item["_meta"] = {OPENAI_RESOURCE_META_KEY: resource_meta}
+        return {"contents": [content_item]}
+
+    async def _write_host_resource(
+        self,
+        invocation: _Invocation,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        if invocation.receipt.read_only:
+            raise MCPAppError("This agent's work record is read-only", code="read_only", status=403)
+        if not isinstance(params, dict):
+            raise MCPAppError("Invalid MCP resource write params", code="invalid_params", status=400)
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+            raise MCPAppError("Invalid MCP resource write params: uri is required", code="invalid_params", status=400)
+        _, file_path = self._resolve_bound_host_file(invocation, uri)
+
+        if_match = params.get("ifMatch")
+        if if_match is not None and (not isinstance(if_match, str) or len(if_match) == 0):
+            raise MCPAppError("Invalid MCP resource write params: ifMatch must be a non-empty string", code="invalid_params", status=400)
+
+        has_text = params.get("text") is not None
+        has_blob = params.get("blob") is not None
+        if has_text == has_blob:
+            raise MCPAppError(
+                "Invalid MCP resource write params: expected exactly one of text or blob",
+                code="invalid_params",
+                status=400,
+            )
+        if has_text:
+            raw_text = params.get("text")
+            if not isinstance(raw_text, str):
+                raise MCPAppError("Invalid MCP resource write params: text must be a string", code="invalid_params", status=400)
+            payload_bytes = raw_text.encode("utf-8")
+        else:
+            raw_blob = params.get("blob")
+            if not isinstance(raw_blob, str):
+                raise MCPAppError("Invalid MCP resource write params: blob must be a base64 string", code="invalid_params", status=400)
+            try:
+                payload_bytes = base64.b64decode(raw_blob.encode("ascii"), validate=True)
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise MCPAppError("Invalid MCP resource write params: invalid base64 blob", code="invalid_params", status=400) from exc
+
+        if len(payload_bytes) > MAX_HOST_RESOURCE_WRITE_BYTES:
+            return {"maxBytes": MAX_HOST_RESOURCE_WRITE_BYTES, "outcome": "too-large"}
+
+        def _atomic_write() -> dict[str, Any]:
+            with file_mutation_locks([file_path]):
+                if if_match is not None:
+                    if file_path.exists() and file_path.is_file():
+                        current_etag = hashlib.sha256(file_path.read_bytes()).hexdigest()
+                    else:
+                        current_etag = "missing"
+                    if if_match != current_etag:
+                        return {"etag": current_etag, "outcome": "conflict"}
+                atomic_write_bytes(file_path, payload_bytes, overwrite=True)
+                new_etag = hashlib.sha256(file_path.read_bytes()).hexdigest()
+                return {"etag": new_etag, "outcome": "saved"}
+
+        try:
+            return await asyncio.to_thread(_atomic_write)
+        except OSError as exc:
+            raise MCPAppError(
+                f"Failed to write host resource: {exc}",
+                code="resource_unavailable",
+                status=500,
+            ) from exc
+
+    def _emit_view_notification(
+        self,
+        invocation: _Invocation,
+        view_id: str,
+        method: str,
+        params: dict[str, Any],
+    ) -> None:
+        if invocation.closing or self._scope_is_closing(invocation.scope) or view_id not in invocation.views:
+            return
+        payload = {"method": method, "params": params}
+        queues = invocation.notification_queues.get(view_id)
+        if queues:
+            for queue in tuple(queues):
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    queue.put_nowait(payload)
+                except asyncio.QueueFull:
+                    pass
+        else:
+            pending = invocation.pending_notifications.setdefault(view_id, [])
+            if len(pending) >= _MAX_PENDING_VIEW_NOTIFICATIONS:
+                del pending[0]
+            pending.append(payload)
+
+    async def _subscribe_host_resource(
+        self,
+        invocation: _Invocation,
+        view_id: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not isinstance(params, dict):
+            raise MCPAppError("Invalid MCP resource subscribe params", code="invalid_params", status=400)
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+            raise MCPAppError("Invalid MCP resource subscribe params: uri is required", code="invalid_params", status=400)
+        _, file_path = self._resolve_bound_host_file(invocation, uri, exact_uri=True)
+        resolved = file_path.resolve(strict=False)
+        if not resolved.parent.exists():
+            raise MCPAppError(
+                f"Bound host resource directory not found: {resolved.parent}",
+                code="resource_not_found",
+                status=404,
+            )
+        view_subs = invocation.subscriptions.setdefault(view_id, {})
+        if uri in view_subs:
+            return {}
+
+        def _on_changed() -> None:
+            if view_id not in invocation.views:
+                return
+            if uri not in invocation.subscriptions.get(view_id, {}):
+                return
+            self._emit_view_notification(
+                invocation,
+                view_id,
+                "notifications/resources/updated",
+                {"uri": uri},
+            )
+
+        watcher = _HostResourceFileWatcher(resolved, _on_changed)
+        try:
+            watcher.start()
+        except OSError as exc:
+            watcher.stop()
+            raise MCPAppError(
+                f"Failed to watch host resource: {exc}",
+                code="resource_unavailable",
+                status=500,
+            ) from exc
+        view_subs[uri] = _ResourceSubscription(uri=uri, path=resolved, watcher=watcher)
+        return {}
+
+    async def _unsubscribe_host_resource(
+        self,
+        invocation: _Invocation,
+        view_id: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not isinstance(params, dict):
+            raise MCPAppError("Invalid MCP resource unsubscribe params", code="invalid_params", status=400)
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+            raise MCPAppError("Invalid MCP resource unsubscribe params: uri is required", code="invalid_params", status=400)
+        self._resolve_bound_host_file(invocation, uri, exact_uri=True)
+        view_subs = invocation.subscriptions.get(view_id)
+        if not view_subs:
+            return {}
+        sub = view_subs.pop(uri, None)
+        if sub is not None:
+            sub.watcher.stop()
+        if not view_subs:
+            invocation.subscriptions.pop(view_id, None)
+        return {}
+
+    def _cleanup_view_subscriptions(self, invocation: _Invocation, view_id: str) -> None:
+        view_subs = invocation.subscriptions.pop(view_id, None)
+        if view_subs:
+            for sub in view_subs.values():
+                sub.watcher.stop()
+        invocation.pending_notifications.pop(view_id, None)
+        queues = invocation.notification_queues.pop(view_id, None)
+        if queues:
+            for queue in tuple(queues):
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+
+    def _cleanup_invocation_subscriptions(self, invocation: _Invocation) -> None:
+        view_ids = set(invocation.subscriptions) | set(invocation.notification_queues) | set(invocation.pending_notifications)
+        for view_id in view_ids:
+            self._cleanup_view_subscriptions(invocation, view_id)
+
+    def open_view_event_stream(
+        self,
+        invocation_id: str,
+        conversation_id: str,
+        view_id: str,
+    ) -> tuple[asyncio.Queue[dict[str, Any] | None], Callable[[], None]]:
+        invocation = self.invocation(invocation_id, conversation_id)
+        if view_id not in invocation.views:
+            raise MCPAppError("MCP App view has closed", code="view_closed", status=410)
+        if invocation.closing or self._scope_is_closing(invocation.scope):
+            raise MCPAppError("MCP App source connection is unavailable", code="source_unavailable", status=410)
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=128)
+        pending = invocation.pending_notifications.pop(view_id, [])
+        for event in pending:
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                break
+        queues = invocation.notification_queues.setdefault(view_id, set())
+        queues.add(queue)
+
+        def _cleanup() -> None:
+            active_queues = invocation.notification_queues.get(view_id)
+            if active_queues is not None:
+                active_queues.discard(queue)
+                if not active_queues:
+                    invocation.notification_queues.pop(view_id, None)
+
+        return queue, _cleanup
+
     async def close_view(self, invocation_id: str, conversation_id: str, view_id: str) -> None:
         invocation = self.invocation(invocation_id, conversation_id)
         invocation.views.discard(view_id)
+        self._cleanup_view_subscriptions(invocation, view_id)
         self.frames = {token: frame for token, frame in self.frames.items()
             if frame.invocation_id != invocation_id or frame.view_id != view_id}
 
@@ -714,6 +1197,7 @@ class MCPAppRuntime:
                 invocation = self.invocations[key]
                 invocation.closing = True
                 invocation.views.clear()
+                self._cleanup_invocation_subscriptions(invocation)
             id_set = set(ids)
             self.frames = {
                 token: frame

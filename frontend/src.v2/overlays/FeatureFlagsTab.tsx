@@ -219,10 +219,10 @@ export const FeatureFlagsTab = ({ active = true, searchTarget }: { active?: bool
           );
         })}
         {loading && visibleFlags.length === 0 && (
-          <div style={{ ...emptyInlineStyle, padding: "12px 16px" }}>{tr("正在加载功能开关…")}</div>
+          <div style={{ ...emptyInlineStyle, padding: "12px 0" }}>{tr("正在加载功能开关…")}</div>
         )}
         {!loading && visibleFlags.length === 0 && !loadError && (
-          <div style={{ ...emptyInlineStyle, padding: "12px 16px" }}>{tr("这个分组中没有功能开关。")}</div>
+          <div style={{ ...emptyInlineStyle, padding: "12px 0" }}>{tr("这个分组中没有功能开关。")}</div>
         )}
       </div>
 
@@ -239,10 +239,6 @@ export const FeatureFlagsTab = ({ active = true, searchTarget }: { active?: bool
 const flagCardStyle: React.CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 16,
-  background: "var(--surface-base)",
-  overflow: "hidden",
 };
 
 const loadErrorStyle: React.CSSProperties = {

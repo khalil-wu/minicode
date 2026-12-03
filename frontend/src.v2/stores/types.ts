@@ -503,6 +503,7 @@ export interface UISlice {
   remoteImagePolicy: RemoteImagePolicy;
   allowedRemoteImageDomains: string[];
   commandPaletteOpen: boolean;
+  commandPaletteInitialQuery: string;
   taskRunnerOpen: boolean;
   testExplorerOpen: boolean;
   pullRequestsOpen: boolean;
@@ -596,6 +597,7 @@ export interface UISlice {
   allowRemoteImageDomain: (domain: string) => void;
   clearAllowedRemoteImageDomains: () => void;
   toggleCommandPalette: () => void;
+  openCommandPalette: (initialQuery?: string) => void;
   toggleSettings: () => void;
   setSettingsTab: (tab: SettingsTab) => void;
   openModelsAccounts: (searchTarget?: string) => void;

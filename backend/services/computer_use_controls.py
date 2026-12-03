@@ -52,6 +52,13 @@ def computer_use_plugin_controls(workspace_root, selected_plugin_id=None):
             except MaterializationError as error:
                 errors.append(str(error))
     metadata = installed if installed is not None else catalog.get("interface", {})
+    catalog_valid = catalog is not None and not catalog.get("load_error")
+    asset_source = installed if installed is not None else (catalog if catalog_valid else None)
+    icon_variant = asset_source.get("iconVariant") if asset_source else None
+    icon_variants = list(asset_source.get("iconVariants") or []) if asset_source else []
+    asset_path = (
+        asset_source.get("path") if installed is not None else asset_source.get("resolved_path")
+    ) if asset_source else None
     mutable = inventory["feature_enabled"] and policy.managed_state(plugin_id) is None
     enabled_origin = stack.origins().get(f"plugins.{plugin_id}.enabled")
     writable_enabled = enabled_origin is None or enabled_origin.source.precedence <= ConfigLayerSource("user").precedence
@@ -62,10 +69,11 @@ def computer_use_plugin_controls(workspace_root, selected_plugin_id=None):
         "installed": installed is not None, "enabled": bool(installed and installed["enabled"]),
         "can_install": installed is None and installable and mutable,
         "can_toggle": bool(installed and installed["trust"]["allowed"] and mutable and writable_enabled),
-        "icon_url": metadata.get("iconUrl") or None, "load_errors": errors,
-        "plugin_path": installed["path"] if installed and installed["iconVariant"] else None,
-        "icon_variant": installed["iconVariant"] if installed and installed["iconVariant"] else None,
-        "icon_variants": installed.get("iconVariants", []) if installed else [],
+        "icon_url": metadata.get("iconUrl") or (asset_source.get("iconUrl") if asset_source else None) or None,
+        "load_errors": errors,
+        "plugin_path": asset_path if asset_path and icon_variant else None,
+        "icon_variant": icon_variant or None,
+        "icon_variants": icon_variants,
     }
     record = [control, installed, catalog, marketplace["source"] if marketplace is not None else None]
     revision = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()

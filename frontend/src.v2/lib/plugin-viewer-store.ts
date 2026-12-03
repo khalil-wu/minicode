@@ -6,6 +6,8 @@ import { mountAndOpenMcpAppPanel } from "../chat/mcp-apps/app-surfaces";
 import {
   emptyPluginViewerCatalog,
   enqueueSerializedPreferenceWrite,
+  fileViewerBasename,
+  matchViewerExtension,
   MCP_DEEP_LINK_SERVER_PREFIX,
   preferredViewerStorageKey,
   type PluginFileViewer,
@@ -14,6 +16,7 @@ import {
   type PreferredUrlViewersMap,
   type PreferredViewersMap,
 } from "./plugin-viewer-preferences";
+import { normalizeWorkspaceRoot } from "./workspace-path";
 
 const WEB_VIEWERS_KEY = "minicode:preferredViewers";
 const WEB_URL_VIEWERS_KEY = "minicode:preferredUrlViewers";
@@ -27,6 +30,19 @@ interface ViewerPreferencesSnapshot {
 const queueOwner = {};
 const listeners = new Set<() => void>();
 const catalogCache = new Map<string, PluginViewerCatalog>();
+const catalogFetchSeq = new Map<string, number>();
+let catalogClearEpoch = 0;
+
+function catalogCacheKey(hostId: string, workspaceRoot?: string | null): string {
+  return `${hostId}::${normalizeWorkspaceRoot(workspaceRoot)}`;
+}
+
+function generateViewerResourceId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 let webSnapshot: ViewerPreferencesSnapshot = {
   preferredViewers: {},
@@ -204,13 +220,27 @@ export function usePluginViewerPreferences(): ViewerPreferencesSnapshot {
   return snapshot;
 }
 
-export function getCachedPluginViewerCatalog(hostId = currentSettingsHost().id): PluginViewerCatalog | undefined {
-  return catalogCache.get(hostId);
+export function getCachedPluginViewerCatalog(
+  hostId = currentSettingsHost().id,
+  workspaceRoot?: string | null,
+): PluginViewerCatalog | undefined {
+  return catalogCache.get(catalogCacheKey(hostId, workspaceRoot));
 }
 
-export function clearPluginViewerCatalogCache(hostId?: string) {
-  if (hostId) catalogCache.delete(hostId);
-  else catalogCache.clear();
+export function clearPluginViewerCatalogCache(hostId?: string, workspaceRoot?: string | null) {
+  catalogClearEpoch += 1;
+  if (!hostId) {
+    catalogCache.clear();
+    return;
+  }
+  if (workspaceRoot !== undefined) {
+    catalogCache.delete(catalogCacheKey(hostId, workspaceRoot));
+    return;
+  }
+  const prefix = `${hostId}::`;
+  for (const key of Array.from(catalogCache.keys())) {
+    if (key.startsWith(prefix)) catalogCache.delete(key);
+  }
 }
 
 export async function fetchPluginViewerCatalog(
@@ -218,6 +248,10 @@ export async function fetchPluginViewerCatalog(
   workspaceRoot?: string | null,
   signal?: AbortSignal,
 ): Promise<PluginViewerCatalog> {
+  const key = catalogCacheKey(hostId, workspaceRoot);
+  const clearEpoch = catalogClearEpoch;
+  const seq = (catalogFetchSeq.get(key) ?? 0) + 1;
+  catalogFetchSeq.set(key, seq);
   const raw = await settingsRequest<Partial<PluginViewerCatalog>>(
     hostId,
     "read-viewer-catalog",
@@ -229,7 +263,9 @@ export async function fetchPluginViewerCatalog(
     fileViewers: Array.isArray(raw?.fileViewers) ? raw.fileViewers : [],
     urlViewers: Array.isArray(raw?.urlViewers) ? raw.urlViewers : [],
   };
-  catalogCache.set(hostId, catalog);
+  if (!signal?.aborted && clearEpoch === catalogClearEpoch && catalogFetchSeq.get(key) === seq) {
+    catalogCache.set(key, catalog);
+  }
   return catalog;
 }
 
@@ -237,7 +273,7 @@ export async function resolveHostViewerCatalog(
   hostId = currentSettingsHost().id,
   workspaceRoot?: string | null,
 ): Promise<PluginViewerCatalog> {
-  const cached = catalogCache.get(hostId);
+  const cached = catalogCache.get(catalogCacheKey(hostId, workspaceRoot));
   if (cached) return cached;
   try {
     return await fetchPluginViewerCatalog(hostId, workspaceRoot);
@@ -251,12 +287,25 @@ export async function openPluginFileViewerApp(
   params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string },
 ): Promise<McpAppReceipt> {
   const hostId = params.hostId || viewer.hostId || currentSettingsHost().id;
+  const resourceUri = `codex-resource://${generateViewerResourceId()}`;
+  const matchedExtension = matchViewerExtension(params.path, viewer);
   const receipt = await settingsRequest<McpAppReceipt>(hostId, "open-plugin-viewer", {
     conversation_id: params.conversationId,
     server: viewer.server,
     tool: viewer.tool.name,
     resource_uri: viewer.resourceUri,
-    arguments: { path: params.path },
+    arguments: {
+      file: {
+        name: fileViewerBasename(params.path),
+        resourceUri,
+      },
+    },
+    host_resource: {
+      resource_uri: resourceUri,
+      path: params.path,
+      host_id: hostId,
+      ...(matchedExtension ? { extension: matchedExtension } : {}),
+    },
     ...(params.workspaceRoot ? { workspace_root: params.workspaceRoot } : {}),
   });
   mountAndOpenMcpAppPanel(receipt, params.conversationId);
@@ -265,7 +314,7 @@ export async function openPluginFileViewerApp(
 
 export async function openPluginUrlViewerApp(
   viewer: PluginUrlViewerServer,
-  params: { url: string; conversationId: string; hostId?: string },
+  params: { url: string; workspaceRoot?: string; conversationId: string; hostId?: string },
 ): Promise<McpAppReceipt> {
   const hostId = params.hostId || viewer.hostId || currentSettingsHost().id;
   const receipt = await settingsRequest<McpAppReceipt>(hostId, "open-plugin-viewer", {
@@ -274,6 +323,7 @@ export async function openPluginUrlViewerApp(
     tool: viewer.tool.name,
     resource_uri: viewer.resourceUri,
     arguments: { url: params.url },
+    ...(params.workspaceRoot ? { workspace_root: params.workspaceRoot } : {}),
   });
   mountAndOpenMcpAppPanel(receipt, params.conversationId);
   return receipt;

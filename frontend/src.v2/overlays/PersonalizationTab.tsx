@@ -115,13 +115,26 @@ export const PersonalizationTab = ({ active = true }: { active?: boolean }) => {
   };
   const resetMemory = async () => {
     const owner = hostId;
-    if (!await showConfirm({ title: tr("删除全部 MiniCode 记忆？"), message: tr("这会删除 {v0} 上的全部 MiniCode 记忆。", { v0: selectedHost.displayName }), confirmLabel: tr("删除"), cancelLabel: tr("取消"), danger: true })) return;
-    patchMemory(owner, { resetting: true, error: "" });
-    try {
-      await settingsRequest(owner, "reset-memory", { confirmed: true });
-      if (currentHost.current === owner) pushToast(tr("MiniCode 记忆已删除"), "success");
-    } catch (error) { patchMemory(owner, { error: errorMessage(error) }); }
-    finally { patchMemory(owner, { resetting: false }); }
+    const ownerDisplayName = selectedHost.displayName;
+    await showConfirm({
+      title: tr("删除全部 MiniCode 记忆？"),
+      message: tr("这会删除 {v0} 上的全部 MiniCode 记忆。", { v0: ownerDisplayName }),
+      confirmLabel: tr("删除"),
+      cancelLabel: tr("取消"),
+      danger: true,
+      onConfirm: async () => {
+        patchMemory(owner, { resetting: true, error: "" });
+        try {
+          await settingsRequest(owner, "reset-memory", { confirmed: true });
+          if (currentHost.current === owner) pushToast(tr("MiniCode 记忆已删除"), "success");
+        } catch (error) {
+          console.error("[personalization] memory_reset_failed", { hostId: owner, error });
+          return tr("无法删除 MiniCode 记忆");
+        } finally {
+          patchMemory(owner, { resetting: false });
+        }
+      },
+    });
   };
 
   if (editingInstructions) return <section className="personalization-instructions-page" aria-labelledby="personalization-instructions-title" onKeyDown={onEditorKeyDown}>

@@ -782,7 +782,8 @@ describe("EditorPanel", () => {
 
   it("keeps the explorer query and scroll position when collapsed with no open file", async () => {
     render(<EditorPanel />);
-    const query = await screen.findByRole("textbox", { name: "搜索工作区文件" }) as HTMLInputElement;
+    fireEvent.click(await screen.findByRole("button", { name: "在树中查找文件" }));
+    const query = screen.getByRole("textbox", { name: "搜索工作区文件" }) as HTMLInputElement;
     const tree = screen.getByRole("tree", { name: "文件资源管理器" });
     fireEvent.change(query, { target: { value: "readme" } });
     tree.scrollTop = 96;

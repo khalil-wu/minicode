@@ -743,4 +743,22 @@ describe("SelectMenu", () => {
     expect(defaultOpt.querySelector(".mc-select-option-label")?.textContent).toBe("系统默认");
     expect(defaultOpt.querySelector("small")?.textContent).toBe("Built-in Mic");
   });
+
+  it("forwards popoverClassName onto the portaled listbox surface", () => {
+    render(
+      <SelectMenu
+        ariaLabel="缩进模式与宽度"
+        className="mc-editor-indent-select"
+        popoverClassName="mc-editor-select-popover"
+        value="spaces:2"
+        onValueChange={() => {}}
+      >
+        <option value="spaces:2">Spaces: 2</option>
+        <option value="tabs:4">Tabs: 4</option>
+      </SelectMenu>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "缩进模式与宽度，当前：Spaces: 2" }));
+    const listbox = screen.getByRole("listbox", { name: "缩进模式与宽度" });
+    expect(listbox.classList.contains("mc-editor-select-popover")).toBe(true);
+  });
 });

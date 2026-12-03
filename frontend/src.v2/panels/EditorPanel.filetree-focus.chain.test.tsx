@@ -81,6 +81,7 @@ function Host() { return <><button>外部焦点</button><EditorPanel /></>; }
 async function ready(search = false) {
   render(<Host />); await waitFor(() => expect(row("a.txt")).toBeTruthy());
   if (search) {
+    fireEvent.click(screen.getByRole("button", { name: "在树中查找文件" }));
     fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "match" } });
     await waitFor(() => expect(files.search).toHaveBeenCalled());
     await waitFor(() => expect(row("a.txt").title).toBe("a.txt"));
@@ -166,5 +167,16 @@ describe("real file row → openEditorFile → request → EditorPanel reveal", 
     await act(async () => read.resolve({ path: "a.txt", content: "Old workspace result" })); await settle();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "外部焦点" }));
     expect(useAppStore.getState().workingDirectory).toBe("/next-workspace");
+  });
+  it("excludes .file-tree-find-input from the global input focus-visible shadow cascade", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const uiPolish = fs.readFileSync(
+      path.resolve(process.cwd(), "src.v2/styles/ui-polish.css"),
+      "utf-8",
+    );
+    const focusRule = uiPolish.match(/#root :where\(\s*input:not\(([\s\S]*?)\),[\s\S]*?\):focus-visible/);
+    expect(focusRule).not.toBeNull();
+    expect(focusRule![1]).toContain(".file-tree-find-input");
   });
 });

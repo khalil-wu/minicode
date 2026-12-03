@@ -47,7 +47,8 @@ def permission_instructions(context) -> str:
         roots = sorted(str(root.root) for root in resolved.writable_roots) if not full_write else []
         denied_paths, denied_globs = tuple(map(str, resolved.unreadable_roots)), resolved.unreadable_globs
     mode = "danger_full_access" if full_write else "workspace_write" if roots else "read_only"
-    sandbox_override = (messages.get("permissions") or {}).get(mode)
+    permission_messages = messages.get("permissions") or {}
+    sandbox_override = permission_messages.get(mode)
     sandbox = sandbox_override if sandbox_override is not None else _bundled(f"sandbox_mode/{mode}.md").rstrip()
     sandbox = sandbox.replace("{{ network_access }}", "enabled" if allow_network else "restricted")
     if configured and scope is None:
@@ -62,10 +63,23 @@ def permission_instructions(context) -> str:
     registry = context.tool_registry or context.run_context.active_tool_registry
     request_permissions_enabled = registry is not None and registry.get_tool("request_permissions") is not None
     exec_permissions_enabled = model.config.feature_flags.enabled("exec_permission_approvals", default=False)
-    prefix_section = _TEXT["APPROVED_PREFIXES"] + prefixes if prefixes else ""
+    catalog_approved_prefixes = permission_messages.get("approved_prefixes")
+    prefix_template = (
+        catalog_approved_prefixes
+        if catalog_approved_prefixes is not None
+        else _TEXT["APPROVED_PREFIXES"] + "{{ approved_prefixes }}"
+    )
+    prefix_section = (
+        prefix_template.replace("{{ approved_prefixes }}", prefixes)
+        if prefix_template and prefixes
+        else ""
+    )
     request_tool = _TEXT["REQUEST_PERMISSIONS_TOOL"]
     if catalog is not None:
-        approval = catalog
+        if kind == "on-request" and catalog_approved_prefixes is not None and prefix_section:
+            approval = prefix_section if catalog == "" else f"{catalog}\n\n{prefix_section}"
+        else:
+            approval = catalog
     elif kind == "never":
         approval = _bundled("approval_policy/never.md")
     elif kind == "untrusted":

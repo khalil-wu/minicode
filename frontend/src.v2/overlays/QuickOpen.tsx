@@ -1,8 +1,9 @@
 import { useI18n } from "../i18n";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { fileIcon } from "../lib/file-icons";
 import { X } from "../lib/icons";
 import { useAppStore } from "../stores";
+import { editorPathsEqual } from "../stores/shared-helpers";
 import { isDesktop, fsSearchFiles } from "../desktop/runtime";
 import { searchWorkspaceFiles } from "../protocol/workspace";
 import { workspaceSearchEmptyReason } from "../protocol/workspace-owner";
@@ -68,6 +69,7 @@ export const QuickOpen = () => {
   const storeResults = useAppStore((s) => s.quickOpenResults);
   const storeLoading = useAppStore((s) => s.quickOpenLoading);
   const editorTabs = useAppStore((s) => s.editorTabs);
+  const closedEditorTabs = useAppStore((s) => s.closedEditorTabs);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const conversationId = useAppStore((s) => s.conversationId);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
@@ -168,8 +170,9 @@ export const QuickOpen = () => {
 
   const runPrefixAction = () => {
     if (parsed.kind === "command") {
+      const filter = parsed.filter;
       close();
-      useAppStore.getState().toggleCommandPalette();
+      useAppStore.getState().openCommandPalette(filter);
       return;
     }
     if (parsed.kind === "fileSymbol" || parsed.kind === "projectSymbol") {
@@ -196,12 +199,31 @@ export const QuickOpen = () => {
     close();
   };
 
-  // Empty query falls back to the files already open in the editor — a
-  // "recents" section without new state, since tabs ARE the recents.
+  // Empty query lists currently open tabs (most recently activated first)
+  // followed by recently closed files for this workspace (most recently closed first).
   const isPrefixCommand = parsed.kind === "command" || parsed.kind === "fileSymbol" || parsed.kind === "projectSymbol" || parsed.kind === "gotoLine";
   const showingOpenTabs = parsed.kind === "empty";
-  const results = showingOpenTabs
-    ? [...editorTabs].sort((a, b) => (b.lastActivated ?? 0) - (a.lastActivated ?? 0)).map((tab) => ({ path: tab.path, name: fileNameOf(tab.path) }))
+  type QuickOpenListItem = { path: string; name: string; section?: "open" | "closed" };
+  const openTabResults: QuickOpenListItem[] = showingOpenTabs
+    ? [...editorTabs]
+        .sort((a, b) => (b.lastActivated ?? 0) - (a.lastActivated ?? 0))
+        .map((tab) => ({ path: tab.path, name: fileNameOf(tab.path), section: "open" as const }))
+    : [];
+  const closedTabResults: QuickOpenListItem[] = showingOpenTabs
+    ? (() => {
+        const items: QuickOpenListItem[] = [];
+        for (let idx = closedEditorTabs.length - 1; idx >= 0; idx -= 1) {
+          const closedPath = closedEditorTabs[idx];
+          if (!closedPath) continue;
+          if (editorTabs.some((tab) => editorPathsEqual(tab.path, closedPath, workingDirectory))) continue;
+          if (items.some((entry) => editorPathsEqual(entry.path, closedPath, workingDirectory))) continue;
+          items.push({ path: closedPath, name: fileNameOf(closedPath), section: "closed" });
+        }
+        return items;
+      })()
+    : [];
+  const results: QuickOpenListItem[] = showingOpenTabs
+    ? [...openTabResults, ...closedTabResults]
     : parsed.kind === "files"
       ? storeResults
       : [];
@@ -330,10 +352,6 @@ export const QuickOpen = () => {
             <div className="quick-open-state">
               {tr("正在搜索…")}</div>
           )}
-          {!storeLoading && showingOpenTabs && results.length > 0 && (
-            <div aria-hidden="true" className="quick-open-group">
-              {tr("打开的文件")}</div>
-          )}
           {!storeLoading && showingOpenTabs && results.length === 0 && (
             <div className="quick-open-state">
               {tr("输入关键词搜索工作区文件。")}</div>
@@ -366,35 +384,41 @@ export const QuickOpen = () => {
             )
           )}
           {results.map((file, i) => (
-            <button
-              key={file.path}
-              id={`qo-${i}`}
-              className="quick-open-option"
-              role="option"
-              type="button"
-              tabIndex={-1}
-              aria-selected={i === activeIdx}
-              onClick={() => openFile(file)}
-              onMouseMove={(event) => {
-                if (handlePointerMoveOnList(event.clientX, event.clientY) || !keyboardNavigatingRef.current) setActiveIdx(i);
-              }}
-              onMouseEnter={(event) => {
-                const previous = lastPointerRef.current;
-                const movedFromKnown = previous !== null && (event.clientX !== previous.x || event.clientY !== previous.y);
-                if (keyboardNavigatingRef.current && !movedFromKnown) return;
-                lastPointerRef.current = { x: event.clientX, y: event.clientY };
-                keyboardNavigatingRef.current = false;
-                setActiveIdx(i);
-              }}
-            >
-              {fileIcon(file.path, { size: 18, className: "quick-open-file-icon" })}
-              <span title={file.path} style={{ flex: 1, minWidth: 0 }}>
-                <span className="quick-open-option-name">{file.name}</span>
-                <span className="quick-open-option-path">
-                  {file.path}
+            <Fragment key={`${file.section ?? "search"}:${file.path}`}>
+              {!storeLoading && showingOpenTabs && file.section && (i === 0 || results[i - 1]?.section !== file.section) && (
+                <div aria-hidden="true" className="quick-open-group">
+                  {file.section === "open" ? tr("打开的文件") : tr("最近关闭")}
+                </div>
+              )}
+              <button
+                id={`qo-${i}`}
+                className="quick-open-option"
+                role="option"
+                type="button"
+                tabIndex={-1}
+                aria-selected={i === activeIdx}
+                onClick={() => openFile(file)}
+                onMouseMove={(event) => {
+                  if (handlePointerMoveOnList(event.clientX, event.clientY) || !keyboardNavigatingRef.current) setActiveIdx(i);
+                }}
+                onMouseEnter={(event) => {
+                  const previous = lastPointerRef.current;
+                  const movedFromKnown = previous !== null && (event.clientX !== previous.x || event.clientY !== previous.y);
+                  if (keyboardNavigatingRef.current && !movedFromKnown) return;
+                  lastPointerRef.current = { x: event.clientX, y: event.clientY };
+                  keyboardNavigatingRef.current = false;
+                  setActiveIdx(i);
+                }}
+              >
+                {fileIcon(file.path, { size: 18, className: "quick-open-file-icon" })}
+                <span title={file.path} style={{ flex: 1, minWidth: 0 }}>
+                  <span className="quick-open-option-name">{file.name}</span>
+                  <span className="quick-open-option-path">
+                    {file.path}
+                  </span>
                 </span>
-              </span>
-            </button>
+              </button>
+            </Fragment>
           ))}
         </div>
         <div

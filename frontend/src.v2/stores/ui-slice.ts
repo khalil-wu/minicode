@@ -70,6 +70,7 @@ import { visitNavigationRoot } from "../lib/page-navigation";
 
 const CLOSED_OVERLAYS = {
   commandPaletteOpen: false,
+  commandPaletteInitialQuery: "",
   taskRunnerOpen: false,
   testExplorerOpen: false,
   pullRequestsOpen: false,
@@ -364,6 +365,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   remoteImagePolicy: initialRemoteImagePolicy(),
   allowedRemoteImageDomains: [],
   commandPaletteOpen: false,
+  commandPaletteInitialQuery: "",
   taskRunnerOpen: false,
   testExplorerOpen: false,
   pullRequestsOpen: false,
@@ -645,14 +647,22 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   toggleCommandPalette: () =>
     set((s) => {
       if (s.commandPaletteOpen) {
-        return { commandPaletteOpen: false, workspaceSearchTarget: null };
+        return { commandPaletteOpen: false, commandPaletteInitialQuery: "", workspaceSearchTarget: null };
       }
       // Close all other modals when opening command palette
       return {
         ...CLOSED_OVERLAYS,
         commandPaletteOpen: true,
+        commandPaletteInitialQuery: "",
       };
     }),
+  openCommandPalette: (initialQuery = "") =>
+    set(() => ({
+      ...CLOSED_OVERLAYS,
+      commandPaletteOpen: true,
+      commandPaletteInitialQuery: initialQuery,
+      workspaceSearchTarget: null,
+    })),
   toggleSettings: () =>
     set((s) => {
       if (s.settingsOpen) {

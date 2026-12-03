@@ -165,7 +165,7 @@ async def test_registered_cancellation_retains_real_cleanup_and_gates_following_
         invocation = await chain.submit("var tab=await cua.getTab('tab-one',{browser:'iab'});await tab.evaluate({expression:'owned operation'})")
         operation = await runtime.desktop.command("evaluate", "tab-one")
         host = await runtime.wire.until("stdout", lambda frame: frame.get("method") == "minicode/cua/host_request"
-            and frame["params"]["method"] == "execute")
+            and frame["params"]["method"] == "execute" and frame["params"]["params"].get("action") == "evaluate")
         broker = runtime.client._session._request_owners[host["params"]["relatedRequestId"]]["_cua_browser_invocation"]
         assert broker.prepared_tool is invocation.prepared
         assert broker.final_request is invocation.context.final_tool_request
@@ -191,7 +191,7 @@ async def test_registered_observer_failure_has_no_accepted_identity_and_prevents
     async with _registered_runtime(tmp_path, monkeypatch) as chain:
         runtime = chain.runtime
         runtime.desktop.pending_actions.add("get_dom")
-        invocation = await chain.submit("var tab=await cua.getTab('tab-one',{browser:'iab'});await tab.getState()")
+        invocation = await chain.submit("await cua.getTab('tab-one',{browser:'iab'})")
         operation = await runtime.desktop.command("get_dom", "tab-one")
         await asyncio.wait_for(operation.wait_entered.wait(), 3)
         operation.fail_observation = True

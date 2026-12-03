@@ -656,4 +656,21 @@ describe("ContextMenu keyboard navigation", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("propagates mc-editor-menu-surface to nested submenus while keeping default menus unaffected", () => {
+    menuLayout(200, 120);
+    render(
+      <ContextMenu
+        className="mc-editor-menu-surface"
+        position={{ x: 10, y: 10 }}
+        onClose={vi.fn()}
+        items={[{ label: "More", submenu: [{ label: "Nested" }] }]}
+      />,
+    );
+    const root = screen.getByRole("menu");
+    expect(root.classList.contains("mc-editor-menu-surface")).toBe(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "More" }));
+    const child = screen.getByRole("menu", { name: "More" });
+    expect(child.classList.contains("mc-editor-menu-surface")).toBe(true);
+  });
 });

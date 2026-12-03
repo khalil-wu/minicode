@@ -41,6 +41,7 @@ type SelectMenuProps = ({
   disabled?: boolean;
   loading?: boolean;
   className?: string;
+  popoverClassName?: string;
   style?: CSSProperties;
   menuMaxHeight?: number;
   menuTitle?: string;
@@ -122,6 +123,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
     disabled = false,
     loading = false,
     className = "",
+    popoverClassName = "",
     style,
     menuMaxHeight = 280,
     menuTitle,
@@ -461,7 +463,11 @@ export const SelectMenu = (props: SelectMenuProps) => {
           tabIndex={-1}
           aria-label={ariaLabel}
           onKeyDown={event => { if (event.target === event.currentTarget) handleOptionKeyDown(event, activeSearchOption); }}
-          className={`mc-select-popover${className.split(/\s+/).includes("mc-select-menu-mono") ? " mc-select-menu-mono" : ""}`}
+          className={[
+            "mc-select-popover",
+            className.split(/\s+/).includes("mc-select-menu-mono") ? "mc-select-menu-mono" : "",
+            popoverClassName,
+          ].filter(Boolean).join(" ")}
           data-placement={position.above ? "top" : "bottom"}
           data-settings-select={settingsSelect ? "true" : undefined}
           style={{ left: position.left, top: position.top, minWidth: position.width, width: menuWidth, maxHeight: position.maxHeight }}

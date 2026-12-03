@@ -53,6 +53,12 @@ def pollution_sources_from_tool_calls(records: Iterable[Any]) -> list[str]:
         source = external_context_source(
             raw_record.get("name") or raw_record.get("tool_name")
         )
+        if source is None and (
+            raw_record.get("external_context") is True
+            or raw_record.get("externalContext") is True
+        ):
+            name = str(raw_record.get("name") or raw_record.get("tool_name") or "").strip().lower()
+            source = name or "external_context"
         if source is None or source in seen:
             continue
         seen.add(source)

@@ -15,6 +15,24 @@ class SkillsConfiguration:
     bundled_enabled: bool = True
     max_context_tokens: int | None = None
     rules: tuple[tuple[str, str, bool], ...] = ()
+    cloud_enabled: bool = True
+
+
+def _parse_cloud_enabled(effective: Mapping[str, Any]) -> bool:
+    cloud = effective.get("cloud")
+    if cloud is None:
+        return True
+    if not isinstance(cloud, Mapping):
+        raise ValueError("cloud configuration must be a table")
+    cloud_skills = cloud.get("skills")
+    if cloud_skills is None:
+        return True
+    if not isinstance(cloud_skills, Mapping):
+        raise ValueError("cloud.skills configuration must be a table")
+    enabled = cloud_skills.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("cloud.skills.enabled must be a boolean")
+    return enabled
 
 
 def _parse_options(raw: Mapping[str, Any]) -> tuple[bool, bool, int | None]:
@@ -31,8 +49,10 @@ def _parse_options(raw: Mapping[str, Any]) -> tuple[bool, bool, int | None]:
 
 
 def skills_configuration_from_stack(stack: Any) -> SkillsConfiguration:
-    options = stack.effective_config().get("skills", {})
+    effective = stack.effective_config()
+    options = effective.get("skills", {})
     include, bundled, maximum = _parse_options(options)
+    cloud_enabled = _parse_cloud_enabled(effective)
     rules: list[tuple[str, str, bool]] = []
     for layer in stack.get_layers():
         raw = layer.config.get("skills", {})
@@ -54,4 +74,4 @@ def skills_configuration_from_stack(stack: Any) -> SkillsConfiguration:
                 selector = ("name", name.strip(), enabled)
             rules = [rule for rule in rules if rule[:2] != selector[:2]]
             rules.append(selector)
-    return SkillsConfiguration(include, bundled, maximum, tuple(rules))
+    return SkillsConfiguration(include, bundled, maximum, tuple(rules), cloud_enabled=cloud_enabled)

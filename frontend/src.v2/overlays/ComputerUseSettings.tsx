@@ -15,17 +15,32 @@ export function ComputerUseSettings({ model }: { model: ReturnType<typeof useCom
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
   const data = model.data;
   const busy = model.loading || model.removing !== null || model.pluginPending !== null;
-  const pluginIcon = (control: ComputerUsePluginControl) => resolvedTheme === "dark" && control.plugin_path && control.icon_variants.includes("logo-dark")
-    ? pluginAssetResourceUrlWithToken(control.plugin_path, "logo-dark")
-    : control.icon_url || (control.plugin_path && control.icon_variant ? pluginAssetResourceUrlWithToken(control.plugin_path, control.icon_variant) : undefined);
+  const pluginIcon = (control: ComputerUsePluginControl) => {
+    const workspaceRoot = data?.owner.workspace_root || undefined;
+    if (resolvedTheme === "dark" && control.plugin_path && control.icon_variants.includes("logo-dark")) {
+      return pluginAssetResourceUrlWithToken(control.plugin_path, "logo-dark", undefined, workspaceRoot);
+    }
+    return control.icon_url
+      || (control.plugin_path && control.icon_variant
+        ? pluginAssetResourceUrlWithToken(control.plugin_path, control.icon_variant, undefined, workspaceRoot)
+        : undefined);
+  };
   const remove = async (app: ComputerUseApprovedApp) => {
-    const removeOriginal = model.remove;
-    if (!await showConfirm({
+    const removeOriginal = model.removeWithResult;
+    await showConfirm({
       title: t("要从始终允许的应用中移除“{displayName}”吗？", { displayName: app.display_name }),
       message: t("MiniCode 将在下次电脑操作会话中询问是否使用“{displayName}”。", { displayName: app.display_name }),
       confirmLabel: t("移除"), cancelLabel: t("取消"), danger: true,
-    })) return;
-    if (await removeOriginal(app)) pushToast(t("已移除允许的应用"), "success");
+      onConfirm: async () => {
+        const result = await removeOriginal(app, { surfaceError: false });
+        if (result.ok) {
+          pushToast(t("已移除允许的应用"), "success");
+          return;
+        }
+        if (result.retired) return;
+        return result.error || t("无法移除允许的应用。");
+      },
+    });
   };
   if (!data) return <p className="settings-note" role={model.error ? "alert" : "status"}>
     {model.error || (model.loading ? t("正在加载允许的应用…") : t("尚未连接"))}

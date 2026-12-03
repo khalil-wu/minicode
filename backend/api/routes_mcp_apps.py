@@ -1,6 +1,7 @@
 """Authenticated App host RPC and single-invocation HTML capabilities."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -34,6 +35,14 @@ class AppRequest(AppView):
     params: dict[str, Any]
 
 
+class ViewerHostResource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resource_uri: str
+    path: str
+    host_id: str | None = None
+    extension: str | None = None
+
+
 class OpenViewerAppRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_id: str
@@ -42,6 +51,27 @@ class OpenViewerAppRequest(BaseModel):
     resource_uri: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     workspace_root: str | None = None
+    host_resource: ViewerHostResource | None = None
+
+
+def _extract_tool_error_message(result: Any, fallback: str) -> str:
+    content = getattr(result, "content", None)
+    if content is None and isinstance(getattr(result, "wire_result", None), dict):
+        content = result.wire_result.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+            elif isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+        if parts:
+            return "\n".join(parts)
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    return fallback
 
 
 def _runtime():
@@ -119,7 +149,34 @@ async def open_viewer_app(body: OpenViewerAppRequest):
                 code="source_unavailable",
                 status=502,
             )
+        if body.host_resource is not None:
+            if not body.host_resource.resource_uri.startswith("codex-resource://"):
+                raise MCPAppError(
+                    "host_resource.resource_uri must use the codex-resource:// scheme",
+                    code="invalid_host_resource",
+                    status=400,
+                )
+            if not body.host_resource.path.strip() or "\x00" in body.host_resource.path:
+                raise MCPAppError(
+                    "host_resource.path must be a valid file path",
+                    code="invalid_host_resource",
+                    status=400,
+                )
         result = await client.call_tool(body.tool, body.arguments)
+        wire_error = (
+            bool(result.wire_result.get("isError"))
+            if isinstance(getattr(result, "wire_result", None), dict)
+            else False
+        )
+        if bool(getattr(result, "is_error", False)) or wire_error:
+            raise MCPAppError(
+                _extract_tool_error_message(
+                    result,
+                    f"Viewer tool '{body.server}/{body.tool}' returned an error",
+                ),
+                code="viewer_tool_error",
+                status=502,
+            )
         receipt = _runtime().capture_viewer_invocation(
             conversation_id=body.conversation_id,
             manager=manager,
@@ -130,6 +187,11 @@ async def open_viewer_app(body: OpenViewerAppRequest):
             arguments=body.arguments,
             result=result,
             workspace_root=body.workspace_root or "",
+            host_resource=(
+                body.host_resource.model_dump(exclude_none=True)
+                if body.host_resource is not None
+                else None
+            ),
         )
         return receipt.public_fields()["mcp_app"]
 
@@ -160,6 +222,45 @@ async def open_app(invocation_id: str, scope: AppScope, request: Request):
 async def app_request(invocation_id: str, body: AppRequest):
     async with _app_operation():
         return await _runtime().request(invocation_id, body.conversation_id, body.view_id, body.method, body.params)
+
+
+@router.get("/api/mcp/apps/{invocation_id}/events")
+async def app_events(
+    invocation_id: str,
+    request: Request,
+    conversation_id: str = Query(..., min_length=1),
+    view_id: str = Query(..., min_length=1),
+):
+    async with _app_operation():
+        queue, cleanup = _runtime().open_view_event_stream(invocation_id, conversation_id, view_id)
+
+    async def _stream():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if event is None:
+                    break
+                payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                yield f"event: notification\ndata: {payload}\n\n"
+        finally:
+            cleanup()
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/api/mcp/apps/{invocation_id}/close")

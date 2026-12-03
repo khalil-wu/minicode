@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
@@ -148,5 +150,41 @@ describe("project search and selected replacement UI", () => {
     fireEvent.click(screen.getByRole("button", { name: "应用到编辑缓冲区" }));
     await waitFor(() => expect(applyWorkspaceBufferEdits).toHaveBeenCalledOnce());
     expect(vi.mocked(applyWorkspaceBufferEdits).mock.calls[0][1][0].after).toBe("😀中文 一-一-\r\n\r\nsecond 二-二-\r\n\r\n");
+  });
+
+  it("keeps match toggles inline with the query input and collapses include/exclude details on demand", () => {
+    useAppStore.setState({ workingDirectory: "/search-details-collapse", editorTabs: [], activeTabPath: null, activeEditorPath: null });
+    const view = render(<WorkspaceSearchPanel />);
+    const queryBox = view.container.querySelector(".workspace-search-input");
+    expect(queryBox?.contains(screen.getByRole("textbox", { name: "搜索项目内容" }))).toBe(true);
+    expect(queryBox?.contains(screen.getByRole("button", { name: "区分大小写" }))).toBe(true);
+    expect(queryBox?.contains(screen.getByRole("button", { name: "全词匹配" }))).toBe(true);
+    expect(queryBox?.contains(screen.getByRole("button", { name: "正则表达式" }))).toBe(true);
+
+    // Include/exclude inputs stay collapsed until requested
+    const detailsToggle = screen.getByRole("button", { name: "切换搜索详情" });
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox", { name: "包含文件" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "排除文件" })).toBeNull();
+
+    fireEvent.click(detailsToggle);
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("true");
+    const includeInput = screen.getByRole("textbox", { name: "包含文件" });
+    expect(screen.getByRole("textbox", { name: "排除文件" })).toBeTruthy();
+
+    // Non-empty include keeps details visible across remounts
+    fireEvent.change(includeInput, { target: { value: "src/**" } });
+    view.unmount();
+    render(<WorkspaceSearchPanel />);
+    expect((screen.getByRole("textbox", { name: "包含文件" }) as HTMLInputElement).value).toBe("src/**");
+  });
+
+  it("overrides nested query input border/padding with higher specificity and excludes it from global focus-visible border overrides", () => {
+    const searchCss = readFileSync(path.resolve(__dirname, "WorkspaceSearchPanel.css"), "utf8");
+    const polishCss = readFileSync(path.resolve(__dirname, "../styles/ui-polish.css"), "utf8");
+    expect(searchCss).toContain(".workspace-search-form .workspace-search-input input:not([type=checkbox])");
+    expect(searchCss).toContain("height:26px; min-height:26px;");
+    expect(searchCss).toContain(".workspace-search-input:focus-within");
+    expect(polishCss).toContain(".workspace-search-input input,");
   });
 });

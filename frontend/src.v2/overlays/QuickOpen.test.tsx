@@ -19,9 +19,12 @@ vi.mock("../desktop/runtime", () => ({
 }));
 vi.mock("../hooks/useFocusTrap", () => ({
   useFocusTrap: () => undefined,
+  hasActiveFocusTrap: () => false,
 }));
 
 import { QuickOpen } from "./QuickOpen";
+import { CommandPalette } from "./CommandPalette";
+import { registerWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
 import { useAppStore } from "../stores";
 import { resetEditorDraftStorageForTests } from "../stores/editor-drafts";
 
@@ -47,7 +50,11 @@ describe("QuickOpen", () => {
       quickOpenVisible: true,
       quickOpenResults: [],
       quickOpenLoading: false,
+      commandPaletteOpen: false,
+      commandPaletteInitialQuery: "",
       editorTabs: [],
+      closedEditorTabs: [],
+      activeTabPath: null,
       editorOpenRequests: [],
       workingDirectory: "C:\\workspace-a",
       conversationId: "conversation-a",
@@ -449,5 +456,116 @@ describe("QuickOpen", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("preserves >filter query when transferring from QuickOpen to CommandPalette and runs the active editor command", async () => {
+    const formatRun = vi.fn();
+    const editorFocus = vi.fn();
+    const unregister = registerWorkspaceEditorSurface("C:\\workspace-a", "src/app.ts", {
+      getSelection: () => null,
+      getPosition: () => ({ lineNumber: 1, column: 1 }),
+      getModel: () => null,
+      getAction: (id) => (id === "editor.action.formatDocument" ? { run: formatRun } : null),
+      executeEdits: () => {},
+      focus: editorFocus,
+      onDidChangeCursorPosition: () => ({ dispose() {} }),
+      onDidChangeCursorSelection: () => ({ dispose() {} }),
+      onDidChangeModel: () => ({ dispose() {} }),
+      onDidChangeModelContent: () => ({ dispose() {} }),
+      onDidDispose: () => ({ dispose() {} }),
+    });
+    try {
+      useAppStore.setState({
+        appMode: "code",
+        quickOpenVisible: true,
+        commandPaletteOpen: false,
+        commandPaletteInitialQuery: "",
+        workingDirectory: "C:\\workspace-a",
+        activeTabPath: "src/app.ts",
+        panelSlots: [{ id: "editor-1", kind: "editor", label: "Editor", focused: true }],
+      });
+      render(
+        <>
+          <QuickOpen />
+          <CommandPalette />
+        </>,
+      );
+
+      const quickInput = screen.getByRole("combobox", { name: "搜索文件" });
+      fireEvent.change(quickInput, { target: { value: ">Format Document" } });
+      fireEvent.keyDown(quickInput, { key: "Enter" });
+
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+      const paletteInput = screen.getByPlaceholderText("搜索命令或会话…") as HTMLInputElement;
+      expect(paletteInput.value).toBe("Format Document");
+
+      const options = screen.getAllByRole("option");
+      expect(options).toHaveLength(1);
+      expect(options[0].textContent).toContain("格式化文档");
+
+      fireEvent.keyDown(paletteInput, { key: "Enter" });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(useAppStore.getState().commandPaletteInitialQuery).toBe("");
+      expect(editorFocus).toHaveBeenCalledTimes(1);
+      expect(formatRun).toHaveBeenCalledTimes(1);
+
+      // Reopening CommandPalette via normal toggle starts with an empty query.
+      act(() => useAppStore.getState().toggleCommandPalette());
+      expect((screen.getByPlaceholderText("搜索命令或会话…") as HTMLInputElement).value).toBe("");
+    } finally {
+      unregister();
+    }
+  });
+
+  it("shows recently closed files in empty QuickOpen alongside open tabs and reopens them on Enter", () => {
+    useAppStore.setState({
+      quickOpenVisible: true,
+      workingDirectory: "C:\\workspace-a",
+      editorTabs: [
+        { id: "open-1", path: "src/open.ts", content: "", original: "", loading: false, lastActivated: 10 },
+      ],
+      closedEditorTabs: ["src/older.ts", "src/open.ts", "src/recent-closed.ts"],
+    });
+    render(<QuickOpen />);
+
+    expect(screen.getByText("打开的文件")).toBeTruthy();
+    expect(screen.getByText("最近关闭")).toBeTruthy();
+
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(3);
+    expect(options[0].textContent).toContain("open.ts");
+    expect(options[1].textContent).toContain("recent-closed.ts");
+    expect(options[2].textContent).toContain("older.ts");
+
+    // Navigate down to the most recently closed file and open it.
+    const input = screen.getByRole("combobox", { name: "搜索文件" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(options[1].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(useAppStore.getState().editorOpenRequests.at(-1)?.path).toBe("src/recent-closed.ts");
+    expect(useAppStore.getState().quickOpenVisible).toBe(false);
+  });
+
+  it("shows recently closed files in empty QuickOpen even when all editor tabs are closed", () => {
+    useAppStore.setState({
+      quickOpenVisible: true,
+      workingDirectory: "C:\\workspace-a",
+      editorTabs: [],
+      closedEditorTabs: ["src/first-closed.ts", "src/last-closed.ts"],
+    });
+    render(<QuickOpen />);
+
+    expect(screen.queryByText("打开的文件")).toBeNull();
+    expect(screen.getByText("最近关闭")).toBeTruthy();
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0].textContent).toContain("last-closed.ts");
+    expect(options[1].textContent).toContain("first-closed.ts");
   });
 });

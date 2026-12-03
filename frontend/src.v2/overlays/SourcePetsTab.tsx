@@ -76,12 +76,17 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
       const broadcast = broadcastVersion.current;
       try {
         const next = await api.update({ size });
-        if (subscription === subscriptionVersion.current && revision === sizeWriteRevision.current) {
+        if (subscription === subscriptionVersion.current) {
           if (broadcast === broadcastVersion.current) setState(next);
-          setSizeDraft(null); setSizeError(false);
+          if (revision === sizeWriteRevision.current) {
+            setSizeDraft(null); setSizeError(false);
+          }
         }
       } catch {
-        if (subscription === subscriptionVersion.current && revision === sizeWriteRevision.current) setSizeError(true);
+        if (subscription === subscriptionVersion.current && revision === sizeWriteRevision.current) {
+          setSizeDraft(null);
+          setSizeError(true);
+        }
       } finally {
         if (subscription === subscriptionVersion.current && revision === sizeWriteRevision.current) sizePending.current = false;
       }
@@ -130,7 +135,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         {state.issues.map(issue => <p className="settings-pets-issue" key={issue} role="alert">{issue}</p>)}
       </>}
     </section>
-    {active && customizing && state && selected && <PetCustomizeDialog size={displayedSize} error={sizeError} onClose={() => setCustomizing(false)} onSize={updateSize} />}
+    {active && customizing && state && selected && <PetCustomizeDialog size={displayedSize} error={sizeError} onClose={() => { setCustomizing(false); if (!sizePending.current && sizeError) { setSizeDraft(null); setSizeError(false); } }} onSize={updateSize} />}
   </>;
 }
 

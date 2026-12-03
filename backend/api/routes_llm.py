@@ -68,6 +68,8 @@ async def reset_memory_settings_api(request: MemoryResetRequest):
         return await reset_host_memory(confirmed=request.confirmed)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
+    except TimeoutError as error:
+        raise HTTPException(503, str(error) or "Memory is busy; please try again.") from error
 
 
 @router.get("/api/settings/memory")

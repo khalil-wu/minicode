@@ -402,6 +402,11 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             enabled=feature_flags.enabled("plugins", True), disabled_plugin_ids=disabled_plugin_ids, warnings=warnings)
         if disabled_roots:
             catalog.entries = [entry for entry in catalog.entries if entry.authority_id not in disabled_roots]
+        if getattr(skills, "cloud_skill_state", None) is not None:
+            await skills.prepare_step_skill_catalog(
+                turn_id=turn_id,
+                discovery_v2=bool(feature_flags.enabled("skill_discovery_v2", False)),
+            )
         for config in reversed(plugins):
             current = configs.get(config.name)
             if current is None or current.source.startswith("plugin:"):

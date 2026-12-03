@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from backend.agent.guardian.action import GuardianAction
+from backend.agent.guardian.node_repl import is_builtin_computer_use_tool
 from backend.mcp.registry import MCPToolProxy
 from backend.tools.browser_control_tool import BrowserControlTool
 from backend.permissions.grants import permission_context_with_grants
@@ -48,6 +49,10 @@ async def review_tool_request(request, context, registry):
         permission=permission)
     action = GuardianAction.from_tool_request(request, owned, mcp_metadata=mcp_metadata)
     if isinstance(tool, MCPToolProxy) or browser_strict:
-        action = replace(action, tool_descriptions=mcp_metadata["tool_description"])
+        action = replace(
+            action,
+            tool_descriptions=mcp_metadata["tool_description"],
+            computer_use=is_builtin_computer_use_tool(tool) if isinstance(tool, MCPToolProxy) else False,
+        )
     receipt = await service.decide(action, owned, strict_auto_review=owned.permission.strict_auto_review)
     return receipt.approval_response() if receipt is not None else None

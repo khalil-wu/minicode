@@ -422,7 +422,23 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
     })}</div>{historyOpenError && <p className="settings-import-error" role="alert">{historyOpenError}</p>}{!showAllHistory && stateHistory.length > 3 && <button type="button" className="settings-action-button" onClick={() => setShowAllHistory(true)}>{text.viewMore}</button>}</section>}
     {active && selection && selectionDialog}
     {resultDialog}
-    {active && customize && syncState && <SyncSelectionDialog text={text} itemTypes={Array.isArray(state?.item_types) ? state.item_types : []} selected={syncItemTypes} initialAllCategories={syncState.sync_all_categories ?? false} busy={syncSaving} error={syncError} onChange={() => setSyncError("")} onClose={() => setCustomize(false)} onSave={(types, all) => void saveSync(syncState.enabled, types, all)} />}
+    {active && customize && syncState && (() => {
+      const allCategoriesOrder = Object.keys(text.categories) as ItemType[];
+      const connectedSet = new Set(Array.isArray(state?.connected_provider_ids) ? state.connected_provider_ids : []);
+      const present = new Set<ItemType>(Array.isArray(state?.item_types) ? state.item_types : []);
+      for (const item of detection?.items ?? []) {
+        if (connectedSet.has(item.provider_id) && allCategoriesOrder.includes(item.item_type)) {
+          present.add(item.item_type);
+        }
+      }
+      if (!syncState.sync_all_categories) {
+        for (const kind of syncItemTypes) {
+          if (allCategoriesOrder.includes(kind)) present.add(kind);
+        }
+      }
+      const derivedItemTypes = allCategoriesOrder.filter(kind => present.has(kind));
+      return <SyncSelectionDialog text={text} itemTypes={derivedItemTypes.length > 0 ? derivedItemTypes : allCategoriesOrder} selected={syncItemTypes} initialAllCategories={syncState.sync_all_categories ?? false} busy={syncSaving} error={syncError} onChange={() => setSyncError("")} onClose={() => setCustomize(false)} onSave={(types, all) => void saveSync(syncState.enabled, types, all)} />;
+    })()}
     <section className="settings-group">
       <div className="settings-card">
         <details
@@ -610,9 +626,9 @@ function SyncSelectionDialog({ text, itemTypes, selected, initialAllCategories, 
   const [allCategories, setAllCategories] = useState(initialAllCategories);
   const [showAll, setShowAll] = useState(false);
   const dialog = useFocusTrap(true);
-  const visibleTypes = showAll ? allTypes : itemTypes;
+  const visibleTypes = showAll ? allTypes : (itemTypes.length > 0 ? itemTypes : allTypes);
   const hasSelection = allCategories || types.size > 0;
-  return createPortal(<div ref={dialog} className="mc-project-dialog-backdrop"><form role="dialog" aria-modal="true" aria-label={text.content} className="mc-project-dialog settings-import-dialog settings-import-sync-dialog" tabIndex={-1} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); } }} onSubmit={event => { event.preventDefault(); if (hasSelection && !busy) onSave(allCategories ? allTypes : [...types], allCategories); }}>
+  return createPortal(<div ref={dialog} className="mc-project-dialog-backdrop"><form role="dialog" aria-modal="true" aria-label={text.content} className="mc-project-dialog settings-import-dialog settings-import-sync-dialog" tabIndex={-1} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); } }} onSubmit={event => { event.preventDefault(); if (hasSelection && !busy) onSave(allCategories ? allTypes : Array.from(types), allCategories); }}>
     <header><h2>{text.content}</h2><p>{text.syncDescription}</p></header>
     <div className="settings-import-content settings-import-sync-categories">
       {visibleTypes.map(type => {
@@ -621,7 +637,7 @@ function SyncSelectionDialog({ text, itemTypes, selected, initialAllCategories, 
           <span className="settings-import-choice-icon"><Icon size={20} /></span>
           <span className="settings-import-choice-copy"><span>{text.categories[type]}</span>{type === "commands" ? <small>{text.syncCommandHint}</small> : null}</span>
           <input type="checkbox" disabled={busy} checked={allCategories || types.has(type)} onChange={event => {
-            const next = new Set(allCategories ? allTypes : types);
+            const next = new Set(allCategories ? visibleTypes : types);
             event.target.checked ? next.add(type) : next.delete(type);
             setTypes(next); setAllCategories(false); onChange();
           }} />
@@ -632,7 +648,7 @@ function SyncSelectionDialog({ text, itemTypes, selected, initialAllCategories, 
       <div className="settings-import-sync-all">
         <div className="settings-import-choice-copy"><span>{text.syncAllCategories}</span><small>{text.syncAllCategoriesDetail}</small></div>
         <button type="button" role="switch" className="settings-toggle" aria-label={text.syncAllCategories} aria-checked={allCategories} data-active={allCategories} disabled={busy}
-          onClick={() => { if (allCategories) setTypes(new Set(allTypes)); setAllCategories(!allCategories); onChange(); }}><span /></button>
+          onClick={() => { if (allCategories) setTypes(new Set(visibleTypes)); setAllCategories(!allCategories); onChange(); }}><span /></button>
       </div>
       {itemTypes.length < allTypes.length && <div className="settings-import-sync-all">
         <div className="settings-import-choice-copy"><span>{text.syncShowAll}</span><small>{text.syncShowAllDetail}</small></div>

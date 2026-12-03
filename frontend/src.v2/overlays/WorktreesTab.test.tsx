@@ -149,7 +149,7 @@ it.each([false, true])("retires reopened reads and preserves the write outcome (
   expect(signal.aborted).toBe(true);
   await act(async () => { reads[0](response({ detail: "Obsolete reopened read" }, 503)); reads[1](response({ worktrees: [] })); reads[2](response({ repositories: [] })); });
   expect(toggle().getAttribute("aria-checked")).toBe(String(!failed));
-  if (failed) expect(screen.getByRole("alert").textContent).toContain("Preference write denied");
+  if (failed) expect(screen.getByRole("alert").textContent).toBe("无法保存工作树偏好设置。");
   else expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -271,7 +271,7 @@ it("declares and updates dialog trigger accessibility attributes on the auto cle
   fireEvent.click(toggleSwitch());
   const dialog4 = await screen.findByRole("dialog", { name: "停用工作树自动删除？" });
   fireEvent.click(within(dialog4).getByRole("button", { name: "停用自动删除", exact: true }));
-  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Auto cleanup save failed"));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存工作树偏好设置。"));
   expect(toggleSwitch().getAttribute("aria-checked")).toBe("true");
   expect(toggleSwitch().getAttribute("aria-haspopup")).toBe("dialog");
   expect(toggleSwitch().getAttribute("aria-expanded")).toBe("false");
@@ -626,5 +626,46 @@ it("FE-WORKTREE-LINKED-CHAT-MENU-KEYBOARD: focuses first item on open, supports 
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
     vi.unstubAllGlobals();
+  }
+});
+
+it("FE-WORKTREE-PREFERENCE-SAVE-ERROR-RAW: shows localized save errors without leaking raw filesystem details and preserves keep_count draft", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  let failPut = true;
+  let current = { ...preferences };
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "PUT") {
+      if (failPut) return response({ detail: "[Errno 21] Is a directory: '/tmp/minicode-data/worktree-settings.json'" }, 500);
+      current = { ...current, ...JSON.parse(init.body) };
+      return response(current);
+    }
+    return url.pathname === "/api/settings/worktrees" ? response(current) : snapshot(url);
+  });
+  try {
+    const view = render(<LanguageProvider locale="zh-CN"><WorktreesTab /></LanguageProvider>); await ready();
+    const keepInput = screen.getByRole("spinbutton", { name: "保留的工作树数量" }) as HTMLInputElement;
+    fireEvent.change(keepInput, { target: { value: "21" } });
+    fireEvent.blur(keepInput);
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存自动删除保留数量。"));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/Errno|worktree-settings\.json|Is a directory/i);
+    expect(keepInput.value).toBe("21");
+    expect(errorSpy).toHaveBeenCalled();
+
+    view.rerender(<LanguageProvider locale="en-US"><WorktreesTab /></LanguageProvider>);
+    const enKeepInput = screen.getByRole("spinbutton", { name: "Number of worktrees to keep" }) as HTMLInputElement;
+    fireEvent.change(enKeepInput, { target: { value: "22" } });
+    fireEvent.blur(enKeepInput);
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Failed to save auto-delete limit."));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/Errno|worktree-settings\.json|无法保存/i);
+    expect(enKeepInput.value).toBe("22");
+
+    failPut = false;
+    fireEvent.blur(enKeepInput);
+    await waitFor(() => expect(current.keep_count).toBe(22));
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    errorSpy.mockRestore();
   }
 });

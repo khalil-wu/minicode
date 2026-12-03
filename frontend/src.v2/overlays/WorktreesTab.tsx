@@ -144,7 +144,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     const target = neighbor ?? inventory.querySelector<HTMLElement>("[data-worktree-inventory-heading]");
     target?.focus({ preventScroll: true });
   }, [loading, removing, trees]);
-  const write = async (path: string, patch: unknown, receive: (value: unknown) => void) => {
+  const write = async (path: string, patch: unknown, receive: (value: unknown) => void, errorMessage: string) => {
     // A read that started before this write could land after it and revert the
     // saved value; cancel it and reload once the write has settled.
     const interrupted = readOperation.current && !readOperation.current.signal.aborted;
@@ -156,7 +156,10 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       receive(await response.json());
       saved = true; setError("");
-    } catch (reason) { setError(describeError(reason)); }
+    } catch (reason) {
+      console.error("[worktrees] write_failed", { path, patch, reason });
+      setError(errorMessage);
+    }
     finally {
       const overlapped = readOperation.current && !readOperation.current.signal.aborted;
       readOperation.current?.abort(); readOperation.current = undefined;
@@ -165,15 +168,25 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     }
     return saved;
   };
-  const save = (patch: Partial<Preferences>) => write("/api/settings/worktrees", patch, value => {
-    setPreferences(value as Preferences);
-    if ("worktree_root" in patch) setRoot(null);
-    if ("keep_count" in patch) setCount(null);
-  });
+  const save = (patch: Partial<Preferences>) => write(
+    "/api/settings/worktrees",
+    patch,
+    value => {
+      setPreferences(value as Preferences);
+      if ("worktree_root" in patch) setRoot(null);
+      if ("keep_count" in patch) setCount(null);
+    },
+    "keep_count" in patch ? t("无法保存自动删除保留数量。") : t("无法保存工作树偏好设置。"),
+  );
   const saveRepository = (row: RepositoryPreference, preference: CreationPreference | null) =>
-    write("/api/settings/worktrees/repositories", { repository: row.repository, cwd: row.cwd, preference }, value => {
-      setRepositories((value as { repositories: RepositoryPreference[] }).repositories);
-    });
+    write(
+      "/api/settings/worktrees/repositories",
+      { repository: row.repository, cwd: row.cwd, preference },
+      value => {
+        setRepositories((value as { repositories: RepositoryPreference[] }).repositories);
+      },
+      t("无法保存仓库工作树规则。"),
+    );
   const remove = async (tree: ManagedWorktree, trigger?: HTMLElement | null) => {
     if (!active || removalOperation.current || busy || !tree.can_remove) return;
     const operation = removalOperation.current = Symbol();

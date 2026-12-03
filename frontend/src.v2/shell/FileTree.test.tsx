@@ -161,7 +161,8 @@ describe("FileTree directory request ownership", () => {
     mocks.searchWorkspaceFiles.mockRejectedValueOnce(new Error("Search permission denied"))
       .mockResolvedValueOnce([{ path: "needle.ts", name: "needle.ts" }]);
     render(<FileTree />);
-    fireEvent.change(await screen.findByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "needle" } });
+    fireEvent.click(await screen.findByRole("button", { name: "在树中查找文件" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "needle" } });
 
     expect((await screen.findByRole("alert")).textContent).toContain("Search permission denied");
     expect(screen.queryByText(/没有与/)).toBeNull();
@@ -190,7 +191,8 @@ describe("FileTree directory request ownership", () => {
     mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
     mocks.searchWorkspaceFiles.mockReturnValueOnce(oldSearch.promise).mockResolvedValue([{ path: "new-file.ts", name: "new-file.ts" }]);
     render(<FileTree />);
-    fireEvent.change(await screen.findByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "file" } });
+    fireEvent.click(await screen.findByRole("button", { name: "在树中查找文件" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "file" } });
     await waitFor(() => expect(mocks.searchWorkspaceFiles).toHaveBeenCalledTimes(1));
     act(() => useAppStore.setState({ workingDirectory: "workspace-b" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "file" } });
@@ -351,5 +353,110 @@ describe("FileTree directory request ownership", () => {
     expect(screen.getByText("b.ts")).toBeTruthy();
     expect(screen.getByRole("treeitem", { name: "src", expanded: true })).toBeTruthy();
     expect(readExpandedPaths(rootB)).toEqual(new Set([`${rootB}/src`]));
+  });
+
+  it("supports Meta/Ctrl multi-select, Shift range select, Escape clear, and batch context menu ownership", async () => {
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        { name: "alpha.ts", path: "alpha.ts", is_dir: false },
+        { name: "beta.ts", path: "beta.ts", is_dir: false },
+        { name: "gamma.ts", path: "gamma.ts", is_dir: false },
+      ],
+    });
+    render(<FileTree />);
+    const alpha = await screen.findByRole("treeitem", { name: /alpha\.ts/ });
+    const beta = screen.getByRole("treeitem", { name: /beta\.ts/ });
+    const gamma = screen.getByRole("treeitem", { name: /gamma\.ts/ });
+
+    // Click alpha, then Meta-click beta -> both alpha and beta are selected
+    fireEvent.click(alpha);
+    fireEvent.click(beta, { metaKey: true });
+    expect(alpha.getAttribute("data-multi-selected")).toBe("true");
+    expect(beta.getAttribute("data-multi-selected")).toBe("true");
+    expect(gamma.getAttribute("data-multi-selected")).toBeNull();
+    expect(screen.getByText("已选择 2 项")).toBeTruthy();
+
+    // Right-clicking a selected item opens batch context menu scoped to the 2 selected items
+    fireEvent.contextMenu(beta, { clientX: 20, clientY: 20 });
+    expect(screen.getByRole("menuitem", { name: "在编辑器中打开 (2)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "复制路径 (2)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "复制相对路径 (2)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "删除 (2)" })).toBeTruthy();
+
+    // Shift-clicking gamma from alpha selects the full visible range [alpha, beta, gamma]
+    fireEvent.click(alpha);
+    fireEvent.click(gamma, { shiftKey: true });
+    expect(alpha.getAttribute("data-multi-selected")).toBe("true");
+    expect(beta.getAttribute("data-multi-selected")).toBe("true");
+    expect(gamma.getAttribute("data-multi-selected")).toBe("true");
+    expect(screen.getByText("已选择 3 项")).toBeTruthy();
+
+    // Escape clears multi-selection
+    act(() => gamma.focus());
+    fireEvent.keyDown(gamma, { key: "Escape" });
+    expect(screen.queryByText(/已选择/)).toBeNull();
+    expect(alpha.getAttribute("data-multi-selected")).toBeNull();
+
+    // Right-clicking an unselected item collapses multi-selection to single-item menu
+    fireEvent.click(alpha, { metaKey: true });
+    fireEvent.click(beta, { metaKey: true });
+    expect(screen.getByText("已选择 2 项")).toBeTruthy();
+    fireEvent.contextMenu(gamma, { clientX: 30, clientY: 30 });
+    expect(screen.queryByRole("menuitem", { name: "删除 (2)" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "重命名…" })).toBeTruthy();
+  });
+
+  it("opens the tree find widget on demand, returns focus to the tree on Escape, and uses 22px VS Code Explorer density", async () => {
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        { name: "src", path: "src", is_dir: true, children: [{ name: "index.ts", path: "src/index.ts", is_dir: false }] },
+        { name: "README.md", path: "README.md", is_dir: false },
+      ],
+    });
+    useAppStore.setState({
+      editorTabs: [
+        { id: "t1", path: "README.md", content: "edited", original: "orig", loading: false },
+      ],
+      activeEditorPath: "README.md",
+    });
+
+    const view = render(<FileTree />);
+    const srcRow = await screen.findByRole("treeitem", { name: /src/ });
+
+    // Tree find widget is closed by default (not a permanent filter box)
+    expect(screen.queryByRole("textbox", { name: "搜索工作区文件" })).toBeNull();
+
+    // VS Code 22px compact tree row density, 4px radius, 8px nested indent
+    expect(srcRow.style.height).toBe("22px");
+    expect(srcRow.style.borderRadius).toBe("4px");
+    expect(srcRow.style.paddingLeft).toBe("6px");
+    fireEvent.click(srcRow);
+    const childRow = await screen.findByRole("treeitem", { name: /index\.ts/ });
+    expect(childRow.style.paddingLeft).toBe("14px");
+
+    // Collapsible root section hides and restores tree rows cleanly
+    const rootHeader = view.container.querySelector<HTMLButtonElement>(".file-tree-section-header")!;
+    expect(rootHeader.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(rootHeader);
+    expect(rootHeader.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("treeitem", { name: /README\.md/ })).toBeNull();
+    fireEvent.click(rootHeader);
+    expect(screen.getByRole("treeitem", { name: /README\.md/ })).toBeTruthy();
+
+    // Keyboard '/' in tree opens the on-demand find widget; Escape closes it and returns focus to the tree
+    const readmeRow = screen.getByRole("treeitem", { name: /README\.md/ });
+    act(() => readmeRow.focus());
+    fireEvent.keyDown(readmeRow, { key: "/" });
+    const findInput = screen.getByRole("textbox", { name: "搜索工作区文件" });
+    fireEvent.change(findInput, { target: { value: "index" } });
+    fireEvent.keyDown(findInput, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "搜索工作区文件" })).toBeNull();
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
   });
 });

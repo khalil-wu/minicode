@@ -219,6 +219,98 @@ def _parse_page_limit(raw: Any, *, default: int, maximum: int) -> int:
     return max(1, min(maximum, raw))
 
 
+def _parse_defer_output(raw: Any) -> dict[str, bool] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise JsonRpcError(INVALID_PARAMS, "deferOutput must be an object")
+    command_execution = raw.get("commandExecution", False)
+    if command_execution is None:
+        command_execution = False
+    if not isinstance(command_execution, bool):
+        raise JsonRpcError(INVALID_PARAMS, "deferOutput.commandExecution must be a boolean")
+    mcp_tool_call = raw.get("mcpToolCall", False)
+    if mcp_tool_call is None:
+        mcp_tool_call = False
+    if not isinstance(mcp_tool_call, bool):
+        raise JsonRpcError(INVALID_PARAMS, "deferOutput.mcpToolCall must be a boolean")
+    if not command_execution and not mcp_tool_call:
+        return None
+    return {
+        "commandExecution": command_execution,
+        "mcpToolCall": mcp_tool_call,
+    }
+
+
+def _is_plain_mcp_output_text(block: Any) -> str | None:
+    if not isinstance(block, Mapping):
+        return None
+    if len(block) != 2 or block.get("type") != "text":
+        return None
+    text = block.get("text")
+    if not isinstance(text, str):
+        return None
+    idx = 0
+    while idx < len(text) and (text[idx].isspace() or text[idx] == "﻿"):
+        idx += 1
+    trimmed = text[idx:]
+    if trimmed.startswith(("{", "[", "```", "~~~")):
+        return None
+    return text
+
+
+def _is_deferrable_mcp_result(result: Any) -> bool:
+    if not isinstance(result, Mapping):
+        return False
+    if result.get("structuredContent") is not None or result.get("_meta") is not None:
+        return False
+    content = result.get("content")
+    if not isinstance(content, list) or not content:
+        return False
+    has_text = False
+    for block in content:
+        text = _is_plain_mcp_output_text(block)
+        if text is None:
+            return False
+        if text:
+            has_text = True
+    return has_text
+
+
+def _defer_item_output(item: dict[str, Any], options: Mapping[str, bool]) -> bool:
+    item_type = item.get("type")
+    if (
+        item_type == "commandExecution"
+        and options.get("commandExecution")
+        and item.get("status") == "completed"
+        and type(item.get("exitCode")) is int
+        and item.get("exitCode") == 0
+        and isinstance(item.get("aggregatedOutput"), str)
+        and len(item["aggregatedOutput"]) > 0
+    ):
+        item["aggregatedOutput"] = None
+        return True
+    if (
+        item_type == "mcpToolCall"
+        and options.get("mcpToolCall")
+        and item.get("status") == "completed"
+        and item.get("server") != "codex_app"
+        and item.get("error") is None
+        and item.get("mcpAppResourceUri") is None
+        and item.get("mcpAppUi") is None
+    ):
+        app_ctx = item.get("appContext")
+        if app_ctx is not None and (not isinstance(app_ctx, Mapping) or app_ctx.get("resourceUri") is not None):
+            return False
+        result = item.get("result")
+        if isinstance(result, dict) and _is_deferrable_mcp_result(result):
+            result["content"] = []
+            if "aggregatedOutput" in item:
+                item["aggregatedOutput"] = None
+            return True
+    return False
+
+
 def _parse_items_view(raw: Any) -> str:
     if raw is None:
         return "summary"
@@ -540,6 +632,84 @@ def _carry_app_server_snapshot_keys(
         for key, value in source_snapshot.items():
             if str(key).startswith("app_server_") and key not in target_snapshot:
                 target_snapshot[key] = copy.deepcopy(value)
+    return target_snapshot
+
+
+def _strip_app_server_snapshot_keys(snapshot: Any) -> dict[str, Any]:
+    if not isinstance(snapshot, Mapping):
+        return {}
+    return {
+        key: copy.deepcopy(value)
+        for key, value in snapshot.items()
+        if not str(key).startswith("app_server_") and key != "inactive_context_windows"
+    }
+
+
+def _append_compaction_checkpoint(
+    target_snapshot: dict[str, Any],
+    *,
+    compaction_id: str,
+    turn_id: str,
+    snapshot: Mapping[str, Any],
+) -> None:
+    clean_snapshot = _strip_app_server_snapshot_keys(snapshot)
+    if not clean_snapshot.get("history"):
+        return
+    existing = [
+        copy.deepcopy(cp)
+        for cp in (target_snapshot.get("app_server_compaction_checkpoints") or [])
+        if isinstance(cp, Mapping) and str(cp.get("compaction_id") or "") != compaction_id
+    ]
+    existing.append({
+        "compaction_id": compaction_id,
+        "turn_id": turn_id,
+        "snapshot": clean_snapshot,
+    })
+    target_snapshot["app_server_compaction_checkpoints"] = existing[-20:]
+
+
+def _compaction_message_identifiers(msg: Mapping[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    for field in ("id", "turn_id"):
+        val = str(msg.get(field) or "").strip()
+        if val:
+            ids.add(val)
+    blocks = msg.get("blocks")
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, Mapping) and block.get("itemKind") == "context_compaction":
+                bid = str(block.get("id") or "").strip()
+                if bid:
+                    ids.add(bid)
+    return ids
+
+
+def _prune_compaction_checkpoints(
+    target_snapshot: dict[str, Any],
+    kept_transcript: list[dict[str, Any]],
+) -> dict[str, Any]:
+    raw_cps = target_snapshot.get("app_server_compaction_checkpoints")
+    if not isinstance(raw_cps, list):
+        return target_snapshot
+    kept_compact_ids: set[str] = set()
+    for msg in kept_transcript:
+        if isinstance(msg, Mapping) and _is_compaction_transcript_message(msg):
+            kept_compact_ids.update(_compaction_message_identifiers(msg))
+    if not kept_compact_ids:
+        target_snapshot.pop("app_server_compaction_checkpoints", None)
+        return target_snapshot
+    pruned = [
+        cp for cp in raw_cps
+        if isinstance(cp, Mapping)
+        and (
+            str(cp.get("compaction_id") or "").strip() in kept_compact_ids
+            or str(cp.get("turn_id") or "").strip() in kept_compact_ids
+        )
+    ]
+    if pruned:
+        target_snapshot["app_server_compaction_checkpoints"] = pruned
+    else:
+        target_snapshot.pop("app_server_compaction_checkpoints", None)
     return target_snapshot
 
 
@@ -956,6 +1126,23 @@ def _extract_transcript_turns(
                         or tool_started_ms
                     )
                 )
+                raw_mcp_result = call.get("mcpResult") if isinstance(call.get("mcpResult"), Mapping) else (
+                    call.get("mcp_result") if isinstance(call.get("mcp_result"), Mapping) else (
+                        call.get("result") if isinstance(call.get("result"), Mapping) and isinstance(call.get("result", {}).get("content"), list) else None
+                    )
+                )
+                raw_mcp_source = call.get("mcpSource") if isinstance(call.get("mcpSource"), Mapping) else (
+                    call.get("mcp_source") if isinstance(call.get("mcp_source"), Mapping) else None
+                )
+                raw_mcp_app = call.get("mcpApp") if isinstance(call.get("mcpApp"), Mapping) else (
+                    call.get("mcp_app") if isinstance(call.get("mcp_app"), Mapping) else None
+                )
+                raw_mcp_app_ui = call.get("mcpAppUi") if isinstance(call.get("mcpAppUi"), Mapping) else (
+                    call.get("mcp_app_ui") if isinstance(call.get("mcp_app_ui"), Mapping) else None
+                )
+                raw_mcp_app_resource_uri = (
+                    str(call.get("mcpAppResourceUri") or call.get("mcp_app_resource_uri") or "").strip() or None
+                )
                 _append_item(
                     turn,
                     build_v2_tool_item(
@@ -967,6 +1154,11 @@ def _extract_transcript_turns(
                         is_error=is_error,
                         exit_code=exit_code if isinstance(exit_code, int) else None,
                         process_id=process_id,
+                        mcp_result=raw_mcp_result,
+                        mcp_source=raw_mcp_source,
+                        mcp_app=raw_mcp_app,
+                        mcp_app_ui=raw_mcp_app_ui,
+                        mcp_app_resource_uri=raw_mcp_app_resource_uri,
                     ),
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
@@ -1095,6 +1287,69 @@ def _is_compaction_transcript_message(msg: dict[str, Any]) -> bool:
     )
 
 
+_FREEFORM_CUSTOM_TOOL_INPUT_FIELDS: dict[str, str] = {
+    "tool_exec": "code",
+    "apply_patch": "patch",
+}
+
+
+def _extract_legacy_tool_call_args(
+    call: Mapping[str, Any],
+    tool_name: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Extract persisted tool arguments and optional freeform custom input.
+
+    Returns ``(arguments_dict, custom_input_str)`` on success, or ``(None, None)``
+    when the persisted record is missing argument metadata or uses an unknown/corrupt
+    legacy shape so callers explicitly degrade instead of fabricating empty ``{}`` args.
+    """
+    present_keys = [key for key in ("args", "arguments", "input") if key in call]
+    if not present_keys:
+        return None, None
+
+    parsed_args: dict[str, Any] | None = None
+    explicit_custom_input: str | None = None
+    freeform_field = _FREEFORM_CUSTOM_TOOL_INPUT_FIELDS.get(tool_name)
+
+    for key in ("args", "arguments", "input"):
+        if key not in call:
+            continue
+        raw_val = call.get(key)
+        if isinstance(raw_val, Mapping):
+            parsed_args = copy.deepcopy(dict(raw_val))
+            break
+        if key == "arguments" and isinstance(raw_val, str):
+            text = raw_val.strip()
+            if text:
+                try:
+                    decoded = json.loads(text)
+                except (TypeError, ValueError):
+                    return None, None
+                if isinstance(decoded, dict):
+                    parsed_args = copy.deepcopy(decoded)
+                    break
+            return None, None
+        if key == "input" and isinstance(raw_val, str) and freeform_field is not None:
+            parsed_args = {freeform_field: raw_val}
+            explicit_custom_input = raw_val
+            break
+        # Present key has an unknown or unsupported shape (e.g. list/int/None/str on function tool).
+        return None, None
+
+    if parsed_args is None:
+        return None, None
+
+    if explicit_custom_input is None and freeform_field is not None:
+        candidate = parsed_args.get(freeform_field)
+        if not isinstance(candidate, str) or not candidate.strip():
+            return None, None
+        call_type = str(call.get("type") or call.get("call_type") or call.get("format") or "").strip().lower()
+        if len(parsed_args) == 1 or call_type == "custom_tool_call":
+            explicit_custom_input = candidate
+
+    return parsed_args, explicit_custom_input
+
+
 def _synthesize_clean_snapshot_from_transcript(
     kept_transcript: list[dict[str, Any]],
     *,
@@ -1110,20 +1365,129 @@ def _synthesize_clean_snapshot_from_transcript(
         if role not in {"user", "assistant"}:
             continue
         content = str(msg.get("content") or "")
-        if role == "assistant" and not content.strip():
-            calls = _transcript_tool_calls(msg)
+        if role == "user":
+            if not content:
+                continue
+            synthesized.append({
+                "role": "user",
+                "content": content,
+                "is_user_input": True,
+            })
+            continue
+
+        calls = _transcript_tool_calls(msg)
+        emitted_structured_tools = False
+        degraded_notes: list[str] = []
+        if calls:
+            call_ids = {
+                str(c.get("id") or c.get("tool_call_id") or c.get("toolCallId") or "").strip()
+                for c in calls
+            }
+            call_ids.discard("")
+            has_outer_tool_exec = any(
+                str(c.get("name") or c.get("tool_name") or c.get("toolName") or "").strip() == "tool_exec"
+                for c in calls
+            )
+            top_level_calls: list[dict[str, Any]] = []
+            for call in calls:
+                parent_id = str(
+                    call.get("parent_tool_call_id")
+                    or call.get("parentToolCallId")
+                    or ""
+                ).strip()
+                if parent_id and parent_id in call_ids:
+                    continue
+                cid = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip()
+                cname = str(call.get("name") or call.get("tool_name") or call.get("toolName") or "").strip()
+                if has_outer_tool_exec and cname != "tool_exec" and cid.startswith("code_"):
+                    continue
+                top_level_calls.append(call)
+
+            tool_calls_payload: list[dict[str, Any]] = []
+            provider_items_payload: list[dict[str, Any]] = []
+            tool_results_payload: list[dict[str, Any]] = []
+            for idx, call in enumerate(top_level_calls):
+                cname = str(call.get("name") or call.get("tool_name") or call.get("toolName") or "").strip()
+                cid = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip() or f"restored_call_{idx}"
+                raw_output = call.get("output")
+                if raw_output is None:
+                    raw_output = call.get("error")
+                if raw_output is None:
+                    raw_output = call.get("summary")
+                if raw_output is None:
+                    raw_output = call.get("content")
+                if raw_output is None:
+                    raw_output = call.get("result")
+                if raw_output is None:
+                    raw_output = ""
+                output_text = raw_output if isinstance(raw_output, str) else json.dumps(raw_output, ensure_ascii=False)
+                if not cname:
+                    degraded_notes.append(
+                        f"[Legacy tool record degraded ({cid}): missing tool name"
+                        + (f"; output: {output_text}]" if output_text else "]")
+                    )
+                    continue
+                parsed_args, custom_input = _extract_legacy_tool_call_args(call, cname)
+                if parsed_args is None:
+                    degraded_notes.append(
+                        f"[Legacy tool record degraded: {cname} ({cid}) had unsupported or missing arguments"
+                        + (f"; output: {output_text}]" if output_text else "]")
+                    )
+                    continue
+                is_error = (
+                    str(call.get("status") or "").strip().lower() in {"failed", "error"}
+                    or bool(call.get("is_error"))
+                    or bool(call.get("isError"))
+                )
+                tool_calls_payload.append({
+                    "id": cid,
+                    "name": cname,
+                    "arguments": parsed_args,
+                })
+                if custom_input is not None:
+                    provider_items_payload.append({
+                        "type": "custom_tool_call",
+                        "call_id": cid,
+                        "name": cname,
+                        "input": custom_input,
+                    })
+                tool_results_payload.append({
+                    "role": "tool",
+                    "tool_call_id": cid,
+                    "name": cname,
+                    "content": output_text,
+                    "is_error": is_error,
+                    "is_user_input": False,
+                })
+
+            if tool_calls_payload:
+                assistant_tool_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": tool_calls_payload,
+                    "is_user_input": False,
+                }
+                if provider_items_payload:
+                    assistant_tool_msg["provider_items"] = provider_items_payload
+                synthesized.append(assistant_tool_msg)
+                synthesized.extend(tool_results_payload)
+                emitted_structured_tools = True
+
+        if degraded_notes:
+            degraded_text = "\n".join(degraded_notes)
+            content = f"{degraded_text}\n{content}".strip() if content.strip() else degraded_text
+        elif not content.strip() and not emitted_structured_tools and calls:
             summaries = [
                 f"{c.get('name', 'tool')}: {c.get('summary') or c.get('output') or ''}"
                 for c in calls
             ]
             content = "\n".join(part for part in summaries if part).strip()
-        if not content:
-            continue
-        synthesized.append({
-            "role": role,
-            "content": content,
-            "is_user_input": role == "user",
-        })
+        if content:
+            synthesized.append({
+                "role": "assistant",
+                "content": content,
+                "is_user_input": False,
+            })
     if not synthesized:
         return {}
     builder = ContextBuilder(workspace_root=cwd)
@@ -1131,65 +1495,79 @@ def _synthesize_clean_snapshot_from_transcript(
     return builder.export_snapshot()
 
 
-def _truncate_context_snapshot_for_fork(
-    source_record: Any,
+def _find_dropped_compaction_checkpoint(
+    raw_snapshot: Any,
+    dropped_transcript: list[dict[str, Any]],
+    *,
+    last_kept_compact_idx: int,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    if not isinstance(raw_snapshot, Mapping):
+        return None, dropped_transcript
+    raw_cps = raw_snapshot.get("app_server_compaction_checkpoints")
+    if not isinstance(raw_cps, list) or not raw_cps:
+        return None, dropped_transcript
+    checkpoints = [
+        cp for cp in raw_cps
+        if isinstance(cp, Mapping) and isinstance(cp.get("snapshot"), Mapping)
+    ]
+    if not checkpoints:
+        return None, dropped_transcript
+
+    earliest_dropped_compact_idx = next(
+        (
+            idx
+            for idx, msg in enumerate(dropped_transcript)
+            if isinstance(msg, Mapping) and _is_compaction_transcript_message(msg)
+        ),
+        -1,
+    )
+    if earliest_dropped_compact_idx >= 0:
+        dropped_scope = dropped_transcript[:earliest_dropped_compact_idx]
+        target_ids = _compaction_message_identifiers(dropped_transcript[earliest_dropped_compact_idx])
+        for cp in checkpoints:
+            cp_id = str(cp.get("compaction_id") or "").strip()
+            cp_tid = str(cp.get("turn_id") or "").strip()
+            if (cp_id and cp_id in target_ids) or (cp_tid and cp_tid in target_ids):
+                return copy.deepcopy(dict(cp["snapshot"])), dropped_scope
+        for msg in dropped_transcript[earliest_dropped_compact_idx:]:
+            if not isinstance(msg, Mapping) or not _is_compaction_transcript_message(msg):
+                continue
+            msg_ids = _compaction_message_identifiers(msg)
+            for cp in checkpoints:
+                cp_id = str(cp.get("compaction_id") or "").strip()
+                cp_tid = str(cp.get("turn_id") or "").strip()
+                if (cp_id and cp_id in msg_ids) or (cp_tid and cp_tid in msg_ids):
+                    return copy.deepcopy(dict(cp["snapshot"])), dropped_scope
+        if last_kept_compact_idx < 0:
+            return copy.deepcopy(dict(checkpoints[0]["snapshot"])), dropped_scope
+        return None, dropped_scope
+
+    if last_kept_compact_idx < 0:
+        return copy.deepcopy(dict(checkpoints[0]["snapshot"])), dropped_transcript
+    return None, dropped_transcript
+
+
+def _slice_snapshot_to_boundary(
+    snapshot_data: Mapping[str, Any],
     *,
     kept_transcript: list[dict[str, Any]],
     dropped_transcript: list[dict[str, Any]],
     kept_turns: list[dict[str, Any]],
+    last_kept_compact_idx: int,
     cwd: Path,
-) -> tuple[dict[str, Any], bool]:
-    """Slice source_record.context_snapshot cleanly to kept_transcript, purging post-cutoff turns and unsafe compaction."""
+) -> dict[str, Any] | None:
     from backend.agent.context import (
         ContextBuilder,
         _extract_compaction_summary,
         _is_internal_control_prompt,
-        native_compaction_windows,
     )
 
-    raw_snapshot = getattr(source_record, "context_snapshot", None)
-    if not kept_transcript:
-        return _carry_app_server_snapshot_keys(raw_snapshot, {}), True
-
-    snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
-    existing_history = snapshot.get("history")
+    existing_history = snapshot_data.get("history")
     if not isinstance(existing_history, list) or not existing_history:
-        return (
-            _carry_app_server_snapshot_keys(
-                raw_snapshot,
-                _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-            ),
-            False,
-        )
-
-    dropped_has_compaction = any(_is_compaction_transcript_message(msg) for msg in dropped_transcript)
-    last_kept_compact_idx = -1
-    for idx, msg in enumerate(kept_transcript):
-        if _is_compaction_transcript_message(msg):
-            last_kept_compact_idx = idx
+        return None
 
     builder = ContextBuilder(workspace_root=cwd)
-    builder.load_snapshot(snapshot)
-    has_compaction_in_history = any(
-        _extract_compaction_summary(str(m.content or "")) is not None or native_compaction_windows(m)
-        for m in builder._history
-    )
-    compacted_flag = (
-        str(getattr(source_record, "compaction_state", "") or "").strip().lower() not in {"", "clean", "none"}
-        or has_compaction_in_history
-    )
-
-    # If compaction happened after the kept boundary (or state indicates compaction
-    # that is not scoped strictly before the kept tail), fall back to rebuilding
-    # purely from kept_transcript so no post-cutoff summary or turns leak.
-    if dropped_has_compaction or (compacted_flag and last_kept_compact_idx < 0):
-        return (
-            _carry_app_server_snapshot_keys(
-                raw_snapshot,
-                _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-            ),
-            True,
-        )
+    builder.load_snapshot(copy.deepcopy(dict(snapshot_data)))
 
     kept_turn_ids = {str(t.get("id") or "") for t in kept_turns if t.get("id")}
     dropped_turn_ids = {
@@ -1241,16 +1619,104 @@ def _truncate_context_snapshot_for_fork(
             cut_end = user_indices[len(user_indices) - dropped_user_count]
 
     if cut_end is None or cut_end <= 0:
-        return (
-            _carry_app_server_snapshot_keys(
-                raw_snapshot,
-                _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-            ),
-            True,
-        )
+        return None
 
     forked_builder = builder.fork_from(cut_end - 1)
-    return _carry_app_server_snapshot_keys(raw_snapshot, forked_builder.export_snapshot()), False
+    return forked_builder.export_snapshot()
+
+
+def _truncate_context_snapshot_for_fork(
+    source_record: Any,
+    *,
+    kept_transcript: list[dict[str, Any]],
+    dropped_transcript: list[dict[str, Any]],
+    kept_turns: list[dict[str, Any]],
+    cwd: Path,
+) -> tuple[dict[str, Any], bool]:
+    """Slice source_record.context_snapshot cleanly to kept_transcript, purging post-cutoff turns and unsafe compaction."""
+    from backend.agent.context import (
+        ContextBuilder,
+        _extract_compaction_summary,
+        native_compaction_windows,
+    )
+
+    raw_snapshot = getattr(source_record, "context_snapshot", None)
+    if not kept_transcript:
+        carried = _carry_app_server_snapshot_keys(raw_snapshot, {})
+        return _prune_compaction_checkpoints(carried, kept_transcript), True
+
+    snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
+    existing_history = snapshot.get("history")
+    if not isinstance(existing_history, list) or not existing_history:
+        carried = _carry_app_server_snapshot_keys(
+            raw_snapshot,
+            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
+        )
+        return _prune_compaction_checkpoints(carried, kept_transcript), False
+
+    dropped_has_compaction = any(_is_compaction_transcript_message(msg) for msg in dropped_transcript)
+    last_kept_compact_idx = -1
+    for idx, msg in enumerate(kept_transcript):
+        if _is_compaction_transcript_message(msg):
+            last_kept_compact_idx = idx
+
+    builder = ContextBuilder(workspace_root=cwd)
+    builder.load_snapshot(snapshot)
+    has_compaction_in_history = any(
+        _extract_compaction_summary(str(m.content or "")) is not None or native_compaction_windows(m)
+        for m in builder._history
+    )
+    compacted_flag = (
+        str(getattr(source_record, "compaction_state", "") or "").strip().lower() not in {"", "clean", "none"}
+        or has_compaction_in_history
+    )
+
+    # If compaction happened after the kept boundary (or state indicates compaction
+    # that is not scoped strictly before the kept tail), first restore from the
+    # durable pre-compaction checkpoint so retained turns keep lossless tool/media
+    # observations, falling back to structured transcript synthesis if absent.
+    if dropped_has_compaction or (compacted_flag and last_kept_compact_idx < 0):
+        checkpoint_snapshot, dropped_scope = _find_dropped_compaction_checkpoint(
+            raw_snapshot,
+            dropped_transcript,
+            last_kept_compact_idx=last_kept_compact_idx,
+        )
+        clear_compaction = last_kept_compact_idx < 0
+        if checkpoint_snapshot is not None:
+            sliced_checkpoint = _slice_snapshot_to_boundary(
+                checkpoint_snapshot,
+                kept_transcript=kept_transcript,
+                dropped_transcript=dropped_scope,
+                kept_turns=kept_turns,
+                last_kept_compact_idx=last_kept_compact_idx,
+                cwd=cwd,
+            )
+            if sliced_checkpoint is not None:
+                carried = _carry_app_server_snapshot_keys(raw_snapshot, sliced_checkpoint)
+                return _prune_compaction_checkpoints(carried, kept_transcript), clear_compaction
+        carried = _carry_app_server_snapshot_keys(
+            raw_snapshot,
+            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
+        )
+        return _prune_compaction_checkpoints(carried, kept_transcript), clear_compaction
+
+    sliced = _slice_snapshot_to_boundary(
+        snapshot,
+        kept_transcript=kept_transcript,
+        dropped_transcript=dropped_transcript,
+        kept_turns=kept_turns,
+        last_kept_compact_idx=last_kept_compact_idx,
+        cwd=cwd,
+    )
+    if sliced is None:
+        carried = _carry_app_server_snapshot_keys(
+            raw_snapshot,
+            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
+        )
+        return _prune_compaction_checkpoints(carried, kept_transcript), True
+
+    carried = _carry_app_server_snapshot_keys(raw_snapshot, sliced)
+    return _prune_compaction_checkpoints(carried, kept_transcript), False
 
 
 def _resolve_fs_path(raw: Any, default_root: Path) -> Path:
@@ -1796,6 +2262,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         on_plugin_changed: Callable[[], Any] | None = None,
         on_mcp_reload: Callable[[], Any] | None = None,
         background_manager: Any | None = None,
+        cloud_skills_snapshot: Path | str | None = None,
+        cloud_skill_provider: Any | None = None,
     ) -> None:
         self.repository = repository or ConversationRepository()
         self.mcp_manager = mcp_manager
@@ -1807,6 +2275,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._mcp_apps = mcp_apps
         self._on_plugin_changed = on_plugin_changed
         self._on_mcp_reload = on_mcp_reload
+        if cloud_skill_provider is not None:
+            self.cloud_skill_provider: Any | None = cloud_skill_provider
+        elif cloud_skills_snapshot is not None:
+            from backend.skills.cloud_catalog import FrozenCloudSkillProvider
+
+            self.cloud_skill_provider = FrozenCloudSkillProvider.from_file(cloud_skills_snapshot)
+        else:
+            self.cloud_skill_provider = None
+        self._thread_cloud_skill_states: dict[str, Any] = {}
+        self._thread_skill_aliases: dict[str, Any] = {}
         if background_manager is None:
             self._background_manager = BackgroundCommandManager(
                 session_id=f"app-server-{uuid.uuid4().hex[:8]}",
@@ -1844,6 +2322,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._environment_manager: Any | None = None
         self._environment_manager_lease: Any | None = None
         self._started_monotonic = time.monotonic()
+
+    def get_or_create_thread_cloud_skill_state(
+        self,
+        thread_id: str,
+        *,
+        cloud_skill_enabled: bool = True,
+        has_local_environment: bool = False,
+    ) -> tuple[Any | None, Any | None]:
+        """Return thread-scoped ``(CloudSkillState, SkillCatalogAliases)``."""
+        if self.cloud_skill_provider is None:
+            return None, None
+        from backend.skills.cloud_catalog import CloudSkillState, SkillCatalogAliases
+
+        state = self._thread_cloud_skill_states.get(thread_id)
+        if state is None:
+            state = CloudSkillState(
+                self.cloud_skill_provider,
+                cloud_skill_enabled=cloud_skill_enabled,
+                has_local_environment=has_local_environment,
+            )
+            self._thread_cloud_skill_states[thread_id] = state
+        else:
+            state.set_cloud_skill_enabled(cloud_skill_enabled)
+        aliases = self._thread_skill_aliases.get(thread_id)
+        if aliases is None:
+            aliases = SkillCatalogAliases()
+            self._thread_skill_aliases[thread_id] = aliases
+        return state, aliases
 
     def environment_manager(self) -> Any:
         if self._environment_manager is None:
@@ -2946,9 +3452,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 isinstance(item, str) for item in raw_disabled_plugins
             ):
                 raise JsonRpcError(INVALID_PARAMS, "disabledPluginIds must be an array of strings")
-            initial_snapshot["app_server_settings"] = {
-                "disabled_plugin_ids": [str(item) for item in raw_disabled_plugins],
-            }
+            initial_snapshot.setdefault("app_server_settings", {})["disabled_plugin_ids"] = [
+                str(item) for item in raw_disabled_plugins
+            ]
+        normalized_environments: list[dict[str, Any]] | None = None
+        if "environments" in params and params.get("environments") is not None:
+            raw_environments = params.get("environments")
+            if not isinstance(raw_environments, list):
+                raise JsonRpcError(INVALID_PARAMS, "environments must be an array")
+            normalized_environments = []
+            for entry in raw_environments:
+                if not isinstance(entry, Mapping):
+                    raise JsonRpcError(INVALID_PARAMS, "Each environment entry must be an object")
+                env_id = str(entry.get("environmentId") or entry.get("environment_id") or "").strip()
+                if not env_id:
+                    raise JsonRpcError(INVALID_PARAMS, "Each environment entry must include environmentId")
+                norm_entry: dict[str, Any] = {"environmentId": env_id}
+                env_cwd = entry.get("cwd")
+                if env_cwd is not None:
+                    if not isinstance(env_cwd, str) or not env_cwd.strip():
+                        raise JsonRpcError(INVALID_PARAMS, "environment cwd must be a non-empty string")
+                    norm_entry["cwd"] = env_cwd.strip()
+                raw_roots = entry.get("workspaceRoots")
+                if raw_roots is None:
+                    raw_roots = entry.get("workspace_roots")
+                if raw_roots is not None:
+                    if not isinstance(raw_roots, list) or not all(
+                        isinstance(root, str) and root.strip() for root in raw_roots
+                    ):
+                        raise JsonRpcError(INVALID_PARAMS, "environment workspaceRoots must be an array of strings")
+                    norm_entry["workspaceRoots"] = [root.strip() for root in raw_roots]
+                normalized_environments.append(norm_entry)
+            initial_snapshot.setdefault("app_server_settings", {})["environments"] = normalized_environments
         explicit_title = str(params.get("name") or params.get("title") or "").strip()
         if explicit_title and explicit_title in _DEFAULT_UNTITLED_THREAD_TITLES:
             initial_snapshot["app_server_meta"] = {"explicit_name": True}
@@ -2961,6 +3496,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
             model_selection=model_selection or None,
             context_snapshot=initial_snapshot,
         )
+        if self.cloud_skill_provider is not None:
+            from backend.agent.environment_runtime import default_thread_environment_requests
+
+            cwd_uri = Path(cwd).expanduser().resolve().as_uri()
+            if normalized_environments is not None:
+                has_local_env = any(e["environmentId"] == "local" for e in normalized_environments)
+            else:
+                default_reqs = default_thread_environment_requests(
+                    self.environment_manager(),
+                    cwd_uri,
+                    (cwd_uri,),
+                )
+                has_local_env = any(req.environment_id == "local" for req in default_reqs)
+            start_loader = SkillLoader(Path(cwd))
+            start_loader._config_stack = cfg.config_layer_stack
+            cloud_enabled = bool(getattr(start_loader.skills_configuration, "cloud_enabled", True))
+            self.get_or_create_thread_cloud_skill_state(
+                record.id,
+                cloud_skill_enabled=cloud_enabled,
+                has_local_environment=has_local_env,
+            )
         self._loaded_threads.add(record.id)
         self._subscribe_thread(record.id, session)
         thread = _serialize_thread(record, include_turns=True)
@@ -4070,6 +4626,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "turnId cannot be empty")
             turn_id_filter = params["turnId"].strip()
 
+        raw_defer_output = _parse_defer_output(params.get("deferOutput"))
+        defer_output = raw_defer_output if turn_id_filter is not None else None
+
         raw_cursor = params.get("cursor")
         raw_anchor = params.get("anchor")
         if raw_cursor is not None and raw_anchor is not None:
@@ -4180,8 +4739,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if more_available and page_pairs
             else None
         )
+        response_entries: list[dict[str, Any]] = []
+        for _, entry in page_pairs:
+            copied_entry = copy.deepcopy(entry)
+            if defer_output is not None and copied_entry.get("completedAtMs") is not None:
+                if _defer_item_output(copied_entry["item"], defer_output):
+                    copied_entry["outputDeferred"] = True
+            response_entries.append(copied_entry)
         return {
-            "data": [copy.deepcopy(entry) for _, entry in page_pairs],
+            "data": response_entries,
             "nextCursor": next_cursor,
             "backwardsCursor": backwards_cursor,
         }
@@ -4576,6 +5142,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             if context_builder.history_length == 0:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
+            pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
             focus = str(params.get("focus") or "").strip()
             try:
                 summary = await context_builder.compact(focus=focus, manual=True)
@@ -4590,6 +5157,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
             summary_text = str(summary or "").strip()
             compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
+            _append_compaction_checkpoint(
+                saved_snapshot,
+                compaction_id=compact_turn_id,
+                turn_id=compact_turn_id,
+                snapshot=pre_compact_snapshot,
+            )
             now_ms = int(time.time() * 1000)
             compaction_item = {
                 "id": compact_turn_id,
@@ -5244,7 +5817,56 @@ class AppServerService(AppServerExtendedHandlersMixin):
         client = self.mcp_manager.get_client(server) if hasattr(self.mcp_manager, "get_client") else None
         if client is None:
             raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
-        return await client.call_tool(tool, dict(params.get("arguments") or {}))
+        raw_arguments = params.get("arguments")
+        if raw_arguments is not None and not isinstance(raw_arguments, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "arguments must be an object")
+        raw_meta = params.get("_meta")
+        if raw_meta is not None and not isinstance(raw_meta, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
+        call_kwargs: dict[str, Any] = {}
+        if raw_meta is not None:
+            try:
+                sig = inspect.signature(client.call_tool)
+                if "request_meta" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    call_kwargs["request_meta"] = dict(raw_meta)
+            except (TypeError, ValueError):
+                pass
+        try:
+            raw_result = await client.call_tool(
+                tool,
+                dict(raw_arguments or {}),
+                **call_kwargs,
+            )
+        except JsonRpcError:
+            raise
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+        if isinstance(raw_result, Mapping):
+            return dict(raw_result)
+        is_error = getattr(raw_result, "is_error", None)
+        wire_result = getattr(raw_result, "wire_result", None)
+        content = getattr(raw_result, "content", None)
+        content_list = copy.deepcopy(list(content)) if isinstance(content, list) else []
+        if is_error is True and wire_result is None:
+            err_msg = ""
+            for block in content_list:
+                if isinstance(block, Mapping) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                    err_msg = block["text"].strip()
+                    if err_msg:
+                        break
+            raise JsonRpcError(INTERNAL_ERROR, err_msg or f"MCP tool call failed: {server}/{tool}")
+        response: dict[str, Any] = {"content": content_list}
+        structured = getattr(raw_result, "structured_content", None)
+        if structured is not None:
+            response["structuredContent"] = copy.deepcopy(structured)
+        if is_error is not None:
+            response["isError"] = bool(is_error)
+        meta = getattr(raw_result, "meta", None)
+        if meta is not None:
+            response["_meta"] = copy.deepcopy(meta)
+        return response
 
     async def handle_fs_read_file(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         path = _resolve_fs_path(params.get("path"), self.default_workspace)

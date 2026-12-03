@@ -3,19 +3,21 @@ import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { LanguageProvider } from "../i18n";
 import { BrowserIntegrationTab } from "./BrowserIntegrationTab";
 import { BrowserPageActions } from "../panels/BrowserPageActions";
+import * as toast from "./ToastContainer";
 import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
 import { embeddedBrowserSettings, embeddedBrowserSettingsSnapshot } from "../../test/browser-settings";
-vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: preferenceState.current, error: "", update: vi.fn() }) }));
+vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: preferenceState.current, error: "", update: preferenceUpdate }) }));
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
   Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class { observe() {} disconnect() {} } });
 });
-const { list, settings, update, historySearch, historyRemove, preferenceState, settingsListeners, clearData, downloadList, downloadAction, downloadListeners, importProfiles, importBrowserProfile } = vi.hoisted(() => ({ clearData: vi.fn(async () => true), list: vi.fn(), settings: vi.fn(), update: vi.fn(), historySearch: vi.fn(), historyRemove: vi.fn(), preferenceState: { current: null as Record<string, unknown> | null }, settingsListeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(), downloadList: vi.fn(), downloadAction: vi.fn(), downloadListeners: new Set<(records: unknown[]) => void>(), importProfiles: vi.fn(), importBrowserProfile: vi.fn() }));
+const { list, settings, update, historySearch, historyRemove, preferenceState, preferenceUpdate, pickDirectory, settingsListeners, clearData, downloadList, downloadAction, downloadListeners, importProfiles, importBrowserProfile } = vi.hoisted(() => ({ clearData: vi.fn(async () => true), list: vi.fn(), settings: vi.fn(), update: vi.fn(), historySearch: vi.fn(), historyRemove: vi.fn(), preferenceState: { current: null as Record<string, unknown> | null }, preferenceUpdate: vi.fn(), pickDirectory: vi.fn(async (): Promise<string | null> => null), settingsListeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(), downloadList: vi.fn(), downloadAction: vi.fn(), downloadListeners: new Set<(records: unknown[]) => void>(), importProfiles: vi.fn(), importBrowserProfile: vi.fn() }));
 const personalData = vi.hoisted(() => ({ listPasswords: vi.fn(async () => ({ available: true, passwordAutofillEnabled: true, contactAutofillEnabled: true, items: [] })), listContacts: vi.fn(async () => []) }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => ({ preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); } } }), isDesktop: () => true,
+vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); } } }), isDesktop: () => true,
   embeddedBrowserList: list, embeddedBrowserGetSettings: settings, embeddedBrowserSetSettings: update, browserHistorySearch: historySearch, browserHistoryRemove: historyRemove,
   onEmbeddedBrowserEvent: () => () => {},
   onEmbeddedBrowserSettingsChanged: (listener: (settings: EmbeddedBrowserSettingsSnapshot) => void) => { settingsListeners.add(listener); return () => { settingsListeners.delete(listener); }; } }));
@@ -29,6 +31,11 @@ beforeEach(() => {
   importProfiles.mockResolvedValue([]);
   importBrowserProfile.mockResolvedValue({ history: { imported: 2 } });
   preferenceState.current = null;
+  preferenceUpdate.mockReset();
+  pickDirectory.mockReset();
+  pickDirectory.mockResolvedValue(null);
+  clearData.mockReset();
+  clearData.mockResolvedValue(true);
   historySearch.mockResolvedValue([]);
   historyRemove.mockResolvedValue(true);
   list.mockImplementation(async (owner: string) => [{ id: `tab-${owner}`, title: `${owner} 页面`, active: true }]);
@@ -119,13 +126,20 @@ it("keeps a newer committed window setting when its own delayed write settles", 
   expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
 });
 
-it("retains the committed browser control state when persistence fails and shows the actual error", async () => {
-  update.mockRejectedValueOnce(new Error("settings disk failure"));
-  render(<BrowserIntegrationTab />);
-  fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
-  await screen.findByRole("alert");
-  expect(screen.getByRole("alert").textContent).toContain("settings disk failure");
-  expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+it("retains the committed browser control state when persistence fails and shows a localized error", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  update.mockRejectedValueOnce(new Error("EISDIR: illegal operation on a directory, rename '/tmp/browser-settings.json'"));
+  try {
+    render(<BrowserIntegrationTab />);
+    fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("alert").textContent).toBe("无法保存浏览器设置。");
+    expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json/);
+    expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+    expect(errorSpy).toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 it("does not perform browser IPC while hidden and loads global settings on activation without a conversation", async () => {
@@ -301,4 +315,175 @@ it("hides the extensions entry when extensions.enabled=false and redirects legac
   expect(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" })).toBeTruthy();
   expect(screen.queryByText("扩展程序")).toBeNull();
   expect(screen.queryByRole("button", { name: "管理扩展程序" })).toBeNull();
+});
+
+it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW: shows localized action errors for download settings without leaking raw filesystem errors", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const rawError = new Error("Error invoking remote method 'embedded-browser:set-settings': Error: EISDIR: illegal operation on a directory, rename '/tmp/browser-settings.json.tmp' -> '/tmp/browser-settings.json'");
+  settings.mockResolvedValue(embeddedBrowserSettings({ downloadDirectory: "/Users/demo/Downloads/Custom", promptForDownloadLocation: false }));
+  update.mockRejectedValue(rawError);
+  try {
+    const view = render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+    const resetButton = await screen.findByRole("button", { name: "重置" });
+    fireEvent.click(resetButton);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法重置下载文件夹。"));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json|Error:/);
+
+    fireEvent.click(screen.getByRole("switch", { name: "下载前询问保存位置" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存下载询问偏好。"));
+
+    view.rerender(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to reset the downloads folder."));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json|Error:/);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Ask where to save each file before downloading" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to save the download prompt preference."));
+    expect(errorSpy).toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser preference save errors and download folder change errors without raw EISDIR leakage", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const toastSpy = vi.spyOn(toast, "pushToast");
+  const rawError = new Error("EISDIR: illegal operation on a directory, rename '/tmp/preferences.json.tmp' -> '/tmp/preferences.json'");
+  preferenceState.current = {
+    urlOpenTarget: "external-browser",
+    localUrlOpenTarget: "in-app-browser",
+    showFullUrl: false,
+    annotationScreenshotsMode: "always",
+  };
+  preferenceUpdate.mockRejectedValue(rawError);
+  settings.mockResolvedValue(embeddedBrowserSettings({ downloadDirectory: "/Users/demo/Downloads/Custom" }));
+  update.mockRejectedValue(rawError);
+  try {
+    const view = render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+    await screen.findByRole("button", { name: "更改" });
+
+    // 1. urlOpenTarget (zh-CN)
+    fireEvent.click(screen.getByRole("button", { name: /^网页 URL 和链接打开位置/ }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存网页 URL 打开位置", "error"));
+    expect(preferenceUpdate).toHaveBeenLastCalledWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true });
+
+    // 2. localUrlOpenTarget (zh-CN)
+    fireEvent.click(screen.getByRole("button", { name: /^本地 URL 打开位置/ }));
+    fireEvent.click(screen.getByRole("option", { name: "默认浏览器" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存本地 URL 打开位置", "error"));
+
+    // 3. showFullUrl (zh-CN)
+    fireEvent.click(screen.getByRole("switch", { name: "显示完整网址" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存完整网址设置", "error"));
+
+    // 4. annotationScreenshotsMode (zh-CN)
+    fireEvent.click(screen.getByRole("button", { name: /^批注截图/ }));
+    fireEvent.click(screen.getByRole("option", { name: "仅拖选区域时" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存批注截图偏好", "error"));
+
+    // 5. Change downloads folder cancel (null) -> no error, no save; failure -> localized Codex copy
+    pickDirectory.mockResolvedValueOnce(null);
+    fireEvent.click(screen.getByRole("button", { name: "更改" }));
+    await waitFor(() => expect(pickDirectory).toHaveBeenCalledTimes(1));
+    expect(update).not.toHaveBeenCalled();
+
+    pickDirectory.mockResolvedValueOnce("/tmp/blocked-downloads");
+    fireEvent.click(screen.getByRole("button", { name: "更改" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法更改下载文件夹", "error"));
+
+    // 6. Verify exact Codex English strings for all 5 controls
+    view.rerender(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save web URL open destination", "error"));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Local URL open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Default browser" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save local URL open destination", "error"));
+
+    fireEvent.click(screen.getByRole("switch", { name: "Show full URL" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save full URL setting", "error"));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Annotation screenshots/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Only on drag selection" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save annotation screenshot preference", "error"));
+
+    pickDirectory.mockResolvedValueOnce("/tmp/blocked-downloads-en");
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Unable to change the downloads folder", "error"));
+
+    for (const call of toastSpy.mock.calls) {
+      expect(String(call[0])).not.toMatch(/EISDIR|preferences\.json|rename/i);
+    }
+
+    // 7. Recovery after failure succeeds without emitting another error toast
+    const errorCountBeforeRetry = toastSpy.mock.calls.length;
+    preferenceUpdate.mockResolvedValueOnce({ ...preferenceState.current, showFullUrl: true });
+    fireEvent.click(screen.getByRole("switch", { name: "Show full URL" }));
+    await waitFor(() => expect(preferenceUpdate).toHaveBeenLastCalledWith({ showFullUrl: true }, { silent: true, rethrow: true }));
+    expect(toastSpy.mock.calls.length).toBe(errorCountBeforeRetry);
+  } finally {
+    toastSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+});
+
+it("FE-BROWSER-CLEAR-DATA-SUMMARY-FAILURE-SILENT: shows busy state while opening clear data and restores button focus after failure", async () => {
+  let resolveClear!: (cleared: boolean) => void;
+  clearData.mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveClear = resolve; }));
+  render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+  const button = await screen.findByRole("button", { name: "清除浏览数据" }) as HTMLButtonElement;
+  button.focus();
+  expect(document.activeElement).toBe(button);
+
+  fireEvent.click(button);
+  await waitFor(() => expect(button.disabled).toBe(true));
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await act(async () => { resolveClear(false); });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  expect(button.getAttribute("aria-busy")).toBeNull();
+  expect(document.activeElement).toBe(button);
+});
+
+it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-selected browser preference value is a no-op with zero writes or error toasts", async () => {
+  const toastSpy = vi.spyOn(toast, "pushToast");
+  preferenceState.current = {
+    urlOpenTarget: "external-browser",
+    localUrlOpenTarget: "in-app-browser",
+    showFullUrl: false,
+    annotationScreenshotsMode: "always",
+  };
+  preferenceUpdate.mockRejectedValue(new Error("should not write unchanged value"));
+  try {
+    render(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
+    await screen.findByRole("button", { name: /^Web URL and link open destination/ });
+
+    // 1. Re-select already-selected urlOpenTarget ("Default browser" / external-browser)
+    fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Default browser" }));
+    expect(preferenceUpdate).not.toHaveBeenCalled();
+
+    // 2. Re-select already-selected localUrlOpenTarget ("MiniCode" / in-app-browser)
+    fireEvent.click(screen.getByRole("button", { name: /^Local URL open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    expect(preferenceUpdate).not.toHaveBeenCalled();
+
+    // 3. Re-select already-selected annotationScreenshotsMode ("Always include" / always)
+    fireEvent.click(screen.getByRole("button", { name: /^Annotation screenshots/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Always include" }));
+    expect(preferenceUpdate).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    // 4. Selecting a different value still persists normally.
+    preferenceUpdate.mockResolvedValueOnce({ ...preferenceState.current, urlOpenTarget: "in-app-browser" });
+    fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    await waitFor(() => expect(preferenceUpdate).toHaveBeenCalledExactlyOnceWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true }));
+  } finally {
+    toastSpy.mockRestore();
+  }
 });

@@ -252,7 +252,7 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  min-height: 24px;
+  min-height: 22px;
   padding: 0 10px;
   overflow: hidden;
   border-top: 1px solid var(--border-subtle);
@@ -281,17 +281,23 @@ button.mc-editor-status-eol {
 }
 button.mc-editor-status-eol:hover { background: var(--surface-hover); color: var(--text-primary); }
 button.mc-editor-status-eol:focus-visible { outline: 1px solid var(--accent-primary); outline-offset: -1px; }
+.mc-editor-indent-select { width: auto; flex: 0 0 auto; }
 .mc-editor-indent-select .mc-select-trigger {
+  min-height: 22px;
   height: 22px;
   padding: 0 4px;
+  gap: 4px;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: 22px;
 }
 .mc-editor-indent-select .mc-select-trigger:hover { background: var(--surface-hover); color: var(--text-primary); }
+.mc-editor-indent-select .mc-select-trigger > svg { width: 12px; height: 12px; }
 .mc-editor-status-save { flex: 0 0 auto; }
-.mc-editor-status-cursor { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.mc-editor-status-cursor { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 button.mc-editor-status-cursor {
   display: block;
   height: 22px;
@@ -518,6 +524,59 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-editor-split-primary,
 .mc-editor-split-secondary { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 .mc-editor-split-secondary { border-left: 1px solid var(--border-subtle); background: var(--surface-base); }
+
+.mc-editor-panel[data-workbench="code"] .mc-editor-status {
+  height: 22px;
+  min-height: 22px;
+  font-size: 12px;
+  line-height: 22px;
+}
+
+/* Editor-local portal menus & SelectMenu popovers (VS Code menu radii 8px/6px,
+ * 24px item height, 12px font). Scoped explicitly so Codex chat/settings
+ * surfaces keep their own tokens. */
+.context-menu-surface.mc-editor-menu-surface {
+  --mc-menu-item-height: 24px;
+  --mc-menu-item-padding: 0 8px;
+  --mc-menu-item-font-size: 12px;
+  --mc-menu-item-line-height: 24px;
+  --mc-menu-row-gap: 6px;
+  --mc-menu-content-gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+.context-menu-surface.mc-editor-menu-surface .mc-menu-item {
+  border-radius: 6px;
+}
+.mc-dropdown-menu.mc-editor-menu-surface {
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+}
+.mc-dropdown-menu.mc-editor-menu-surface :where(button, [role^="menuitem"]) {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 24px;
+}
+.mc-select-popover.mc-editor-select-popover {
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.mc-select-popover.mc-editor-select-popover .mc-select-option {
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 20px;
+}
 .mc-editor-split-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--border-subtle); background: var(--surface-sidebar); font-size: var(--text-xs); }
 .mc-editor-split-select { flex: 1 1 0; min-width: 0; height: 22px; padding: 0 6px; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-raised); color: var(--text-primary); font: inherit; }
 .mc-editor-split-controls { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; }

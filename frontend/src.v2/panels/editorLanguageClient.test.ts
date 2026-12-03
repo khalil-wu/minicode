@@ -1,12 +1,13 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Monaco from "monaco-editor/editor/editor.api.js";
-import { registerEditorLanguageServices, requestEditorLanguage, requestWorkspaceSymbols, releaseEditorLanguageClient } from "./editorLanguageClient";
+import { EXECUTE_LSP_CODE_ACTION_COMMAND, registerEditorLanguageServices, requestEditorLanguage, requestWorkspaceSymbols, releaseEditorLanguageClient } from "./editorLanguageClient";
 import { stopCodeNavigationServer, updateCodeNavigationSettings } from "../protocol/code-navigation-settings";
 import { useAppStore } from "../stores";
 import { editorModelUri } from "./monacoLanguageServices";
 import { isCancellationError } from "monaco-editor/base/common/errors.js";
 import { IBulkEditService, type BulkEditService } from "monaco-editor/editor/browser/services/bulkEditService.js";
+import { ICommandService, type CommandService } from "monaco-editor/platform/commands/common/commands.js";
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 
@@ -765,15 +766,624 @@ describe("native Code Action workspace edits", () => {
     expect(other.getValue()).toBe("user_value = 2");
   });
 
-  it.each(["create", "rename", "delete", "command"])("does not offer a partially executable mixed %s action", async kind => {
+  it("executes mixed create, rename, delete + text actions atomically with native Undo/Redo", async () => {
+    const commandService = StandaloneServices.get<CommandService>(ICommandService);
+    const fsFiles = new Map<string, string>([
+      ["action.py", "value = 1"],
+      ["other.py", "value = 2"],
+    ]);
+    const hashOf = (text: string) => `hash:${text.length}:${text}`;
+    const installWorkspaceFetch = (codeActionPayload: unknown) => {
+      vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+        const url = new URL(String(input));
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.pathname.endsWith("/api/workspace/language")) {
+          return new Response(JSON.stringify({ result: codeActionPayload }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file") && method === "GET") {
+          const rel = url.searchParams.get("path") ?? "";
+          if (!fsFiles.has(rel)) return new Response("Not found", { status: 404 });
+          const content = fsFiles.get(rel)!;
+          return new Response(JSON.stringify({ path: rel, content, content_hash: hashOf(content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          if (fsFiles.has(body.path)) {
+            return new Response(
+              JSON.stringify({ detail: "File already exists. Use compare-write with the latest content hash." }),
+              { status: 409 },
+            );
+          }
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file/compare-write") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          const existing = fsFiles.get(body.path);
+          const actualHash = existing === undefined ? "" : hashOf(existing);
+          if (actualHash !== body.expected_hash) {
+            return new Response(
+              JSON.stringify({ detail: { message: "File changed on disk.", actual_hash: actualHash } }),
+              { status: 409 },
+            );
+          }
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/rename") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          const content = fsFiles.get(body.path);
+          if (content === undefined) return new Response("Missing", { status: 404 });
+          fsFiles.delete(body.path);
+          fsFiles.set(body.new_path, content);
+          return new Response(JSON.stringify({ path: body.path, new_path: body.new_path }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/path") && method === "DELETE") {
+          const rel = url.searchParams.get("path") ?? "";
+          fsFiles.delete(rel);
+          return new Response(JSON.stringify({ path: rel, deleted: true }), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      }));
+    };
+
+    // 1. Mixed create + text edit -> Undo -> Redo
+    {
+      const { primary } = await fixtures();
+      const createdUri = Monaco.Uri.file("/cpp-editor-test/created.py");
+      installWorkspaceFetch([{
+        title: "Create and edit",
+        kind: "refactor",
+        edit: {
+          documentChanges: [
+            { kind: "create", uri: createdUri.toString() },
+            { textDocument: { uri: createdUri.toString(), version: null }, edits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "generated = 1" }] },
+            { textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] },
+          ],
+        },
+      }]);
+      const list = await provide(primary);
+      expect(list!.actions).toHaveLength(1);
+      expect(list!.actions[0].command?.id).toBe(EXECUTE_LSP_CODE_ACTION_COMMAND);
+      await commandService.executeCommand(list!.actions[0].command!.id, ...(list!.actions[0].command!.arguments ?? []));
+      expect(fsFiles.has("created.py")).toBe(true);
+      expect(Monaco.editor.getModel(createdUri)?.getValue()).toBe("generated = 1");
+      expect(primary.getValue()).toBe("fixed = 1");
+
+      await primary.undo();
+      expect(fsFiles.has("created.py")).toBe(false);
+      expect(Monaco.editor.getModel(createdUri)).toBeNull();
+      expect(primary.getValue()).toBe("value = 1");
+
+      await primary.redo();
+      expect(fsFiles.has("created.py")).toBe(true);
+      expect(Monaco.editor.getModel(createdUri)?.getValue()).toBe("generated = 1");
+      expect(primary.getValue()).toBe("fixed = 1");
+      Monaco.editor.getModels().forEach((m) => m.dispose());
+    }
+
+    // 2. Mixed rename + text edit -> Undo -> Redo
+    {
+      fsFiles.clear();
+      fsFiles.set("action.py", "value = 1");
+      fsFiles.set("other.py", "value = 2");
+      const { primary, other } = await fixtures();
+      const renamedUri = Monaco.Uri.file("/cpp-editor-test/renamed.py");
+      installWorkspaceFetch([{
+        title: "Rename and edit",
+        kind: "refactor",
+        edit: {
+          documentChanges: [
+            { kind: "rename", oldUri: other.uri.toString(), newUri: renamedUri.toString() },
+            { textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] },
+          ],
+        },
+      }]);
+      const list = await provide(primary);
+      await commandService.executeCommand(list!.actions[0].command!.id, ...(list!.actions[0].command!.arguments ?? []));
+      expect(fsFiles.has("other.py")).toBe(false);
+      expect(fsFiles.has("renamed.py")).toBe(true);
+      expect(Monaco.editor.getModel(renamedUri)?.getValue()).toBe("value = 2");
+      expect(primary.getValue()).toBe("fixed = 1");
+
+      await primary.undo();
+      expect(fsFiles.has("other.py")).toBe(true);
+      expect(fsFiles.has("renamed.py")).toBe(false);
+      expect(Monaco.editor.getModel(other.uri)?.getValue()).toBe("value = 2");
+      expect(primary.getValue()).toBe("value = 1");
+
+      await primary.redo();
+      expect(fsFiles.has("renamed.py")).toBe(true);
+      expect(primary.getValue()).toBe("fixed = 1");
+      Monaco.editor.getModels().forEach((m) => m.dispose());
+    }
+
+    // 3. Mixed delete + text edit -> Undo restores deleted file and model
+    {
+      fsFiles.clear();
+      fsFiles.set("action.py", "value = 1");
+      fsFiles.set("other.py", "value = 2");
+      const { primary, other } = await fixtures();
+      installWorkspaceFetch([{
+        title: "Delete and edit",
+        kind: "quickfix",
+        edit: {
+          documentChanges: [
+            { kind: "delete", uri: other.uri.toString() },
+            { textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] },
+          ],
+        },
+      }]);
+      const list = await provide(primary);
+      await commandService.executeCommand(list!.actions[0].command!.id, ...(list!.actions[0].command!.arguments ?? []));
+      expect(fsFiles.has("other.py")).toBe(false);
+      expect(Monaco.editor.getModel(other.uri)).toBeNull();
+      expect(primary.getValue()).toBe("fixed = 1");
+
+      await primary.undo();
+      expect(fsFiles.get("other.py")).toBe("value = 2");
+      expect(Monaco.editor.getModel(other.uri)?.getValue()).toBe("value = 2");
+      expect(primary.getValue()).toBe("value = 1");
+    }
+  });
+
+  it("supports codeAction/resolve, executeCommand + server workspace/applyEdit, and rolls back atomically on failure", async () => {
+    const commandService = StandaloneServices.get<CommandService>(ICommandService);
     const { primary, other } = await fixtures();
-    const documentChanges: unknown[] = [{ textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] }];
-    if (kind !== "command") documentChanges.push({ kind, uri: other.uri.toString(), oldUri: other.uri.toString(), newUri: Monaco.Uri.file("/cpp-editor-test/new.py").toString() });
-    reply([{ title: "Complete operation", edit: { documentChanges },
-      ...(kind === "command" ? { command: { title: "Complete operation", command: "server.finishFix", arguments: [] } } : {}) }]);
-    expect((await provide(primary))!.actions).toEqual([]);
+    const fsFiles = new Map<string, string>([
+      ["action.py", "value = 1"],
+      ["other.py", "value = 2"],
+    ]);
+    let failCommand = false;
+    const seenMethods: string[] = [];
+
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.pathname.endsWith("/api/workspace/language")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        seenMethods.push(body.method);
+        if (body.method === "codeAction") {
+          return new Response(JSON.stringify({
+            capabilities: { codeActionProvider: { resolveProvider: true } },
+            result: [{ title: "Lazy refactor", kind: "refactor", data: { id: 1 } }],
+          }), { status: 200 });
+        }
+        if (body.method === "codeActionResolve") {
+          return new Response(JSON.stringify({
+            result: {
+              ...body.code_action,
+              edit: {
+                documentChanges: [
+                  { textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] },
+                ],
+              },
+              command: { title: "Server finish", command: "server.finishFix", arguments: ["arg1"] },
+            },
+          }), { status: 200 });
+        }
+        if (body.method === "executeCommand") {
+          if (failCommand) {
+            return new Response(JSON.stringify({ detail: "Command execution failed" }), { status: 503 });
+          }
+          return new Response(JSON.stringify({
+            result: { ok: true },
+            applied_edits: [{
+              label: "Server follow-up",
+              edit: {
+                changes: {
+                  [other.uri.toString()]: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } }, newText: "server" }],
+                },
+              },
+            }],
+          }), { status: 200 });
+        }
+      }
+      if (url.pathname.endsWith("/api/workspace/rename") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        fsFiles.set(body.new_path, fsFiles.get(body.path) ?? "");
+        fsFiles.delete(body.path);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }));
+
+    // 1. Lazy resolve -> initial edit -> executeCommand -> server workspace/applyEdit -> single Undo reverts all
+    const listed = await provide(primary);
+    expect(listed!.actions).toHaveLength(1);
+    expect(listed!.actions[0].edit).toBeUndefined();
+    expect(listed!.actions[0].command).toBeUndefined();
+    const resolved = await codeActions.get("python")!.resolveCodeAction!(listed!.actions[0], token);
+    expect(resolved?.command?.id).toBe(EXECUTE_LSP_CODE_ACTION_COMMAND);
+    await commandService.executeCommand(resolved!.command!.id, ...(resolved!.command!.arguments ?? []));
+    expect(seenMethods).toEqual(["codeAction", "codeActionResolve", "executeCommand"]);
+    expect(primary.getValue()).toBe("fixed = 1");
+    expect(other.getValue()).toBe("server = 2");
+
+    await primary.undo();
     expect(primary.getValue()).toBe("value = 1");
     expect(other.getValue()).toBe("value = 2");
+
+    // 2. If executeCommand fails after initialEdit ran, initialEdit is rolled back atomically
+    failCommand = true;
+    const listedFail = await provide(primary);
+    const resolvedFail = await codeActions.get("python")!.resolveCodeAction!(listedFail!.actions[0], token);
+    await expect(
+      commandService.executeCommand(resolvedFail!.command!.id, ...(resolvedFail!.command!.arguments ?? [])),
+    ).rejects.toThrow("Command execution failed");
+    expect(primary.getValue()).toBe("value = 1");
+    expect(other.getValue()).toBe("value = 2");
+  });
+
+  it("streams live workspace/applyEdit ACK during executeCommand, persists created files, syncs open docs, and rolls back failures", async () => {
+    const commandService = StandaloneServices.get<CommandService>(ICommandService);
+    const { primary, other } = await fixtures();
+    const requiredUri = Monaco.Uri.file("/cpp-editor-test/required.py");
+    const fsFiles = new Map<string, string>([
+      ["action.py", "disk original"],
+      ["other.py", "value = 2"],
+    ]);
+    const acks: Array<{
+      apply_edit_id: string;
+      applied: boolean;
+      failure_reason?: string;
+      documents: Array<{ path: string; content: string; model_version: number }>;
+    }> = [];
+    let requiredContentSeenByServerAfterAck: string | undefined;
+    let streamScenario: "create-and-edit" | "reject-then-fail" = "create-and-edit";
+    let pendingAckResolver: ((ack: typeof acks[number]) => void) | null = null;
+
+    const encoder = new TextEncoder();
+
+    const hashOf = (text: string) => `hash:${text.length}:${text}`;
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.pathname.endsWith("/api/workspace/file") && method === "GET") {
+        const rel = url.searchParams.get("path") ?? "";
+        if (!fsFiles.has(rel)) {
+          return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+        }
+        const content = fsFiles.get(rel)!;
+        return new Response(JSON.stringify({ path: rel, content, content_hash: hashOf(content) }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (fsFiles.has(body.path)) {
+          return new Response(
+            JSON.stringify({ detail: "File already exists. Use compare-write with the latest content hash." }),
+            { status: 409 },
+          );
+        }
+        fsFiles.set(body.path, body.content);
+        return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/file/compare-write") && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const existing = fsFiles.get(body.path);
+        const actualHash = existing === undefined ? "" : hashOf(existing);
+        if (actualHash !== body.expected_hash) {
+          return new Response(
+            JSON.stringify({ detail: { message: "File changed on disk.", actual_hash: actualHash } }),
+            { status: 409 },
+          );
+        }
+        fsFiles.set(body.path, body.content);
+        return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/path") && method === "DELETE") {
+        const rel = url.searchParams.get("path") ?? "";
+        fsFiles.delete(rel);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/language/apply-edit-result") && method === "POST") {
+        const ack = JSON.parse(String(init?.body ?? "{}"));
+        acks.push(ack);
+        const resolve = pendingAckResolver;
+        pendingAckResolver = null;
+        resolve?.(ack);
+        return new Response(JSON.stringify({ ok: true, apply_edit_id: ack.apply_edit_id }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/language")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.method === "codeAction") {
+          return new Response(JSON.stringify({
+            capabilities: { executeCommandProvider: { commands: ["server.liveRefactor"] } },
+            result: [{
+              title: "Live server refactor",
+              kind: "refactor",
+              command: { title: "Live server refactor", command: "server.liveRefactor", arguments: [] },
+            }],
+          }), { status: 200 });
+        }
+        if (body.method === "executeCommand") {
+          expect(body.interactive_apply_edit).toBe(true);
+          const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              const push = (obj: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+              const waitAck = () => new Promise<typeof acks[number]>((resolve) => {
+                pendingAckResolver = resolve;
+              });
+              if (streamScenario === "create-and-edit") {
+                const ackPromise = waitAck();
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: "edit-live-1",
+                  label: "Create required.py and update primary",
+                  edit: {
+                    documentChanges: [
+                      { kind: "create", uri: requiredUri.toString() },
+                      {
+                        textDocument: { uri: requiredUri.toString(), version: null },
+                        edits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "READY = 1\n" }],
+                      },
+                      {
+                        textDocument: { uri: primary.uri.toString(), version: null },
+                        edits: [lspEdit],
+                      },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                const ack = await ackPromise;
+                expect(ack.applied).toBe(true);
+                // Server immediately observes created file content on disk right after ACK!
+                requiredContentSeenByServerAfterAck = fsFiles.get("required.py");
+                push({
+                  type: "result",
+                  payload: {
+                    result: { ok: true },
+                    capabilities: {},
+                    applied_edits: [],
+                    applied_edits_acknowledged: true,
+                    document_versions: [],
+                  },
+                });
+              } else {
+                const ack1Promise = waitAck();
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: "edit-ok-before-fail",
+                  label: "Edit primary first",
+                  edit: {
+                    documentChanges: [
+                      { textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                const ack1 = await ack1Promise;
+                expect(ack1.applied).toBe(true);
+
+                const ack2Promise = waitAck();
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: "edit-conflict-2",
+                  label: "Conflicting create without overwrite",
+                  edit: {
+                    documentChanges: [
+                      { kind: "create", uri: other.uri.toString(), options: { overwrite: false } },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                const ack2 = await ack2Promise;
+                expect(ack2.applied).toBe(false);
+                expect(ack2.failure_reason).toContain("already exists");
+
+                push({
+                  type: "error",
+                  status_code: 503,
+                  detail: "Server aborted after edit failure",
+                });
+              }
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "application/x-ndjson" },
+          });
+        }
+      }
+      return new Response("{}", { status: 200 });
+    }));
+
+    // 1. Live NDJSON apply_edit -> created file written to disk before ACK, unsaved primary NOT overwritten on disk,
+    // updated open primary sent in ACK documents, single Undo/Redo reverts & restores everything cleanly.
+    const list1 = await provide(primary);
+    await commandService.executeCommand(list1!.actions[0].command!.id, ...(list1!.actions[0].command!.arguments ?? []));
+    expect(requiredContentSeenByServerAfterAck).toBe("READY = 1\n");
+    expect(fsFiles.get("required.py")).toBe("READY = 1\n");
+    // Unsaved primary buffer must stay in memory and NOT be auto-saved over disk!
+    expect(primary.getValue()).toBe("fixed = 1");
+    expect(fsFiles.get("action.py")).toBe("disk original");
+    expect(acks[0].documents.some((doc) => doc.path === "action.py" && doc.content === "fixed = 1")).toBe(true);
+
+    await primary.undo();
+    expect(fsFiles.has("required.py")).toBe(false);
+    expect(primary.getValue()).toBe("value = 1");
+
+    await primary.redo();
+    expect(fsFiles.get("required.py")).toBe("READY = 1\n");
+    expect(primary.getValue()).toBe("fixed = 1");
+
+    await primary.undo();
+    expect(primary.getValue()).toBe("value = 1");
+
+    // 2. When a live apply_edit fails and server subsequently errors, renderer sends {applied: false}
+    // AND rolls back earlier accepted live edits atomically.
+    streamScenario = "reject-then-fail";
+    const list2 = await provide(primary);
+    await expect(
+      commandService.executeCommand(list2!.actions[0].command!.id, ...(list2!.actions[0].command!.arguments ?? [])),
+    ).rejects.toThrow("Server aborted after edit failure");
+    expect(primary.getValue()).toBe("value = 1");
+    expect(other.getValue()).toBe("value = 2");
+  });
+
+  it("rejects in-flight live workspace/applyEdit when user edits concurrently or switches workspace, rolling back without clobbering user edits", async () => {
+    const commandService = StandaloneServices.get<CommandService>(ICommandService);
+    const encoder = new TextEncoder();
+    const hashOf = (text: string) => `hash:${text.length}:${text}`;
+
+    for (const mode of ["concurrent-edit", "workspace-switch"] as const) {
+      Monaco.editor.getModels().forEach((model) => model.dispose());
+      useAppStore.setState({ workingDirectory: "/cpp-editor-test" });
+      const { primary } = await fixtures();
+      const createdUri = Monaco.Uri.file("/cpp-editor-test/inflight.py");
+      const fsFiles = new Map<string, string>([
+        ["action.py", "disk original"],
+        ["other.py", "value = 2"],
+      ]);
+      const acks: Array<{ apply_edit_id: string; applied: boolean; failure_reason?: string; documents: unknown[] }> = [];
+      let releaseCreateWrite!: () => void;
+      const createWriteStarted = new Promise<void>((resolve) => {
+        releaseCreateWrite = resolve;
+      });
+      let resumeCreateWrite!: () => void;
+      const createWriteGate = new Promise<void>((resolve) => {
+        resumeCreateWrite = resolve;
+      });
+      let ackResolver: ((ack: typeof acks[number]) => void) | null = null;
+
+      vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+        const url = new URL(String(input));
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.pathname.endsWith("/api/workspace/file") && method === "GET") {
+          const rel = url.searchParams.get("path") ?? "";
+          if (!fsFiles.has(rel)) return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+          const content = fsFiles.get(rel)!;
+          return new Response(JSON.stringify({ path: rel, content, content_hash: hashOf(content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          if (fsFiles.has(body.path)) {
+            return new Response(JSON.stringify({ detail: "File already exists." }), { status: 409 });
+          }
+          releaseCreateWrite();
+          await createWriteGate;
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file/compare-write") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          const existing = fsFiles.get(body.path);
+          const actualHash = existing === undefined ? "" : hashOf(existing);
+          if (actualHash !== body.expected_hash) {
+            return new Response(JSON.stringify({ detail: { message: "Conflict", actual_hash: actualHash } }), { status: 409 });
+          }
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/path") && method === "DELETE") {
+          const rel = url.searchParams.get("path") ?? "";
+          fsFiles.delete(rel);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/language/apply-edit-result") && method === "POST") {
+          const ack = JSON.parse(String(init?.body ?? "{}"));
+          acks.push(ack);
+          const resolve = ackResolver;
+          ackResolver = null;
+          resolve?.(ack);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/language")) {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          if (body.method === "codeAction") {
+            return new Response(JSON.stringify({
+              capabilities: { executeCommandProvider: { commands: ["server.inflightRace"] } },
+              result: [{
+                title: "Inflight live refactor",
+                kind: "refactor",
+                command: { title: "Inflight live refactor", command: "server.inflightRace", arguments: [] },
+              }],
+            }), { status: 200 });
+          }
+          if (body.method === "executeCommand") {
+            const stream = new ReadableStream<Uint8Array>({
+              async start(controller) {
+                const push = (obj: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+                const ackPromise = new Promise<typeof acks[number]>((resolve) => { ackResolver = resolve; });
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: `edit-race-${mode}`,
+                  edit: {
+                    documentChanges: [
+                      { kind: "create", uri: createdUri.toString() },
+                      {
+                        textDocument: { uri: createdUri.toString(), version: null },
+                        edits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "SHOULD_ROLL_BACK\n" }],
+                      },
+                      {
+                        textDocument: { uri: primary.uri.toString(), version: null },
+                        edits: [lspEdit],
+                      },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                await ackPromise;
+                push({
+                  type: "result",
+                  payload: { result: { ok: true }, capabilities: {}, applied_edits: [], applied_edits_acknowledged: true },
+                });
+                controller.close();
+              },
+            });
+            return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+          }
+        }
+        return new Response("{}", { status: 200 });
+      }));
+
+      const list = await provide(primary);
+      const execPromise = commandService.executeCommand(
+        list!.actions[0].command!.id,
+        ...(list!.actions[0].command!.arguments ?? []),
+      );
+      await createWriteStarted;
+
+      if (mode === "concurrent-edit") {
+        // User types into primary while the async create file write is in flight.
+        primary.applyEdits([{ range: primary.getFullModelRange(), text: "user_concurrent_edit = 99" }]);
+      } else {
+        // User switches workspace while the async create file write is in flight.
+        useAppStore.setState({ workingDirectory: "/other-workspace" });
+      }
+      resumeCreateWrite();
+
+      await expect(execPromise).rejects.toThrow();
+      expect(acks).toHaveLength(1);
+      expect(acks[0].applied).toBe(false);
+      expect(acks[0].documents).toEqual([]);
+      // Newly created file must have been rolled back from disk and Monaco!
+      expect(fsFiles.has("inflight.py")).toBe(false);
+      expect(Monaco.editor.getModel(createdUri)).toBeNull();
+      if (mode === "concurrent-edit") {
+        // User's concurrent edit must remain intact and never be overwritten by the stale edit or rollback!
+        expect(primary.getValue()).toBe("user_concurrent_edit = 99");
+      } else {
+        expect(primary.getValue()).toBe("value = 1");
+      }
+    }
+  });
+
+  it("still rejects malformed resource ops, out-of-workspace URIs, malformed commands, and empty unresolvable actions", async () => {
+    const { primary } = await fixtures();
+    reply([
+      { title: "Bad op", edit: { documentChanges: [{ kind: "chmod", uri: primary.uri.toString() }] } },
+      { title: "Escape workspace", edit: { documentChanges: [{ kind: "delete", uri: Monaco.Uri.file("/etc/passwd").toString() }] } },
+      { title: "Bad command", command: { command: "" } },
+      { title: "Empty without resolveProvider" },
+    ]);
+    expect((await provide(primary))!.actions).toEqual([]);
+    expect(primary.getValue()).toBe("value = 1");
   });
 
   it.each(["stale-server", "stale-model", "missing-map"])("rejects versioned document changes with %s ownership", async mismatch => {

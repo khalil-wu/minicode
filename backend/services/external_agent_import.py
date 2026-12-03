@@ -282,11 +282,42 @@ class ExternalAgentImportService:
         self._import_lock = asyncio.Lock()
         self._import_progress: dict | None = None
 
+    def _visible_item_types(self, ledger: dict) -> list[str]:
+        connections = ledger.get("connections")
+        if not isinstance(connections, dict) or not connections:
+            return list(ITEM_TYPES)
+        present: set[str] = set()
+        for connection in connections.values():
+            if isinstance(connection, dict):
+                present.update(
+                    kind for kind in connection.get("item_types", [])
+                    if kind in ITEM_TYPES
+                )
+        connected_ids = set(connections)
+        for entry in ledger.get("history", []):
+            if not isinstance(entry, dict):
+                continue
+            for result in entry.get("results", []):
+                if (
+                    isinstance(result, dict)
+                    and result.get("provider_id") in connected_ids
+                    and result.get("item_type") in ITEM_TYPES
+                ):
+                    present.add(result["item_type"])
+        sync = ledger.get("sync") if isinstance(ledger.get("sync"), dict) else {}
+        if not sync.get("sync_all_categories"):
+            present.update(
+                kind for kind in sync.get("item_types", [])
+                if kind in ITEM_TYPES
+            )
+        ordered = [kind for kind in ITEM_TYPES if kind in present]
+        return ordered or list(ITEM_TYPES)
+
     def state(self) -> dict:
         ledger = self._ledger()
         return {"providers": [{"id": key, "name": value["name"]} for key, value in PROVIDERS.items()],
                 "history": ledger.get("history", []), "sync": ledger.get("sync", {"enabled": False, "item_types": list(ITEM_TYPES)}),
-                "connected_provider_ids": list(ledger.get("connections", {})), "item_types": list(ITEM_TYPES),
+                "connected_provider_ids": list(ledger.get("connections", {})), "item_types": self._visible_item_types(ledger),
                 "running_import": self._import_progress if self._import_progress and self._import_progress["status"] == "running" else None,
                 "import_progress": self._import_progress}
 

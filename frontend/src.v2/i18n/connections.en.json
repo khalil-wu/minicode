@@ -114,5 +114,6 @@
   "SSH 端口": "SSH port",
   "（可选）": "(optional)",
   "无需认证": "No Auth",
-  "SSH 身份验证方式": "SSH authentication method"
+  "SSH 身份验证方式": "SSH authentication method",
+  "connections.action.connect": "Connect"
 }

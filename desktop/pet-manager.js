@@ -90,7 +90,10 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let disposed = false;
   let expiryTimer = null;
   const dismissedTurns = new Map();
-  const save = () => atomicWriteTextSync(preferencesFile, `${JSON.stringify(preferences, null, 2)}\n`);
+  const save = (next = preferences) => {
+    atomicWriteTextSync(preferencesFile, `${JSON.stringify(next, null, 2)}\n`);
+    preferences = next;
+  };
   const miniLayout = () => {
     const barOnly = preferences.selectedPetId === null;
     const petHeight = barOnly ? 40 : Math.ceil(preferences.size * 208 / 192);
@@ -147,15 +150,21 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     miniWindow.setBounds({ width, height, x: Math.round(Math.min(Math.max(point.x - petLeft, workArea.x), workArea.x + workArea.width - width)),
       y: Math.round(Math.min(Math.max(point.y - petTop, workArea.y), workArea.y + workArea.height - height)) });
   };
-  const hideMini = () => {
-    preferences.miniOpen = false;
+  const hideMini = (basePreferences = preferences, nextMotion = undefined) => {
+    const nextPreferences = { ...basePreferences, miniOpen: false };
+    save(nextPreferences);
+    if (nextMotion !== undefined) reducedMotion = nextMotion;
     drag = null;
     if (miniWindow && !miniWindow.isDestroyed()) { miniWindow.setIgnoreMouseEvents(true, { forward: true }); miniWindow.hide(); }
-    save(); return notify();
+    return notify();
   };
-  const showMini = async () => {
+  const showMini = async (basePreferences = preferences, nextMotion = undefined) => {
     if (disposed) throw new Error("Pet manager has been disposed.");
-    if (preferences.selectedPetId !== null && !pets.some(pet => pet.id === preferences.selectedPetId)) throw new Error(`Selected pet is unavailable: ${preferences.selectedPetId}`);
+    const nextSelected = basePreferences.selectedPetId;
+    if (nextSelected !== null && !pets.some(pet => pet.id === nextSelected)) throw new Error(`Selected pet is unavailable: ${nextSelected}`);
+    const nextPreferences = { ...basePreferences, miniOpen: true, petVisible: true };
+    save(nextPreferences);
+    if (nextMotion !== undefined) reducedMotion = nextMotion;
     if (!miniWindow || miniWindow.isDestroyed()) {
       miniWindow = new BrowserWindow({ width: preferences.size + 24, height: Math.ceil(preferences.size * 208 / 192) + 24,
         title: "Mini", transparent: true, backgroundColor: "#00000000", frame: false, resizable: false, hasShadow: false,
@@ -166,13 +175,12 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       miniWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       miniWindow.webContents.on("will-navigate", event => event.preventDefault());
       miniWindow.on("blur", () => miniWindow.setFocusable(false));
-      miniWindow.on("closed", () => { miniWindow = null; drag = null; if (!disposed) { preferences.miniOpen = false; save(); notify(); } });
+      miniWindow.on("closed", () => { miniWindow = null; drag = null; if (!disposed) { try { save({ ...preferences, miniOpen: false }); } catch { preferences = { ...preferences, miniOpen: false }; } notify(); } });
       positionMini();
       miniReady = miniWindow.loadFile(path.join(__dirname, "pet-window.html"));
     } else positionMini();
     await miniReady;
-    preferences.miniOpen = true; preferences.petVisible = true;
-    miniWindow.showInactive(); save();
+    miniWindow.showInactive();
     return notify();
   };
   const update = async patch => {
@@ -183,11 +191,11 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       throw new Error(`Unsupported pet preference: ${key}`);
     }
     const { reducedMotion: nextMotion, ...savedPatch } = patch;
+    const nextPreferences = { ...preferences, ...savedPatch };
+    if (savedPatch.petVisible === false) return hideMini(nextPreferences, nextMotion);
+    if (savedPatch.petVisible === true) return showMini(nextPreferences, nextMotion);
+    if (Object.keys(savedPatch).length > 0) save(nextPreferences);
     if (nextMotion !== undefined) reducedMotion = nextMotion;
-    preferences = { ...preferences, ...savedPatch };
-    if (savedPatch.petVisible === false) return hideMini();
-    if (savedPatch.petVisible === true) return showMini();
-    save();
     if (miniWindow && !miniWindow.isDestroyed()) positionMini();
     return notify();
   };
@@ -269,8 +277,12 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     const position = { x: Math.round(point.x - drag.x), y: Math.round(point.y - drag.y) };
     miniWindow.setPosition(position.x, position.y);
     if (action === "drag-end") {
+      const previousPosition = preferences.position;
       const layout = miniLayout(); preferences.position = { x: position.x + layout.petLeft, y: position.y + layout.petTop };
-      drag = null; positionMini(); const bounds = miniWindow.getBounds(); preferences.position = { x: bounds.x + layout.petLeft, y: bounds.y + layout.petTop }; save();
+      drag = null; positionMini(); const bounds = miniWindow.getBounds();
+      const nextPreferences = { ...preferences, position: { x: bounds.x + layout.petLeft, y: bounds.y + layout.petTop } };
+      preferences.position = previousPosition;
+      save(nextPreferences);
     }
   });
   const publishOwners = (forceNotify = false) => {

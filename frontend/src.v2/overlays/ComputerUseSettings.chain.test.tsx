@@ -40,8 +40,22 @@ function Harness({ active = true }: { active?: boolean }) {
   return <><span data-testid="navigation">{model.data?.navigation_visible ? "visible" : "hidden"}</span><ComputerUseSettings model={model} /></>;
 }
 
+const deferConfirm = () => {
+  const gate = deferred<boolean>();
+  mocks.confirm.mockImplementationOnce(async (options?: { onConfirm?: () => Promise<string | void> | string | void }) => {
+    if (!await gate.promise) return false;
+    const failure = await options?.onConfirm?.();
+    return !(typeof failure === "string" && failure.trim());
+  });
+  return gate;
+};
+
 beforeEach(() => {
-  vi.clearAllMocks(); mocks.fetch.mockReset(); mocks.session = "original-session"; mocks.confirm.mockResolvedValue(true);
+  vi.clearAllMocks(); mocks.fetch.mockReset(); mocks.session = "original-session";
+  mocks.confirm.mockImplementation(async (options?: { onConfirm?: () => Promise<string | void> | string | void }) => {
+    const failure = await options?.onConfirm?.();
+    return !(typeof failure === "string" && failure.trim());
+  });
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => response(snapshot(init?.method === "POST" ? { approved_apps: [] } : {})));
   useAppStore.setState({ conversationId: "A", workingDirectory: "C:/project-A", isConnected: true, pendingConversationSwitchId: null,
     skillsMarketplaceOpen: false, skillsMarketplaceSelectedPluginId: null, resolvedTheme: "dark",
@@ -80,11 +94,16 @@ it("does not remove an app when confirmation is cancelled", async () => {
 });
 
 it("preserves the real list and actual failure when revoke is refused", async () => {
+  let reportedError: string | void;
+  mocks.confirm.mockImplementationOnce(async (options?: { onConfirm?: () => Promise<string | void> | string | void }) => {
+    reportedError = await options?.onConfirm?.();
+    return false;
+  });
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => init?.method === "POST"
     ? new Response("Selected provider changed", { status: 409 }) : response(snapshot()));
   render(<Harness />);
   fireEvent.click(await screen.findByRole("button", { name: "移除 Actual App A" }));
-  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Selected provider changed");
+  await waitFor(() => expect(reportedError).toBe("Selected provider changed"));
   expect(screen.getByText("Actual App A")).toBeTruthy();
   expect(screen.queryByText("暂无")).toBeNull();
   expect(mocks.toast).not.toHaveBeenCalled();
@@ -133,8 +152,7 @@ it("ignores an earlier A read after A to B to A and aborts its original request"
 });
 
 it("retires an original confirmation across A to B to A", async () => {
-  const confirmation = deferred<boolean>();
-  mocks.confirm.mockReturnValue(confirmation.promise);
+  const confirmation = deferConfirm();
   render(<Harness />);
   fireEvent.click(await screen.findByRole("button", { name: "移除 Actual App A" }));
   act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project-B" }));
@@ -145,8 +163,7 @@ it("retires an original confirmation across A to B to A", async () => {
 });
 
 it("rejects an open confirmation after an actual provider re-selection is read", async () => {
-  const confirmation = deferred<boolean>();
-  mocks.confirm.mockReturnValue(confirmation.promise);
+  const confirmation = deferConfirm();
   render(<Harness />);
   fireEvent.click(await screen.findByRole("button", { name: "移除 Actual App A" }));
   mocks.fetch.mockResolvedValue(response(snapshot({ provider_id: "installed-source", selection_id: "new-selection", approved_apps: [{ ...approved, app_id: "new-app", display_name: "New Provider App" }] })));
@@ -175,8 +192,7 @@ it("does not project an original pending revoke receipt into the newly selected 
 
 it("lets the real revoke receipt override an older focus read without resurrecting its list", async () => {
   const reading = deferred<Response>();
-  const confirmation = deferred<boolean>();
-  mocks.confirm.mockReturnValue(confirmation.promise);
+  const confirmation = deferConfirm();
   mocks.fetch.mockResolvedValueOnce(response(snapshot())).mockImplementationOnce(() => reading.promise)
     .mockImplementation(async () => response(snapshot({ approved_apps: [] })));
   render(<Harness />);
@@ -324,4 +340,34 @@ it("does not send late plugin results or refresh commands into a newly selected 
   expect(screen.queryByRole("switch")).toBeNull();
   expect(mocks.command).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe("B unsaved");
+});
+
+it("FE-COMPUTER-USE-UNINSTALLED-CATALOG-ICON-LOST: renders declared catalog icon in light and dark themes before install", async () => {
+  mocks.fetch.mockResolvedValue(response(snapshot({
+    available: false,
+    status: "not_configured",
+    controls: [anyApp({
+      installed: false,
+      enabled: false,
+      can_install: true,
+      can_toggle: false,
+      plugin_path: "C:/bundled/computer-use",
+      icon_variant: "logo",
+      icon_variants: ["logo", "logo-dark"],
+      icon_url: null,
+    })],
+  })));
+  render(<Harness />);
+  const details = await screen.findByRole("button", { name: "查看插件详情 Computer Use" });
+  expect(screen.getByRole("button", { name: "安装 Computer Use" })).toBeTruthy();
+  const darkUrl = new URL(details.querySelector("img")!.getAttribute("src")!);
+  expect(darkUrl.pathname).toBe("/api/plugins/asset");
+  expect(darkUrl.searchParams.get("plugin_path")).toBe("C:/bundled/computer-use");
+  expect(darkUrl.searchParams.get("variant")).toBe("logo-dark");
+
+  act(() => useAppStore.setState({ resolvedTheme: "light" }));
+  const lightUrl = new URL(details.querySelector("img")!.getAttribute("src")!);
+  expect(lightUrl.pathname).toBe("/api/plugins/asset");
+  expect(lightUrl.searchParams.get("plugin_path")).toBe("C:/bundled/computer-use");
+  expect(lightUrl.searchParams.get("variant")).toBe("logo");
 });

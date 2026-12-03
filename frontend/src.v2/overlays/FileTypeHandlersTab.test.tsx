@@ -87,7 +87,13 @@ const URL_VIEWER_B: PluginUrlViewerServer = {
 
 function createDesktopStub(options?: {
   hosts?: Array<{ id: string; displayName: string; kind: "local" | "ssh" | "wsl" }>;
-  catalogs?: Record<string, PluginViewerCatalog | (() => Promise<PluginViewerCatalog>)>;
+  settings?: {
+    listHosts?: unknown;
+  };
+  catalogs?: Record<
+    string,
+    PluginViewerCatalog | ((payload?: Record<string, unknown>) => Promise<PluginViewerCatalog>)
+  >;
   initialPreferredViewers?: Record<string, string>;
   initialPreferredUrlViewers?: Record<string, string>;
   failSetOnce?: boolean;
@@ -157,7 +163,7 @@ function createDesktopStub(options?: {
         settingsRequests.push({ hostId, action, payload });
         if (action === "read-viewer-catalog") {
           const entry = options?.catalogs?.[hostId];
-          if (typeof entry === "function") return await entry();
+          if (typeof entry === "function") return await entry((payload ?? {}) as Record<string, unknown>);
           return entry ?? { hostId, fileViewers: [], urlViewers: [] };
         }
         if (action === "open-plugin-viewer") {
@@ -468,7 +474,20 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
     // 1. Saved plugin viewer intercepts .csv file open and mounts MCP App panel.
     await openPreferredFile("/workspace/data.csv", "/workspace");
     expect(openPreferredPath).not.toHaveBeenCalled();
-    expect(settingsRequests.some((r) => r.action === "open-plugin-viewer")).toBe(true);
+    const openReq = settingsRequests.find((r) => r.action === "open-plugin-viewer");
+    expect(openReq).toBeTruthy();
+    const openPayload = openReq!.payload as Record<string, unknown>;
+    const openArgs = openPayload.arguments as { file?: { name?: string; resourceUri?: string }; path?: string };
+    expect(openArgs.path).toBeUndefined();
+    expect(openArgs.file?.name).toBe("data.csv");
+    expect(openArgs.file?.resourceUri).toMatch(/^codex-resource:\/\/.+/);
+    const hostResource = openPayload.host_resource as Record<string, unknown>;
+    expect(hostResource).toEqual({
+      resource_uri: openArgs.file?.resourceUri,
+      path: "/workspace/data.csv",
+      host_id: "local",
+      extension: "csv",
+    });
     expect(useMcpAppSurfaces.getState().entries.length).toBe(1);
     expect(useAppStore.getState().rightStackTab).toBe("mcp-app:inv-sheet-alpha-open_sheet");
 
@@ -523,6 +542,79 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
     openExternal.mockClear();
     await openPreferredWebLink("https://gone.invalid/page", "conv-1");
     expect(openExternal).toHaveBeenCalledWith("https://gone.invalid/page");
+  });
+
+  it("scopes plugin viewer catalog cache by workspaceRoot across A -> B -> A switches without Settings mounted", async () => {
+    const GAMMA_VIEWER: PluginFileViewer = {
+      hostId: "local",
+      server: "gamma-server",
+      serverTitle: "Gamma Viewer",
+      tool: { name: "open_gamma", title: "Gamma Viewer" },
+      resourceUri: "ui://gamma/viewer.html",
+      pluginId: "owned.gamma",
+      title: "Gamma Viewer",
+      extensions: ["csv"],
+    };
+    const openPreferredPath = vi.fn(async (p: string) => ({ openInEditor: false, path: p }));
+    const { settingsRequests } = createDesktopStub({
+      catalogs: {
+        local: async (payload) => {
+          const ws = String(payload?.workspace_root || "");
+          if (ws === "/work-b") {
+            return { hostId: "local", fileViewers: [GAMMA_VIEWER], urlViewers: [] };
+          }
+          return { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] };
+        },
+      },
+      initialPreferredViewers: {
+        [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(GAMMA_VIEWER),
+      },
+      openPreferredPath,
+    });
+
+    // Warm catalog cache for Workspace A (simulating opening Viewers settings in A, then closing Settings).
+    useAppStore.setState({ workingDirectory: "/work-a" });
+    await openPreferredFile("/work-a/sample.csv", "/work-a");
+    // Gamma is not in A -> falls back to built-in editor.
+    expect(openPreferredPath).toHaveBeenCalledTimes(1);
+    expect(settingsRequests.some((r) => r.action === "open-plugin-viewer")).toBe(false);
+
+    // Switch to Workspace B without opening Settings or clearing cache -> must fetch B's catalog and invoke Gamma.
+    openPreferredPath.mockClear();
+    useAppStore.setState({ workingDirectory: "/work-b" });
+    await openPreferredFile("/work-b/sample.csv", "/work-b");
+    expect(openPreferredPath).not.toHaveBeenCalled();
+    const openCalls = settingsRequests.filter((r) => r.action === "open-plugin-viewer");
+    expect(openCalls).toHaveLength(1);
+    expect((openCalls[0].payload as Record<string, unknown>).server).toBe("gamma-server");
+    expect((openCalls[0].payload as Record<string, unknown>).workspace_root).toBe("/work-b");
+
+    // Switch back to Workspace A -> still uses Workspace A's catalog (does not leak Gamma into A).
+    openPreferredPath.mockClear();
+    useAppStore.setState({ workingDirectory: "/work-a" });
+    await openPreferredFile("/work-a/sample.csv", "/work-a");
+    expect(openPreferredPath).toHaveBeenCalledTimes(1);
+    expect(settingsRequests.filter((r) => r.action === "open-plugin-viewer")).toHaveLength(1);
+  });
+
+  it("does not mount an app panel or silently fall back when plugin viewer invocation fails", async () => {
+    const openPreferredPath = vi.fn(async (p: string) => ({ openInEditor: false, path: p }));
+    createDesktopStub({
+      catalogs: {
+        local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] },
+      },
+      initialPreferredViewers: {
+        [preferredViewerStorageKey("local", "csv")]: pluginViewerIdentity(ALPHA_VIEWER),
+      },
+      openPreferredPath,
+      openViewerHandler: async () => {
+        throw new Error("Expected file:{name,resourceUri}");
+      },
+    });
+
+    await openPreferredFile("/workspace/broken.csv", "/workspace");
+    expect(openPreferredPath).not.toHaveBeenCalled();
+    expect(useMcpAppSurfaces.getState().entries).toHaveLength(0);
   });
 });
 

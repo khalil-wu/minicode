@@ -6,6 +6,54 @@ class NativeCuaSession:
     def __init__(self, desktop, approval_store=None):
         self.desktop, self.targets, self.approval_store = desktop, {}, approval_store
 
+    def _resolve_window_id(self, args):
+        if args.get("window_id") is not None:
+            return int(args["window_id"])
+        if args.get("windowId") is not None:
+            return int(args["windowId"])
+        app_query = args.get("app")
+        if not isinstance(app_query, str) or not app_query.strip():
+            raise KeyError("window_id")
+        needle = app_query.strip()
+        needle_lower = needle.lower()
+        needle_stem = needle_lower[:-4] if needle_lower.endswith(".app") else needle_lower
+        exact_match = None
+        fallback_match = None
+        for win in self.desktop.windows():
+            wid_raw = win.get("window_id")
+            if wid_raw is None:
+                continue
+            wid = int(wid_raw)
+            candidates = [win.get("bundle_id"), win.get("app_id"), win.get("app"),
+                win.get("name"), win.get("executable"), win.get("app_path")]
+            if not any(isinstance(c, str) and c.strip().lower() == needle_lower for c in candidates):
+                try:
+                    ident = self.desktop.identity(wid)
+                    candidates.extend([ident.get("bundle_id"), ident.get("app_id"),
+                        ident.get("name"), ident.get("executable")])
+                except Exception:
+                    pass
+            for raw in candidates:
+                if not isinstance(raw, str) or not raw.strip():
+                    continue
+                val = raw.strip()
+                val_lower = val.lower()
+                if val_lower == needle_lower or (
+                    needle_lower.endswith(".app") and val_lower.startswith(needle_lower + "/")
+                ):
+                    exact_match = wid
+                    break
+                base = val.rsplit("/", 1)[-1].lower()
+                base_stem = base[:-4] if base.endswith(".app") else base
+                if base == needle_lower or base_stem == needle_stem:
+                    fallback_match = fallback_match or wid
+            if exact_match is not None:
+                break
+        resolved = exact_match if exact_match is not None else fallback_match
+        if resolved is None:
+            raise LookupError(f"No running window found for app {needle!r}")
+        return resolved
+
     def dispatch(self, method, args, owner):
         key = (owner["session_id"], owner["turn_id"])
         if not all(key):
@@ -15,7 +63,7 @@ class NativeCuaSession:
         if method == "lookup_app_approval":
             return self.approval_store.get(args["app_id"]) if self.approval_store is not None else None
         if method == "select_window":
-            hwnd = int(args["window_id"])
+            hwnd = self._resolve_window_id(args)
             identity = self.desktop.identity(hwnd)
             token = args["target"]
             self.desktop.pin(hwnd, token)

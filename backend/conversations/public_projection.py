@@ -423,7 +423,7 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         count = _nonnegative_int(raw)
         if count is not None:
             projected[key] = count
-    for key in ("recoverable", "temporaryRemoved", "streamingAnnouncement", "isError"):
+    for key in ("recoverable", "temporaryRemoved", "streamingAnnouncement", "isError", "externalContext"):
         raw = source.get(key)
         if raw is None:
             snake_key = "".join(("_" + char.lower()) if char.isupper() else char for char in key)

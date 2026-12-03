@@ -92,18 +92,34 @@ def _render_source_host_catalog(metas: list[SkillMeta], *, limit: int, token_bud
     return "\n" + "\n".join(lines) + "\n"
 
 
-def _render_source_environment_catalog(metas, catalog, *, limit, token_budget):
+def _render_source_environment_catalog(metas, catalog, *, limit, token_budget, unified_catalog=None):
     cost = (lambda value: (len(value.encode("utf-8")) + 3) // 4) if token_budget else len
     rows = [(meta.name, meta.description, "file", str(meta.source_path).replace("\\", "/")) for meta in metas]
-    rows.extend((entry.name, entry.description, "executor package", entry.package)
-        for entry in catalog.entries if entry.enabled and entry.allow_implicit_invocation)
+    if unified_catalog is not None:
+        for entry in unified_catalog.merged.entries:
+            if not entry.is_model_visible():
+                continue
+            kind = "cloud package" if entry.authority.kind == "cloud" else "executor package"
+            rows.append((entry.name, entry.description, kind, entry.package))
+    elif catalog is not None:
+        rows.extend((entry.name, entry.description, "executor package", entry.package)
+            for entry in catalog.entries if entry.enabled and entry.allow_implicit_invocation)
     rows.sort(key=lambda row: (row[0], row[2], row[3]))
     host_roots = list(dict.fromkeys(str(meta.alias_root).replace("\\", "/").rstrip("/") for meta in metas if meta.alias_root is not None))
-    roots = {f"r{index}": root for index, root in enumerate(host_roots)} | catalog.aliases
+    roots = {f"r{index}": root for index, root in enumerate(host_roots)}
+    if unified_catalog is not None:
+        roots |= unified_catalog.aliases.all_mappings()
+    elif catalog is not None:
+        roots |= catalog.aliases
     root_lines = [f"- `{alias}` = `{root}`" for alias, root in roots.items()]
     short_rows = []
     for name, description, kind, locator in rows:
-        matches = [(len(root), alias, root) for alias, root in roots.items() if locator.startswith(root.rstrip("/") + "/")]
+        expected_prefix = "c" if kind == "cloud package" else "e" if kind == "executor package" else "r"
+        matches = [
+            (len(root), alias, root)
+            for alias, root in roots.items()
+            if alias.startswith(expected_prefix) and locator.startswith(root.rstrip("/") + "/")
+        ]
         if matches:
             _, alias, root = max(matches)
             locator = alias + locator[len(root):]
@@ -175,7 +191,11 @@ class SkillExecutor:
         """Render Source host metadata separately from its full usage policy."""
         metas = [meta for meta in self._manager.list_metas() if meta.allow_implicit_invocation]
         executor_catalog = self._manager.executor_catalog
-        if (not metas and executor_catalog is None) or not self._manager.include_instructions:
+        unified_catalog = getattr(self._manager, "unified_skill_catalog", None)
+        has_unified_visible = unified_catalog is not None and any(
+            entry.is_model_visible() for entry in unified_catalog.merged.entries
+        )
+        if (not metas and executor_catalog is None and not has_unified_visible) or not self._manager.include_instructions:
             return ""
         configured = self._manager.max_context_tokens
         if max_chars is not None:
@@ -188,8 +208,14 @@ class SkillExecutor:
             limit, token_budget = max(1, context_window_tokens * 2 // 100), True
         else:
             limit, token_budget = 8_000, False
-        if executor_catalog is not None:
-            return _render_source_environment_catalog(metas, executor_catalog, limit=limit, token_budget=token_budget)
+        if unified_catalog is not None or executor_catalog is not None:
+            return _render_source_environment_catalog(
+                metas,
+                executor_catalog,
+                limit=limit,
+                token_budget=token_budget,
+                unified_catalog=unified_catalog,
+            )
         return _render_source_host_catalog(metas, limit=limit, token_budget=token_budget)
 
 

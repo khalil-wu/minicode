@@ -46,8 +46,29 @@ declare module "monaco-editor/editor/standalone/browser/standaloneServices.js" {
 }
 
 declare module "monaco-editor/platform/undoRedo/common/undoRedo.js" {
+  import type * as Monaco from "monaco-editor/editor/editor.api.js";
+  export const IUndoRedoService: unknown;
   export class UndoRedoGroup {
     readonly id: number;
     nextOrder(): number;
+  }
+  export interface IWorkspaceUndoRedoElement {
+    readonly type: 1;
+    readonly resources: readonly Monaco.Uri[];
+    readonly label: string;
+    readonly code: string;
+    readonly confirmBeforeUndo?: boolean;
+    undo(): Promise<void> | void;
+    redo(): Promise<void> | void;
+  }
+  export interface UndoRedoService {
+    pushElement(element: IWorkspaceUndoRedoElement): void;
+  }
+}
+
+declare module "monaco-editor/platform/commands/common/commands.js" {
+  export const ICommandService: unknown;
+  export interface CommandService {
+    executeCommand<T = unknown>(commandId: string, ...args: unknown[]): Promise<T>;
   }
 }

@@ -94,6 +94,8 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
     .skills-search input,
     .mc-sidebar-catalog-search input,
     .mc-new-tab-search-field input,
+    .workspace-search-input input,
+    .file-tree-find-input,
     .plugin-marketplace-fields input,
     .chat-search-input,
     .voice-dictionary-entry input,
@@ -851,7 +853,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 #root .composer-menu-list .composer-menu-item:focus-visible { outline: none; }
 
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu),
+.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface),
 .queued-message-menu,
 .mc-conversation-menu,
 .prompt-history-card {
@@ -860,7 +862,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   box-shadow: var(--shadow-medium) !important;
 }
 
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu),
+.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface),
 .queued-message-menu,
 .mc-conversation-menu,
 .prompt-history-card {
@@ -874,7 +876,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   letter-spacing: 0;
 }
 
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu) :where(button, [role="option"]),
+.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface) :where(button, [role="option"]),
 .queued-message-menu button,
 .mc-conversation-menu [role="menuitem"] {
   border-radius: var(--radius-sm) !important;
@@ -954,8 +956,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .composer-add-menu > button:disabled { color: var(--text-tertiary); opacity: .5; }
 #root .composer-add-menu > button:focus-visible { outline: none; }
 @supports (corner-shape: superellipse(1.5)) {
-  .context-menu-surface, .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
-  .context-menu-surface .mc-menu-item, .composer-add-menu > button { border-radius: 15px; corner-shape: superellipse(1.5); }
+  .context-menu-surface:not(.mc-editor-menu-surface), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
+  .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button { border-radius: 15px; corner-shape: superellipse(1.5); }
   .mc-dropdown-menu.composer-menu-list,
   .mc-dropdown-menu.composer-project-menu { border-radius: calc(var(--radius-lg) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
   .composer-menu-list .composer-menu-item,

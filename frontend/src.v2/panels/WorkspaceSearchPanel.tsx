@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor";
 import { createPortal } from "react-dom";
-import { ArrowLeft, PreserveCase, Search, X } from "../lib/icons";
+import { ArrowLeft, MoreHorizontal, PreserveCase, X } from "../lib/icons";
 import "../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css";
 import { useAppStore } from "../stores";
 import { editorWorkspaceKey, normalizeEditorPath } from "../stores/shared-helpers";
@@ -34,9 +34,9 @@ const NativeDiff = lazy(async () => {
   reactMonaco.loader.config({ monaco });
   return { default: reactMonaco.DiffEditor };
 });
-type SearchSession = { options: WorkspaceSearchOptions; replacement: string; preserveCase: boolean; result: WorkspaceSearchResult | null; selected: Set<string> };
+type SearchSession = { options: WorkspaceSearchOptions; replacement: string; preserveCase: boolean; detailsExpanded: boolean; result: WorkspaceSearchResult | null; selected: Set<string> };
 const sessions = new Map<string, SearchSession>();
-const initialSession = (): SearchSession => ({ options: { query: "", regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "" }, replacement: "", preserveCase: false, result: null, selected: new Set() });
+const initialSession = (): SearchSession => ({ options: { query: "", regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "" }, replacement: "", preserveCase: false, detailsExpanded: false, result: null, selected: new Set() });
 
 function ReplacementDiff({ file, theme, scale }: { file: { path: string; before: string; after: string }; theme: "light" | "dark"; scale: number }) {
   const monacoRef = useRef<typeof Monaco | null>(null);
@@ -108,15 +108,24 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
     catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { setBusy(false); }
   };
+  const detailsVisible = session.detailsExpanded || Boolean(session.options.include || session.options.exclude);
   return <section className="workspace-search-panel" aria-label={tr("项目内容搜索")}>
-    <header><button type="button" className="mc-icon-button" aria-label={tr("返回项目文件")} onClick={() => useAppStore.getState().closeWorkspaceSearch()}><ArrowLeft size={15} /></button><strong>{tr("项目内容搜索")}</strong></header>
+    <header><button type="button" className="mc-icon-button" aria-label={tr("返回项目文件")} onClick={() => useAppStore.getState().closeWorkspaceSearch()}><ArrowLeft size={14} /></button><strong>{tr("项目内容搜索")}</strong></header>
     <form className="workspace-search-form" onSubmit={(event) => { event.preventDefault(); void search(); }}>
-      <label className="workspace-search-input"><Search size={14} /><input ref={queryInput} aria-label={tr("搜索项目内容")} placeholder={tr("查找文字或正则…")} value={session.options.query} onChange={(event) => option({ query: event.target.value })} /></label>
-      <div className="workspace-search-options">{([
-        ["regex", ".*", tr("正则表达式")], ["caseSensitive", "Aa", tr("区分大小写")], ["wholeWord", "ab", tr("全词匹配")],
-      ] as const).map(([name, label, title]) => <button key={name} type="button" aria-label={title} title={title} aria-pressed={session.options[name]} onClick={() => option({ [name]: !session.options[name] })}>{label}</button>)}<button type="submit" disabled={busy || !workspace || !session.options.query}>{busy ? tr("搜索中…") : tr("搜索")}</button></div>
-      <input aria-label={tr("包含文件")} placeholder={tr("包含：src/**, **/*.ts")} value={session.options.include} onChange={(event) => option({ include: event.target.value })} />
-      <input aria-label={tr("排除文件")} placeholder={tr("排除：**/*.test.*, generated/**")} value={session.options.exclude} onChange={(event) => option({ exclude: event.target.value })} />
+      <div className="workspace-search-input">
+        <input ref={queryInput} aria-label={tr("搜索项目内容")} placeholder={tr("查找文字或正则…")} value={session.options.query} onChange={(event) => option({ query: event.target.value })} />
+        <div className="workspace-search-inline-options">{([
+          ["caseSensitive", "Aa", tr("区分大小写")], ["wholeWord", "ab", tr("全词匹配")], ["regex", ".*", tr("正则表达式")],
+        ] as const).map(([name, label, title]) => <button key={name} type="button" aria-label={title} title={title} aria-pressed={session.options[name]} onClick={() => option({ [name]: !session.options[name] })}>{label}</button>)}</div>
+      </div>
+      <div className="workspace-search-controls-row">
+        <button type="submit" className="workspace-search-submit" disabled={busy || !workspace || !session.options.query}>{busy ? tr("搜索中…") : tr("搜索")}</button>
+        <button type="button" className="workspace-search-details-toggle" aria-label={tr("切换搜索详情")} title={tr("切换搜索详情")} aria-expanded={detailsVisible} onClick={() => update({ detailsExpanded: !detailsVisible })}><MoreHorizontal size={14} /></button>
+      </div>
+      {detailsVisible && <div className="workspace-search-details">
+        <input aria-label={tr("包含文件")} placeholder={tr("包含：src/**, **/*.ts")} value={session.options.include} onChange={(event) => option({ include: event.target.value })} />
+        <input aria-label={tr("排除文件")} placeholder={tr("排除：**/*.test.*, generated/**")} value={session.options.exclude} onChange={(event) => option({ exclude: event.target.value })} />
+      </div>}
       <details className="workspace-search-replace"><summary>{tr("替换")}</summary><div className="workspace-search-replacement-input"><input aria-label={tr("替换为")} placeholder={tr("替换为…")} value={session.replacement} onChange={(event) => { update({ replacement: event.target.value }); setApplied(false); }} /><button type="button" aria-label={tr("保留大小写")} title={tr("保留大小写")} aria-pressed={session.preserveCase} onClick={() => { update({ preserveCase: !session.preserveCase }); setApplied(false); }}><PreserveCase /></button></div>{session.options.regex && <small>{tr("支持 $1、$&、$<名称> 和 \\n")}</small>}
         <button type="button" disabled={busy || !replacements.length || applied} onClick={() => { setPreviewPath(replacements[0].path); setPreview(true); }}>{tr("预览选中替换 ·") + " "}{replacements.length} {tr("个文件")}</button></details>
     </form>
