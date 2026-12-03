@@ -249,6 +249,7 @@ const ConfirmDialog = ({
           className="mc-dialog-btn"
           data-variant={danger ? "danger" : "primary"}
           disabled={pending}
+          aria-busy={pending || undefined}
           onClick={handleConfirm}
           autoFocus={initialFocus === "confirm"}
         >

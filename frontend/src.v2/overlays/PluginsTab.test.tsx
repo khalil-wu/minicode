@@ -970,4 +970,31 @@ describe("PluginsTab loading", () => {
     expect(settingsCss).not.toMatch(/^\.settings-toggle\s*\{/m);
     expect(settingsCss).not.toMatch(/^\.settings-spin\s*\{/m);
   });
+
+  it("FE-PLUGIN-SETTINGS-SEARCH-EMPTY-STATE: shows localized empty state when search matches zero installed plugins and restores list on clear", async () => {
+    const installed = [
+      { id: "alpha@local", name: "alpha", displayName: "Alpha Helper", description: "First plugin", path: "C:/plugins/alpha", enabled: true },
+      { id: "beta@local", name: "beta", displayName: "Beta Helper", description: "Second plugin", path: "C:/plugins/beta", enabled: false },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => Response.json(
+      new URL(String(input)).pathname.endsWith("/marketplaces")
+        ? { marketplaces: [] }
+        : { plugins: installed },
+    )));
+    const view = render(<LanguageProvider locale="zh-CN"><PluginsTab active search="" /></LanguageProvider>);
+    expect(await screen.findByText("Alpha Helper")).toBeTruthy();
+
+    view.rerender(<LanguageProvider locale="zh-CN"><PluginsTab active search="zz-no-match-999" /></LanguageProvider>);
+    expect(screen.getByRole("status").textContent).toBe("没有找到插件");
+    expect(screen.queryByText("还没有本地插件")).toBeNull();
+    expect(screen.queryByText("Alpha Helper")).toBeNull();
+
+    view.rerender(<LanguageProvider locale="en-US"><PluginsTab active search="zz-no-match-999" /></LanguageProvider>);
+    expect(screen.getByRole("status").textContent).toBe("No plugins found");
+
+    view.rerender(<LanguageProvider locale="en-US"><PluginsTab active search="" /></LanguageProvider>);
+    expect(screen.queryByText("No plugins found")).toBeNull();
+    expect(screen.getByText("Alpha Helper")).toBeTruthy();
+    expect(screen.getByText("Beta Helper")).toBeTruthy();
+  });
 });

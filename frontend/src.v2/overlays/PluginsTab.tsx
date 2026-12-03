@@ -984,6 +984,11 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
               <p>{t("从插件市场浏览并安装插件。")}</p>
             </div>
           )}
+          {!loading && plugins.length > 0 && filteredPlugins.length === 0 && !loadError && (
+            <div className="plugin-empty" role="status">
+              <strong>{t("没有找到插件")}</strong>
+            </div>
+          )}
         </div>
       </section>}
       {!catalog && marketplaceError && <div className="plugin-load-error" role="alert" aria-label={t("插件来源加载失败")}><span>{marketplaceError}</span><button type="button" onClick={() => void loadMarketplaces()}>{t("重试来源")}</button></div>}

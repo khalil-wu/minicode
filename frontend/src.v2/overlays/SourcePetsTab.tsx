@@ -130,7 +130,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         {state.issues.map(issue => <p className="settings-pets-issue" key={issue} role="alert">{issue}</p>)}
       </>}
     </section>
-    {active && customizing && state && selected && <PetCustomizeDialog size={displayedSize} error={sizeError} onClose={() => setCustomizing(false)} onSize={updateSize} />}
+    {active && customizing && state && selected && <PetCustomizeDialog size={displayedSize} error={sizeError} onClose={() => { setCustomizing(false); if (!sizePending.current && sizeError) { setSizeDraft(null); setSizeError(false); } }} onSize={updateSize} />}
   </>;
 }
 

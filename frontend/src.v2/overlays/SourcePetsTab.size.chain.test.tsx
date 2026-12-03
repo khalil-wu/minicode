@@ -150,3 +150,18 @@ it("completes queued accepted sizes on unmount and lets the next mount read thei
   expect(screen.queryByRole("dialog")).toBeNull(); expect(screen.queryByRole("alert")).toBeNull();
   const next = await open(); expect(next.slider.value).toBe("180"); expect(persisted.size).toBe(180);
 });
+
+it("clears failed size draft and alert when closing the customizer so reopening reflects the committed size", async () => {
+  const { view, dialog, slider } = await open();
+  change(slider, 224);
+  await settle(0, true);
+  expect(within(dialog).getByRole("alert")).toBeTruthy();
+  expect(slider.value).toBe("224");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(spriteWidth(view)).toBe("112px");
+  fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
+  const reopened = screen.getByRole("dialog");
+  expect((within(reopened).getByRole("slider") as HTMLInputElement).value).toBe("112");
+  expect(within(reopened).queryByRole("alert")).toBeNull();
+});

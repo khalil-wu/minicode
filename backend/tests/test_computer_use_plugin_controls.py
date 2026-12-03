@@ -279,3 +279,35 @@ async def test_plugins_feature_hides_controls_but_an_unconfigured_provider_keeps
         assert missing["status"] == "not_configured" and not missing["available"]
         assert missing["navigation_visible"] and missing["provider_id"] is None
         assert missing["selection_id"] is not None and missing["controls"][0]["can_install"]
+
+
+@pytest.mark.asyncio
+async def test_uninstalled_catalog_plugin_exposes_declared_local_icon_without_claiming_available(control_scope):
+    scope = control_scope
+    register_catalog(scope.root, assets=True)
+    expected_plugin_path = str((scope.root / "openai-bundled/plugins/computer-use").resolve())
+    scope.manager._config_path.write_text('{"servers":{}}')
+    async with scope.client:
+        snapshot = await read(scope)
+        assert snapshot["available"] is False
+        assert snapshot["status"] == "not_configured"
+        control = snapshot["controls"][0]
+        assert control["installed"] is False
+        assert control["can_install"] is True
+        assert control["plugin_path"] == expected_plugin_path
+        assert control["icon_variant"] == "logo"
+        assert control["icon_variants"] == ["logo", "logo-dark"]
+
+        light_res = await scope.client.get(
+            "/api/plugins/asset",
+            params={"plugin_path": control["plugin_path"], "variant": "logo"},
+        )
+        dark_res = await scope.client.get(
+            "/api/plugins/asset",
+            params={"plugin_path": control["plugin_path"], "variant": "logo-dark"},
+        )
+        assert light_res.status_code == 200
+        assert dark_res.status_code == 200
+        assert light_res.content == Path(expected_plugin_path, "assets/logo.svg").read_bytes()
+        assert dark_res.content == Path(expected_plugin_path, "assets/dark.svg").read_bytes()
+    await scope.manager.stop_all()

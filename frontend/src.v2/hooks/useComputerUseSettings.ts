@@ -11,8 +11,9 @@ import { readComputerUseSettings, removeComputerUseAppApproval, updateComputerUs
 type Scope = { owner: ComputerUseSettingsOwner; lifetime: AbortController; request: number; busy: boolean; data: ComputerUseSettingsSnapshot | null };
 type State = { scope: Scope | null; data: ComputerUseSettingsSnapshot | null; loading: boolean; error: string;
   removing: string | null; pluginPending: string | null };
-type Mutation = { kind: "remove"; app: ComputerUseApprovedApp }
+type Mutation = { kind: "remove"; app: ComputerUseApprovedApp; surfaceError?: boolean }
   | { kind: "plugin"; control: ComputerUsePluginControl; action: ComputerUsePluginAction };
+export type ComputerUseMutationResult = { ok: boolean; error: string; retired?: boolean };
 
 export function useComputerUseSettings(active: boolean) {
   const { t } = useI18n();
@@ -58,10 +59,11 @@ export function useComputerUseSettings(active: boolean) {
       || scope.data?.provider_id !== snapshot.provider_id || scope.data.selection_id !== snapshot.selection_id) return null;
     return scope;
   };
-  const mutate = async (change: Mutation): Promise<boolean> => {
+  const mutateResult = async (change: Mutation): Promise<ComputerUseMutationResult> => {
     const scope = originalScope();
-    if (!scope || scope.busy) return false;
+    if (!scope || scope.busy) return { ok: false, error: "", retired: true };
     const snapshot = view.data!;
+    const surfaceError = change.kind !== "remove" || change.surfaceError !== false;
     scope.busy = true;
     ++scope.request;
     setState({ scope, data: scope.data, loading: false, error: "",
@@ -71,7 +73,7 @@ export function useComputerUseSettings(active: boolean) {
       const data = change.kind === "remove"
         ? await removeComputerUseAppApproval(scope.owner, snapshot, change.app, scope.lifetime.signal)
         : await updateComputerUsePlugin(scope.owner, snapshot, change.control, change.action, scope.lifetime.signal);
-      if (current.current !== scope || scope.lifetime.signal.aborted) return false;
+      if (current.current !== scope || scope.lifetime.signal.aborted) return { ok: false, error: "", retired: true };
       scope.data = data;
       if (change.kind === "plugin") {
         sendClientCommand({ type: "skills.list" }, { silent: true });
@@ -80,14 +82,16 @@ export function useComputerUseSettings(active: boolean) {
       }
       const error = data.runtime_refresh?.ok === false
         ? [...data.runtime_refresh.errors ?? [], ...data.runtime_refresh.warnings ?? []].join("；") || t("插件配置已保存，但运行时尚未完成加载。") : "";
-      setState({ scope, data, loading: false, error, removing: null, pluginPending: null });
-      return error === "";
+      setState({ scope, data, loading: false, error: surfaceError ? error : "", removing: null, pluginPending: null });
+      return { ok: error === "", error };
     } catch (error) {
-      if (current.current !== scope || scope.lifetime.signal.aborted) return false;
-      setState({ scope, data: scope.data, loading: false, error: error instanceof Error ? error.message : String(error), removing: null, pluginPending: null });
-      return false;
+      if (current.current !== scope || scope.lifetime.signal.aborted) return { ok: false, error: "", retired: true };
+      const message = error instanceof Error ? error.message : String(error);
+      setState({ scope, data: scope.data, loading: false, error: surfaceError ? message : "", removing: null, pluginPending: null });
+      return { ok: false, error: message };
     } finally { scope.busy = false; }
   };
+  const mutate = async (change: Mutation): Promise<boolean> => (await mutateResult(change)).ok;
   const openPluginDetails = (control: ComputerUsePluginControl) => {
     if (!originalScope()) return;
     const trigger = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
@@ -101,5 +105,6 @@ export function useComputerUseSettings(active: boolean) {
     });
   };
   return { ...view, remove: (app: ComputerUseApprovedApp) => mutate({ kind: "remove", app }),
+    removeWithResult: (app: ComputerUseApprovedApp, options?: { surfaceError?: boolean }) => mutateResult({ kind: "remove", app, ...options }),
     updatePlugin: (control: ComputerUsePluginControl, action: ComputerUsePluginAction) => mutate({ kind: "plugin", control, action }), openPluginDetails };
 }

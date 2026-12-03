@@ -764,3 +764,75 @@ it("navigates to real targets from successful import history items and renders n
     kind: "import-item", importId: "hist-1", itemId: "cmd-ok", workspaceRoot: "C:/project",
   }));
 });
+
+it("FE-IMPORT-SYNC-VISIBLE-CATEGORIES: scopes SyncSelectionDialog to connected categories, exposes Show all, and keeps all->off to displayed categories", async () => {
+  let savedSync: { enabled: boolean; item_types: string[]; sync_all_categories: boolean } = {
+    enabled: false,
+    item_types: ["instructions"],
+    sync_all_categories: false,
+  };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/detect")) {
+      return Response.json({
+        detection_id: "PLAN-SINGLE",
+        items: [item("claude-instructions", "instructions", true, "")],
+        issues: [],
+      });
+    }
+    if (url.pathname.endsWith("/sync") && init?.method === "PUT") {
+      savedSync = JSON.parse(init.body as string);
+      return Response.json({
+        ...state(),
+        connected_provider_ids: ["claude"],
+        item_types: ["instructions"],
+        sync: savedSync,
+      });
+    }
+    return Response.json({
+      ...state(),
+      connected_provider_ids: ["claude"],
+      item_types: ["instructions"],
+      sync: savedSync,
+    });
+  }));
+
+  render(<ImportSettingsTab />);
+  fireEvent.click(await screen.findByRole("button", { name: "自定义" }));
+  const dialog = screen.getByRole("dialog", { name: "要同步的内容" });
+
+  // Default view shows only the single connected category plus Show all categories.
+  expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+  expect((within(dialog).getByRole("checkbox", { name: "指令" }) as HTMLInputElement).checked).toBe(true);
+  const showAll = within(dialog).getByRole("switch", { name: "显示全部类别" });
+  expect(showAll.getAttribute("aria-checked")).toBe("false");
+
+  // Expanding and collapsing Show all only changes display.
+  fireEvent.click(showAll);
+  expect(within(dialog).getAllByRole("checkbox")).toHaveLength(categories.length);
+  fireEvent.click(showAll);
+  expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+
+  // Sync all ON -> OFF in default view keeps only currently visible categories (instructions), not all 11.
+  const syncAll = within(dialog).getByRole("switch", { name: "同步全部类别" });
+  fireEvent.click(syncAll);
+  expect(syncAll.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(syncAll);
+  expect(syncAll.getAttribute("aria-checked")).toBe("false");
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(savedSync).toEqual({
+    enabled: false,
+    item_types: ["instructions"],
+    sync_all_categories: false,
+  });
+
+  // Unchecking the only visible category while Sync all is ON leaves empty selection and disables Save.
+  fireEvent.click(screen.getByRole("button", { name: "自定义" }));
+  const reopened = screen.getByRole("dialog", { name: "要同步的内容" });
+  fireEvent.click(within(reopened).getByRole("switch", { name: "同步全部类别" }));
+  fireEvent.click(within(reopened).getByRole("checkbox", { name: "指令" }));
+  expect((within(reopened).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(within(reopened).getByRole("alert").textContent).toContain("请至少选择一个类别");
+});

@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from backend.services.external_agent_import import ExternalAgentImportService
+from backend.services.external_agent_import import ExternalAgentImportService, ITEM_TYPES
 from backend.services.external_agent_import_sources import read_json, read_session
 
 
@@ -683,3 +683,37 @@ async def test_legacy_instruction_sync_adopts_canonical_owner_and_preserves_loca
         assert result["code"] == "local_changes_preserved"
         assert canonical.read_text() == canonical_content
     assert legacy.read_text() == "original"
+
+
+@pytest.mark.asyncio
+async def test_state_derives_visible_item_types_from_connected_sources(migration):
+    service, home, _project, _ = migration
+    write(home / ".claude" / "CLAUDE.md", "# Only instructions\n")
+    detected = service.detect(provider_ids=["claude"])
+    await service.import_items(detected["detection_id"], [item["id"] for item in detected["items"] if item["supported"]])
+
+    # Single-category connected provider exposes only ["instructions"], not all 11 ITEM_TYPES.
+    assert service.state()["item_types"] == ["instructions"]
+
+    # Enabling sync_all_categories keeps visible item_types narrowed to connected categories.
+    await service.set_sync(enabled=True, item_types=list(ITEM_TYPES), sync_all_categories=True)
+    assert service.state()["item_types"] == ["instructions"]
+
+    # Explicit non-all selection adds explicitly selected categories in canonical order.
+    await service.set_sync(enabled=True, item_types=["skills", "instructions"], sync_all_categories=False)
+    assert service.state()["item_types"] == ["instructions", "skills"]
+
+    # Returning to explicit ["instructions"] persists across cold service reads.
+    await service.set_sync(enabled=False, item_types=["instructions"], sync_all_categories=False)
+    cold = ExternalAgentImportService(
+        source_home=service.source_home,
+        config_home=service.config_home,
+        settings_file=service.settings_file,
+        state_dir=service.state_dir,
+        repository=service.repository,
+        memory_dir=service.memory_dir,
+    )
+    cold_state = cold.state()
+    assert cold_state["item_types"] == ["instructions"]
+    assert cold_state["sync"]["item_types"] == ["instructions"]
+    assert cold_state["sync"]["sync_all_categories"] is False
