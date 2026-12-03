@@ -302,7 +302,7 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
     ] },
     { label: t("下载"), onClick: () => browserSettings("downloads") },
     { label: t("历史记录"), onClick: () => browserSettings("history") },
-    { label: t("清除浏览数据"), onClick: () => { void clearBrowserData().catch(error => pushToast(String(error), "error")); } },
+    { label: t("清除浏览数据"), onClick: () => { void clearBrowserData().catch(error => { console.error("[browser-data] clear_failed", error); pushToast(t("无法清除浏览数据"), "error"); }); } },
     { label: "", separator: true },
     { label: t("浏览器设置"), onClick: () => browserSettings() },
   ]} />;

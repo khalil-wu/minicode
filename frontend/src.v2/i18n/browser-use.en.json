@@ -91,7 +91,12 @@
   "{label}已清除": "{label} cleared",
   "无法重置下载文件夹。": "Unable to reset the downloads folder.",
   "无法保存下载文件夹。": "Unable to save the downloads folder.",
+  "无法更改下载文件夹": "Unable to change the downloads folder",
   "无法保存下载询问偏好。": "Unable to save the download prompt preference.",
   "无法保存浏览器设置。": "Unable to save browser settings.",
-  "无法加载浏览器设置。": "Unable to load browser settings."
+  "无法加载浏览器设置。": "Unable to load browser settings.",
+  "无法保存网页 URL 打开位置": "Could not save web URL open destination",
+  "无法保存本地 URL 打开位置": "Could not save local URL open destination",
+  "无法保存批注截图偏好": "Could not save annotation screenshot preference",
+  "无法保存完整网址设置": "Could not save full URL setting"
 }

@@ -447,6 +447,52 @@ describe("clearBrowserData dialog and localization", () => {
     langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
     toastSpy.mockRestore();
   });
+
+  it("FE-BROWSER-CLEAR-DATA-SUMMARY-FAILURE-SILENT: blocks dialog open on initial summary failure, localizes error, and supports retry on range switch", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const toastSpy = vi.spyOn(toast, "pushToast");
+    const langView = render(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
+    try {
+      // 1. Initial summary failure in zh-CN: no dialog mounts, localized error toast fires, zero clears
+      getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: summary store unreadable"));
+      expect(await clearBrowserData()).toBe(false);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(clearBrowsingDataMock).not.toHaveBeenCalled();
+      expect(toastSpy).toHaveBeenLastCalledWith("无法清除浏览数据", "error");
+
+      // 2. Initial summary failure in en-US: exact Codex localized error string, still no dialog
+      langView.rerender(<LanguageProvider locale="en-US"><div /></LanguageProvider>);
+      getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: summary store unreadable"));
+      expect(await clearBrowserData()).toBe(false);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(toastSpy).toHaveBeenLastCalledWith("Unable to clear browsing data", "error");
+
+      // 3. Recovery opens dialog with real counts; switching range into a failure disables submit and offers Retry
+      langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
+      const openPromise = clearBrowserData();
+      const dialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
+      await within(dialog).findByText("来自 hour.example");
+
+      getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: allTime summary failed"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "所有时间" }));
+      const rangeAlert = await within(dialog).findByRole("alert");
+      expect(rangeAlert.textContent).toBe("无法清除浏览数据");
+      expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((within(dialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(true);
+
+      // 4. Retry reloads summary, re-enables submit, and Cancel still performs zero clears
+      fireEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+      await within(dialog).findByText("来自 hour.example + 另外 2 个网站");
+      await waitFor(() => expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+      expect(await openPromise).toBe(false);
+      expect(clearBrowsingDataMock).not.toHaveBeenCalled();
+    } finally {
+      langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
+      toastSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 it("blocks malformed ContactEditor emails on add and edit without invoking IPC, preserves drafts, focuses email, and allows valid/empty emails", async () => {

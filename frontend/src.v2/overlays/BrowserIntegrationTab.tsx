@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronDown, ChevronRight, File, FolderOpen, Globe2, ListFilter, MoreHorizontal, Pause, Play, Search, Trash2, X } from "../lib/icons";
-import { browserHistoryRemove, browserHistorySearch, desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserDownload, type BrowserHistoryVisit, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
+import { browserHistoryRemove, browserHistorySearch, desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserDownload, type BrowserHistoryVisit, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
 import { openRightPanelFromSettings } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import { useAppStore } from "../stores";
@@ -40,10 +40,23 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
   tRef.current = t;
   const formatBrowserSettingsSaveError = (patch: EmbeddedBrowserSettingsPatch): string => {
     if ("downloadDirectory" in patch) {
-      return patch.downloadDirectory === null ? t("无法重置下载文件夹。") : t("无法保存下载文件夹。");
+      return patch.downloadDirectory === null ? t("无法重置下载文件夹。") : t("无法更改下载文件夹");
     }
     if ("promptForDownloadLocation" in patch) return t("无法保存下载询问偏好。");
     return t("无法保存浏览器设置。");
+  };
+  const formatPreferenceSaveError = (patch: DesktopPreferencesPatch): string => {
+    if ("urlOpenTarget" in patch) return t("无法保存网页 URL 打开位置");
+    if ("localUrlOpenTarget" in patch) return t("无法保存本地 URL 打开位置");
+    if ("annotationScreenshotsMode" in patch) return t("无法保存批注截图偏好");
+    if ("showFullUrl" in patch) return t("无法保存完整网址设置");
+    return t("无法保存浏览器设置。");
+  };
+  const updatePreference = (patch: DesktopPreferencesPatch) => {
+    void Promise.resolve(update(patch, { silent: true, rethrow: true })).catch(error => {
+      console.error("[browser-settings] preference_save_failed", { patch, error });
+      pushToast(formatPreferenceSaveError(patch), "error");
+    });
   };
   useEffect(() => {
     if (!active || !isDesktop()) return;
@@ -65,7 +78,9 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
   const updateBrowserSettings = (patch: EmbeddedBrowserSettingsPatch) => {
     void saveBrowserSettings(patch).catch(error => {
       console.error("[browser-settings] save_failed", { patch, error });
-      setBrowserError(formatBrowserSettingsSaveError(patch));
+      const message = formatBrowserSettingsSaveError(patch);
+      setBrowserError(message);
+      pushToast(message, "error");
     });
   };
   const chooseDownloadDirectory = async () => {
@@ -73,7 +88,9 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
     try { const directory = await desktop()!.pickDirectory(); if (directory !== null) await saveBrowserSettings({ downloadDirectory: directory }); }
     catch (error) {
       console.error("[browser-settings] choose_download_directory_failed", error);
-      setBrowserError(t("无法保存下载文件夹。"));
+      const message = t("无法更改下载文件夹");
+      setBrowserError(message);
+      pushToast(message, "error");
     }
     finally { setSaving(false); }
   };
@@ -89,12 +106,12 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
       <div className="settings-browser-group-heading"><h3 className="settings-group-title">{t("常规")}</h3>{isDesktop() && <button type="button" className="settings-action-button" onClick={() => setImportOpen(true)}>{t("导入…")}</button>}</div>
       <div className="settings-card">
         {preferences && <>
-          {([['urlOpenTarget', t("网页 URL 和链接打开位置"), undefined], ['localUrlOpenTarget', t("本地 URL 打开位置"), t("本地开发站点默认打开的位置。")]] as const).map(([key, label, description]) => <div key={key} className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{description && <div className="settings-row-description">{description}</div>}</div><SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" value={preferences[key]} onValueChange={value => void update({ [key]: value })}><option value="external-browser">{t("默认浏览器")}</option><option value="in-app-browser">MiniCode</option></SelectMenu></div>)}
-          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("显示完整网址")}</div><div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("显示完整网址")} aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl} onClick={() => void update({ showFullUrl: !preferences.showFullUrl })}><span /></button></div>
+          {([['urlOpenTarget', t("网页 URL 和链接打开位置"), undefined], ['localUrlOpenTarget', t("本地 URL 打开位置"), t("本地开发站点默认打开的位置。")]] as const).map(([key, label, description]) => <div key={key} className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{description && <div className="settings-row-description">{description}</div>}</div><SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" value={preferences[key]} onValueChange={value => updatePreference({ [key]: value as typeof preferences[typeof key] })}><option value="external-browser">{t("默认浏览器")}</option><option value="in-app-browser">MiniCode</option></SelectMenu></div>)}
+          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("显示完整网址")}</div><div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("显示完整网址")} aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl} onClick={() => updatePreference({ showFullUrl: !preferences.showFullUrl })}><span /></button></div>
         </>}
         <BrowserDataSettings />
         {isDesktop() && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览历史")}</div><div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面。")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理浏览历史")} onClick={() => setSection("history")}>{t("管理")}</button></div>}
-        {preferences && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("批注截图")}</div><div className="settings-row-description">{t("截图帮助模型理解批注内容，并计入上下文用量。")}</div></div><SelectMenu ariaLabel={t("批注截图")} className="settings-select settings-select-regular" align="end" value={preferences.annotationScreenshotsMode} onValueChange={value => void update({ annotationScreenshotsMode: value as typeof preferences.annotationScreenshotsMode })}><option value="always">{t("始终包含")}</option><option value="necessary">{t("仅拖选区域时")}</option></SelectMenu></div>}
+        {preferences && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("批注截图")}</div><div className="settings-row-description">{t("截图帮助模型理解批注内容，并计入上下文用量。")}</div></div><SelectMenu ariaLabel={t("批注截图")} className="settings-select settings-select-regular" align="end" value={preferences.annotationScreenshotsMode} onValueChange={value => updatePreference({ annotationScreenshotsMode: value as typeof preferences.annotationScreenshotsMode })}><option value="always">{t("始终包含")}</option><option value="necessary">{t("仅拖选区域时")}</option></SelectMenu></div>}
       </div>
     </section>
     {isDesktop() && <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("自动填充和密码")}</h3><div className="settings-card">
@@ -154,13 +171,26 @@ function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
 function BrowserDataSettings() {
   const { t } = useI18n();
   const [clearing, setClearing] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef(false);
+  useEffect(() => {
+    if (!clearing && restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [clearing]);
   const clear = async () => {
+    if (clearing) return;
+    restoreFocusRef.current = document.activeElement === triggerRef.current;
     setClearing(true);
     try { await clearBrowserData(); }
-    catch (error) { pushToast(String(error), "error"); }
+    catch (error) {
+      console.error("[browser-data] clear_failed", error);
+      pushToast(t("无法清除浏览数据"), "error");
+    }
     finally { setClearing(false); }
   };
-  return <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览数据")}</div><div className="settings-row-description">{t("清除内置浏览器的历史记录、网站数据、缓存和下载记录。")}</div></div><button type="button" className="settings-action-button" disabled={clearing} onClick={() => void clear()}>{t("清除浏览数据")}</button></div>;
+  return <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览数据")}</div><div className="settings-row-description">{t("清除内置浏览器的历史记录、网站数据、缓存和下载记录。")}</div></div><button ref={triggerRef} type="button" className="settings-action-button" disabled={clearing} aria-busy={clearing || undefined} onClick={() => void clear()}>{t("清除浏览数据")}</button></div>;
 }
 
 function BrowserSettingsBreadcrumb({ current, onCurrentClick, trailing, onBack }: { current: string; onCurrentClick?: () => void; trailing?: import("react").ReactNode; onBack: () => void }) {
@@ -180,8 +210,17 @@ function BrowserHistorySettings({ active, onBack, onClear }: { active: boolean; 
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [removing, setRemoving] = useState(false);
+  const [clearingData, setClearingData] = useState(false);
+  const clearTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreClearFocusRef = useRef(false);
   const [expandedDays, setExpandedDays] = useState<Set<string> | null>(null);
   const [menu, setMenu] = useState<{ position: { x: number; y: number }; visit?: BrowserHistoryVisit } | null>(null);
+  useEffect(() => {
+    if (!clearingData && restoreClearFocusRef.current) {
+      restoreClearFocusRef.current = false;
+      clearTriggerRef.current?.focus();
+    }
+  }, [clearingData]);
   useEffect(() => {
     if (!active || pendingOwner || !isDesktop()) return;
     let mounted = true;
@@ -217,7 +256,15 @@ function BrowserHistorySettings({ active, onBack, onClear }: { active: boolean; 
     </div>
     <div className="settings-browser-history-section-heading"><h3>{t("全部历史记录")}</h3><div>
       {selected.size > 0 && <button type="button" className="settings-action-button" disabled={removing} onClick={() => void removeEntries([...selected])}>{t("移除所选")}</button>}
-      <button type="button" className="settings-action-button" disabled={removing} onClick={() => void onClear().then((cleared) => { if (cleared) { setSelected(new Set()); setRevision(current => current + 1); } }).catch(reason => setError(String(reason)))}>{t("清除浏览数据")}</button>
+      <button ref={clearTriggerRef} type="button" className="settings-action-button" disabled={removing || clearingData} aria-busy={clearingData || undefined} onClick={() => {
+        if (clearingData) return;
+        restoreClearFocusRef.current = document.activeElement === clearTriggerRef.current;
+        setClearingData(true);
+        void onClear().then((cleared) => { if (cleared) { setSelected(new Set()); setRevision(current => current + 1); } }).catch(reason => {
+          console.error("[browser-data] clear_failed", reason);
+          pushToast(t("无法清除浏览数据"), "error");
+        }).finally(() => setClearingData(false));
+      }}>{t("清除浏览数据")}</button>
     </div></div>
     {error && <p role="alert">{error}</p>}
     {loading ? <p role="status">{t("正在加载浏览历史…")}</p> : visits.length === 0 ? <p>{t("没有匹配的浏览历史")}</p> : <div className="settings-browser-history-days">
