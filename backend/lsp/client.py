@@ -147,6 +147,14 @@ class LSPClient:
         self.settings: dict[str, Any] = {}
         self.diagnostics: dict[str, dict[str, Any]] = {}
         self.diagnostics_changed = asyncio.Event()
+        self._apply_edit_handler: Callable[[dict[str, Any]], Any] | None = None
+
+    def set_apply_edit_handler(
+        self, handler: Callable[[dict[str, Any]], Any] | None
+    ) -> Callable[[dict[str, Any]], Any] | None:
+        previous = self._apply_edit_handler
+        self._apply_edit_handler = handler
+        return previous
 
     def is_running(self) -> bool:
         return (
@@ -299,6 +307,10 @@ class LSPClient:
                     "documentSymbol": {"dynamicRegistration": False, "hierarchicalDocumentSymbolSupport": True},
                     "codeAction": {
                         "dynamicRegistration": False,
+                        "isPreferredSupport": True,
+                        "disabledSupport": True,
+                        "dataSupport": True,
+                        "resolveSupport": {"properties": ["edit", "command"]},
                         "codeActionLiteralSupport": {
                             "codeActionKind": {
                                 "valueSet": [
@@ -325,6 +337,13 @@ class LSPClient:
                     },
                 },
                 "workspace": {
+                    "applyEdit": True,
+                    "workspaceEdit": {
+                        "documentChanges": True,
+                        "resourceOperations": ["create", "rename", "delete"],
+                        "failureHandling": "undo",
+                    },
+                    "executeCommand": {"dynamicRegistration": False},
                     "symbol": {"dynamicRegistration": False},
                     "didChangeWatchedFiles": {"dynamicRegistration": False},
                 },
@@ -573,6 +592,28 @@ class LSPClient:
                 for part in section.split(".") if section else ():
                     value = value.get(part) if isinstance(value, dict) else None
                 response["result"].append(value)
+        elif message["method"] == "workspace/applyEdit":
+            handler = self._apply_edit_handler
+            if handler is None:
+                response["result"] = {
+                    "applied": False,
+                    "failureReason": "Client does not accept workspace/applyEdit in this session",
+                }
+            else:
+                try:
+                    raw = handler(message.get("params") or {})
+                    if asyncio.iscoroutine(raw) or isinstance(raw, asyncio.Future):
+                        raw = await raw
+                    if isinstance(raw, dict):
+                        applied = bool(raw.get("applied", False))
+                        payload: dict[str, Any] = {"applied": applied}
+                        if not applied and isinstance(raw.get("failureReason"), str) and raw["failureReason"]:
+                            payload["failureReason"] = raw["failureReason"]
+                        response["result"] = payload
+                    else:
+                        response["result"] = {"applied": bool(raw)}
+                except Exception as exc:
+                    response["result"] = {"applied": False, "failureReason": str(exc)}
         else:
             response["error"] = {"code": -32601, "message": f"Unsupported client method: {message['method']}"}
         await self._write_message(response)

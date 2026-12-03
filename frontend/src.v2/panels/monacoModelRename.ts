@@ -145,6 +145,7 @@ export function renameMonacoModel(monaco: typeof Monaco, source: Monaco.editor.I
     stack.strResource = newKey;
     stack.resourceLabel = renamed.uri.fsPath;
     for (const element of [...stack._past, ...stack._future]) {
+      if (typeof element.actual?.setModel !== "function") continue;
       element.strResource = newKey;
       element.resourceLabel = renamed.uri.fsPath;
       element.strResources = [newKey];

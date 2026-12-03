@@ -40,6 +40,8 @@ class EditorLanguageRequest(BaseModel):
         "formatting",
         "diagnostics",
         "codeAction",
+        "codeActionResolve",
+        "executeCommand",
         "inlayHint",
         "semanticTokens",
     ]
@@ -51,6 +53,9 @@ class EditorLanguageRequest(BaseModel):
     diagnostics: list[dict[str, Any]] = Field(default_factory=list)
     only: list[str] | None = None
     trigger_kind: int | None = None
+    code_action: dict[str, Any] | None = None
+    command: str = ""
+    arguments: list[Any] = Field(default_factory=list)
     new_name: str = ""
     query: str = ""
     tab_size: int = Field(default=4, ge=1, le=8)
@@ -217,6 +222,14 @@ async def editor_language_request(
             },
             "context": context_payload,
         }
+    elif request.method == "codeActionResolve":
+        if not isinstance(request.code_action, dict):
+            raise HTTPException(status_code=422, detail="codeActionResolve 需要提供有效的 code_action 对象。")
+        params = dict(request.code_action)
+    elif request.method == "executeCommand":
+        if not request.command.strip():
+            raise HTTPException(status_code=422, detail="executeCommand 需要提供非空的 command 名称。")
+        params = {"command": request.command, "arguments": list(request.arguments)}
     elif request.method == "semanticTokens":
         params = {"textDocument": {"uri": path.uri if executor else path.as_uri()}}
     elif request.method == "workspaceSymbol":

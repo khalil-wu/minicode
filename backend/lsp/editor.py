@@ -615,6 +615,7 @@ class EditorLanguageServers:
                 )
             doc_epochs[primary_path_key] = current_epoch
             self._check_snapshot(key, documents, snapshot_revision)
+            collected_applied_edits: list[dict[str, Any]] = []
             if method == "diagnostics":
                 path = documents[0]["path"]
                 expected = client._opened_files[path][0]
@@ -643,6 +644,56 @@ class EditorLanguageServers:
                 result = await self._await_document_operation(key, documents, snapshot_revision, format_python)
             elif method == "codeAction" and not client.capabilities.get("codeActionProvider"):
                 result = []
+            elif method == "codeActionResolve":
+                code_action_cap = client.capabilities.get("codeActionProvider")
+                supports_resolve = isinstance(code_action_cap, dict) and bool(code_action_cap.get("resolveProvider"))
+                if supports_resolve:
+                    result = await self._await_document_operation(
+                        key,
+                        documents,
+                        snapshot_revision,
+                        lambda: client._send_request("codeAction/resolve", params),
+                    )
+                else:
+                    result = dict(params)
+            elif method == "executeCommand":
+                exec_cap = client.capabilities.get("executeCommandProvider")
+                if not exec_cap:
+                    raise RuntimeError("Language server does not support workspace/executeCommand")
+                if isinstance(exec_cap, dict):
+                    advertised = exec_cap.get("commands")
+                    if isinstance(advertised, list) and advertised and params.get("command") not in advertised:
+                        raise RuntimeError(f"Language server does not advertise command: {params.get('command')}")
+
+                def _handle_apply_edit(apply_params: dict[str, Any]) -> dict[str, Any]:
+                    edit = apply_params.get("edit") if isinstance(apply_params, dict) else None
+                    ok, reason = self._validate_server_workspace_edit(
+                        client, root, edit, executor=executor
+                    )
+                    if not ok:
+                        return {"applied": False, "failureReason": reason or "Invalid workspace edit"}
+                    entry: dict[str, Any] = {"edit": edit}
+                    label = apply_params.get("label")
+                    if isinstance(label, str) and label:
+                        entry["label"] = label
+                    collected_applied_edits.append(entry)
+                    return {"applied": True}
+
+                previous_handler = (
+                    client.set_apply_edit_handler(_handle_apply_edit)
+                    if hasattr(client, "set_apply_edit_handler")
+                    else None
+                )
+                try:
+                    result = await self._await_document_operation(
+                        key,
+                        documents,
+                        snapshot_revision,
+                        lambda: client._send_request("workspace/executeCommand", params),
+                    )
+                finally:
+                    if hasattr(client, "set_apply_edit_handler"):
+                        client.set_apply_edit_handler(previous_handler)
             elif method == "documentHighlight" and not client.capabilities.get("documentHighlightProvider"):
                 result = []
             elif method == "typeDefinition" and not client.capabilities.get("typeDefinitionProvider"):
@@ -677,8 +728,12 @@ class EditorLanguageServers:
             else:
                 result = await self._await_document_operation(key, documents, snapshot_revision, lambda: client._send_request(f"textDocument/{method}", params))
             self._check_snapshot(key, documents, snapshot_revision)
-            response = {"result": result, "capabilities": client.capabilities, "snapshot_revision": snapshot_revision}
-            if method in {"codeAction", "rename"}:
+            response: dict[str, Any] = {
+                "result": result,
+                "capabilities": client.capabilities,
+                "snapshot_revision": snapshot_revision,
+            }
+            if method in {"codeAction", "codeActionResolve", "executeCommand", "rename"}:
                 # didChange/refresh versions belong to the LSP connection, not
                 # Monaco. Keep the exact current mapping while this request's
                 # snapshot is still protected by the language-client lock.
@@ -687,13 +742,153 @@ class EditorLanguageServers:
                      "lsp_version": client._opened_files[document["path"]][0], "model_version": document["model_version"]}
                     for document in documents if document["path"] in client._opened_files
                 ]
-            if method == "rename" and executor is None:
+            if method == "executeCommand":
+                response["applied_edits"] = collected_applied_edits
+            if method in {"rename", "codeAction", "codeActionResolve", "executeCommand"} and executor is None:
+                hash_source = (
+                    [entry["edit"] for entry in collected_applied_edits]
+                    if method == "executeCommand"
+                    else result
+                )
                 target_file_hashes = self._closed_target_file_hashes(
-                    client, root, documents, result
+                    client, root, documents, hash_source
                 )
                 if target_file_hashes:
                     response["target_file_hashes"] = target_file_hashes
             return response
+
+    def _uri_within_workspace(
+        self,
+        client: Any,
+        root: Path | str,
+        uri: str,
+        *,
+        executor: Any = None,
+    ) -> tuple[bool, str | None]:
+        if not isinstance(uri, str) or not uri.startswith("file:"):
+            return False, None
+        if executor is not None:
+            try:
+                from backend.workspace.executor_paths import ExecutorPath
+
+                candidate = ExecutorPath.parse(uri)
+                root_path = ExecutorPath.parse(str(root))
+                cand_id = candidate._identity()
+                root_id = root_path._identity()
+                if cand_id == root_id or cand_id.startswith(root_id.rstrip("/") + "/"):
+                    return True, candidate.uri
+                return False, None
+            except Exception:
+                return False, None
+        try:
+            raw_path = _uri_to_path(uri)
+            runner = getattr(client, "_sandbox_runner", None)
+            if runner is not None and hasattr(runner, "unmap_path_from_sandbox"):
+                raw_path = runner.unmap_path_from_sandbox(raw_path)
+            target = Path(raw_path).resolve()
+            resolved_root = Path(root).resolve()
+            target.relative_to(resolved_root)
+            return True, str(target)
+        except (OSError, ValueError):
+            return False, None
+
+    def _validate_server_workspace_edit(
+        self,
+        client: Any,
+        root: Path | str,
+        edit: Any,
+        *,
+        executor: Any = None,
+    ) -> tuple[bool, str | None]:
+        if not isinstance(edit, dict):
+            return False, "WorkspaceEdit must be an object"
+        opened_versions = {
+            self._path_key(path): state[0]
+            for path, state in getattr(client, "_opened_files", {}).items()
+        }
+        if "documentChanges" in edit and edit["documentChanges"] is not None:
+            doc_changes = edit["documentChanges"]
+            if not isinstance(doc_changes, list):
+                return False, "documentChanges must be an array"
+            for entry in doc_changes:
+                if not isinstance(entry, dict):
+                    return False, "documentChanges entry must be an object"
+                kind = entry.get("kind")
+                if kind is not None:
+                    if kind in {"create", "delete"}:
+                        ok, _ = self._uri_within_workspace(client, root, entry.get("uri", ""), executor=executor)
+                        if not ok:
+                            return False, f"Resource {kind} URI is outside the workspace"
+                    elif kind == "rename":
+                        ok_old, _ = self._uri_within_workspace(client, root, entry.get("oldUri", ""), executor=executor)
+                        ok_new, _ = self._uri_within_workspace(client, root, entry.get("newUri", ""), executor=executor)
+                        if not (ok_old and ok_new):
+                            return False, "Resource rename URI is outside the workspace"
+                    else:
+                        return False, f"Unsupported resource operation kind: {kind}"
+                else:
+                    text_doc = entry.get("textDocument")
+                    edits = entry.get("edits")
+                    if not isinstance(text_doc, dict) or not isinstance(edits, list):
+                        return False, "Invalid TextDocumentEdit entry"
+                    ok, resolved = self._uri_within_workspace(client, root, text_doc.get("uri", ""), executor=executor)
+                    if not ok or resolved is None:
+                        return False, "TextDocumentEdit URI is outside the workspace"
+                    version = text_doc.get("version")
+                    if version is not None:
+                        if not isinstance(version, int) or isinstance(version, bool):
+                            return False, "Invalid textDocument version"
+                        expected_version = opened_versions.get(self._path_key(resolved))
+                        if expected_version is None or expected_version != version:
+                            return False, "Stale textDocument version in workspace/applyEdit"
+            return True, None
+        changes = edit.get("changes")
+        if isinstance(changes, dict):
+            for uri, edits in changes.items():
+                if not isinstance(edits, list):
+                    return False, "WorkspaceEdit changes entry must be a list"
+                ok, _ = self._uri_within_workspace(client, root, uri, executor=executor)
+                if not ok:
+                    return False, "WorkspaceEdit URI is outside the workspace"
+            return True, None
+        return False, "WorkspaceEdit contains neither documentChanges nor changes"
+
+    @classmethod
+    def _collect_workspace_edit_uris(cls, payload: Any) -> list[str]:
+        uris: list[str] = []
+        if isinstance(payload, list):
+            for item in payload:
+                uris.extend(cls._collect_workspace_edit_uris(item))
+            return uris
+        if not isinstance(payload, dict):
+            return uris
+        if "edit" in payload and isinstance(payload["edit"], dict):
+            uris.extend(cls._collect_workspace_edit_uris(payload["edit"]))
+            return uris
+        document_changes = payload.get("documentChanges")
+        if isinstance(document_changes, list):
+            for entry in document_changes:
+                if not isinstance(entry, dict):
+                    continue
+                kind = entry.get("kind")
+                if kind in {"create", "delete"}:
+                    uri = entry.get("uri")
+                    if isinstance(uri, str) and uri:
+                        uris.append(uri)
+                elif kind == "rename":
+                    for key in ("oldUri", "newUri"):
+                        uri = entry.get(key)
+                        if isinstance(uri, str) and uri:
+                            uris.append(uri)
+                else:
+                    uri = (entry.get("textDocument") or {}).get("uri")
+                    if isinstance(uri, str) and uri:
+                        uris.append(uri)
+        else:
+            changes = payload.get("changes")
+            if isinstance(changes, dict):
+                uris.extend(uri for uri in changes if isinstance(uri, str) and uri)
+        return uris
 
     def _closed_target_file_hashes(
         self,
@@ -702,20 +897,7 @@ class EditorLanguageServers:
         documents: list[dict[str, Any]],
         result: Any,
     ) -> dict[str, str]:
-        if not isinstance(result, dict):
-            return {}
-        uris: list[str] = []
-        document_changes = result.get("documentChanges")
-        if isinstance(document_changes, list):
-            for entry in document_changes:
-                if isinstance(entry, dict):
-                    uri = (entry.get("textDocument") or {}).get("uri")
-                    if isinstance(uri, str) and uri:
-                        uris.append(uri)
-        else:
-            changes = result.get("changes")
-            if isinstance(changes, dict):
-                uris.extend(uri for uri in changes if isinstance(uri, str) and uri)
+        uris = self._collect_workspace_edit_uris(result)
         if not uris:
             return {}
 
