@@ -242,6 +242,23 @@ def _parse_defer_output(raw: Any) -> dict[str, bool] | None:
     }
 
 
+def _is_plain_mcp_output_text(block: Any) -> str | None:
+    if not isinstance(block, Mapping):
+        return None
+    if len(block) != 2 or block.get("type") != "text":
+        return None
+    text = block.get("text")
+    if not isinstance(text, str):
+        return None
+    idx = 0
+    while idx < len(text) and (text[idx].isspace() or text[idx] == "﻿"):
+        idx += 1
+    trimmed = text[idx:]
+    if trimmed.startswith(("{", "[", "```", "~~~")):
+        return None
+    return text
+
+
 def _is_deferrable_mcp_result(result: Any) -> bool:
     if not isinstance(result, Mapping):
         return False
@@ -252,14 +269,8 @@ def _is_deferrable_mcp_result(result: Any) -> bool:
         return False
     has_text = False
     for block in content:
-        if not isinstance(block, Mapping):
-            return False
-        if block.get("type") != "text":
-            return False
-        if block.get("annotations") is not None or block.get("_meta") is not None:
-            return False
-        text = block.get("text")
-        if not isinstance(text, str):
+        text = _is_plain_mcp_output_text(block)
+        if text is None:
             return False
         if text:
             has_text = True
@@ -294,6 +305,8 @@ def _defer_item_output(item: dict[str, Any], options: Mapping[str, bool]) -> boo
         result = item.get("result")
         if isinstance(result, dict) and _is_deferrable_mcp_result(result):
             result["content"] = []
+            if "aggregatedOutput" in item:
+                item["aggregatedOutput"] = None
             return True
     return False
 
@@ -1113,6 +1126,23 @@ def _extract_transcript_turns(
                         or tool_started_ms
                     )
                 )
+                raw_mcp_result = call.get("mcpResult") if isinstance(call.get("mcpResult"), Mapping) else (
+                    call.get("mcp_result") if isinstance(call.get("mcp_result"), Mapping) else (
+                        call.get("result") if isinstance(call.get("result"), Mapping) and isinstance(call.get("result", {}).get("content"), list) else None
+                    )
+                )
+                raw_mcp_source = call.get("mcpSource") if isinstance(call.get("mcpSource"), Mapping) else (
+                    call.get("mcp_source") if isinstance(call.get("mcp_source"), Mapping) else None
+                )
+                raw_mcp_app = call.get("mcpApp") if isinstance(call.get("mcpApp"), Mapping) else (
+                    call.get("mcp_app") if isinstance(call.get("mcp_app"), Mapping) else None
+                )
+                raw_mcp_app_ui = call.get("mcpAppUi") if isinstance(call.get("mcpAppUi"), Mapping) else (
+                    call.get("mcp_app_ui") if isinstance(call.get("mcp_app_ui"), Mapping) else None
+                )
+                raw_mcp_app_resource_uri = (
+                    str(call.get("mcpAppResourceUri") or call.get("mcp_app_resource_uri") or "").strip() or None
+                )
                 _append_item(
                     turn,
                     build_v2_tool_item(
@@ -1124,6 +1154,11 @@ def _extract_transcript_turns(
                         is_error=is_error,
                         exit_code=exit_code if isinstance(exit_code, int) else None,
                         process_id=process_id,
+                        mcp_result=raw_mcp_result,
+                        mcp_source=raw_mcp_source,
+                        mcp_app=raw_mcp_app,
+                        mcp_app_ui=raw_mcp_app_ui,
+                        mcp_app_resource_uri=raw_mcp_app_resource_uri,
                     ),
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
@@ -3417,9 +3452,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 isinstance(item, str) for item in raw_disabled_plugins
             ):
                 raise JsonRpcError(INVALID_PARAMS, "disabledPluginIds must be an array of strings")
-            initial_snapshot["app_server_settings"] = {
-                "disabled_plugin_ids": [str(item) for item in raw_disabled_plugins],
-            }
+            initial_snapshot.setdefault("app_server_settings", {})["disabled_plugin_ids"] = [
+                str(item) for item in raw_disabled_plugins
+            ]
+        normalized_environments: list[dict[str, Any]] | None = None
+        if "environments" in params and params.get("environments") is not None:
+            raw_environments = params.get("environments")
+            if not isinstance(raw_environments, list):
+                raise JsonRpcError(INVALID_PARAMS, "environments must be an array")
+            normalized_environments = []
+            for entry in raw_environments:
+                if not isinstance(entry, Mapping):
+                    raise JsonRpcError(INVALID_PARAMS, "Each environment entry must be an object")
+                env_id = str(entry.get("environmentId") or entry.get("environment_id") or "").strip()
+                if not env_id:
+                    raise JsonRpcError(INVALID_PARAMS, "Each environment entry must include environmentId")
+                norm_entry: dict[str, Any] = {"environmentId": env_id}
+                env_cwd = entry.get("cwd")
+                if env_cwd is not None:
+                    if not isinstance(env_cwd, str) or not env_cwd.strip():
+                        raise JsonRpcError(INVALID_PARAMS, "environment cwd must be a non-empty string")
+                    norm_entry["cwd"] = env_cwd.strip()
+                raw_roots = entry.get("workspaceRoots")
+                if raw_roots is None:
+                    raw_roots = entry.get("workspace_roots")
+                if raw_roots is not None:
+                    if not isinstance(raw_roots, list) or not all(
+                        isinstance(root, str) and root.strip() for root in raw_roots
+                    ):
+                        raise JsonRpcError(INVALID_PARAMS, "environment workspaceRoots must be an array of strings")
+                    norm_entry["workspaceRoots"] = [root.strip() for root in raw_roots]
+                normalized_environments.append(norm_entry)
+            initial_snapshot.setdefault("app_server_settings", {})["environments"] = normalized_environments
         explicit_title = str(params.get("name") or params.get("title") or "").strip()
         if explicit_title and explicit_title in _DEFAULT_UNTITLED_THREAD_TITLES:
             initial_snapshot["app_server_meta"] = {"explicit_name": True}
@@ -3432,6 +3496,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
             model_selection=model_selection or None,
             context_snapshot=initial_snapshot,
         )
+        if self.cloud_skill_provider is not None:
+            from backend.agent.environment_runtime import default_thread_environment_requests
+
+            cwd_uri = Path(cwd).expanduser().resolve().as_uri()
+            if normalized_environments is not None:
+                has_local_env = any(e["environmentId"] == "local" for e in normalized_environments)
+            else:
+                default_reqs = default_thread_environment_requests(
+                    self.environment_manager(),
+                    cwd_uri,
+                    (cwd_uri,),
+                )
+                has_local_env = any(req.environment_id == "local" for req in default_reqs)
+            start_loader = SkillLoader(Path(cwd))
+            start_loader._config_stack = cfg.config_layer_stack
+            cloud_enabled = bool(getattr(start_loader.skills_configuration, "cloud_enabled", True))
+            self.get_or_create_thread_cloud_skill_state(
+                record.id,
+                cloud_skill_enabled=cloud_enabled,
+                has_local_environment=has_local_env,
+            )
         self._loaded_threads.add(record.id)
         self._subscribe_thread(record.id, session)
         thread = _serialize_thread(record, include_turns=True)
@@ -5732,7 +5817,56 @@ class AppServerService(AppServerExtendedHandlersMixin):
         client = self.mcp_manager.get_client(server) if hasattr(self.mcp_manager, "get_client") else None
         if client is None:
             raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
-        return await client.call_tool(tool, dict(params.get("arguments") or {}))
+        raw_arguments = params.get("arguments")
+        if raw_arguments is not None and not isinstance(raw_arguments, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "arguments must be an object")
+        raw_meta = params.get("_meta")
+        if raw_meta is not None and not isinstance(raw_meta, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
+        call_kwargs: dict[str, Any] = {}
+        if raw_meta is not None:
+            try:
+                sig = inspect.signature(client.call_tool)
+                if "request_meta" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    call_kwargs["request_meta"] = dict(raw_meta)
+            except (TypeError, ValueError):
+                pass
+        try:
+            raw_result = await client.call_tool(
+                tool,
+                dict(raw_arguments or {}),
+                **call_kwargs,
+            )
+        except JsonRpcError:
+            raise
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+        if isinstance(raw_result, Mapping):
+            return dict(raw_result)
+        is_error = getattr(raw_result, "is_error", None)
+        wire_result = getattr(raw_result, "wire_result", None)
+        content = getattr(raw_result, "content", None)
+        content_list = copy.deepcopy(list(content)) if isinstance(content, list) else []
+        if is_error is True and wire_result is None:
+            err_msg = ""
+            for block in content_list:
+                if isinstance(block, Mapping) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                    err_msg = block["text"].strip()
+                    if err_msg:
+                        break
+            raise JsonRpcError(INTERNAL_ERROR, err_msg or f"MCP tool call failed: {server}/{tool}")
+        response: dict[str, Any] = {"content": content_list}
+        structured = getattr(raw_result, "structured_content", None)
+        if structured is not None:
+            response["structuredContent"] = copy.deepcopy(structured)
+        if is_error is not None:
+            response["isError"] = bool(is_error)
+        meta = getattr(raw_result, "meta", None)
+        if meta is not None:
+            response["_meta"] = copy.deepcopy(meta)
+        return response
 
     async def handle_fs_read_file(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         path = _resolve_fs_path(params.get("path"), self.default_workspace)

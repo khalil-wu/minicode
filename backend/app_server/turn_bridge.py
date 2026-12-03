@@ -462,6 +462,11 @@ def build_v2_tool_item(
     is_error: bool = False,
     exit_code: int | None = None,
     process_id: str | None = None,
+    mcp_result: Mapping[str, Any] | None = None,
+    mcp_source: Mapping[str, Any] | None = None,
+    mcp_app: Mapping[str, Any] | None = None,
+    mcp_app_ui: Mapping[str, Any] | None = None,
+    mcp_app_resource_uri: str | None = None,
 ) -> dict[str, Any]:
     """Build a valid Codex v2 ThreadItem payload for live events and thread history."""
     item_id = str(call_id or "").strip() or f"tool_{uuid.uuid4().hex[:8]}"
@@ -525,6 +530,13 @@ def build_v2_tool_item(
     if item_type == "mcpToolCall":
         server = str(arg_map.get("server") or "").strip()
         mcp_tool = str(arg_map.get("tool") or "").strip()
+        if isinstance(mcp_source, Mapping):
+            source_server = str(mcp_source.get("server") or "").strip()
+            source_tool = str(mcp_source.get("tool") or "").strip()
+            if source_server:
+                server = server or source_server
+            if source_tool:
+                mcp_tool = mcp_tool or source_tool
         if name.startswith("mcp__"):
             parts = name.split("__", 2)
             if len(parts) == 3:
@@ -541,10 +553,33 @@ def build_v2_tool_item(
             "arguments": dict(arguments) if isinstance(arguments, dict) else arg_map,
             "status": status,
         }
+        if isinstance(mcp_app_ui, Mapping):
+            item["mcpAppUi"] = copy.deepcopy(dict(mcp_app_ui))
+        resolved_app_uri = mcp_app_resource_uri
+        if not resolved_app_uri and isinstance(mcp_app, Mapping) and mcp_app.get("resourceUri") is not None:
+            resolved_app_uri = str(mcp_app["resourceUri"])
+        if not resolved_app_uri and isinstance(mcp_app_ui, Mapping) and mcp_app_ui.get("resourceUri") is not None:
+            resolved_app_uri = str(mcp_app_ui["resourceUri"])
+        if resolved_app_uri:
+            item["mcpAppResourceUri"] = str(resolved_app_uri)
         if is_terminal:
             item["aggregatedOutput"] = output
             if is_error:
                 item["error"] = {"message": output or "MCP tool failed"}
+            elif isinstance(mcp_result, Mapping):
+                raw_content = mcp_result.get("content")
+                content_blocks = copy.deepcopy(list(raw_content)) if isinstance(raw_content, list) else []
+                structured = mcp_result.get("structuredContent")
+                if structured is None and "structured_content" in mcp_result:
+                    structured = mcp_result.get("structured_content")
+                meta_val = mcp_result.get("_meta")
+                if meta_val is None and "meta" in mcp_result:
+                    meta_val = mcp_result.get("meta")
+                item["result"] = {
+                    "content": content_blocks,
+                    "structuredContent": copy.deepcopy(structured) if structured is not None else None,
+                    "_meta": copy.deepcopy(meta_val) if meta_val is not None else None,
+                }
         return item
 
     if item_type == "webSearch":
@@ -1361,8 +1396,50 @@ async def run_thread_turn(
             collab_dev_inst = None
         is_plan_collaboration_mode = collab_mode == "plan"
 
+        from backend.agent.environment_runtime import default_thread_environment_requests
+        from backend.agent.environment_selection import TurnEnvironmentRequest
         from backend.skills.loader import SkillLoader
         from backend.skills.manager import SkillManager
+
+        runtime = default_runtime()
+        store_id = await to_thread_cancel_safe(repo.store_instance_id)
+        thread_runtime = service.thread_runtime(store_id, thread_id)
+        journal = runtime.execution_journal(
+            execution_journal_owner("conversation", store_id, thread_id)
+        )
+        env_manager = (
+            service.environment_manager()
+            if callable(getattr(service, "environment_manager", None))
+            else None
+        )
+        cwd_uri = cwd.expanduser().resolve().as_uri()
+        raw_stored_envs = stored_settings.get("environments")
+        turn_environment_requests: tuple[TurnEnvironmentRequest, ...] | None = None
+        if isinstance(raw_stored_envs, list):
+            parsed_env_reqs: list[TurnEnvironmentRequest] = []
+            for entry in raw_stored_envs:
+                if not isinstance(entry, Mapping):
+                    continue
+                env_id = str(entry.get("environment_id") or entry.get("environmentId") or "").strip()
+                if not env_id:
+                    continue
+                env_cwd = str(entry.get("cwd") or cwd_uri).strip() or cwd_uri
+                raw_roots = entry.get("workspace_roots")
+                if raw_roots is None:
+                    raw_roots = entry.get("workspaceRoots")
+                env_roots = (
+                    tuple(str(r) for r in raw_roots if isinstance(r, str) and r.strip())
+                    if isinstance(raw_roots, list)
+                    else (env_cwd,)
+                )
+                parsed_env_reqs.append(
+                    TurnEnvironmentRequest(
+                        environment_id=env_id,
+                        cwd=env_cwd,
+                        workspace_roots=env_roots,
+                    )
+                )
+            turn_environment_requests = tuple(parsed_env_reqs)
 
         skill_loader = SkillLoader(cwd)
         skill_loader._config_stack = config.config_layer_stack
@@ -1377,11 +1454,19 @@ async def run_thread_turn(
 
         get_cloud_state = getattr(service, "get_or_create_thread_cloud_skill_state", None)
         if callable(get_cloud_state) and getattr(service, "cloud_skill_provider", None) is not None:
-            env_map = getattr(service, "_environments", None) or {}
-            has_local_env = (
-                "local" in env_map
-                or str(getattr(record, "environment_id", "") or "").strip() == "local"
-            )
+            existing_thread_envs = getattr(thread_runtime, "thread_environments", None)
+            if existing_thread_envs is not None:
+                has_local_env = any(
+                    selection.environment_id == "local"
+                    for selection in existing_thread_envs.selections()
+                )
+            elif turn_environment_requests is not None:
+                has_local_env = any(req.environment_id == "local" for req in turn_environment_requests)
+            elif env_manager is not None:
+                default_reqs = default_thread_environment_requests(env_manager, cwd_uri, (cwd_uri,))
+                has_local_env = any(req.environment_id == "local" for req in default_reqs)
+            else:
+                has_local_env = False
             cloud_state, thread_aliases = get_cloud_state(
                 thread_id,
                 cloud_skill_enabled=turn_skill_manager.cloud_skills_enabled,
@@ -1493,12 +1578,6 @@ async def run_thread_turn(
                 fut.set_result(decision)
             return decision
 
-        runtime = default_runtime()
-        store_id = await to_thread_cancel_safe(repo.store_instance_id)
-        thread_runtime = service.thread_runtime(store_id, thread_id)
-        journal = runtime.execution_journal(
-            execution_journal_owner("conversation", store_id, thread_id)
-        )
         sdk_session = create_session(
             session_id=thread_id,
             llm=llm_adapter,
@@ -1512,11 +1591,7 @@ async def run_thread_turn(
             workspace_root=cwd,
             config=config,
             background_manager=getattr(service, "_background_manager", None),
-            environment_manager=(
-                service.environment_manager()
-                if callable(getattr(service, "environment_manager", None))
-                else None
-            ),
+            environment_manager=env_manager,
             metadata={
                 "conversation_id": thread_id,
                 "run_id": turn_id,
@@ -1630,6 +1705,13 @@ async def run_thread_turn(
             model_execution=model_execution,
             conversation_repository=repo,
             environment_thread_runtime=thread_runtime,
+            environment_requests=turn_environment_requests,
+            mcp_manager=service.mcp_manager,
+            environment_host_mcp_manager=service.mcp_manager,
+            mcp_app_runtime=(
+                getattr(service, "_mcp_apps", None)
+                or getattr(service, "mcp_apps", None)
+            ),
             goal_accounting=goal_accounting,
             skill_manager=turn_skill_manager,
         )
@@ -2224,6 +2306,21 @@ async def run_thread_turn(
                         resolved_changes = _structured_diff_to_v2_changes(data.get("diff"))
                         if resolved_changes:
                             targs["changes"] = resolved_changes
+                    raw_mcp_result = data.get("mcp_result") if isinstance(data.get("mcp_result"), Mapping) else (
+                        data.get("mcpResult") if isinstance(data.get("mcpResult"), Mapping) else None
+                    )
+                    raw_mcp_source = data.get("mcp_source") if isinstance(data.get("mcp_source"), Mapping) else (
+                        data.get("mcpSource") if isinstance(data.get("mcpSource"), Mapping) else None
+                    )
+                    raw_mcp_app = data.get("mcp_app") if isinstance(data.get("mcp_app"), Mapping) else (
+                        data.get("mcpApp") if isinstance(data.get("mcpApp"), Mapping) else None
+                    )
+                    raw_mcp_app_ui = data.get("mcp_app_ui") if isinstance(data.get("mcp_app_ui"), Mapping) else (
+                        data.get("mcpAppUi") if isinstance(data.get("mcpAppUi"), Mapping) else None
+                    )
+                    raw_mcp_app_resource_uri = (
+                        str(data.get("mcp_app_resource_uri") or data.get("mcpAppResourceUri") or "").strip() or None
+                    )
                     if not tool_hidden:
                         is_image_view = v2_item_type == "imageView"
                         if is_image_view:
@@ -2255,6 +2352,11 @@ async def run_thread_turn(
                                 is_error=is_error,
                                 exit_code=exit_code if isinstance(exit_code, int) else None,
                                 process_id=command_id,
+                                mcp_result=raw_mcp_result,
+                                mcp_source=raw_mcp_source,
+                                mcp_app=raw_mcp_app,
+                                mcp_app_ui=raw_mcp_app_ui,
+                                mcp_app_resource_uri=raw_mcp_app_resource_uri,
                             ),
                         })
                     call_record = {
@@ -2265,6 +2367,16 @@ async def run_thread_turn(
                         "summary": output_text,
                         "isError": is_error,
                     }
+                    if raw_mcp_result is not None:
+                        call_record["mcpResult"] = copy.deepcopy(dict(raw_mcp_result))
+                    if raw_mcp_source is not None:
+                        call_record["mcpSource"] = copy.deepcopy(dict(raw_mcp_source))
+                    if raw_mcp_app is not None:
+                        call_record["mcpApp"] = copy.deepcopy(dict(raw_mcp_app))
+                    if raw_mcp_app_ui is not None:
+                        call_record["mcpAppUi"] = copy.deepcopy(dict(raw_mcp_app_ui))
+                    if raw_mcp_app_resource_uri is not None:
+                        call_record["mcpAppResourceUri"] = raw_mcp_app_resource_uri
                     if command_id:
                         call_record["processId"] = command_id
                     if tool_visibility:
