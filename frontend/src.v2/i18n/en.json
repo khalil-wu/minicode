@@ -1388,6 +1388,8 @@
   "收起项目文件": "Collapse project files",
   "展开项目文件": "Expand project files",
   "打开的文件": "Open files",
+  "最近关闭": "Recently closed",
+  "全部展开": "Unfold all",
   "未保存 · 关闭标签页": "Unsaved · Close tab",
   "关闭标签页": "Close tab",
   "代码导航": "Code navigation",

@@ -24,6 +24,9 @@ import type { WorkspaceFileSearchTarget } from "../stores/types";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { setCodeMainChatVisible } from "../shell/code-main-chat";
 import { cancelEditorTextFocus, requestEditorTextFocus } from "../panels/editorTextFocus";
+import { getWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
+import type { EditorTextSurface } from "../panels/editor-text-surface";
+import { editorPathsEqual } from "../stores/shared-helpers";
 import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 
@@ -34,10 +37,22 @@ interface PaletteAction {
   label: string;
   hint?: string;
   preview?: string;
+  keywords?: string;
   codeOnly?: boolean;
   group: "最近会话" | "导航" | "工作区" | "命令";
   run: () => void | Promise<void>;
 }
+
+const isEditorCommandSupported = (surface: EditorTextSurface, commandId: string): boolean => {
+  if (typeof surface.getAction === "function") {
+    const action = surface.getAction(commandId) as ({ run: () => void; isSupported?: () => boolean } | null | undefined);
+    if (action) {
+      return typeof action.isSupported === "function" ? action.isSupported() : true;
+    }
+    if (typeof surface.trigger !== "function") return false;
+  }
+  return typeof surface.trigger === "function";
+};
 
 /* Bold the first case-insensitive occurrence of the query inside a label so
    filtering results show WHY each row matched. */
@@ -136,7 +151,10 @@ const CommandPaletteActions = ({
 }) => {
   const { t: tr } = useI18n();
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
+  const commandPaletteInitialQuery = useAppStore((s) => s.commandPaletteInitialQuery);
   const appMode = useAppStore((s) => s.appMode);
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const activeTabPath = useAppStore((s) => s.activeTabPath);
   const themeMode = useAppStore((s) => s.themeMode);
   const shortcuts = useAppStore((s) => s.shortcutBindings);
   const primaryNumberShortcutTarget = useAppStore((s) => s.primaryNumberShortcutTarget);
@@ -168,6 +186,7 @@ const CommandPaletteActions = ({
   const keyboardNavigatingRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const paneFocusRef = useRef<{ kind: "chat" | "editor"; slotId: string; scope: string } | null>(null);
+  const pendingEditorCommandRef = useRef<{ scope: string; workspaceRoot: string; path: string; commandId: string; slotId: string | null } | null>(null);
   const bodySearch = useConversationSearch({ query, enabled: commandPaletteOpen && globalSearchEnabled });
   // Closing the palette never dismisses a pending approval; the approval lives
   // in the composer. Esc and outside clicks must return to it.
@@ -178,14 +197,15 @@ const CommandPaletteActions = ({
   useEffect(() => {
     if (commandPaletteOpen) {
       paneFocusRef.current = null;
+      pendingEditorCommandRef.current = null;
       selectionSourceRef.current = "reset";
       keyboardNavigatingRef.current = false;
       lastPointerRef.current = null;
-      setQuery("");
+      setQuery(commandPaletteInitialQuery || "");
       setActiveIdx(0);
       sendClientCommand({ type: "commands.list" });
     }
-  }, [commandPaletteOpen]);
+  }, [commandPaletteOpen, commandPaletteInitialQuery]);
 
   const focusedPane = panelSlots.find((slot) => slot.focused) ?? panelSlots[0];
   const requestPaneFocus = (kind: "chat" | "editor") => {
@@ -201,6 +221,31 @@ const CommandPaletteActions = ({
     state.focusPanel(slot.id);
   };
   const completePaneFocus = () => {
+    const editorCommand = pendingEditorCommandRef.current;
+    pendingEditorCommandRef.current = null;
+    if (editorCommand) {
+      const state = useAppStore.getState();
+      if (
+        !state.commandPaletteOpen
+        && !state.pendingConversationSwitchId
+        && !hasActiveFocusTrap()
+        && state.appMode === "code"
+        && fileWorkspaceScope(state) === editorCommand.scope
+        && editorPathsEqual(state.activeTabPath, editorCommand.path, editorCommand.workspaceRoot)
+      ) {
+        if (editorCommand.slotId && state.panelSlots.some((slot) => slot.id === editorCommand.slotId && slot.kind === "editor")) {
+          state.focusPanel(editorCommand.slotId);
+        }
+        const surface = getWorkspaceEditorSurface(editorCommand.workspaceRoot, editorCommand.path);
+        if (surface) {
+          surface.focus();
+          const action = surface.getAction?.(editorCommand.commandId);
+          if (action) void action.run();
+          else surface.trigger?.("minicode.editor-action", editorCommand.commandId, {});
+        }
+      }
+      return;
+    }
     const request = paneFocusRef.current;
     paneFocusRef.current = null;
     if (!request) return;
@@ -293,8 +338,49 @@ const CommandPaletteActions = ({
     };
   });
 
+  const activeEditorSurface = commandPaletteOpen && appMode === "code" && workingDirectory && activeTabPath
+    ? getWorkspaceEditorSurface(workingDirectory, activeTabPath)
+    : undefined;
+  const scheduleEditorCommand = (commandId: string) => {
+    const state = useAppStore.getState();
+    if (state.appMode !== "code" || !state.workingDirectory || !state.activeTabPath) return;
+    const slot = state.panelSlots.find((panel) => panel.kind === "editor" && panel.focused)
+      ?? state.panelSlots.find((panel) => panel.kind === "editor");
+    pendingEditorCommandRef.current = {
+      scope: fileWorkspaceScope(state),
+      workspaceRoot: state.workingDirectory,
+      path: state.activeTabPath,
+      commandId,
+      slotId: slot?.id ?? null,
+    };
+  };
+  const editorCommandSpecs: ReadonlyArray<{ id: string; commandId: string; label: string; keywords: string }> = [
+    { id: "editor.formatDocument", commandId: "editor.action.formatDocument", label: tr("格式化文档"), keywords: "Format Document formatDocument" },
+    { id: "editor.gotoLine", commandId: "editor.action.gotoLine", label: tr("跳转到行/列"), keywords: "Go to Line Column gotoLine" },
+    { id: "editor.find", commandId: "actions.find", label: tr("查找"), keywords: "Find" },
+    { id: "editor.replace", commandId: "editor.action.startFindReplaceAction", label: tr("查找并替换"), keywords: "Find and Replace" },
+    { id: "editor.revealDefinition", commandId: "editor.action.revealDefinition", label: tr("转到定义"), keywords: "Go to Definition" },
+    { id: "editor.findReferences", commandId: "editor.action.referenceSearch.trigger", label: tr("查找所有引用"), keywords: "Find All References" },
+    { id: "editor.rename", commandId: "editor.action.rename", label: tr("重命名符号"), keywords: "Rename Symbol" },
+    { id: "editor.foldAll", commandId: "editor.foldAll", label: tr("全部折叠"), keywords: "Fold All Collapse All" },
+    { id: "editor.unfoldAll", commandId: "editor.unfoldAll", label: tr("全部展开"), keywords: "Unfold All Expand All" },
+  ];
+  const activeEditorActions: PaletteAction[] = activeEditorSurface
+    ? editorCommandSpecs
+        .filter((spec) => isEditorCommandSupported(activeEditorSurface, spec.commandId))
+        .map((spec) => ({
+          id: spec.id,
+          codeOnly: true,
+          label: spec.label,
+          keywords: spec.keywords,
+          group: "命令" as const,
+          run: () => scheduleEditorCommand(spec.commandId),
+        }))
+    : [];
+
   const unsortedActions: PaletteAction[] = [
     ...recentConversationActions,
+    ...activeEditorActions,
     ...(queueHistory.undo ? [{ id: "undoAppAction", label: tr("撤销"), hint: formatShortcut(shortcuts.undoAppAction),
       group: "命令" as const, run: () => { dispatchQueuedMessageHistory("undo"); } }] : []),
     ...(queueHistory.redo ? [{ id: "redoAppAction", label: tr("重做"), hint: formatShortcut(shortcuts.redoAppAction),
@@ -613,7 +699,7 @@ const CommandPaletteActions = ({
     ? []
     : trimmedQuery
       ? actions.filter((a) => a.group === "最近会话" && globalSearchEnabled
-        || `${a.label} ${a.hint ?? ""}`.toLowerCase().includes(trimmedQuery))
+        || `${a.label} ${a.hint ?? ""} ${a.keywords ?? ""}`.toLowerCase().includes(trimmedQuery))
       : actions;
   const clampedActiveIdx = filtered.length > 0 ? Math.min(activeIdx, filtered.length - 1) : 0;
   const activeOptionId = filtered[clampedActiveIdx] ? `command-palette-option-${filtered[clampedActiveIdx].id}` : undefined;
@@ -635,7 +721,7 @@ const CommandPaletteActions = ({
   const runAction = (idx: number) => {
     if (filtered[idx]) {
       filtered[idx].run();
-      useAppStore.setState({ commandPaletteOpen: false });
+      useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
     }
   };
 
@@ -652,7 +738,7 @@ const CommandPaletteActions = ({
           const targetAction = recentConversationActions[numbered.index];
           if (targetAction) {
             targetAction.run();
-            useAppStore.setState({ commandPaletteOpen: false });
+            useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
           }
         }
       }
