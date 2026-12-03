@@ -16,8 +16,69 @@ import logging
 import json
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
+
+CONFIRMATION_POLICIES_META_KEY = "openai/confirmation_policies"
+
+
+def is_node_repl_backed_server(server_name: str) -> bool:
+    """Returns whether a raw MCP server name identifies a Node REPL-backed server."""
+    return server_name in {"node_repl", "cua_repl"}
+
+
+def is_node_repl_backed_connector(server_name: str, connector_id: str | None = None) -> bool:
+    """Returns whether an MCP server or registered connector is Node REPL-backed."""
+    return is_node_repl_backed_server(server_name) or (
+        server_name == "codex_apps" and connector_id == "connector_openai_browser"
+    )
+
+
+def _is_guardian_session(context: Any | None) -> bool:
+    if context is None:
+        return False
+    run_source = str(getattr(getattr(context, "run_context", None), "session_source", "") or "").strip().lower()
+    if run_source == "guardian" or run_source.startswith("guardian"):
+        return True
+    metadata = getattr(context, "metadata", None)
+    if isinstance(metadata, Mapping):
+        meta_source = str(metadata.get("internal_session_source") or "").strip().lower()
+        if meta_source == "guardian" or meta_source.startswith("guardian"):
+            return True
+    return False
+
+
+def build_confirmation_policies_request_meta(
+    context: Any | None,
+    server_name: str,
+    connector_id: str | None = None,
+) -> dict[str, str] | None:
+    """Build confirmation-policy metadata for eligible actor MCP calls.
+
+    Policies follow the issuing step's model snapshot, including across approval
+    waits. REPL-backed connectors receive them; Guardian sessions are excluded.
+    Eligible calls receive an empty object when no policies are configured so
+    runtimes clear startup defaults, and text stays verbatim so runtimes own
+    blank-value fallback.
+    """
+    if not is_node_repl_backed_connector(server_name, connector_id) or _is_guardian_session(context):
+        return None
+    policies: dict[str, str] = {}
+    model_execution = getattr(context, "model_execution", None) if context is not None else None
+    model_info = getattr(model_execution, "model_info", None) if model_execution is not None else None
+    model_messages = getattr(model_info, "model_messages", None) if model_info is not None else None
+    raw_policies = (
+        model_messages.get("confirmation_policies")
+        if isinstance(model_messages, Mapping)
+        else None
+    )
+    if isinstance(raw_policies, Mapping):
+        for name in ("browser_use", "computer_use"):
+            policy = raw_policies.get(name)
+            if isinstance(policy, str):
+                policies[name] = policy
+    return policies
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,11 +681,22 @@ class MCPToolProxy(BaseTool):
             browser_invocation = cua_browser_invocation(self, client, context, args)
             if browser_invocation is not None:
                 request_owner = {**(request_owner or {}), "_cua_browser_invocation": browser_invocation}
+            request_meta: dict[str, Any] = {}
+            confirmation_policies = build_confirmation_policies_request_meta(
+                context,
+                self._server_name,
+                self._connector_id,
+            )
+            if confirmation_policies is not None:
+                request_meta[CONFIRMATION_POLICIES_META_KEY] = confirmation_policies
+            call_kwargs: dict[str, Any] = {"request_owner": request_owner}
+            if request_meta:
+                call_kwargs["request_meta"] = request_meta
             call_started = time.monotonic()
             result: MCPCallResult = await client.call_tool(
                 self._tool_def.name,
                 args,
-                request_owner=request_owner,
+                **call_kwargs,
             )
         except asyncio.CancelledError as exc:
             if app_source is not None:

@@ -61,10 +61,15 @@ class CuaBrowserInvocation:
         admitted = self._service.admit(captured, self.final_request, self.context,
             prepared_tool=self.prepared_tool, owns_arguments=False)
         result = await self._service.execute(admitted)
+        if isinstance(result, dict) and result.get("ok") is False:
+            status = str(result.get("status") or "").strip()
+            reason = str(result.get("error") or "").strip() or "Browser action failed"
+            message = f"[{status}] {reason}" if status and f"[{status}]" not in reason else reason
+            if method != "execute" or status == "blocked":
+                raise PermissionError(message)
+            raise RuntimeError(message)
         if method == "execute":
             return result
-        if result.get("ok") is False:
-            raise PermissionError(result["error"])
         enabled = result["browserEnabled"]
         return {"browserEnabled": enabled, "browser": result["browser"],
             "targets": result["targets"] if enabled else [],

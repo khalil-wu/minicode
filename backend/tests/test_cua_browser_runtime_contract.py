@@ -218,7 +218,12 @@ async def test_browser_facade_returns_original_host_image_in_the_same_mcp_js_res
         assert setup["params"]["relatedRequestId"] == 17 and setup["params"]["method"] == "setup"
         assert setup["params"]["executionId"] > 0 and setup["params"]["kernelId"]
         await receiver.send({"jsonrpc": "2.0", "id": setup["id"], "result": _SETUP})
-        image_request = await receiver.until(lambda message: message.get("method") == "minicode/cua/host_request" and message["id"] != setup["id"])
+        dom_request = await receiver.until(lambda message: message.get("method") == "minicode/cua/host_request" and message["id"] != setup["id"])
+        assert dom_request["params"]["params"] == {"action": "get_dom", "target_id": _TARGET["id"]}
+        await receiver.send({"jsonrpc": "2.0", "id": dom_request["id"], "result": {
+            "ok": True, "action": "get_dom", "target": _TARGET, "value": "<html><body>Original page</body></html>"}})
+        image_request = await receiver.until(lambda message: message.get("method") == "minicode/cua/host_request"
+            and message["id"] not in {setup["id"], dom_request["id"]})
         assert image_request["params"]["params"] == {"action": "screenshot", "target_id": _TARGET["id"]}
         assert {key: image_request["params"][key] for key in ("relatedRequestId", "executionId", "kernelId")} == {
             key: setup["params"][key] for key in ("relatedRequestId", "executionId", "kernelId")}
@@ -572,11 +577,11 @@ async def test_joint_sdk_browser_screenshot_keeps_the_original_image_and_parent_
         assert json.loads(result.content[-1]["text"]) == {"id": "tab-one", "width": 1, "height": 1}
         assert call.broker.result_meta == {"codex/toolSurface": {"kind": "browserUse", "backend": "iab"}}
         records = call.broker.operation_records
-        assert [record["arguments"]["action"] for record in records] == ["discover", "screenshot"]
+        assert [record["arguments"]["action"] for record in records] == ["discover", "get_dom", "screenshot"]
         assert all(record["parent_call_id"] == "original-call" and record["parent_request_digest"] == call.context.final_tool_request.digest for record in records)
         hosts = [message for direction, message in runtime.wire.frames if direction == "stdout" and message.get("method") == "minicode/cua/host_request"]
-        assert len(hosts) == 2 and len({message["params"]["relatedRequestId"] for message in hosts}) == 1
-        assert len({message["id"] for message in hosts}) == 2
+        assert len(hosts) == 3 and len({message["params"]["relatedRequestId"] for message in hosts}) == 1
+        assert len({message["id"] for message in hosts}) == 3
         for message in hosts:
             await runtime.wire.handles[message["id"]].wait_finished()
             before = runtime.wire.timeline.index(("handler-exit", message["id"], None))
@@ -659,7 +664,8 @@ async def test_joint_concurrent_browser_requests_keep_two_original_ids_and_obser
         call = runtime.submit("var first=await cua.getTab('tab-one',{browser:'iab'});var second=await cua.getTab('tab-two',{browser:'iab'});await Promise.all([first.evaluate({expression:'first original action'}),second.evaluate({expression:'second original action'})])")
         operations = [await runtime.desktop.command("evaluate", target) for target in ("tab-one", "tab-two")]
         hosts = [await runtime.wire.until("stdout", lambda message, target=target: message.get("method") == "minicode/cua/host_request"
-            and message["params"]["method"] == "execute" and message["params"]["params"].get("target_id") == target)
+            and message["params"]["method"] == "execute" and message["params"]["params"].get("action") == "evaluate"
+            and message["params"]["params"].get("target_id") == target)
             for target in ("tab-one", "tab-two")]
         assert len({host["id"] for host in hosts}) == 2
         assert len({host["params"]["relatedRequestId"] for host in hosts}) == 1
@@ -781,7 +787,7 @@ async def test_joint_repeated_outer_cancellation_keeps_original_cleanup_until_ac
         call = runtime.submit("var tab=await cua.getTab('tab-one',{browser:'iab'});await tab.evaluate({expression:'original repeated cancellation'})")
         operation = await runtime.desktop.command("evaluate", "tab-one")
         request = await runtime.wire.until("stdout", lambda message: message.get("method") == "minicode/cua/host_request"
-            and message["params"]["method"] == "execute")
+            and message["params"]["method"] == "execute" and message["params"]["params"].get("action") == "evaluate")
         call.task.cancel()
         await asyncio.wait_for(operation.cancel_entered.wait(), 3)
         finish_task = call.broker._finish_task
