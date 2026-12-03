@@ -22,7 +22,7 @@ from backend.agent.guardian.contract import GuardianReceipt
 from backend.agent.guardian.config import parent_has_full_access, parent_permission_profile, parent_environment_identity
 from backend.agent.guardian.prompt import GuardianPermissionEvidence
 from backend.agent.guardian.images import collect_parent_images
-from backend.agent.guardian.node_repl import registered_source_model
+from backend.agent.guardian.node_repl import is_builtin_computer_use_tool, registered_source_model
 from backend.agent.guardian.retained import role_lines, _json_bytes
 from backend.agent.guardian.heartbeat import selected_transcript
 from backend.agent.guardian.skills import render_trusted_skills
@@ -80,7 +80,10 @@ def _settings(context):
 
 def _scope_for_tool(tc, tool):
     if isinstance(tool, MCPToolProxy):
-        # MiniCode has no hosted Apps identity producer; raw meta is not authority.
+        # Classify only host-registered builtin CUA/Node REPL proxies as computer_use;
+        # ordinary or same-name external MCP servers remain in the mcp scope.
+        if is_builtin_computer_use_tool(tool):
+            return "computer_use"
         return "mcp"
     if tc.name in {"run_command", "exec_command", "shell", "shell_command", "write_stdin", "execve"}:
         return "shell"
@@ -91,7 +94,7 @@ def _scope_for_tool(tc, tool):
 
 def _scope_for_action(action):
     if action.kind == "mcp_tool_call":
-        return "mcp"
+        return "computer_use" if getattr(action, "computer_use", False) else "mcp"
     return {"exec_command": "shell", "write_stdin": "shell", "apply_patch": "file_changes",
         "request_permissions": "permissions", "network_access": "network"}[action.kind]
 
@@ -347,7 +350,17 @@ class GuardianAsyncService:
             scores = tc.arguments.get("with_escalated_permissions") is True
         if not scores and policy.unscored_action == "ignore":
             return
-        index = self.progress.observe(tc.id, wrapper=wrapper, parent_wrapper_call_id=source.parent_call_id if source.kind == "code_mode" else None)
+        is_js_execution = (
+            scope == "computer_use"
+            and isinstance(tool, MCPToolProxy)
+            and tool._tool_def.name == "js"
+        )
+        index = self.progress.observe(
+            tc.id,
+            wrapper=wrapper,
+            parent_wrapper_call_id=source.parent_call_id if source.kind == "code_mode" else None,
+            is_js_execution=is_js_execution,
+        )
         if not scores:
             if policy.unscored_action == "invalidate_score" or tc.arguments.get("sandbox_permissions") == "with_additional_permissions":
                 self.progress.invalidate(index)

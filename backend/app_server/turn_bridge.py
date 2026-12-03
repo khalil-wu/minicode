@@ -66,6 +66,7 @@ class ActiveTurn:
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
+_STRICT_HIDDEN_VISIBILITIES = frozenset({"hidden", "internal", "redacted"})
 
 
 def _is_hidden_visibility(data: Mapping[str, Any] | None) -> bool:
@@ -75,6 +76,33 @@ def _is_hidden_visibility(data: Mapping[str, Any] | None) -> bool:
         return True
     visibility = str(data.get("visibility") or "").strip().lower()
     return visibility in _HIDDEN_VISIBILITIES
+
+
+def _resolve_tool_result_visibility(
+    prior: Mapping[str, Any],
+    data: Mapping[str, Any],
+) -> tuple[str, bool, bool]:
+    """Compute (visibility, private_model_only, hidden) for a completed tool_result.
+
+    A debug-only tool call can escalate to ``timeline`` on failure (matching
+    history recovery in AppServerService), whereas ``private_model_only`` and
+    strictly hidden visibilities (``hidden``, ``internal``, ``redacted``) never
+    become visible on the live stream or in saved history.
+    """
+    prior_visibility = str(prior.get("visibility") or "").strip().lower()
+    result_visibility = str(data.get("visibility") or "").strip().lower()
+    tool_private_only = bool(prior.get("private_model_only")) or (data.get("private_model_only") is True)
+    if prior_visibility in _STRICT_HIDDEN_VISIBILITIES:
+        effective_visibility = prior_visibility
+    else:
+        effective_visibility = result_visibility or prior_visibility
+    if tool_private_only:
+        return effective_visibility, True, True
+    if effective_visibility in _HIDDEN_VISIBILITIES:
+        return effective_visibility, False, True
+    if not effective_visibility and bool(prior.get("hidden")):
+        return effective_visibility, False, True
+    return effective_visibility, False, False
 
 
 def normalize_sandbox_mode(raw: Any) -> str:
@@ -2223,9 +2251,7 @@ async def run_thread_turn(
                         or ""
                     ).strip() or None
                     process_status = str(data.get("process_status") or "").strip().lower()
-                    tool_visibility = str(data.get("visibility") or prior.get("visibility") or "").strip().lower()
-                    tool_private_only = bool(prior.get("private_model_only")) or (data.get("private_model_only") is True)
-                    tool_hidden = bool(prior.get("hidden")) or _is_hidden_visibility(data)
+                    tool_visibility, tool_private_only, tool_hidden = _resolve_tool_result_visibility(prior, data)
                     v2_item_type = map_tool_name_to_v2_item_type(tname)
                     if v2_item_type == "commandExecution":
                         bg_mgr = getattr(service, "_background_manager", None)

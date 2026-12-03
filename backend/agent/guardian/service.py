@@ -19,8 +19,17 @@ from backend.agent.guardian.contract import (
     REVIEW_FAILURE_INSTRUCTIONS, GuardianReceipt, GuardianReviewError, parse_guardian_assessment,
 )
 from backend.agent.guardian.pool import GuardianReviewerPool
-from backend.agent.guardian.prompt import GuardianPermissionEvidence, build_guardian_policy, build_guardian_prompt
-from backend.agent.guardian.node_repl import evidence_mode
+from backend.agent.guardian.prompt import (
+    GuardianPermissionEvidence,
+    build_guardian_node_repl_policy,
+    build_guardian_policy,
+    build_guardian_prompt,
+)
+from backend.agent.guardian.node_repl import (
+    evidence_mode,
+    is_computer_use_action,
+    node_repl_auto_review_required,
+)
 from backend.agent.guardian.retained import GuardianEvidenceSnapshot
 from backend.agent.guardian.runtime import GuardianRuntime
 from backend.agent.guardian.context import (
@@ -237,6 +246,16 @@ class GuardianReviewService:
             parent_checkpoint = context_policy.parent_compaction(evidence.parent_compaction)
             config = build_reviewer_config(parent.config, review_model)
             policy = build_guardian_policy(settings, review_model.model_info)
+            node_repl_policy_eligible = bool(
+                node_repl_auto_review_required(parent.model_info)
+                and is_computer_use_action(action)
+            )
+            raw_node_repl_policy = (
+                build_guardian_node_repl_policy(review_model.model_info)
+                if node_repl_policy_eligible
+                else ""
+            )
+            node_repl_policy = raw_node_repl_policy if raw_node_repl_policy.strip() else ""
             readonly = reviewer_sandbox_policy(context.sandbox_policy) if context.sandbox_policy is not None else None
             permissions = GuardianPermissionEvidence.from_context(context, environment_id=action.environment_id)
             profile = parent_permission_profile(context, environment_id=action.environment_id)
@@ -246,7 +265,8 @@ class GuardianReviewService:
             supported = window_override if window_override is not None else int(info.context_window) if info is not None and info.context_window else min(128000, parent.config.token_budget.total)
             percent = int(info.extra.get("effective_context_window_percent", 95)) if info is not None else 95
             maximum = supported * max(0, min(100, percent)) // 100
-            signature = hashlib.sha256(json.dumps({"policy": policy, "model": review_model.model, "effort": review_model.reasoning_effort,
+            signature = hashlib.sha256(json.dumps({"policy": policy, "node_repl_policy_eligible": node_repl_policy_eligible,
+                "node_repl_policy": node_repl_policy, "model": review_model.model, "effort": review_model.reasoning_effort,
                 "provider": parent.provider, "base_url": config.llm.base_url, "sandbox": str(readonly_profile),
                 "cwd": str(context.workspace_root), "reset": evidence.history_reset_version,
                 "environments": parent_environment_identity(context),
@@ -260,8 +280,8 @@ class GuardianReviewService:
             key = GuardianReviewerReuseKey(signature, evidence.history_version,
                 evidence.history_reset_version, root_version)
             config = replace(config, model_request_policy=replace(config.model_request_policy, prompt_cache_key_override=f"guardian:{context.conversation_id}"))
-            runtime_arguments = {"parent_snapshot": parent, "config": config, "policy": policy, "sandbox_policy": readonly,
-                "artifacts": context.artifact_store, "conversation_id": context.conversation_id,
+            runtime_arguments = {"parent_snapshot": parent, "config": config, "policy": policy, "node_repl_policy": node_repl_policy,
+                "sandbox_policy": readonly, "artifacts": context.artifact_store, "conversation_id": context.conversation_id,
                 "parent_checkpoint": parent_checkpoint}
             def prompt_factory(cursor, builder):
                 loaded = checkpoint_in_history(builder._history, parent_checkpoint)

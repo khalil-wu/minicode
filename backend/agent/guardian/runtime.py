@@ -66,9 +66,10 @@ def guardian_input_messages(items):
 
 
 class GuardianContextBuilder(ContextBuilder):
-    def __init__(self, *, policy: str, **kwargs):
+    def __init__(self, *, policy: str, node_repl_policy: str = "", **kwargs):
         super().__init__(include_skill_instructions=False, **kwargs)
         self.policy = policy
+        self.node_repl_policy = node_repl_policy
         self.pending_parts: tuple[str | dict[str, Any], ...] = ()
         self.followup_reminder = False
         self.parent_checkpoint: GuardianParentCheckpoint | None = None
@@ -114,6 +115,8 @@ class GuardianContextBuilder(ContextBuilder):
 
     def _render_prompt_messages(self, state, workspace_root=None, prompt_parts=None):
         prefix = [LLMMessage(role="developer", content=self.policy)]
+        if self.node_repl_policy:
+            prefix.append(LLMMessage(role="developer", content=self.node_repl_policy))
         if self.followup_reminder:
             prefix.append(LLMMessage(role="developer", content=FOLLOWUP_REMINDER))
         return [*prefix, *self._history_store.messages]
@@ -276,6 +279,7 @@ class GuardianViewImageTool(BaseTool):
 class GuardianRuntime:
     """One standard harness session, shared only by its Source reviewer pool."""
     def __init__(self, *, parent_snapshot, config, policy: str, sandbox_policy, artifacts: ArtifactStore, conversation_id: str,
+        node_repl_policy: str = "",
         seed_context: GuardianContextBuilder | None = None,
         parent_checkpoint: GuardianParentCheckpoint | None = None, llm_factory=create_session_llm):
         from backend.agent.query_engine import AgentSession
@@ -289,6 +293,7 @@ class GuardianRuntime:
             provider_override=parent_snapshot.provider, model_runtime=parent_snapshot.model_runtime)
         self.model_execution = ModelExecutionSnapshot.capture(config, self.llm)
         self.context_builder = (clone_context_builder(seed_context) if seed_context is not None else GuardianContextBuilder(policy=policy,
+            node_repl_policy=node_repl_policy,
             token_budget=config.token_budget, agent_settings=config.agent, llm=self.llm,
             workspace_root=self.workspace_root, conversation_id=self.id))
         self.context_builder.bind_llm(self.llm)

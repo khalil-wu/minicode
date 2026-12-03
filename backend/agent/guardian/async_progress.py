@@ -27,8 +27,10 @@ class GuardianScoreProgress:
         self.authorization = None
         self.starts = deque(maxlen=256)
 
-    def observe(self, call_id, *, wrapper=False, parent_wrapper_call_id=None):
+    def observe(self, call_id, *, wrapper=False, parent_wrapper_call_id=None, is_js_execution=False):
         self.latest_tool_call += 1
+        if is_js_execution:
+            self.js_executions += 1
         parent = next((index for known_id, index, is_wrapper, _ in reversed(self.starts)
             if is_wrapper and known_id == parent_wrapper_call_id), None) if parent_wrapper_call_id is not None else None
         self.starts.append((call_id, self.latest_tool_call, wrapper, parent))

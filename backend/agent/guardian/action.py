@@ -24,6 +24,7 @@ class GuardianAction:
     json_payload: str
     tool_descriptions: str | None = None
     approval_id: str | None = None
+    computer_use: bool = False
 
     @property
     def payload(self) -> dict[str, Any]:
@@ -52,7 +53,8 @@ class GuardianAction:
 
     @classmethod
     def freeze(cls, payload: dict[str, Any], *, call_id: str, turn_id: str, request_digest: str,
-        policy_identity: str, environment_id: str | None, tool_descriptions: str | None = None, approval_id: str | None = None) -> GuardianAction:
+        policy_identity: str, environment_id: str | None, tool_descriptions: str | None = None,
+        approval_id: str | None = None, computer_use: bool = False) -> GuardianAction:
         payload = dict(payload)
         if environment_id is not None:
             payload["environment_id"] = environment_id
@@ -60,7 +62,7 @@ class GuardianAction:
             payload.pop("tool_description", None)
             payload.pop("connector_description", None)
         return cls(call_id, turn_id, request_digest, policy_identity, environment_id,
-            json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), tool_descriptions, approval_id)
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), tool_descriptions, approval_id, computer_use)
 
     @classmethod
     def from_tool_request(cls, request, context, *, mcp_metadata: dict[str, Any] | None = None):
@@ -71,6 +73,7 @@ class GuardianAction:
         cwd = cwd if cwd.is_absolute() else workspace / cwd
         cwd = Path(os.path.abspath(cwd))
         name = request.tool_name
+        computer_use = False
         if name == "run_command":
             # Guardian reviews the frozen executable command: the executor's
             # argv, cwd and captured sandbox permissions. Source's
@@ -103,11 +106,19 @@ class GuardianAction:
         elif mcp_metadata is not None and (name.startswith("mcp__") or name == "browser_control" and args["action"] == "webmcp_invoke_tool"):
             payload = {"tool": "mcp_tool_call", **mcp_metadata,
                 "arguments": args["input"] if name == "browser_control" else dict(args)}
+            if name.startswith("mcp__"):
+                from backend.agent.guardian.node_repl import is_builtin_computer_use_tool
+
+                resolved_tool = getattr(request, "prepared_tool", None)
+                if resolved_tool is None and getattr(context, "tool_registry", None) is not None:
+                    resolved_tool = context.tool_registry.get_tool(name)
+                computer_use = is_builtin_computer_use_tool(resolved_tool)
         else:
             raise ValueError(f"No Source Guardian action contract for {name}")
         return cls.freeze(payload, call_id=request.tool_call_id, turn_id=context.turn_id,
             request_digest=request.digest, policy_identity=request.policy_identity,
-            environment_id=None if mcp_metadata is not None else context.environment_id)
+            environment_id=None if mcp_metadata is not None else context.environment_id,
+            computer_use=computer_use)
 
     @classmethod
     def from_terminal_input(cls, terminal_action, context):

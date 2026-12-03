@@ -39,17 +39,62 @@ class NodeReplEvidenceMode(str, Enum):
     MULTIMODAL = "multimodal"
 
 
+def node_repl_auto_review_required(model) -> bool:
+    if not registered_source_model(model):
+        return False
+    # The issuing host stamps this provenance at catalog registration. A
+    # provider's arbitrary extension dictionary is not model authority.
+    original = source_guardian_model_metadata(model.id)
+    guardian = original.get("guardian")
+    return bool(
+        guardian.get("computer_use", "disabled") != "disabled"
+        if guardian is not None
+        else original.get("node_repl_auto_review_required", False)
+    )
+
+
+def is_builtin_computer_use_tool(tool) -> bool:
+    from backend.mcp.cua_repl import SOURCE_PREFIX as CUA_SOURCE, is_configured_cua
+    from backend.mcp.cua_selection import SOURCE as CUA_SELECTION_SOURCE
+    from backend.mcp.node_repl import NodeReplMCPClient, SOURCE_PREFIX as NODE_SOURCE
+    from backend.mcp.registry import MCPToolProxy, is_node_repl_backed_server
+
+    if not isinstance(tool, MCPToolProxy) or not is_node_repl_backed_server(tool.server_name):
+        return False
+    manager = getattr(tool, "_manager", None)
+    client = getattr(tool, "_prepared_client", None) or getattr(tool, "_static_client", None)
+    if client is None and manager is not None and hasattr(manager, "get_client"):
+        client = manager.get_client(tool.server_name)
+    config = getattr(client, "config", None)
+    if config is None and manager is not None and hasattr(manager, "get_server_config"):
+        config = manager.get_server_config(tool.server_name)
+    if isinstance(client, NodeReplMCPClient):
+        if config is None:
+            return True
+        source = str(getattr(config, "source", "") or "")
+        return source.startswith((NODE_SOURCE, CUA_SOURCE, CUA_SELECTION_SOURCE)) or is_configured_cua(config)
+    if client is None and config is not None:
+        source = str(getattr(config, "source", "") or "")
+        return source.startswith((NODE_SOURCE, CUA_SOURCE, CUA_SELECTION_SOURCE))
+    return False
+
+
+def is_computer_use_action(action) -> bool:
+    from backend.mcp.registry import is_node_repl_backed_connector
+
+    if getattr(action, "computer_use", False):
+        return True
+    if action.kind != "mcp_tool_call":
+        return False
+    payload = action.payload
+    server = payload.get("server")
+    connector_id = payload.get("connector_id")
+    return isinstance(server, str) and is_node_repl_backed_connector(server, connector_id if isinstance(connector_id, str) else None)
+
+
 def evidence_mode(execution) -> NodeReplEvidenceMode:
     features = execution.config.feature_flags
-    model = execution.model_info
-    required = False
-    if registered_source_model(model):
-        # The issuing host stamps this provenance at catalog registration. A
-        # provider's arbitrary extension dictionary is not model authority.
-        original = source_guardian_model_metadata(model.id)
-        guardian = original.get("guardian")
-        required = (guardian.get("computer_use", "disabled") != "disabled" if guardian is not None
-            else original.get("node_repl_auto_review_required", False))
+    required = node_repl_auto_review_required(execution.model_info)
     transcripts = features.enabled("guardian_enhanced_node_repl_transcripts")
     if required or transcripts and features.enabled("guardian_node_repl_transcript_images"):
         return NodeReplEvidenceMode.MULTIMODAL

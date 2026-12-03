@@ -1070,3 +1070,124 @@ def test_thread_items_list_defer_output_contract_and_items_read_fidelity(tmp_pat
     }
     assert _defer_item_output(mcp_structured, {"commandExecution": False, "mcpToolCall": True}) is False
 
+
+def test_debug_tool_failure_promotes_to_live_item_completed_while_hidden_and_private_stay_suppressed(tmp_path: Path):
+    """H-RPC-DEBUG-TOOL-FAILURE-LIVE-HIDDEN: debug->timeline failure emits live item/completed once."""
+    from backend.app_server.turn_bridge import _resolve_tool_result_visibility
+
+    # 1. Pure visibility transition matrix
+    assert _resolve_tool_result_visibility(
+        {"visibility": "debug", "hidden": True, "private_model_only": False},
+        {"visibility": "debug", "is_error": False},
+    ) == ("debug", False, True)
+    assert _resolve_tool_result_visibility(
+        {"visibility": "debug", "hidden": True, "private_model_only": False},
+        {"visibility": "timeline", "is_error": True},
+    ) == ("timeline", False, False)
+    for strict_vis in ("hidden", "internal", "redacted"):
+        assert _resolve_tool_result_visibility(
+            {"visibility": strict_vis, "hidden": True, "private_model_only": False},
+            {"visibility": "timeline", "is_error": True},
+        ) == (strict_vis, False, True)
+    assert _resolve_tool_result_visibility(
+        {"visibility": "debug", "hidden": True, "private_model_only": True},
+        {"visibility": "timeline", "is_error": True},
+    ) == ("timeline", True, True)
+    assert _resolve_tool_result_visibility(
+        {"visibility": "debug", "hidden": True, "private_model_only": False},
+        {"visibility": "timeline", "is_error": True, "private_model_only": True},
+    ) == ("timeline", True, True)
+    assert _resolve_tool_result_visibility(
+        {"visibility": "", "hidden": True, "private_model_only": False},
+        {"is_error": True},
+    ) == ("", False, True)
+
+    # 2. Real-wire turn: native tool_search_call has visibility="debug" & failure_visibility="timeline"
+    from types import SimpleNamespace
+    from backend.llm.provider_contracts import ModelDefinition
+
+    llm = _ScriptedLLM([
+        _Step(
+            tool_calls=[
+                ToolCallEvent(
+                    id="call_debug_ok",
+                    name="tool_search",
+                    arguments={"query": "read", "limit": 1},
+                    native_type="tool_search_call",
+                )
+            ]
+        ),
+        _Step(
+            tool_calls=[
+                ToolCallEvent(
+                    id="call_debug_fail",
+                    name="tool_search",
+                    arguments={"query": "emit", "limit": 0},
+                    native_type="tool_search_call",
+                )
+            ]
+        ),
+        _Step(content="Done."),
+    ])
+    llm.provider_adapter_spec = SimpleNamespace(  # type: ignore[attr-defined]
+        model=ModelDefinition(
+            id="gpt-5.4",
+            name="gpt-5.4",
+            provider="openai",
+            api="openai-responses",
+            base_url="https://api.openai.com/v1",
+            supports_search_tool=True,
+        )
+    )
+
+    async def _run() -> None:
+        repo = ConversationRepository(tmp_path / "conversations")
+        service, session = _make_service(tmp_path, llm, repo=repo)
+        started = await service.handle_thread_start({"cwd": str(tmp_path)}, session)
+        tid = started["thread"]["id"]
+        turn = await service.handle_turn_start(
+            {"threadId": tid, "input": [{"type": "text", "text": "Run debug tools"}]},
+            session,
+        )
+        turn_id = turn["turn"]["id"]
+        completed = await _wait_for_turn_completed(session, turn_id)
+        assert completed["turn"]["status"] == "completed"
+
+        started_ids = [
+            params["item"]["id"]
+            for method, params in session.notifications
+            if method == "item/started" and isinstance(params.get("item"), dict)
+        ]
+        completed_items = [
+            params["item"]
+            for method, params in session.notifications
+            if method == "item/completed" and isinstance(params.get("item"), dict)
+        ]
+        completed_ids = [item["id"] for item in completed_items]
+
+        # Debug-started calls never emit item/started
+        assert "call_debug_ok" not in started_ids
+        assert "call_debug_fail" not in started_ids
+
+        # Successful debug call stays hidden; failed debug->timeline call emits live item/completed ONCE
+        assert "call_debug_ok" not in completed_ids
+        assert completed_ids.count("call_debug_fail") == 1
+        failed_item = next(item for item in completed_items if item["id"] == "call_debug_fail")
+        assert failed_item["status"] == "failed"
+
+        # Warm and cold history reads match live visibility identically
+        for label, target_service, target_session in (
+            ("warm", service, session),
+            ("cold", *_make_service(tmp_path, llm, repo=ConversationRepository(tmp_path / "conversations"))),
+        ):
+            items_res = await target_service.handle_thread_items_list(
+                {"threadId": tid, "turnId": turn_id},
+                target_session,
+            )
+            history_ids = [entry["item"]["id"] for entry in items_res["data"]]
+            assert "call_debug_fail" in history_ids, f"{label} missing call_debug_fail"
+            assert "call_debug_ok" not in history_ids, f"{label} leaked call_debug_ok"
+
+    asyncio.run(_run())
+
+

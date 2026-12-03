@@ -19,6 +19,7 @@ from backend.llm.base import LLMMessage, estimate_llm_message_tokens
 RESOURCE_DIR = Path(__file__).with_name("resources")
 POLICY_TEMPLATE = (RESOURCE_DIR / "policy-template.md").read_text(encoding="utf-8")
 POLICY = (RESOURCE_DIR / "policy.md").read_text(encoding="utf-8")
+NODE_REPL_POLICY = (RESOURCE_DIR / "node-repl-policy.md").read_text(encoding="utf-8")
 FOLLOWUP_REMINDER = (
     'Use prior reviews as context, not binding precedent. Follow the Workspace Policy. '
     'If the user explicitly approves a previously rejected action after being informed of the '
@@ -75,6 +76,19 @@ def build_guardian_policy(settings: dict[str, Any], model_info: Any | None = Non
     # can themselves contain placeholders without being reinterpreted.
     prompt = tenant.strip().join(part.replace("{{ extra_policy }}", extra.strip()) for part in template.rstrip().split("{{ tenant_policy_config }}"))
     return prompt + "\n\n" + GUARDIAN_OUTPUT_CONTRACT + "\n"
+
+
+def build_guardian_node_repl_policy(model_info: Any | None = None) -> str:
+    model_messages = getattr(model_info, "model_messages", None)
+    if model_messages is None and model_info is not None:
+        extra_meta = getattr(model_info, "extra", None)
+        if isinstance(extra_meta, Mapping):
+            model_messages = extra_meta.get("model_messages")
+    messages = (model_messages.get("auto_review") if isinstance(model_messages, Mapping) else None) or {}
+    override = messages.get("node_repl_policy")
+    if isinstance(override, str):
+        return override
+    return NODE_REPL_POLICY
 
 
 @dataclass(frozen=True)
