@@ -37,6 +37,8 @@ class SkillManager:
         self._discovered = False
         self._is_snapshot = False
         self.executor_catalog = None
+        self.cloud_skill_state = None
+        self.unified_skill_catalog = None
         self._implicit_invocations: set[tuple[str, str, str, str]] = set()
         self._implicit_invocation_turn_id = None
         self.runtime_roots = runtime_roots
@@ -51,6 +53,65 @@ class SkillManager:
     def attach_executor_catalog(self, catalog) -> None:
         self.executor_catalog = catalog
 
+    def attach_cloud_skill_state(self, state) -> None:
+        self.cloud_skill_state = state
+
+    def attach_unified_skill_catalog(self, catalog) -> None:
+        self.unified_skill_catalog = catalog
+
+    def has_skill_tools(self) -> bool:
+        if self.unified_skill_catalog is not None and self.unified_skill_catalog.has_any_authority:
+            return True
+        if self.executor_catalog is not None:
+            return True
+        if self.cloud_skill_state is not None and self.cloud_skill_state.cloud_skill_enabled:
+            return True
+        return False
+
+    async def prepare_step_skill_catalog(
+        self,
+        *,
+        turn_id: str | None = None,
+        discovery_v2: bool = False,
+        selected_plugins: Any = None,
+        aliases: Any = None,
+    ):
+        """Refresh Cloud skills (if enabled) and build the step's merged UnifiedSkillCatalog."""
+        from backend.skills.cloud_catalog import UnifiedSkillCatalog
+
+        cloud_catalog = None
+        if self.cloud_skill_state is not None:
+            self.cloud_skill_state.set_cloud_skill_enabled(self.cloud_skills_enabled)
+            if self.cloud_skill_state.cloud_skill_enabled:
+                try:
+                    await self.cloud_skill_state.refresh_cloud_catalog(turn_id=turn_id)
+                except Exception as error:
+                    logger.warning("Failed to refresh cloud skill catalog: %s", error)
+                cloud_catalog = self.cloud_skill_state.available_cloud_catalog()
+
+        if cloud_catalog is None and self.executor_catalog is None and self.cloud_skill_state is None:
+            self.unified_skill_catalog = None
+            return None
+
+        if (
+            cloud_catalog is None
+            and self.executor_catalog is None
+            and (self.cloud_skill_state is None or not self.cloud_skill_state.cloud_skill_enabled)
+        ):
+            self.unified_skill_catalog = None
+            return None
+
+        unified = UnifiedSkillCatalog(
+            cloud_catalog=cloud_catalog,
+            executor_catalog=self.executor_catalog,
+            cloud_state=self.cloud_skill_state if (self.cloud_skill_state and self.cloud_skill_state.cloud_skill_enabled) else None,
+            discovery_v2=discovery_v2,
+            selected_plugins=selected_plugins,
+            aliases=aliases,
+        )
+        self.unified_skill_catalog = unified
+        return unified
+
     def clone_host_catalog(self) -> SkillManager:
         self._ensure_discovered()
         clone = SkillManager(deepcopy(self._loader))
@@ -59,6 +120,8 @@ class SkillManager:
         clone.runtime_roots = self.runtime_roots
         clone._runtime_roots_revision = self._runtime_roots_revision
         clone.executor_catalog = self.executor_catalog
+        clone.cloud_skill_state = self.cloud_skill_state
+        clone.unified_skill_catalog = self.unified_skill_catalog
         clone._implicit_invocations = set(self._implicit_invocations)
         clone._implicit_invocation_turn_id = self._implicit_invocation_turn_id
         return clone
@@ -143,11 +206,15 @@ class SkillManager:
                 if role_changed:
                     loader.restrict_discovered_catalog()
                 snapshot.attach_executor_catalog(self.executor_catalog)
+                snapshot.attach_cloud_skill_state(self.cloud_skill_state)
+                snapshot.attach_unified_skill_catalog(self.unified_skill_catalog)
                 return snapshot
         # Discovery belongs to the turn boundary. A new turn sees installed,
         # edited and removed skills; the in-flight snapshot remains stable.
         snapshot.discover(discovery_cache=discovery_cache)
         snapshot.attach_executor_catalog(self.executor_catalog)
+        snapshot.attach_cloud_skill_state(self.cloud_skill_state)
+        snapshot.attach_unified_skill_catalog(self.unified_skill_catalog)
         return snapshot
 
     def detect(
@@ -318,6 +385,11 @@ class SkillManager:
     def max_context_tokens(self) -> int | None:
         self._ensure_discovered()
         return self._loader.skills_configuration.max_context_tokens
+
+    @property
+    def cloud_skills_enabled(self) -> bool:
+        self._ensure_discovered()
+        return bool(getattr(self._loader.skills_configuration, "cloud_enabled", True))
 
     def list_metas(self) -> list[SkillMeta]:
         """Expose the discovered catalog for budget-aware prompt rendering."""

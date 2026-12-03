@@ -1375,6 +1375,26 @@ async def run_thread_turn(
                 skill_loader.set_extra_roots(tuple(Path(p) for p in extra_skill_roots))
             turn_skill_manager = SkillManager(skill_loader)
 
+        get_cloud_state = getattr(service, "get_or_create_thread_cloud_skill_state", None)
+        if callable(get_cloud_state) and getattr(service, "cloud_skill_provider", None) is not None:
+            env_map = getattr(service, "_environments", None) or {}
+            has_local_env = (
+                "local" in env_map
+                or str(getattr(record, "environment_id", "") or "").strip() == "local"
+            )
+            cloud_state, thread_aliases = get_cloud_state(
+                thread_id,
+                cloud_skill_enabled=turn_skill_manager.cloud_skills_enabled,
+                has_local_environment=has_local_env,
+            )
+            if cloud_state is not None:
+                turn_skill_manager.attach_cloud_skill_state(cloud_state)
+                await turn_skill_manager.prepare_step_skill_catalog(
+                    turn_id=turn_id,
+                    discovery_v2=bool(config.feature_flags.enabled("skill_discovery_v2", False)),
+                    aliases=thread_aliases,
+                )
+
         # Hydrate prior context strictly before appending the new user turn to transcript.
         context_builder = build_restored_context_builder(
             record,

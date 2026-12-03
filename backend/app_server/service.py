@@ -2053,6 +2053,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         on_plugin_changed: Callable[[], Any] | None = None,
         on_mcp_reload: Callable[[], Any] | None = None,
         background_manager: Any | None = None,
+        cloud_skills_snapshot: Path | str | None = None,
+        cloud_skill_provider: Any | None = None,
     ) -> None:
         self.repository = repository or ConversationRepository()
         self.mcp_manager = mcp_manager
@@ -2064,6 +2066,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._mcp_apps = mcp_apps
         self._on_plugin_changed = on_plugin_changed
         self._on_mcp_reload = on_mcp_reload
+        if cloud_skill_provider is not None:
+            self.cloud_skill_provider: Any | None = cloud_skill_provider
+        elif cloud_skills_snapshot is not None:
+            from backend.skills.cloud_catalog import FrozenCloudSkillProvider
+
+            self.cloud_skill_provider = FrozenCloudSkillProvider.from_file(cloud_skills_snapshot)
+        else:
+            self.cloud_skill_provider = None
+        self._thread_cloud_skill_states: dict[str, Any] = {}
+        self._thread_skill_aliases: dict[str, Any] = {}
         if background_manager is None:
             self._background_manager = BackgroundCommandManager(
                 session_id=f"app-server-{uuid.uuid4().hex[:8]}",
@@ -2101,6 +2113,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._environment_manager: Any | None = None
         self._environment_manager_lease: Any | None = None
         self._started_monotonic = time.monotonic()
+
+    def get_or_create_thread_cloud_skill_state(
+        self,
+        thread_id: str,
+        *,
+        cloud_skill_enabled: bool = True,
+        has_local_environment: bool = False,
+    ) -> tuple[Any | None, Any | None]:
+        """Return thread-scoped ``(CloudSkillState, SkillCatalogAliases)``."""
+        if self.cloud_skill_provider is None:
+            return None, None
+        from backend.skills.cloud_catalog import CloudSkillState, SkillCatalogAliases
+
+        state = self._thread_cloud_skill_states.get(thread_id)
+        if state is None:
+            state = CloudSkillState(
+                self.cloud_skill_provider,
+                cloud_skill_enabled=cloud_skill_enabled,
+                has_local_environment=has_local_environment,
+            )
+            self._thread_cloud_skill_states[thread_id] = state
+        else:
+            state.set_cloud_skill_enabled(cloud_skill_enabled)
+        aliases = self._thread_skill_aliases.get(thread_id)
+        if aliases is None:
+            aliases = SkillCatalogAliases()
+            self._thread_skill_aliases[thread_id] = aliases
+        return state, aliases
 
     def environment_manager(self) -> Any:
         if self._environment_manager is None:

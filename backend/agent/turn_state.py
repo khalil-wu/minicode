@@ -663,6 +663,7 @@ class AgentTurnState:
             ('exit_code', 'exitCode'),
             ('recipient_id', 'recipientId'),
             ('recipient_ids', 'recipientIds'),
+            ('external_context', 'externalContext'),
         ):
             if source_key in data:
                 updated_record[target_key] = deepcopy(data[source_key])

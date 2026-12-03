@@ -55,6 +55,8 @@ class ExecutorSkillEntry:
     short_description: str | None = None
     instructions: str | None = None
     dependencies: tuple[dict, ...] = ()
+    plugin_id: str | None = None
+    remote_plugin_id: str | None = None
 
 
 @dataclass(frozen=True)

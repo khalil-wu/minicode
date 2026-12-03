@@ -152,6 +152,9 @@ class ToolResult:
     # The producer can retain a UI preview without injecting that projection
     # into model text a second time. Other tools keep their existing contract.
     content_preview_is_ui_only: bool = False
+    # True only when this tool result carries external-authority content
+    # (for example a Cloud skill catalog/read/installations payload).
+    external_context: bool = False
 
     def _preview_contained_in_content(self, preview: str) -> bool:
         stripped = preview.strip()

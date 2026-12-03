@@ -2489,6 +2489,8 @@ def store_result(
         result_event.data["recipient_id"] = committed_record.recipient_id
     if committed_record.recipient_ids:
         result_event.data["recipient_ids"] = list(committed_record.recipient_ids)
+    if truncated.external_context and not truncated.is_error:
+        result_event.data["external_context"] = True
     # Keep the completed observation independent before that mutable handoff.
     result_event.data["completed_at_ms"] = int(time.time() * 1000)
     if tool_projection.private_model_only:
