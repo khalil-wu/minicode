@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Coroutine
+from uuid import uuid4
 
 from backend.config import PROJECT_ROOT
 from backend.runtime_env import sanitized_subprocess_env
@@ -381,6 +382,14 @@ class EditorDocumentState:
     path: str
 
 
+@dataclass
+class _PendingApplyEdit:
+    apply_edit_id: str
+    window_instance_id: str
+    client_id: str
+    future: asyncio.Future[dict[str, Any]]
+
+
 class EditorLanguageServers:
     def __init__(self):
         self.clients: dict[tuple[str, str, str, str], LSPClient] = {}
@@ -394,6 +403,65 @@ class EditorLanguageServers:
         self._stop_reasons: dict[asyncio.Task[Any], tuple[str, str]] = {}
         self._client_epochs: dict[tuple[str, str, str, str], int] = {}
         self._document_epochs: dict[tuple[str, str, str, str], dict[str, int]] = {}
+        self._pending_apply_edits: dict[str, _PendingApplyEdit] = {}
+
+    def register_apply_edit(
+        self, *, window_instance_id: str, client_id: str
+    ) -> tuple[str, asyncio.Future[dict[str, Any]]]:
+        apply_edit_id = uuid4().hex
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._pending_apply_edits[apply_edit_id] = _PendingApplyEdit(
+            apply_edit_id=apply_edit_id,
+            window_instance_id=window_instance_id,
+            client_id=client_id,
+            future=future,
+        )
+        return apply_edit_id, future
+
+    def resolve_apply_edit(
+        self,
+        *,
+        window_instance_id: str,
+        client_id: str,
+        apply_edit_id: str,
+        applied: bool,
+        failure_reason: str | None = None,
+        documents: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        pending = self._pending_apply_edits.get(apply_edit_id)
+        if pending is None:
+            return False
+        if pending.window_instance_id != window_instance_id or pending.client_id != client_id:
+            return False
+        if pending.future.done():
+            return False
+        payload: dict[str, Any] = {"applied": bool(applied)}
+        if failure_reason:
+            payload["failureReason"] = failure_reason
+        if documents is not None:
+            payload["documents"] = documents
+        pending.future.set_result(payload)
+        return True
+
+    def cancel_apply_edit(self, apply_edit_id: str, reason: str = "Client cancelled workspace edit") -> None:
+        pending = self._pending_apply_edits.pop(apply_edit_id, None)
+        if pending is not None and not pending.future.done():
+            pending.future.set_result({"applied": False, "failureReason": reason})
+
+    def _cancel_pending_apply_edits(
+        self,
+        *,
+        window_instance_id: str,
+        client_id: str | None = None,
+        reason: str = "Client cancelled workspace edit",
+    ) -> None:
+        for edit_id, pending in list(self._pending_apply_edits.items()):
+            if pending.window_instance_id != window_instance_id:
+                continue
+            if client_id is not None and pending.client_id != client_id:
+                continue
+            self.cancel_apply_edit(edit_id, reason)
 
     def bind_browser_window(self, instance_id: str, owner_id: str, binding_token: str) -> bool:
         bound = self.window_bindings.get(instance_id)
@@ -461,6 +529,7 @@ class EditorLanguageServers:
         executor=None,
         server_spec=None,
         check_enabled: Callable[[], tuple[bool, str | None]] | None = None,
+        apply_edit_handler: Callable[[dict[str, Any]], Any] | None = None,
     ) -> dict:
         root_key = str(root)
         if executor is not None:
@@ -665,17 +734,129 @@ class EditorLanguageServers:
                     if isinstance(advertised, list) and advertised and params.get("command") not in advertised:
                         raise RuntimeError(f"Language server does not advertise command: {params.get('command')}")
 
-                def _handle_apply_edit(apply_params: dict[str, Any]) -> dict[str, Any]:
+                async def _handle_apply_edit(apply_params: dict[str, Any]) -> dict[str, Any]:
                     edit = apply_params.get("edit") if isinstance(apply_params, dict) else None
                     ok, reason = self._validate_server_workspace_edit(
                         client, root, edit, executor=executor
                     )
                     if not ok:
                         return {"applied": False, "failureReason": reason or "Invalid workspace edit"}
+                    if apply_edit_handler is None:
+                        return {
+                            "applied": False,
+                            "failureReason": "Client cannot acknowledge workspace/applyEdit interactively in this request",
+                        }
                     entry: dict[str, Any] = {"edit": edit}
                     label = apply_params.get("label")
                     if isinstance(label, str) and label:
                         entry["label"] = label
+                    current_versions = [
+                        {
+                            "uri": client._path_to_uri(document["path"]),
+                            "document_id": document["document_id"],
+                            "lsp_version": client._opened_files[document["path"]][0],
+                            "model_version": document["model_version"],
+                        }
+                        for document in documents
+                        if document["path"] in client._opened_files
+                    ]
+                    target_hashes = (
+                        self._closed_target_file_hashes(client, root, documents, [edit])
+                        if executor is None
+                        else {}
+                    )
+                    try:
+                        raw_ack = apply_edit_handler(
+                            {
+                                "edit": edit,
+                                "label": entry.get("label"),
+                                "document_versions": current_versions,
+                                "target_file_hashes": target_hashes,
+                            }
+                        )
+                        if asyncio.iscoroutine(raw_ack) or isinstance(raw_ack, asyncio.Future):
+                            raw_ack = await raw_ack
+                    except asyncio.CancelledError:
+                        return {"applied": False, "failureReason": "Client cancelled workspace edit"}
+                    except Exception as exc:
+                        return {"applied": False, "failureReason": str(exc) or "Failed to apply workspace edit"}
+                    ack = raw_ack if isinstance(raw_ack, dict) else {"applied": bool(raw_ack)}
+                    if not bool(ack.get("applied", False)):
+                        failure = ack.get("failureReason") or ack.get("failure_reason")
+                        result_payload: dict[str, Any] = {"applied": False}
+                        if isinstance(failure, str) and failure:
+                            result_payload["failureReason"] = failure
+                        return result_payload
+                    updated_docs = ack.get("documents")
+                    if isinstance(updated_docs, list):
+                        owned_docs = self.documents.get(key, {})
+                        for updated in updated_docs:
+                            if not isinstance(updated, dict):
+                                continue
+                            u_path = updated.get("path")
+                            u_content = updated.get("content")
+                            if not isinstance(u_path, str) or not isinstance(u_content, str):
+                                continue
+                            resolved_u_path = (
+                                str((root / u_path).resolve())
+                                if executor is None and not os.path.isabs(u_path)
+                                else u_path
+                            )
+                            u_mv = updated.get("model_version")
+                            if resolved_u_path in client._opened_files:
+                                await client._sync_file(
+                                    resolved_u_path,
+                                    u_content,
+                                    updated.get("language"),
+                                    **(
+                                        {"model_version": u_mv}
+                                        if executor is not None and u_mv is not None
+                                        else {}
+                                    ),
+                                )
+                                if isinstance(u_mv, int) and u_mv >= 1:
+                                    doc_state = owned_docs.get(resolved_u_path)
+                                    if doc_state is not None and u_mv > doc_state.model_version:
+                                        doc_state.model_version = u_mv
+                                    for doc_item in documents:
+                                        if doc_item["path"] == resolved_u_path and u_mv > doc_item["model_version"]:
+                                            doc_item["model_version"] = u_mv
+                    if executor is None and isinstance(edit, dict):
+                        notify_watched = getattr(client, "notify_watched_files", None)
+                        if callable(notify_watched):
+                            watched_events: list[tuple[str, int]] = []
+                            raw_doc_changes = edit.get("documentChanges")
+                            if isinstance(raw_doc_changes, list):
+                                for op in raw_doc_changes:
+                                    if not isinstance(op, dict):
+                                        continue
+                                    op_kind = op.get("kind")
+                                    if op_kind == "create" and isinstance(op.get("uri"), str):
+                                        try:
+                                            watched_events.append((_uri_to_path(op["uri"]), 1))
+                                        except ValueError:
+                                            pass
+                                    elif op_kind == "delete" and isinstance(op.get("uri"), str):
+                                        try:
+                                            watched_events.append((_uri_to_path(op["uri"]), 3))
+                                        except ValueError:
+                                            pass
+                                    elif op_kind == "rename":
+                                        if isinstance(op.get("oldUri"), str):
+                                            try:
+                                                watched_events.append((_uri_to_path(op["oldUri"]), 3))
+                                            except ValueError:
+                                                pass
+                                        if isinstance(op.get("newUri"), str):
+                                            try:
+                                                watched_events.append((_uri_to_path(op["newUri"]), 1))
+                                            except ValueError:
+                                                pass
+                            if watched_events:
+                                try:
+                                    await notify_watched(watched_events)
+                                except (OSError, ValueError, RuntimeError, LSPTransportClosed):
+                                    pass
                     collected_applied_edits.append(entry)
                     return {"applied": True}
 
@@ -744,6 +925,8 @@ class EditorLanguageServers:
                 ]
             if method == "executeCommand":
                 response["applied_edits"] = collected_applied_edits
+                if apply_edit_handler is not None:
+                    response["applied_edits_acknowledged"] = True
             if method in {"rename", "codeAction", "codeActionResolve", "executeCommand"} and executor is None:
                 hash_source = (
                     [entry["edit"] for entry in collected_applied_edits]
@@ -1001,6 +1184,11 @@ class EditorLanguageServers:
     async def release_client(self, *, window_instance_id: str, client_id: str):
         owner = (window_instance_id, client_id)
         self.closed_clients.add(owner)
+        self._cancel_pending_apply_edits(
+            window_instance_id=window_instance_id,
+            client_id=client_id,
+            reason="Editor language client was released.",
+        )
         self._cancel_document_operations(owner)
         failures = []
         for key, lock in [(key, lock) for key, lock in self.locks.items() if key[:2] == owner]:
@@ -1017,6 +1205,10 @@ class EditorLanguageServers:
 
     async def release_window(self, window_instance_id: str):
         self.closed_windows.add(window_instance_id)
+        self._cancel_pending_apply_edits(
+            window_instance_id=window_instance_id,
+            reason="Editor language window was released.",
+        )
         owners = {key[:2] for key in self.locks if key[0] == window_instance_id}
         results = await asyncio.gather(*(self.release_client(window_instance_id=window, client_id=client) for window, client in owners), return_exceptions=True)
         failures = [str(result) for result in results if isinstance(result, BaseException)]

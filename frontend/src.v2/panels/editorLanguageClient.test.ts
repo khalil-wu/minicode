@@ -994,6 +994,195 @@ describe("native Code Action workspace edits", () => {
     expect(other.getValue()).toBe("value = 2");
   });
 
+  it("streams live workspace/applyEdit ACK during executeCommand, persists created files, syncs open docs, and rolls back failures", async () => {
+    const commandService = StandaloneServices.get<CommandService>(ICommandService);
+    const { primary, other } = await fixtures();
+    const requiredUri = Monaco.Uri.file("/cpp-editor-test/required.py");
+    const fsFiles = new Map<string, string>([
+      ["action.py", "disk original"],
+      ["other.py", "value = 2"],
+    ]);
+    const acks: Array<{
+      apply_edit_id: string;
+      applied: boolean;
+      failure_reason?: string;
+      documents: Array<{ path: string; content: string; model_version: number }>;
+    }> = [];
+    let requiredContentSeenByServerAfterAck: string | undefined;
+    let streamScenario: "create-and-edit" | "reject-then-fail" = "create-and-edit";
+    let pendingAckResolver: ((ack: typeof acks[number]) => void) | null = null;
+
+    const encoder = new TextEncoder();
+
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.pathname.endsWith("/api/workspace/file") && method === "GET") {
+        const rel = url.searchParams.get("path") ?? "";
+        if (!fsFiles.has(rel)) {
+          return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+        }
+        return new Response(JSON.stringify({ content: fsFiles.get(rel) }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        fsFiles.set(body.path, body.content);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/path") && method === "DELETE") {
+        const rel = url.searchParams.get("path") ?? "";
+        fsFiles.delete(rel);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/language/apply-edit-result") && method === "POST") {
+        const ack = JSON.parse(String(init?.body ?? "{}"));
+        acks.push(ack);
+        const resolve = pendingAckResolver;
+        pendingAckResolver = null;
+        resolve?.(ack);
+        return new Response(JSON.stringify({ ok: true, apply_edit_id: ack.apply_edit_id }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/language")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.method === "codeAction") {
+          return new Response(JSON.stringify({
+            capabilities: { executeCommandProvider: { commands: ["server.liveRefactor"] } },
+            result: [{
+              title: "Live server refactor",
+              kind: "refactor",
+              command: { title: "Live server refactor", command: "server.liveRefactor", arguments: [] },
+            }],
+          }), { status: 200 });
+        }
+        if (body.method === "executeCommand") {
+          expect(body.interactive_apply_edit).toBe(true);
+          const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              const push = (obj: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+              const waitAck = () => new Promise<typeof acks[number]>((resolve) => {
+                pendingAckResolver = resolve;
+              });
+              if (streamScenario === "create-and-edit") {
+                const ackPromise = waitAck();
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: "edit-live-1",
+                  label: "Create required.py and update primary",
+                  edit: {
+                    documentChanges: [
+                      { kind: "create", uri: requiredUri.toString() },
+                      {
+                        textDocument: { uri: requiredUri.toString(), version: null },
+                        edits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "READY = 1\n" }],
+                      },
+                      {
+                        textDocument: { uri: primary.uri.toString(), version: null },
+                        edits: [lspEdit],
+                      },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                const ack = await ackPromise;
+                expect(ack.applied).toBe(true);
+                // Server immediately observes created file content on disk right after ACK!
+                requiredContentSeenByServerAfterAck = fsFiles.get("required.py");
+                push({
+                  type: "result",
+                  payload: {
+                    result: { ok: true },
+                    capabilities: {},
+                    applied_edits: [],
+                    applied_edits_acknowledged: true,
+                    document_versions: [],
+                  },
+                });
+              } else {
+                const ack1Promise = waitAck();
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: "edit-ok-before-fail",
+                  label: "Edit primary first",
+                  edit: {
+                    documentChanges: [
+                      { textDocument: { uri: primary.uri.toString(), version: null }, edits: [lspEdit] },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                const ack1 = await ack1Promise;
+                expect(ack1.applied).toBe(true);
+
+                const ack2Promise = waitAck();
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: "edit-conflict-2",
+                  label: "Conflicting create without overwrite",
+                  edit: {
+                    documentChanges: [
+                      { kind: "create", uri: other.uri.toString(), options: { overwrite: false } },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                const ack2 = await ack2Promise;
+                expect(ack2.applied).toBe(false);
+                expect(ack2.failure_reason).toContain("already exists");
+
+                push({
+                  type: "error",
+                  status_code: 503,
+                  detail: "Server aborted after edit failure",
+                });
+              }
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "application/x-ndjson" },
+          });
+        }
+      }
+      return new Response("{}", { status: 200 });
+    }));
+
+    // 1. Live NDJSON apply_edit -> created file written to disk before ACK, unsaved primary NOT overwritten on disk,
+    // updated open primary sent in ACK documents, single Undo/Redo reverts & restores everything cleanly.
+    const list1 = await provide(primary);
+    await commandService.executeCommand(list1!.actions[0].command!.id, ...(list1!.actions[0].command!.arguments ?? []));
+    expect(requiredContentSeenByServerAfterAck).toBe("READY = 1\n");
+    expect(fsFiles.get("required.py")).toBe("READY = 1\n");
+    // Unsaved primary buffer must stay in memory and NOT be auto-saved over disk!
+    expect(primary.getValue()).toBe("fixed = 1");
+    expect(fsFiles.get("action.py")).toBe("disk original");
+    expect(acks[0].documents.some((doc) => doc.path === "action.py" && doc.content === "fixed = 1")).toBe(true);
+
+    await primary.undo();
+    expect(fsFiles.has("required.py")).toBe(false);
+    expect(primary.getValue()).toBe("value = 1");
+
+    await primary.redo();
+    expect(fsFiles.get("required.py")).toBe("READY = 1\n");
+    expect(primary.getValue()).toBe("fixed = 1");
+
+    await primary.undo();
+    expect(primary.getValue()).toBe("value = 1");
+
+    // 2. When a live apply_edit fails and server subsequently errors, renderer sends {applied: false}
+    // AND rolls back earlier accepted live edits atomically.
+    streamScenario = "reject-then-fail";
+    const list2 = await provide(primary);
+    await expect(
+      commandService.executeCommand(list2!.actions[0].command!.id, ...(list2!.actions[0].command!.arguments ?? [])),
+    ).rejects.toThrow("Server aborted after edit failure");
+    expect(primary.getValue()).toBe("value = 1");
+    expect(other.getValue()).toBe("value = 2");
+  });
+
   it("still rejects malformed resource ops, out-of-workspace URIs, malformed commands, and empty unresolvable actions", async () => {
     const { primary } = await fixtures();
     reply([

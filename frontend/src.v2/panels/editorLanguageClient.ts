@@ -19,6 +19,8 @@ import {
   validateWorkspaceEditSteps,
   type ExecuteCommandResponsePayload,
   type LanguageDocumentVersion,
+  type LiveApplyEditAck,
+  type LiveApplyEditEvent,
   type LspCommand,
   type LspWorkspaceEdit,
   type TargetModelSnapshot,
@@ -109,7 +111,7 @@ type LanguageOwner = {
   pendingStatusRefreshLanguages: Set<string>;
   models: WeakMap<Monaco.editor.ITextModel, OwnedModel>;
   liveModels: Set<OwnedModel>;
-  pending: Set<{ controller: AbortController; models: OwnedModel[] }>;
+  pending: Set<{ controller: AbortController; models: OwnedModel[]; applyingSelfEdit?: boolean }>;
   closes: Set<string>;
   closeFlight?: Promise<void>;
   unload: () => void;
@@ -192,15 +194,55 @@ function languageOwner(monaco: typeof Monaco): LanguageOwner {
   return owner;
 }
 
+async function sendApplyEditResult(
+  owner: LanguageOwner,
+  applyEditId: string,
+  ack: LiveApplyEditAck,
+  documents: Array<{
+    document_id: string;
+    model_version: number;
+    path: string;
+    content: string;
+    language: string;
+  }>,
+): Promise<void> {
+  const response = await fetchWithTimeout(new URL("/api/workspace/language/apply-edit-result", apiBase()), {
+    method: "POST",
+    headers: authHeaders({
+      "content-type": "application/json",
+      "x-minicode-window-binding-token": owner.windowBindingToken,
+    }),
+    body: JSON.stringify({
+      window_owner_id: owner.windowOwnerId,
+      window_instance_id: owner.windowInstanceId,
+      client_id: owner.clientId,
+      apply_edit_id: applyEditId,
+      applied: ack.applied,
+      failure_reason: ack.failureReason,
+      documents,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+  }
+}
+
 function retireModel(owner: LanguageOwner, record: OwnedModel): void {
   record.closed = true;
   record.subscriptions.forEach((subscription) => subscription.dispose());
   owner.liveModels.delete(record);
-  owner.pending.forEach(({ controller, models }) => {
-    if (models.includes(record)) controller.abort(new CancellationError());
+  let hasActiveSelfEdit = false;
+  owner.pending.forEach((entry) => {
+    if (entry.applyingSelfEdit) {
+      hasActiveSelfEdit = true;
+      return;
+    }
+    if (entry.models.includes(record)) entry.controller.abort(new CancellationError());
   });
   owner.closes.add(record.documentId);
-  void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
+  if (!hasActiveSelfEdit) {
+    void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
+  }
 }
 
 function ownedModel(owner: LanguageOwner, model: Monaco.editor.ITextModel): OwnedModel {
@@ -215,8 +257,9 @@ function ownedModel(owner: LanguageOwner, model: Monaco.editor.ITextModel): Owne
   if (!record) {
     const created: OwnedModel = { model, documentId: crypto.randomUUID(), language: model.getLanguageId(), closed: false, subscriptions: [] };
     created.subscriptions.push(model.onDidChangeContent(() => {
-      owner.pending.forEach(({ controller, models }) => {
-        if (models.includes(created)) controller.abort(new CancellationError());
+      owner.pending.forEach((entry) => {
+        if (entry.applyingSelfEdit) return;
+        if (entry.models.includes(created)) entry.controller.abort(new CancellationError());
       });
     }), model.onWillDispose(() => retireModel(owner, created)));
     owner.models.set(model, created);
@@ -239,6 +282,7 @@ interface EditorLanguageDetailedResponse<T> {
   result: T;
   capabilities: Record<string, unknown>;
   appliedEdits: Array<{ label?: string; edit: LspWorkspaceEdit }>;
+  appliedEditsAcknowledged?: boolean;
   documentVersions: Map<string, LanguageDocumentVersion>;
   targetHashes: Map<string, string>;
 }
@@ -251,6 +295,7 @@ async function requestEditorLanguageDetailed<T>(
   extra = {},
   signal?: AbortSignal,
   reportDisabled = true,
+  onApplyEdit?: (event: LiveApplyEditEvent) => Promise<LiveApplyEditAck>,
 ): Promise<EditorLanguageDetailedResponse<T>> {
   const root = useAppStore.getState().workingDirectory;
   if (!isWorkspaceLanguageModel(model, root)) {
@@ -275,7 +320,8 @@ async function requestEditorLanguageDetailed<T>(
   const abort = () => controller.abort(signal?.reason ?? new CancellationError());
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
-  const pending = { controller, models: records };
+  const pending: { controller: AbortController; models: OwnedModel[]; applyingSelfEdit?: boolean } = { controller, models: records };
+  const selfClosedRecords = new Set<OwnedModel>();
   owner.pending.add(pending);
   try {
     // Disposal has its own message. It must reach didClose before another
@@ -287,44 +333,191 @@ async function requestEditorLanguageDetailed<T>(
     const url = new URL("/api/workspace/language", apiBase());
     url.searchParams.set("workspace_root", root);
     appendWorkspaceOwner(url, requestOwner);
+    const interactiveApplyEdit = method === "executeCommand" && Boolean(onApplyEdit);
+    const requestHeaders: Record<string, string> = {
+      "content-type": "application/json",
+      "x-minicode-window-binding-token": owner.windowBindingToken,
+    };
+    if (interactiveApplyEdit) {
+      requestHeaders.accept = "application/x-ndjson, application/json";
+    }
     const response = await fetchWithTimeout(url, { method: "POST", signal: controller.signal,
-      headers: authHeaders({ "content-type": "application/json", "x-minicode-window-binding-token": owner.windowBindingToken }),
+      headers: authHeaders(requestHeaders),
       body: JSON.stringify({ method, window_owner_id: owner.windowOwnerId, window_instance_id: owner.windowInstanceId,
         client_id: owner.clientId, snapshot_revision: revision, documents: snapshot,
-        line: (position?.lineNumber ?? 1) - 1, character: (position?.column ?? 1) - 1, ...extra }),
+        line: (position?.lineNumber ?? 1) - 1, character: (position?.column ?? 1) - 1,
+        ...(interactiveApplyEdit ? { interactive_apply_edit: true } : {}),
+        ...extra }),
     });
     if (!response.ok) {
       const body = await response.text();
       if (response.status === 409 && JSON.parse(body).detail?.code === "editor.document_stale") throw new CancellationError();
       throw new Error(errorMessageFromResponseText(body, response.statusText));
     }
-    const payload = (await response.json()) as {
+    type LanguageResponsePayload = {
       result: T;
       capabilities?: Record<string, unknown>;
       applied_edits?: Array<{ label?: string; edit: LspWorkspaceEdit }>;
+      applied_edits_acknowledged?: boolean;
       disabled?: boolean;
       disabled_reason?: string;
       document_versions?: LanguageDocumentVersion[];
       target_file_hashes?: Record<string, string>;
     };
+    const buildVersionAndHashMaps = (
+      rawVersions: LanguageDocumentVersion[] | undefined,
+      rawHashes: Record<string, string> | undefined,
+    ) => {
+      const mappedVersions = new Map<string, LanguageDocumentVersion>();
+      const mappedHashes = new Map<string, string>();
+      for (const version of rawVersions ?? []) {
+        const index = snapshot.findIndex(
+          (doc) => doc.document_id === version.document_id && doc.model_version === version.model_version,
+        );
+        if (
+          index >= 0
+          && !selfClosedRecords.has(records[index])
+          && Number.isInteger(version.lsp_version)
+          && monaco.Uri.parse(version.uri).toString() === documents[index].uri.toString()
+        ) {
+          mappedVersions.set(documents[index].uri.toString(), version);
+        }
+      }
+      for (const [rawUri, hash] of Object.entries(rawHashes ?? {})) {
+        if (typeof hash === "string" && hash) {
+          mappedHashes.set(monaco.Uri.parse(rawUri).toString(), hash);
+        }
+      }
+      return { mappedVersions, mappedHashes };
+    };
+
+    let payload: LanguageResponsePayload | undefined;
+    const responseContentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (responseContentType.includes("application/x-ndjson") && response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const processLine = async (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const event = JSON.parse(trimmed) as
+          | {
+              type: "apply_edit";
+              apply_edit_id: string;
+              edit: LspWorkspaceEdit;
+              label?: string;
+              document_versions?: LanguageDocumentVersion[];
+              target_file_hashes?: Record<string, string>;
+            }
+          | { type: "result"; payload: LanguageResponsePayload }
+          | { type: "error"; status_code?: number; detail?: unknown };
+        if (event.type === "apply_edit") {
+          const { mappedVersions, mappedHashes } = buildVersionAndHashMaps(
+            event.document_versions,
+            event.target_file_hashes,
+          );
+          let ack: LiveApplyEditAck;
+          if (!onApplyEdit) {
+            ack = { applied: false, failureReason: "Client cannot handle workspace/applyEdit." };
+          } else {
+            pending.applyingSelfEdit = true;
+            try {
+              ack = await onApplyEdit({
+                edit: event.edit,
+                label: event.label,
+                documentVersions: mappedVersions,
+                targetHashes: mappedHashes,
+              });
+            } catch (error) {
+              ack = {
+                applied: false,
+                failureReason: error instanceof Error ? error.message : String(error),
+              };
+            } finally {
+              pending.applyingSelfEdit = false;
+            }
+          }
+          const updatedDocs: Array<{
+            document_id: string;
+            model_version: number;
+            path: string;
+            content: string;
+            language: string;
+          }> = [];
+          records.forEach((record, index) => {
+            if (record.closed || record.model.isDisposed()) {
+              selfClosedRecords.add(record);
+              return;
+            }
+            const currentVersion = record.model.getVersionId();
+            if (currentVersion !== snapshot[index].model_version) {
+              snapshot[index].model_version = currentVersion;
+              snapshot[index].content = record.model.getValue();
+              updatedDocs.push({
+                document_id: record.documentId,
+                model_version: currentVersion,
+                path: snapshot[index].path,
+                content: snapshot[index].content,
+                language: record.model.getLanguageId(),
+              });
+            }
+          });
+          await sendApplyEditResult(owner, event.apply_edit_id, ack, updatedDocs);
+        } else if (event.type === "error") {
+          const detail = event.detail;
+          if (
+            event.status_code === 409
+            && typeof detail === "object"
+            && detail !== null
+            && (detail as { code?: unknown }).code === "editor.document_stale"
+          ) {
+            throw new CancellationError();
+          }
+          throw new Error(
+            typeof detail === "string"
+              ? detail
+              : errorMessageFromResponseText(JSON.stringify({ detail }), "Language command failed"),
+          );
+        } else if (event.type === "result") {
+          payload = event.payload;
+        }
+      };
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIndex = buffer.indexOf("\n");
+          while (newlineIndex >= 0) {
+            const line = buffer.slice(0, newlineIndex);
+            buffer = buffer.slice(newlineIndex + 1);
+            await processLine(line);
+            newlineIndex = buffer.indexOf("\n");
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          await processLine(buffer);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!payload) {
+        throw new Error("Language server stream closed before returning a result.");
+      }
+    } else {
+      payload = (await response.json()) as LanguageResponsePayload;
+    }
+
     if (controller.signal.aborted || owner.released || !workspacePathsEqual(root, useAppStore.getState().workingDirectory)
       || requestOwner?.session_id !== workspaceRequestOwner()?.session_id || requestOwner?.conversation_id !== workspaceRequestOwner()?.conversation_id
-      || records.some((record, index) => record.closed || record.model.getVersionId() !== snapshot[index].model_version)) throw new CancellationError();
-    const versions = new Map<string, LanguageDocumentVersion>();
-    const targetHashes = new Map<string, string>();
+      || records.some((record, index) => !selfClosedRecords.has(record) && (record.closed || record.model.getVersionId() !== snapshot[index].model_version))) throw new CancellationError();
+    let versions = new Map<string, LanguageDocumentVersion>();
+    let targetHashes = new Map<string, string>();
     if (["codeAction", "codeActionResolve", "executeCommand", "rename"].includes(method)) {
-      for (const version of payload.document_versions ?? []) {
-        const index = snapshot.findIndex(doc => doc.document_id === version.document_id && doc.model_version === version.model_version);
-        if (index >= 0 && Number.isInteger(version.lsp_version)
-          && monaco.Uri.parse(version.uri).toString() === documents[index].uri.toString()) {
-          versions.set(documents[index].uri.toString(), version);
-        }
-      }
-      for (const [rawUri, hash] of Object.entries(payload.target_file_hashes ?? {})) {
-        if (typeof hash === "string" && hash) {
-          targetHashes.set(monaco.Uri.parse(rawUri).toString(), hash);
-        }
-      }
+      const mapped = buildVersionAndHashMaps(payload.document_versions, payload.target_file_hashes);
+      versions = mapped.mappedVersions;
+      targetHashes = mapped.mappedHashes;
       if (payload.result !== null && typeof payload.result === "object") {
         workspaceEditDocumentVersions.set(payload.result, versions);
         if (targetHashes.size > 0) {
@@ -364,12 +557,16 @@ async function requestEditorLanguageDetailed<T>(
       result: payload.result,
       capabilities: payload.capabilities && typeof payload.capabilities === "object" ? payload.capabilities : {},
       appliedEdits,
+      appliedEditsAcknowledged: payload.applied_edits_acknowledged === true,
       documentVersions: versions,
       targetHashes,
     };
   } finally {
     owner.pending.delete(pending);
     signal?.removeEventListener("abort", abort);
+    if (owner.closes.size > 0 && ![...owner.pending].some((entry) => entry.applyingSelfEdit)) {
+      void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
+    }
   }
 }
 
@@ -714,6 +911,7 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
           const runLspCommand = async (
             lspCommand: LspCommand,
             activeModel: Monaco.editor.ITextModel,
+            onApplyEdit?: (event: LiveApplyEditEvent) => Promise<LiveApplyEditAck>,
           ): Promise<ExecuteCommandResponsePayload> => {
             const detailed = await requestEditorLanguageDetailed<unknown>(
               monaco,
@@ -723,10 +921,12 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
               { command: lspCommand.command, arguments: lspCommand.arguments ?? [] },
               undefined,
               true,
+              onApplyEdit,
             );
             return {
               result: detailed.result,
               appliedEdits: detailed.appliedEdits,
+              appliedEditsAcknowledged: detailed.appliedEditsAcknowledged,
               documentVersions: detailed.documentVersions,
               targetHashes: detailed.targetHashes,
             };

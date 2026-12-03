@@ -79,8 +79,21 @@ export interface WorkspaceEditContext {
 export interface ExecuteCommandResponsePayload {
   result: unknown;
   appliedEdits: Array<{ label?: string; edit: LspWorkspaceEdit }>;
+  appliedEditsAcknowledged?: boolean;
   documentVersions?: Map<string, LanguageDocumentVersion>;
   targetHashes?: Map<string, string>;
+}
+
+export interface LiveApplyEditEvent {
+  edit: LspWorkspaceEdit;
+  label?: string;
+  documentVersions: Map<string, LanguageDocumentVersion>;
+  targetHashes: Map<string, string>;
+}
+
+export interface LiveApplyEditAck {
+  applied: boolean;
+  failureReason?: string;
 }
 
 type AppliedJournalEntry =
@@ -89,6 +102,7 @@ type AppliedJournalEntry =
       uri: Monaco.Uri;
       beforeContent: string;
       afterContent: string;
+      writeDiskRelPath?: string;
     }
   | {
       kind: "create";
@@ -408,6 +422,10 @@ async function redoJournal(
       if (model && !model.isDisposed()) {
         replaceModelContentWithoutUndo(model, entry.afterContent);
       }
+      if (entry.writeDiskRelPath) {
+        hadFileMutation = true;
+        await writeWorkspaceFile(entry.writeDiskRelPath, entry.afterContent, root);
+      }
     } else if (entry.kind === "create") {
       hadFileMutation = true;
       await writeWorkspaceFile(entry.relPath, "", root);
@@ -472,6 +490,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
   runLspCommand: (
     command: LspCommand,
     activeModel: Monaco.editor.ITextModel,
+    onApplyEdit?: (event: LiveApplyEditEvent) => Promise<LiveApplyEditAck>,
   ) => Promise<ExecuteCommandResponsePayload>;
 }): Promise<{ applied: boolean; result?: unknown }> {
   const {
@@ -498,6 +517,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
   const journal: AppliedJournalEntry[] = [];
   const touchedUris = new Map<string, Monaco.Uri>([[primaryModel.uri.toString(), primaryModel.uri]]);
   const mutatedModelKeys = new Set<string>();
+  const createdFileKeys = new Set<string>();
   let currentPrimaryUri = primaryModel.uri;
   let hadFileMutation = false;
 
@@ -563,149 +583,179 @@ export async function executeMixedWorkspaceEditTransaction(options: {
       }
     }
 
-    for (const step of validated.steps) {
-      if (step.kind === "text") {
-        const resource = monaco.Uri.parse(step.uri);
-        const key = resource.toString();
-        let model = monaco.editor.getModel(resource);
-        if ((!model || model.isDisposed()) && mutatedModelKeys.has(key)) {
-          await ensureWorkspaceEditModels(monaco, workspace.root, [resource], {
-            isCurrent: () => isOwnerStillCurrent(),
+    const subJournal: AppliedJournalEntry[] = [];
+    const subCreatedKeys: string[] = [];
+    const subMutatedKeys: string[] = [];
+    const subTouchedUris: Array<[string, Monaco.Uri]> = [];
+    let subHadFileMutation = false;
+    const previousPrimaryUri = currentPrimaryUri;
+
+    try {
+      for (const step of validated.steps) {
+        if (step.kind === "text") {
+          const resource = monaco.Uri.parse(step.uri);
+          const key = resource.toString();
+          let model = monaco.editor.getModel(resource);
+          if ((!model || model.isDisposed()) && (mutatedModelKeys.has(key) || subMutatedKeys.includes(key))) {
+            await ensureWorkspaceEditModels(monaco, workspace.root, [resource], {
+              isCurrent: () => isOwnerStillCurrent(),
+            });
+            model = monaco.editor.getModel(resource);
+          }
+          if (!model || model.isDisposed()) {
+            throw new Error(`Target model not available for ${step.uri}`);
+          }
+          const beforeContent = model.getValue(undefined, true);
+          const ops: Monaco.editor.ISingleEditOperation[] = step.edits.map((item) => ({
+            range: toMonacoRange(item.range),
+            text: item.newText,
+            forceMoveMarkers: true,
+          }));
+          model.applyEdits(ops);
+          const afterContent = model.getValue(undefined, true);
+          let writeDiskRelPath: string | undefined;
+          if (createdFileKeys.has(key) || subCreatedKeys.includes(key)) {
+            writeDiskRelPath = workspaceRequestPath(resource.fsPath, workspace.root);
+            await writeWorkspaceFile(writeDiskRelPath, afterContent, workspace.root);
+            subHadFileMutation = true;
+          }
+          subMutatedKeys.push(key);
+          subTouchedUris.push([key, resource]);
+          subJournal.push({ kind: "text", uri: resource, beforeContent, afterContent, writeDiskRelPath });
+        } else if (step.kind === "create") {
+          const resource = monaco.Uri.parse(step.uri);
+          const relPath = workspaceRequestPath(resource.fsPath, workspace.root);
+          const existing = await readExistingWorkspaceContent(monaco, resource, relPath, workspace.root);
+          if (existing.exists) {
+            if (step.ignoreIfExists && !step.overwrite) {
+              continue;
+            }
+            if (!step.overwrite) {
+              throw new Error(`File already exists: ${relPath}`);
+            }
+          }
+          await writeWorkspaceFile(relPath, "", workspace.root);
+          if (existing.model && !existing.model.isDisposed()) {
+            replaceModelContentWithoutUndo(existing.model, "");
+          } else {
+            trackWorkspaceEditModel(monaco, workspace.root, {
+              path: relPath,
+              resource,
+              before: "",
+              original: "",
+            });
+          }
+          const key = resource.toString();
+          subCreatedKeys.push(key);
+          subMutatedKeys.push(key);
+          subTouchedUris.push([key, resource]);
+          subHadFileMutation = true;
+          subJournal.push({
+            kind: "create",
+            uri: resource,
+            relPath,
+            existedBefore: existing.exists,
+            previousContent: existing.content,
+            hadModelBefore: Boolean(existing.model),
+            previousLanguage: existing.model?.getLanguageId(),
           });
-          model = monaco.editor.getModel(resource);
-        }
-        if (!model || model.isDisposed()) {
-          throw new Error(`Target model not available for ${step.uri}`);
-        }
-        const beforeContent = model.getValue(undefined, true);
-        const ops: Monaco.editor.ISingleEditOperation[] = step.edits.map((item) => ({
-          range: toMonacoRange(item.range),
-          text: item.newText,
-          forceMoveMarkers: true,
-        }));
-        model.applyEdits(ops);
-        const afterContent = model.getValue(undefined, true);
-        mutatedModelKeys.add(key);
-        touchedUris.set(key, resource);
-        journal.push({ kind: "text", uri: resource, beforeContent, afterContent });
-      } else if (step.kind === "create") {
-        const resource = monaco.Uri.parse(step.uri);
-        const relPath = workspaceRequestPath(resource.fsPath, workspace.root);
-        const existing = await readExistingWorkspaceContent(monaco, resource, relPath, workspace.root);
-        if (existing.exists) {
-          if (step.ignoreIfExists && !step.overwrite) {
-            continue;
+        } else if (step.kind === "rename") {
+          const oldUri = monaco.Uri.parse(step.oldUri);
+          const newUri = monaco.Uri.parse(step.newUri);
+          const oldPath = workspaceRequestPath(oldUri.fsPath, workspace.root);
+          const newPath = workspaceRequestPath(newUri.fsPath, workspace.root);
+          const dest = await readExistingWorkspaceContent(monaco, newUri, newPath, workspace.root);
+          let overwroteTarget = false;
+          if (dest.exists) {
+            if (step.ignoreIfExists && !step.overwrite) {
+              continue;
+            }
+            if (!step.overwrite) {
+              throw new Error(`Rename destination already exists: ${newPath}`);
+            }
+            overwroteTarget = true;
+            if (dest.model && !dest.model.isDisposed()) {
+              dest.model.dispose();
+            }
+            await deleteWorkspacePath(newPath, workspace.root, false);
           }
-          if (!step.overwrite) {
-            throw new Error(`File already exists: ${relPath}`);
+          await renameWorkspacePath(oldPath, newPath, workspace.root);
+          const sourceModel = monaco.editor.getModel(oldUri);
+          const hadSourceModel = Boolean(sourceModel && !sourceModel.isDisposed());
+          if (sourceModel && !sourceModel.isDisposed()) {
+            const renamed = renameMonacoModel(monaco, sourceModel, newUri);
+            sourceModel.dispose();
+            trackWorkspaceEditModel(monaco, workspace.root, {
+              path: newPath,
+              resource: newUri,
+              before: renamed.getValue(undefined, true),
+            }, renamed);
           }
-        }
-        await writeWorkspaceFile(relPath, "", workspace.root);
-        if (existing.model && !existing.model.isDisposed()) {
-          replaceModelContentWithoutUndo(existing.model, "");
-        } else {
-          trackWorkspaceEditModel(monaco, workspace.root, {
-            path: relPath,
-            resource,
-            before: "",
-            original: "",
+          useAppStore.getState().renameEditorPath(oldPath, newPath, workspace.root);
+          if (currentPrimaryUri.toString() === oldUri.toString()) {
+            currentPrimaryUri = newUri;
+          }
+          subMutatedKeys.push(oldUri.toString(), newUri.toString());
+          subTouchedUris.push([oldUri.toString(), oldUri], [newUri.toString(), newUri]);
+          subHadFileMutation = true;
+          subJournal.push({
+            kind: "rename",
+            oldUri,
+            newUri,
+            oldPath,
+            newPath,
+            overwroteTarget,
+            previousTargetContent: dest.content,
+            hadSourceModel,
+            hadTargetModel: Boolean(dest.model),
+            previousTargetLanguage: dest.model?.getLanguageId(),
+          });
+        } else if (step.kind === "delete") {
+          const resource = monaco.Uri.parse(step.uri);
+          const relPath = workspaceRequestPath(resource.fsPath, workspace.root);
+          const existing = await readExistingWorkspaceContent(monaco, resource, relPath, workspace.root);
+          if (!existing.exists) {
+            if (step.ignoreIfNotExists) {
+              continue;
+            }
+            throw new Error(`File to delete does not exist: ${relPath}`);
+          }
+          const previousLanguage = existing.model?.getLanguageId();
+          await deleteWorkspacePath(relPath, workspace.root, step.recursive);
+          if (existing.model && !existing.model.isDisposed()) {
+            existing.model.dispose();
+          }
+          useAppStore.getState().closeEditorTab(relPath);
+          subMutatedKeys.push(resource.toString());
+          subTouchedUris.push([resource.toString(), resource]);
+          subHadFileMutation = true;
+          subJournal.push({
+            kind: "delete",
+            uri: resource,
+            relPath,
+            recursive: step.recursive,
+            previousContent: existing.content,
+            hadModel: Boolean(existing.model),
+            previousLanguage,
           });
         }
-        mutatedModelKeys.add(resource.toString());
-        touchedUris.set(resource.toString(), resource);
-        hadFileMutation = true;
-        journal.push({
-          kind: "create",
-          uri: resource,
-          relPath,
-          existedBefore: existing.exists,
-          previousContent: existing.content,
-          hadModelBefore: Boolean(existing.model),
-          previousLanguage: existing.model?.getLanguageId(),
-        });
-      } else if (step.kind === "rename") {
-        const oldUri = monaco.Uri.parse(step.oldUri);
-        const newUri = monaco.Uri.parse(step.newUri);
-        const oldPath = workspaceRequestPath(oldUri.fsPath, workspace.root);
-        const newPath = workspaceRequestPath(newUri.fsPath, workspace.root);
-        const dest = await readExistingWorkspaceContent(monaco, newUri, newPath, workspace.root);
-        let overwroteTarget = false;
-        if (dest.exists) {
-          if (step.ignoreIfExists && !step.overwrite) {
-            continue;
-          }
-          if (!step.overwrite) {
-            throw new Error(`Rename destination already exists: ${newPath}`);
-          }
-          overwroteTarget = true;
-          if (dest.model && !dest.model.isDisposed()) {
-            dest.model.dispose();
-          }
-          await deleteWorkspacePath(newPath, workspace.root, false);
-        }
-        await renameWorkspacePath(oldPath, newPath, workspace.root);
-        const sourceModel = monaco.editor.getModel(oldUri);
-        const hadSourceModel = Boolean(sourceModel && !sourceModel.isDisposed());
-        if (sourceModel && !sourceModel.isDisposed()) {
-          const renamed = renameMonacoModel(monaco, sourceModel, newUri);
-          sourceModel.dispose();
-          trackWorkspaceEditModel(monaco, workspace.root, {
-            path: newPath,
-            resource: newUri,
-            before: renamed.getValue(undefined, true),
-          }, renamed);
-        }
-        useAppStore.getState().renameEditorPath(oldPath, newPath, workspace.root);
-        if (currentPrimaryUri.toString() === oldUri.toString()) {
-          currentPrimaryUri = newUri;
-        }
-        mutatedModelKeys.add(oldUri.toString());
-        mutatedModelKeys.add(newUri.toString());
-        touchedUris.set(oldUri.toString(), oldUri);
-        touchedUris.set(newUri.toString(), newUri);
-        hadFileMutation = true;
-        journal.push({
-          kind: "rename",
-          oldUri,
-          newUri,
-          oldPath,
-          newPath,
-          overwroteTarget,
-          previousTargetContent: dest.content,
-          hadSourceModel,
-          hadTargetModel: Boolean(dest.model),
-          previousTargetLanguage: dest.model?.getLanguageId(),
-        });
-      } else if (step.kind === "delete") {
-        const resource = monaco.Uri.parse(step.uri);
-        const relPath = workspaceRequestPath(resource.fsPath, workspace.root);
-        const existing = await readExistingWorkspaceContent(monaco, resource, relPath, workspace.root);
-        if (!existing.exists) {
-          if (step.ignoreIfNotExists) {
-            continue;
-          }
-          throw new Error(`File to delete does not exist: ${relPath}`);
-        }
-        const previousLanguage = existing.model?.getLanguageId();
-        await deleteWorkspacePath(relPath, workspace.root, step.recursive);
-        if (existing.model && !existing.model.isDisposed()) {
-          existing.model.dispose();
-        }
-        useAppStore.getState().closeEditorTab(relPath);
-        mutatedModelKeys.add(resource.toString());
-        touchedUris.set(resource.toString(), resource);
-        hadFileMutation = true;
-        journal.push({
-          kind: "delete",
-          uri: resource,
-          relPath,
-          recursive: step.recursive,
-          previousContent: existing.content,
-          hadModel: Boolean(existing.model),
-          previousLanguage,
-        });
       }
+    } catch (error) {
+      currentPrimaryUri = previousPrimaryUri;
+      if (subJournal.length > 0) {
+        const rolledBackFiles = await rollbackJournal(monaco, workspace.root, subJournal);
+        if (rolledBackFiles) {
+          useAppStore.getState().bumpFileTreeVersion?.();
+        }
+      }
+      throw error;
     }
+
+    journal.push(...subJournal);
+    for (const key of subCreatedKeys) createdFileKeys.add(key);
+    for (const key of subMutatedKeys) mutatedModelKeys.add(key);
+    for (const [key, uri] of subTouchedUris) touchedUris.set(key, uri);
+    if (subHadFileMutation) hadFileMutation = true;
   };
 
   let commandResult: unknown;
@@ -726,22 +776,47 @@ export async function executeMixedWorkspaceEditTransaction(options: {
       if (!livePrimary || livePrimary.isDisposed()) {
         throw new Error("No active workspace model available to execute language command.");
       }
-      const cmdResponse = await runLspCommand(command, livePrimary);
+      const handleLiveApplyEdit = async (event: LiveApplyEditEvent): Promise<LiveApplyEditAck> => {
+        try {
+          const freshSnapshots = new Map<string, TargetModelSnapshot>(
+            monaco.editor.getModels().map((target) => [
+              target.uri.toString(),
+              { model: target, version: target.getVersionId() },
+            ]),
+          );
+          await applyOneEdit(
+            event.edit,
+            event.documentVersions,
+            event.targetHashes,
+            freshSnapshots,
+            false,
+          );
+          return { applied: true };
+        } catch (error) {
+          return {
+            applied: false,
+            failureReason: error instanceof Error ? error.message : String(error),
+          };
+        }
+      };
+      const cmdResponse = await runLspCommand(command, livePrimary, handleLiveApplyEdit);
       commandResult = cmdResponse.result;
-      for (const applied of cmdResponse.appliedEdits) {
-        const freshSnapshots = new Map<string, TargetModelSnapshot>(
-          monaco.editor.getModels().map((target) => [
-            target.uri.toString(),
-            { model: target, version: target.getVersionId() },
-          ]),
-        );
-        await applyOneEdit(
-          applied.edit,
-          cmdResponse.documentVersions,
-          cmdResponse.targetHashes,
-          freshSnapshots,
-          false,
-        );
+      if (!cmdResponse.appliedEditsAcknowledged) {
+        for (const applied of cmdResponse.appliedEdits) {
+          const freshSnapshots = new Map<string, TargetModelSnapshot>(
+            monaco.editor.getModels().map((target) => [
+              target.uri.toString(),
+              { model: target, version: target.getVersionId() },
+            ]),
+          );
+          await applyOneEdit(
+            applied.edit,
+            cmdResponse.documentVersions,
+            cmdResponse.targetHashes,
+            freshSnapshots,
+            false,
+          );
+        }
       }
     }
   } catch (error) {

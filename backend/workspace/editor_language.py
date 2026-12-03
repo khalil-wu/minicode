@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import os
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 import httpx
 
@@ -60,6 +62,17 @@ class EditorLanguageRequest(BaseModel):
     query: str = ""
     tab_size: int = Field(default=4, ge=1, le=8)
     insert_spaces: bool = True
+    interactive_apply_edit: bool = False
+
+
+class EditorLanguageApplyEditResultRequest(BaseModel):
+    window_owner_id: str = Field(min_length=1)
+    window_instance_id: str = Field(min_length=1)
+    client_id: str = Field(min_length=1)
+    apply_edit_id: str = Field(min_length=1)
+    applied: bool
+    failure_reason: str | None = None
+    documents: list[EditorDocument] = Field(default_factory=list, max_length=1000)
 
 
 class EditorLanguageLifecycleRequest(BaseModel):
@@ -81,7 +94,12 @@ EditorLanguageLifecycleOperation = Annotated[
 ]
 
 
-async def authenticate_editor_window(request: EditorLanguageRequest | EditorLanguageLifecycleOperation, *, binding_token: str, desktop_lifecycle_token: str = ""):
+async def authenticate_editor_window(
+    request: EditorLanguageRequest | EditorLanguageLifecycleOperation | EditorLanguageApplyEditResultRequest,
+    *,
+    binding_token: str,
+    desktop_lifecycle_token: str = "",
+):
     from backend.lsp.editor import editor_language_servers
 
     if isinstance(request, EditorLanguageWindowReleaseRequest) and desktop_lifecycle_token:
@@ -125,6 +143,38 @@ async def editor_language_lifecycle(request: EditorLanguageLifecycleOperation, *
     return {"action": request.action, "window_instance_id": request.window_instance_id}
 
 
+async def editor_language_apply_edit_result(
+    request: EditorLanguageApplyEditResultRequest, *, binding_token: str = ""
+) -> dict[str, Any]:
+    from backend.lsp.editor import editor_language_servers
+
+    await authenticate_editor_window(request, binding_token=binding_token)
+    documents = [
+        {
+            "document_id": doc.document_id,
+            "model_version": doc.model_version,
+            "path": doc.path,
+            "content": doc.content,
+            "language": doc.language,
+        }
+        for doc in request.documents
+    ]
+    resolved = editor_language_servers.resolve_apply_edit(
+        window_instance_id=request.window_instance_id,
+        client_id=request.client_id,
+        apply_edit_id=request.apply_edit_id,
+        applied=request.applied,
+        failure_reason=request.failure_reason,
+        documents=documents,
+    )
+    if not resolved:
+        raise HTTPException(
+            status_code=404,
+            detail="Pending workspace/applyEdit was not found or has already completed.",
+        )
+    return {"ok": True, "apply_edit_id": request.apply_edit_id}
+
+
 def _empty_language_result(method: str):
     if method in {
         "diagnostics",
@@ -146,7 +196,11 @@ def _empty_language_result(method: str):
 
 
 async def editor_language_request(
-    service: WorkspaceService, request: EditorLanguageRequest, *, binding_token: str
+    service: WorkspaceService,
+    request: EditorLanguageRequest,
+    *,
+    binding_token: str,
+    apply_edit_handler: Callable[[dict[str, Any]], Any] | None = None,
 ):
     from backend.lsp.editor import (
         CUSTOM_LSP_LANGUAGE_RE,
@@ -267,6 +321,7 @@ async def editor_language_request(
             root, language, request.method, documents, params,
             window_instance_id=request.window_instance_id, client_id=request.client_id, snapshot_revision=request.snapshot_revision,
             check_enabled=lambda: check_code_navigation_enabled(root, language),
+            apply_edit_handler=apply_edit_handler,
             **options,
         )
         return {**result, **service.identity(path)} if executor else result
@@ -299,6 +354,90 @@ async def editor_language_request(
 
 async def editor_language_http_request(http_request, service, request, *, binding_token):
     """Renderer cancellation reaches the original LSP request, including startup."""
+    accept_header = str(http_request.headers.get("accept", "")).lower() if hasattr(http_request, "headers") else ""
+    wants_stream = request.method == "executeCommand" and (
+        request.interactive_apply_edit or "application/x-ndjson" in accept_header
+    )
+    if wants_stream:
+        from backend.lsp.editor import editor_language_servers
+
+        await authenticate_editor_window(request, binding_token=binding_token)
+        if not request.command.strip():
+            raise HTTPException(status_code=422, detail="executeCommand 需要提供非空的 command 名称。")
+
+        async def stream():
+            events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+            active_edit_ids: set[str] = set()
+
+            async def _interactive_apply_edit(payload: dict[str, Any]) -> dict[str, Any]:
+                apply_edit_id, future = editor_language_servers.register_apply_edit(
+                    window_instance_id=request.window_instance_id,
+                    client_id=request.client_id,
+                )
+                active_edit_ids.add(apply_edit_id)
+                await events.put(
+                    {
+                        "type": "apply_edit",
+                        "apply_edit_id": apply_edit_id,
+                        **payload,
+                    }
+                )
+                try:
+                    return await future
+                finally:
+                    active_edit_ids.discard(apply_edit_id)
+                    editor_language_servers._pending_apply_edits.pop(apply_edit_id, None)
+
+            async def _run_operation() -> None:
+                try:
+                    payload = await editor_language_request(
+                        service,
+                        request,
+                        binding_token=binding_token,
+                        apply_edit_handler=_interactive_apply_edit,
+                    )
+                    await events.put({"type": "result", "payload": payload})
+                except HTTPException as exc:
+                    await events.put({"type": "error", "status_code": exc.status_code, "detail": exc.detail})
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    await events.put(
+                        {
+                            "type": "error",
+                            "status_code": 503,
+                            "detail": str(exc) or "语言服务未及时返回结果，请重试。",
+                        }
+                    )
+                finally:
+                    await events.put(None)
+
+            operation = asyncio.create_task(_run_operation())
+            try:
+                while True:
+                    event = await events.get()
+                    if event is None:
+                        break
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+            finally:
+                for edit_id in list(active_edit_ids):
+                    editor_language_servers.cancel_apply_edit(
+                        edit_id, "Client cancelled workspace edit"
+                    )
+                active_edit_ids.clear()
+                if not operation.done():
+                    operation.cancel()
+                    try:
+                        await operation
+                    except asyncio.CancelledError:
+                        pass
+
+        return StreamingResponse(
+            stream(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     async def disconnected():
         while True:
             if (await http_request.receive())["type"] == "http.disconnect":
