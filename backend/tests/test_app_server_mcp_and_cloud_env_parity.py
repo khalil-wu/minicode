@@ -528,22 +528,25 @@ async def test_cloud_skills_gated_by_thread_local_environment_with_isolation_and
         {"threadId": local_tid, "input": [{"type": "text", "text": "hi local"}]},
         session,
     )
-    await _wait_for_turn_completed(session, t1["turn"]["id"])
+    c1 = await _wait_for_turn_completed(session, t1["turn"]["id"])
+    assert c1["turn"]["status"] == "completed"
     assert provider.list_calls == 0
 
-    # Run a turn on the cloud-only thread -> cloud provider IS queried and no local env is injected
+    # Run a turn on the cloud-only thread -> cloud provider IS queried, TurnContext succeeds, no local env injected
     llm_box[0] = _ScriptedLLM([_Step(content="cloud ok")])
     t2 = await service.handle_turn_start(
         {"threadId": cloud_tid, "input": [{"type": "text", "text": "hi cloud"}]},
         session,
     )
-    await _wait_for_turn_completed(session, t2["turn"]["id"])
+    c2 = await _wait_for_turn_completed(session, t2["turn"]["id"])
+    assert c2["turn"]["status"] == "completed"
+    assert len(llm_box[0].calls) == 1
     assert provider.list_calls == 1
     cloud_runtime = service.thread_runtime(repo.store_instance_id(), cloud_tid)
     assert cloud_runtime.thread_environments is not None
     assert not any(sel.environment_id == "local" for sel in cloud_runtime.thread_environments.selections())
 
-    # Cold resume in a brand-new AppServerService preserves environments=[] -> Cloud skills stay available
+    # Cold resume in a brand-new AppServerService preserves environments=[] -> Cloud skills stay available & turn succeeds
     cold_provider = _StubCloudProvider()
     llm_cold = _ScriptedLLM([_Step(content="cold cloud ok")])
     cold_service = AppServerService(
@@ -558,6 +561,45 @@ async def test_cloud_skills_gated_by_thread_local_environment_with_isolation_and
         {"threadId": cloud_tid, "input": [{"type": "text", "text": "hi after resume"}]},
         cold_session,
     )
-    await _wait_for_turn_completed(cold_session, t3["turn"]["id"])
+    c3 = await _wait_for_turn_completed(cold_session, t3["turn"]["id"])
+    assert c3["turn"]["status"] == "completed"
+    assert len(llm_cold.calls) == 1
     assert cold_provider.list_calls == 1
     assert cold_service._thread_cloud_skill_states[cloud_tid].cloud_skills_available is True
+
+
+@pytest.mark.asyncio
+async def test_app_server_ordinary_turn_wires_conversation_store_id_for_mcp_app_runtime(
+    tmp_path: Path,
+) -> None:
+    """H-APPSERVER-MCP-APP-CONTEXT-STORE-ID: production MCPAppRuntime requires conversation_store_id in metadata."""
+    from backend.mcp.app_runtime import MCPAppRuntime
+
+    repo = ConversationRepository(tmp_path / "conversations")
+    app_runtime = MCPAppRuntime()
+    observed_scopes: list[tuple[str, str]] = []
+    orig_model_context = app_runtime.model_context_messages
+
+    def _spy_model_context(store_id: str, conversation_id: str, **kwargs: Any):
+        observed_scopes.append((store_id, conversation_id))
+        return orig_model_context(store_id, conversation_id, **kwargs)
+
+    app_runtime.model_context_messages = _spy_model_context  # type: ignore[method-assign]
+    llm = _ScriptedLLM([_Step(content="ordinary turn ok")])
+    service = AppServerService(
+        repository=repo,
+        default_workspace=tmp_path,
+        mcp_apps=app_runtime,
+        llm_factory=lambda _cfg: llm,
+    )
+    session = _RecordingSession()
+    started = await service.handle_thread_start({"cwd": str(tmp_path), "approvalPolicy": "never"}, session)
+    thread_id = started["thread"]["id"]
+    turn_resp = await service.handle_turn_start(
+        {"threadId": thread_id, "input": [{"type": "text", "text": "reply ok"}]},
+        session,
+    )
+    completed = await _wait_for_turn_completed(session, turn_resp["turn"]["id"])
+    assert completed["turn"]["status"] == "completed"
+    assert len(llm.calls) == 1
+    assert observed_scopes == [(repo.store_instance_id(), thread_id)]

@@ -210,20 +210,46 @@ def test_guardian_empty_catalog_policy_and_template_preserve_explicit_empty_stri
     assert bundled_policy_marker not in empty_template_rendered
     assert empty_template_rendered == f"\n\n{GUARDIAN_OUTPUT_CONTRACT}\n"
 
-    # Higher-priority config override wins over empty catalog policy
+    # Higher-priority non-blank config override wins over empty catalog policy
     override_rendered = build_guardian_policy({"guardian_policy_config": "Tenant override wins."}, empty_policy_model)
     assert "Tenant override wins." in override_rendered
     assert bundled_policy_marker not in override_rendered
 
-    # Explicit empty config override also beats non-empty catalog policy
-    empty_override_rendered = build_guardian_policy({"guardian_policy_config": ""}, custom_model)
-    assert "Custom tenant policy." not in empty_override_rendered
-    assert empty_override_rendered == f"HEADER  FOOTER\n\n{GUARDIAN_OUTPUT_CONTRACT}\n"
+    # H-GUARDIAN-BLANK-CONFIG-SUPPRESSES-CATALOG-POLICY: blank/whitespace config normalizes to None and falls back to catalog
+    for blank_cfg in (
+        {"guardian_policy_config": ""},
+        {"guardian_policy_config": "   \n  "},
+        {"auto_review": {"policy": ""}},
+        {"auto_review": {"policy": " \t\n "}},
+    ):
+        blank_rendered = build_guardian_policy(blank_cfg, custom_model)
+        assert blank_rendered == f"HEADER Custom tenant policy. FOOTER\n\n{GUARDIAN_OUTPUT_CONTRACT}\n"
 
-    # Guardian v2 async classifier also preserves explicit empty catalog policy
+    # H-GUARDIAN-CONFIG-TEMPLATE-KEY-IGNORED: experimental_policy_template takes precedence over catalog template
+    exp_template_rendered = build_guardian_policy(
+        {"auto_review": {"policy": "OWNED_CONFIG", "experimental_policy_template": "OWNED_CONFIG_TEMPLATE={{ tenant_policy_config }}"}},
+        custom_model,
+    )
+    assert exp_template_rendered == f"OWNED_CONFIG_TEMPLATE=OWNED_CONFIG\n\n{GUARDIAN_OUTPUT_CONTRACT}\n"
+
+    # Blank experimental_policy_template falls back to catalog template (while preserving explicit empty catalog template)
+    blank_exp_rendered = build_guardian_policy(
+        {"auto_review": {"experimental_policy_template": "   \n "}},
+        custom_model,
+    )
+    assert blank_exp_rendered == f"HEADER Custom tenant policy. FOOTER\n\n{GUARDIAN_OUTPUT_CONTRACT}\n"
+    blank_exp_with_empty_catalog = build_guardian_policy(
+        {"auto_review": {"experimental_policy_template": ""}},
+        empty_template_model,
+    )
+    assert blank_exp_with_empty_catalog == f"\n\n{GUARDIAN_OUTPUT_CONTRACT}\n"
+
+    # Guardian v2 async classifier preserves explicit empty catalog policy AND normalizes blank config to catalog fallback
     v2_cfg = GuardianAsyncConfig()
     v2_rendered = v2_cfg.render_instructions({}, empty_policy_model)
     assert bundled_policy_marker not in v2_rendered
+    v2_blank_cfg = v2_cfg.render_instructions({"auto_review": {"policy": "   "}}, custom_model)
+    assert "Custom tenant policy." in v2_blank_cfg
 
 
 @pytest.mark.asyncio

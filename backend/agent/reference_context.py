@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from backend.permissions.environment_scope import executor_permission_profile
 from backend.permissions.prompt import approval_reviewer_for_context
+from backend.sandbox import sandbox_policy_for_permission_context
 from backend.workspace.executor_paths import ExecutorPath
 
 
@@ -33,7 +35,17 @@ def _capture_initial_turn_context(context, state) -> dict[str, Any]:
     run = context.run_context
     environments = run.initial_turn_environments if run is not None else None
     primary = environments.primary() if environments is not None else None
-    profile = primary.config.permission_profile if primary is not None else context.sandbox_policy.permission_profile
+    if primary is not None:
+        profile = primary.config.permission_profile
+    elif context.sandbox_policy is not None:
+        profile = context.sandbox_policy.permission_profile
+    else:
+        config_stack = getattr(getattr(execution, "config", None), "config_layer_stack", None)
+        profile = sandbox_policy_for_permission_context(
+            context.workspace_root or Path.cwd(),
+            context.permission,
+            config_stack=config_stack,
+        ).permission_profile
     cwd = (ExecutorPath.parse(primary.selection.cwd, platform_os=primary.peer_info.get("platformOs")).native
         if primary is not None else str(context.workspace_root))
     effort = execution.thinking_level if execution.thinking_level not in {"", "off"} else None

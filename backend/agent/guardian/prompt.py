@@ -32,6 +32,13 @@ BUDGET_OMISSION = ("<guardian_context_omission>Conversation evidence, tool descr
     "User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>")
 
 
+def _normalize_guardian_policy_config(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    return trimmed if trimmed else None
+
+
 def _first_present(*values: Any, default: str) -> str:
     for value in values:
         if value is not None:
@@ -48,18 +55,19 @@ def build_guardian_policy(settings: dict[str, Any], model_info: Any | None = Non
             model_messages = extra_meta.get("model_messages")
     messages = (model_messages.get("auto_review") if isinstance(model_messages, Mapping) else None) or {}
     tenant = _first_present(
-        settings.get("guardian_policy_config"),
-        auto_review.get("policy"),
+        _normalize_guardian_policy_config(settings.get("guardian_policy_config")),
+        _normalize_guardian_policy_config(auto_review.get("policy")),
         messages.get("policy"),
         default=POLICY,
     )
     extra = _first_present(
-        settings.get("guardian_extra_policy"),
-        auto_review.get("extra_policy"),
+        _normalize_guardian_policy_config(settings.get("guardian_extra_policy")),
+        _normalize_guardian_policy_config(auto_review.get("extra_policy")),
         default="",
     )
     template = _first_present(
-        auto_review.get("policy_template"),
+        _normalize_guardian_policy_config(auto_review.get("experimental_policy_template")),
+        _normalize_guardian_policy_config(auto_review.get("policy_template")),
         messages.get("policy_template"),
         default=POLICY_TEMPLATE,
     )

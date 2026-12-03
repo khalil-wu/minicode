@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 import math
 
-from backend.agent.guardian.prompt import POLICY
+from backend.agent.guardian.prompt import POLICY, _normalize_guardian_policy_config
 from backend.agent.guardian.truncation import truncate_guardian_text
 
 CLASSIFIER_MODEL = "gpt-5.6-luna"
@@ -150,8 +150,15 @@ class GuardianAsyncConfig:
     def render_instructions(self, settings, model_info=None):
         messages = (model_info.model_messages or {}).get("auto_review", {}) if model_info is not None else {}
         auto_review = settings.get("auto_review") or {}
-        policy = next((v for v in (settings.get("guardian_policy_config"), auto_review.get("policy"), messages.get("policy")) if v is not None), POLICY)
-        extra = next((v for v in (settings.get("guardian_extra_policy"), auto_review.get("extra_policy")) if v is not None), "")
+        policy = next((v for v in (
+            _normalize_guardian_policy_config(settings.get("guardian_policy_config")),
+            _normalize_guardian_policy_config(auto_review.get("policy")),
+            messages.get("policy"),
+        ) if v is not None), POLICY)
+        extra = next((v for v in (
+            _normalize_guardian_policy_config(settings.get("guardian_extra_policy")),
+            _normalize_guardian_policy_config(auto_review.get("extra_policy")),
+        ) if v is not None), "")
         if extra.strip():
             policy = f"{policy}\n\n{extra.strip()}"
         rendered = (self.instructions.replace("{{ tenant_policy_config }}", policy) if "{{ tenant_policy_config }}" in self.instructions else

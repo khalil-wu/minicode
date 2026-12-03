@@ -92,6 +92,8 @@ def _paths_share_target(left, right):
 
 
 def _full_disk_write(tool_context):
+    if tool_context.sandbox_policy is None:
+        return False
     filesystem = tool_context.sandbox_policy.permission_profile.file_system
     if filesystem.kind in {FileSystemSandboxKind.UNRESTRICTED, FileSystemSandboxKind.EXTERNAL}:
         return True

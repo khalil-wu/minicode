@@ -1594,6 +1594,7 @@ async def run_thread_turn(
             environment_manager=env_manager,
             metadata={
                 "conversation_id": thread_id,
+                "conversation_store_id": store_id,
                 "run_id": turn_id,
                 "assistant_message_id": assistant_msg_id,
                 "collaboration_mode": collab_mode,

@@ -154,3 +154,23 @@ def test_preview_without_a_receiving_model_does_not_set_a_reference_context():
     assert capture_turn_context_item(None, AgentState(user_message="Preview")) is None
     context = ToolExecutionContext(permission=PermissionContext())
     assert capture_turn_context_item(context, AgentState(user_message="Preview")) is None
+
+
+def test_empty_environments_without_sandbox_policy_captures_valid_turn_context(tmp_path):
+    """H-APPSERVER-EMPTY-ENV-TURN-CONTEXT: primary=None and sandbox_policy=None must not crash."""
+    config = AppConfig(llm=LLMSettings(api_key="fixture"))
+    model = ModelExecutionSnapshot(config=config, llm=Replies(), provider="custom", model="cloud-model", thinking_level="low")
+    owner = RunContext(model_execution=model, initial_turn_environments=SimpleNamespace(primary=lambda: None))
+    context = ToolExecutionContext(
+        permission=PermissionContext(mode="confirm", sandbox_mode="workspace-write", approval_policy="on-request"),
+        workspace_root=tmp_path,
+        sandbox_policy=None,
+        run_context=owner,
+        turn_id="empty-env-turn",
+    )
+    captured = capture_turn_context_item(context, AgentState(user_message="Cloud-only turn"))
+    assert captured is not None
+    assert captured["turn_id"] == "empty-env-turn"
+    assert captured["cwd"] == str(tmp_path)
+    assert captured["permission_profile"]["type"] == "managed"
+    assert captured["model"] == "cloud-model"
