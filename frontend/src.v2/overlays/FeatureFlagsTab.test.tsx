@@ -102,4 +102,24 @@ describe("FeatureFlagsTab loading", () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
+  it("F-FEATURE-FLAG-SURFACE-ROW-CASCADE: leaves flattened card border, background, radius, and overflow to the settings stylesheet", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        flags: [{ name: "reactive_compact", default: true, enabled: true, source: "default", override: null }],
+      }),
+      text: async () => "",
+    }));
+
+    const { container } = render(<FeatureFlagsTab />);
+    await screen.findByText("响应式上下文压缩");
+
+    const card = container.querySelector(".settings-card.feature-flag-list") as HTMLElement | null;
+    expect(card).toBeTruthy();
+    expect(card!.style.border).toBe("");
+    expect(card!.style.borderRadius).toBe("");
+    expect(card!.style.background).toBe("");
+    expect(card!.style.overflow).toBe("");
+  });
+
 });

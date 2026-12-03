@@ -5,12 +5,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionsTab } from "./ConnectionsTab";
 import { hasActiveFocusTrap, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { LanguageProvider, translate } from "../i18n";
 import { useAppStore } from "../stores";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), discover: vi.fn(), save: vi.fn(), saveMany: vi.fn(), connect: vi.fn(), open: vi.fn(), remove: vi.fn(), disconnect: vi.fn(), onChanged: vi.fn() }));
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn(), pushToast: vi.fn() }));
 vi.mock("../desktop/runtime", () => ({ desktop: () => ({ preferences: sidebarWidthHost, connections: api, platformInfo: { platform: "win32" } }) }));
-vi.mock("../i18n", () => ({ useI18n: () => ({ t: (key: string, values: Record<string, string> = {}) => key.replace(/\{(\w+)\}/g, (_, name) => values[name]) }) }));
 vi.mock("../lib/clipboard", () => ({ copyText: clipboard.copyText }));
 vi.mock("./ToastContainer", () => ({ pushToast: clipboard.pushToast }));
 
@@ -785,5 +785,23 @@ describe("desktop remote connection controls", () => {
     expect(screen.queryByRole("dialog", { name: "编辑连接" })).toBeNull();
     expect(api.save).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Build server")).toBeTruthy();
+  });
+
+  it("FE-CONNECTION-ACTION-LABEL-NOUN: renders imperative Connect in en-US while keeping Connections for navigation headings", async () => {
+    api.discover.mockResolvedValue({ sshAliases: [], wslDistributions: ["Ubuntu"] });
+    const view = render(<LanguageProvider locale="en-US"><ConnectionsTab active /></LanguageProvider>);
+    await screen.findByText("Build server");
+
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connections" })).toBeNull();
+    expect(translate("en-US", "连接")).toBe("Connections");
+
+    fireEvent.click(screen.getByRole("button", { name: "WSL" }));
+    await screen.findByText("Ubuntu");
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connections" })).toBeNull();
+
+    view.rerender(<LanguageProvider locale="zh-CN"><ConnectionsTab active /></LanguageProvider>);
+    expect(screen.getByRole("button", { name: "连接" })).toBeTruthy();
   });
 });

@@ -32,7 +32,8 @@ def put_worktree_settings(request: WorktreePreferences, response: Response) -> d
     try:
         preferences = update_worktree_preferences(request)
     except OSError as error:
-        raise HTTPException(500, f"无法保存 Worktree 偏好：{error}") from error
+        logger.warning("Failed to save worktree preferences: %s", error)
+        raise HTTPException(500, "Failed to save worktree preferences") from error
     return {**preferences.model_dump(), "default_worktree_root": str(default_worktree_root())}
 
 
@@ -57,7 +58,8 @@ def put_worktree_repository(request: WorktreeRepositoryPreferenceRequest, respon
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     except OSError as error:
-        raise HTTPException(500, f"无法保存 Worktree 仓库偏好：{error}") from error
+        logger.warning("Failed to save repository worktree preference: %s", error)
+        raise HTTPException(500, "Failed to save repository worktree preference") from error
     return {"repositories": list_worktree_repository_preferences()}
 
 
@@ -82,7 +84,8 @@ async def remove_worktree(request: WorktreeRemovalRequest) -> dict:
             archive_conversations=True,
         )
     except OSError as error:
-        raise HTTPException(500, f"无法移除 Worktree：{error}") from error
+        logger.warning("Failed to remove managed worktree %s: %s", request.path, error)
+        raise HTTPException(500, "Failed to remove worktree") from error
     ws_manager = _state.ws_manager
     if result.get("removed") and result.get("archived_conversation_ids") and ws_manager is not None:
         for session in ws_manager.iter_sessions():

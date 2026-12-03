@@ -36,11 +36,23 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
   const [browserError, setBrowserError] = useState("");
   const [saving, setSaving] = useState(false);
   const settingsRevision = useRef(0);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const formatBrowserSettingsSaveError = (patch: EmbeddedBrowserSettingsPatch): string => {
+    if ("downloadDirectory" in patch) {
+      return patch.downloadDirectory === null ? t("无法重置下载文件夹。") : t("无法保存下载文件夹。");
+    }
+    if ("promptForDownloadLocation" in patch) return t("无法保存下载询问偏好。");
+    return t("无法保存浏览器设置。");
+  };
   useEffect(() => {
     if (!active || !isDesktop()) return;
     let mounted = true;
     const revision = settingsRevision.current;
-    void embeddedBrowserGetSettings("")!.then(settings => { if (mounted && settingsRevision.current === revision) setBrowserSettings(settings); }).catch(error => { if (mounted) setBrowserError(String(error)); });
+    void embeddedBrowserGetSettings("")!.then(settings => { if (mounted && settingsRevision.current === revision) setBrowserSettings(settings); }).catch(error => {
+      console.error("[browser-settings] load_failed", error);
+      if (mounted) setBrowserError(tRef.current("无法加载浏览器设置。"));
+    });
     const unsubscribe = onEmbeddedBrowserSettingsChanged(settings => { settingsRevision.current++; setBrowserSettings({ ...settings, origin: "", permissions: [] }); });
     return () => { mounted = false; unsubscribe?.(); };
   }, [active]);
@@ -51,12 +63,18 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
     finally { setSaving(false); }
   };
   const updateBrowserSettings = (patch: EmbeddedBrowserSettingsPatch) => {
-    void saveBrowserSettings(patch).catch(error => setBrowserError(String(error)));
+    void saveBrowserSettings(patch).catch(error => {
+      console.error("[browser-settings] save_failed", { patch, error });
+      setBrowserError(formatBrowserSettingsSaveError(patch));
+    });
   };
   const chooseDownloadDirectory = async () => {
     setSaving(true); setBrowserError("");
     try { const directory = await desktop()!.pickDirectory(); if (directory !== null) await saveBrowserSettings({ downloadDirectory: directory }); }
-    catch (error) { setBrowserError(String(error)); }
+    catch (error) {
+      console.error("[browser-settings] choose_download_directory_failed", error);
+      setBrowserError(t("无法保存下载文件夹。"));
+    }
     finally { setSaving(false); }
   };
   if (section === "history") return <BrowserHistorySettings active={active} onBack={() => setSection("general")} onClear={clearBrowserData} />;

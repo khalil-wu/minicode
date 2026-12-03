@@ -536,6 +536,7 @@ async def test_code_navigation_settings_persist_isolate_and_control_live_lsp(tmp
             scoped.setattr(code_nav, "_write_store", fail_write)
             failed = await client.put("/api/settings/code-navigation", json={"enabled": True})
             assert failed.status_code == 500
+            assert failed.json()["detail"] == "disk read-only"
         # Re-read still disabled; then re-enable everything and verify proj_a can revive language server!
         assert code_nav.get_code_navigation_snapshot(workspace_root=str(proj_a))["enabled"] is False
         assert (await client.put("/api/settings/code-navigation", json={"enabled": True})).status_code == 200

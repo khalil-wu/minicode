@@ -88,5 +88,10 @@
   "无法清除浏览数据：{error}": "Unable to clear browsing data: {error}",
   "清除{label}": "Clear {label}",
   "清除内置浏览器的{label}？": "Clear {label} in the in-app browser?",
-  "{label}已清除": "{label} cleared"
+  "{label}已清除": "{label} cleared",
+  "无法重置下载文件夹。": "Unable to reset the downloads folder.",
+  "无法保存下载文件夹。": "Unable to save the downloads folder.",
+  "无法保存下载询问偏好。": "Unable to save the download prompt preference.",
+  "无法保存浏览器设置。": "Unable to save browser settings.",
+  "无法加载浏览器设置。": "Unable to load browser settings."
 }

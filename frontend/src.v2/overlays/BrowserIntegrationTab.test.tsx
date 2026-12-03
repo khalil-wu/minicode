@@ -3,6 +3,7 @@ import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { LanguageProvider } from "../i18n";
 import { BrowserIntegrationTab } from "./BrowserIntegrationTab";
 import { BrowserPageActions } from "../panels/BrowserPageActions";
 import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
@@ -119,13 +120,20 @@ it("keeps a newer committed window setting when its own delayed write settles", 
   expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
 });
 
-it("retains the committed browser control state when persistence fails and shows the actual error", async () => {
-  update.mockRejectedValueOnce(new Error("settings disk failure"));
-  render(<BrowserIntegrationTab />);
-  fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
-  await screen.findByRole("alert");
-  expect(screen.getByRole("alert").textContent).toContain("settings disk failure");
-  expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+it("retains the committed browser control state when persistence fails and shows a localized error", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  update.mockRejectedValueOnce(new Error("EISDIR: illegal operation on a directory, rename '/tmp/browser-settings.json'"));
+  try {
+    render(<BrowserIntegrationTab />);
+    fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("alert").textContent).toBe("无法保存浏览器设置。");
+    expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json/);
+    expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+    expect(errorSpy).toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 it("does not perform browser IPC while hidden and loads global settings on activation without a conversation", async () => {
@@ -301,4 +309,32 @@ it("hides the extensions entry when extensions.enabled=false and redirects legac
   expect(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" })).toBeTruthy();
   expect(screen.queryByText("扩展程序")).toBeNull();
   expect(screen.queryByRole("button", { name: "管理扩展程序" })).toBeNull();
+});
+
+it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW: shows localized action errors for download settings without leaking raw filesystem errors", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const rawError = new Error("Error invoking remote method 'embedded-browser:set-settings': Error: EISDIR: illegal operation on a directory, rename '/tmp/browser-settings.json.tmp' -> '/tmp/browser-settings.json'");
+  settings.mockResolvedValue(embeddedBrowserSettings({ downloadDirectory: "/Users/demo/Downloads/Custom", promptForDownloadLocation: false }));
+  update.mockRejectedValue(rawError);
+  try {
+    const view = render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+    const resetButton = await screen.findByRole("button", { name: "重置" });
+    fireEvent.click(resetButton);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法重置下载文件夹。"));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json|Error:/);
+
+    fireEvent.click(screen.getByRole("switch", { name: "下载前询问保存位置" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存下载询问偏好。"));
+
+    view.rerender(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to reset the downloads folder."));
+    expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json|Error:/);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Ask where to save each file before downloading" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to save the download prompt preference."));
+    expect(errorSpy).toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });

@@ -47,7 +47,7 @@ async def put_code_navigation_settings_api(
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except OSError as error:
-        raise HTTPException(500, f"无法保存代码导航设置：{error}") from error
+        raise HTTPException(500, str(error)) from error
 
 
 @router.post("/api/settings/code-navigation/servers/stop")
@@ -63,4 +63,4 @@ async def stop_code_navigation_server_api(
             host_id=request.host_id,
         )
     except (RuntimeError, OSError) as error:
-        raise HTTPException(500, f"无法停止语言服务器：{error}") from error
+        raise HTTPException(500, str(error)) from error
