@@ -111,7 +111,12 @@ type LanguageOwner = {
   pendingStatusRefreshLanguages: Set<string>;
   models: WeakMap<Monaco.editor.ITextModel, OwnedModel>;
   liveModels: Set<OwnedModel>;
-  pending: Set<{ controller: AbortController; models: OwnedModel[]; applyingSelfEdit?: boolean }>;
+  pending: Set<{
+    controller: AbortController;
+    models: OwnedModel[];
+    selfEditDepth: number;
+    selfClosedRecords: Set<OwnedModel>;
+  }>;
   closes: Set<string>;
   closeFlight?: Promise<void>;
   unload: () => void;
@@ -233,8 +238,9 @@ function retireModel(owner: LanguageOwner, record: OwnedModel): void {
   owner.liveModels.delete(record);
   let hasActiveSelfEdit = false;
   owner.pending.forEach((entry) => {
-    if (entry.applyingSelfEdit) {
+    if (entry.selfEditDepth > 0) {
       hasActiveSelfEdit = true;
+      if (entry.models.includes(record)) entry.selfClosedRecords.add(record);
       return;
     }
     if (entry.models.includes(record)) entry.controller.abort(new CancellationError());
@@ -258,7 +264,7 @@ function ownedModel(owner: LanguageOwner, model: Monaco.editor.ITextModel): Owne
     const created: OwnedModel = { model, documentId: crypto.randomUUID(), language: model.getLanguageId(), closed: false, subscriptions: [] };
     created.subscriptions.push(model.onDidChangeContent(() => {
       owner.pending.forEach((entry) => {
-        if (entry.applyingSelfEdit) return;
+        if (entry.selfEditDepth > 0) return;
         if (entry.models.includes(created)) entry.controller.abort(new CancellationError());
       });
     }), model.onWillDispose(() => retireModel(owner, created)));
@@ -320,8 +326,13 @@ async function requestEditorLanguageDetailed<T>(
   const abort = () => controller.abort(signal?.reason ?? new CancellationError());
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
-  const pending: { controller: AbortController; models: OwnedModel[]; applyingSelfEdit?: boolean } = { controller, models: records };
   const selfClosedRecords = new Set<OwnedModel>();
+  const pending: {
+    controller: AbortController;
+    models: OwnedModel[];
+    selfEditDepth: number;
+    selfClosedRecords: Set<OwnedModel>;
+  } = { controller, models: records, selfEditDepth: 0, selfClosedRecords };
   owner.pending.add(pending);
   try {
     // Disposal has its own message. It must reach didClose before another
@@ -391,12 +402,34 @@ async function requestEditorLanguageDetailed<T>(
       return { mappedVersions, mappedHashes };
     };
 
+    const isLiveContextCurrent = () =>
+      !controller.signal.aborted
+      && !owner.released
+      && workspacePathsEqual(root, useAppStore.getState().workingDirectory)
+      && requestOwner?.session_id === workspaceRequestOwner()?.session_id
+      && requestOwner?.conversation_id === workspaceRequestOwner()?.conversation_id;
+    const areRecordsUnchanged = () =>
+      records.every(
+        (record, index) =>
+          selfClosedRecords.has(record)
+          || (!record.closed && !record.model.isDisposed() && record.model.getVersionId() === snapshot[index].model_version),
+      );
+    const runSelfEdit = <R>(fn: () => R): R => {
+      pending.selfEditDepth += 1;
+      try {
+        return fn();
+      } finally {
+        pending.selfEditDepth -= 1;
+      }
+    };
+
     let payload: LanguageResponsePayload | undefined;
     const responseContentType = (response.headers.get("content-type") ?? "").toLowerCase();
     if (responseContentType.includes("application/x-ndjson") && response.body) {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let streamCompleted = false;
       const processLine = async (line: string) => {
         const trimmed = line.trim();
         if (!trimmed) return;
@@ -412,6 +445,14 @@ async function requestEditorLanguageDetailed<T>(
           | { type: "result"; payload: LanguageResponsePayload }
           | { type: "error"; status_code?: number; detail?: unknown };
         if (event.type === "apply_edit") {
+          if (!isLiveContextCurrent() || !areRecordsUnchanged()) {
+            const staleAck: LiveApplyEditAck = {
+              applied: false,
+              failureReason: "Workspace context or document changed before edit could be applied.",
+            };
+            await sendApplyEditResult(owner, event.apply_edit_id, staleAck, []).catch(() => undefined);
+            throw new CancellationError();
+          }
           const { mappedVersions, mappedHashes } = buildVersionAndHashMaps(
             event.document_versions,
             event.target_file_hashes,
@@ -420,22 +461,33 @@ async function requestEditorLanguageDetailed<T>(
           if (!onApplyEdit) {
             ack = { applied: false, failureReason: "Client cannot handle workspace/applyEdit." };
           } else {
-            pending.applyingSelfEdit = true;
             try {
               ack = await onApplyEdit({
                 edit: event.edit,
                 label: event.label,
                 documentVersions: mappedVersions,
                 targetHashes: mappedHashes,
+                runSelfEdit,
+                isCurrent: isLiveContextCurrent,
               });
             } catch (error) {
               ack = {
                 applied: false,
                 failureReason: error instanceof Error ? error.message : String(error),
               };
-            } finally {
-              pending.applyingSelfEdit = false;
             }
+          }
+          if (!ack.applied || !isLiveContextCurrent()) {
+            const rejectedAck: LiveApplyEditAck = ack.applied
+              ? { applied: false, failureReason: "Workspace context changed while applying edit." }
+              : ack;
+            await sendApplyEditResult(owner, event.apply_edit_id, rejectedAck, []).catch((err) => {
+              if (isLiveContextCurrent()) throw err;
+            });
+            if (!isLiveContextCurrent()) {
+              throw new CancellationError();
+            }
+            return;
           }
           const updatedDocs: Array<{
             document_id: string;
@@ -485,7 +537,10 @@ async function requestEditorLanguageDetailed<T>(
       try {
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            streamCompleted = true;
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
           let newlineIndex = buffer.indexOf("\n");
           while (newlineIndex >= 0) {
@@ -500,6 +555,9 @@ async function requestEditorLanguageDetailed<T>(
           await processLine(buffer);
         }
       } finally {
+        if (!streamCompleted) {
+          await reader.cancel().catch(() => undefined);
+        }
         reader.releaseLock();
       }
       if (!payload) {
@@ -564,7 +622,7 @@ async function requestEditorLanguageDetailed<T>(
   } finally {
     owner.pending.delete(pending);
     signal?.removeEventListener("abort", abort);
-    if (owner.closes.size > 0 && ![...owner.pending].some((entry) => entry.applyingSelfEdit)) {
+    if (owner.closes.size > 0 && ![...owner.pending].some((entry) => entry.selfEditDepth > 0)) {
       void flushClosedModels(owner).catch((error) => pushToast(String(error), "error"));
     }
   }

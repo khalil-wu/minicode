@@ -95,6 +95,7 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
     .mc-sidebar-catalog-search input,
     .mc-new-tab-search-field input,
     .workspace-search-input input,
+    .file-tree-find-input,
     .plugin-marketplace-fields input,
     .chat-search-input,
     .voice-dictionary-entry input,

@@ -772,6 +772,7 @@ describe("native Code Action workspace edits", () => {
       ["action.py", "value = 1"],
       ["other.py", "value = 2"],
     ]);
+    const hashOf = (text: string) => `hash:${text.length}:${text}`;
     const installWorkspaceFetch = (codeActionPayload: unknown) => {
       vi.stubGlobal("fetch", vi.fn(async (input, init) => {
         const url = new URL(String(input));
@@ -782,12 +783,32 @@ describe("native Code Action workspace edits", () => {
         if (url.pathname.endsWith("/api/workspace/file") && method === "GET") {
           const rel = url.searchParams.get("path") ?? "";
           if (!fsFiles.has(rel)) return new Response("Not found", { status: 404 });
-          return new Response(JSON.stringify({ path: rel, content: fsFiles.get(rel) }), { status: 200 });
+          const content = fsFiles.get(rel)!;
+          return new Response(JSON.stringify({ path: rel, content, content_hash: hashOf(content) }), { status: 200 });
         }
         if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
           const body = JSON.parse(String(init?.body ?? "{}"));
+          if (fsFiles.has(body.path)) {
+            return new Response(
+              JSON.stringify({ detail: "File already exists. Use compare-write with the latest content hash." }),
+              { status: 409 },
+            );
+          }
           fsFiles.set(body.path, body.content);
-          return new Response(JSON.stringify({ path: body.path, saved: true }), { status: 200 });
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file/compare-write") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          const existing = fsFiles.get(body.path);
+          const actualHash = existing === undefined ? "" : hashOf(existing);
+          if (actualHash !== body.expected_hash) {
+            return new Response(
+              JSON.stringify({ detail: { message: "File changed on disk.", actual_hash: actualHash } }),
+              { status: 409 },
+            );
+          }
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
         }
         if (url.pathname.endsWith("/api/workspace/rename") && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}"));
@@ -1014,6 +1035,7 @@ describe("native Code Action workspace edits", () => {
 
     const encoder = new TextEncoder();
 
+    const hashOf = (text: string) => `hash:${text.length}:${text}`;
     vi.stubGlobal("fetch", vi.fn(async (input, init) => {
       const url = new URL(String(input));
       const method = (init?.method ?? "GET").toUpperCase();
@@ -1022,12 +1044,32 @@ describe("native Code Action workspace edits", () => {
         if (!fsFiles.has(rel)) {
           return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
         }
-        return new Response(JSON.stringify({ content: fsFiles.get(rel) }), { status: 200 });
+        const content = fsFiles.get(rel)!;
+        return new Response(JSON.stringify({ path: rel, content, content_hash: hashOf(content) }), { status: 200 });
       }
       if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
         const body = JSON.parse(String(init?.body ?? "{}"));
+        if (fsFiles.has(body.path)) {
+          return new Response(
+            JSON.stringify({ detail: "File already exists. Use compare-write with the latest content hash." }),
+            { status: 409 },
+          );
+        }
         fsFiles.set(body.path, body.content);
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+      }
+      if (url.pathname.endsWith("/api/workspace/file/compare-write") && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const existing = fsFiles.get(body.path);
+        const actualHash = existing === undefined ? "" : hashOf(existing);
+        if (actualHash !== body.expected_hash) {
+          return new Response(
+            JSON.stringify({ detail: { message: "File changed on disk.", actual_hash: actualHash } }),
+            { status: 409 },
+          );
+        }
+        fsFiles.set(body.path, body.content);
+        return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
       }
       if (url.pathname.endsWith("/api/workspace/path") && method === "DELETE") {
         const rel = url.searchParams.get("path") ?? "";
@@ -1181,6 +1223,155 @@ describe("native Code Action workspace edits", () => {
     ).rejects.toThrow("Server aborted after edit failure");
     expect(primary.getValue()).toBe("value = 1");
     expect(other.getValue()).toBe("value = 2");
+  });
+
+  it("rejects in-flight live workspace/applyEdit when user edits concurrently or switches workspace, rolling back without clobbering user edits", async () => {
+    const commandService = StandaloneServices.get<CommandService>(ICommandService);
+    const encoder = new TextEncoder();
+    const hashOf = (text: string) => `hash:${text.length}:${text}`;
+
+    for (const mode of ["concurrent-edit", "workspace-switch"] as const) {
+      Monaco.editor.getModels().forEach((model) => model.dispose());
+      useAppStore.setState({ workingDirectory: "/cpp-editor-test" });
+      const { primary } = await fixtures();
+      const createdUri = Monaco.Uri.file("/cpp-editor-test/inflight.py");
+      const fsFiles = new Map<string, string>([
+        ["action.py", "disk original"],
+        ["other.py", "value = 2"],
+      ]);
+      const acks: Array<{ apply_edit_id: string; applied: boolean; failure_reason?: string; documents: unknown[] }> = [];
+      let releaseCreateWrite!: () => void;
+      const createWriteStarted = new Promise<void>((resolve) => {
+        releaseCreateWrite = resolve;
+      });
+      let resumeCreateWrite!: () => void;
+      const createWriteGate = new Promise<void>((resolve) => {
+        resumeCreateWrite = resolve;
+      });
+      let ackResolver: ((ack: typeof acks[number]) => void) | null = null;
+
+      vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+        const url = new URL(String(input));
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.pathname.endsWith("/api/workspace/file") && method === "GET") {
+          const rel = url.searchParams.get("path") ?? "";
+          if (!fsFiles.has(rel)) return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+          const content = fsFiles.get(rel)!;
+          return new Response(JSON.stringify({ path: rel, content, content_hash: hashOf(content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          if (fsFiles.has(body.path)) {
+            return new Response(JSON.stringify({ detail: "File already exists." }), { status: 409 });
+          }
+          releaseCreateWrite();
+          await createWriteGate;
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/file/compare-write") && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          const existing = fsFiles.get(body.path);
+          const actualHash = existing === undefined ? "" : hashOf(existing);
+          if (actualHash !== body.expected_hash) {
+            return new Response(JSON.stringify({ detail: { message: "Conflict", actual_hash: actualHash } }), { status: 409 });
+          }
+          fsFiles.set(body.path, body.content);
+          return new Response(JSON.stringify({ path: body.path, content: body.content, content_hash: hashOf(body.content) }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/path") && method === "DELETE") {
+          const rel = url.searchParams.get("path") ?? "";
+          fsFiles.delete(rel);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/language/apply-edit-result") && method === "POST") {
+          const ack = JSON.parse(String(init?.body ?? "{}"));
+          acks.push(ack);
+          const resolve = ackResolver;
+          ackResolver = null;
+          resolve?.(ack);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.pathname.endsWith("/api/workspace/language")) {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          if (body.method === "codeAction") {
+            return new Response(JSON.stringify({
+              capabilities: { executeCommandProvider: { commands: ["server.inflightRace"] } },
+              result: [{
+                title: "Inflight live refactor",
+                kind: "refactor",
+                command: { title: "Inflight live refactor", command: "server.inflightRace", arguments: [] },
+              }],
+            }), { status: 200 });
+          }
+          if (body.method === "executeCommand") {
+            const stream = new ReadableStream<Uint8Array>({
+              async start(controller) {
+                const push = (obj: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+                const ackPromise = new Promise<typeof acks[number]>((resolve) => { ackResolver = resolve; });
+                push({
+                  type: "apply_edit",
+                  apply_edit_id: `edit-race-${mode}`,
+                  edit: {
+                    documentChanges: [
+                      { kind: "create", uri: createdUri.toString() },
+                      {
+                        textDocument: { uri: createdUri.toString(), version: null },
+                        edits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "SHOULD_ROLL_BACK\n" }],
+                      },
+                      {
+                        textDocument: { uri: primary.uri.toString(), version: null },
+                        edits: [lspEdit],
+                      },
+                    ],
+                  },
+                  document_versions: [],
+                  target_file_hashes: {},
+                });
+                await ackPromise;
+                push({
+                  type: "result",
+                  payload: { result: { ok: true }, capabilities: {}, applied_edits: [], applied_edits_acknowledged: true },
+                });
+                controller.close();
+              },
+            });
+            return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+          }
+        }
+        return new Response("{}", { status: 200 });
+      }));
+
+      const list = await provide(primary);
+      const execPromise = commandService.executeCommand(
+        list!.actions[0].command!.id,
+        ...(list!.actions[0].command!.arguments ?? []),
+      );
+      await createWriteStarted;
+
+      if (mode === "concurrent-edit") {
+        // User types into primary while the async create file write is in flight.
+        primary.applyEdits([{ range: primary.getFullModelRange(), text: "user_concurrent_edit = 99" }]);
+      } else {
+        // User switches workspace while the async create file write is in flight.
+        useAppStore.setState({ workingDirectory: "/other-workspace" });
+      }
+      resumeCreateWrite();
+
+      await expect(execPromise).rejects.toThrow();
+      expect(acks).toHaveLength(1);
+      expect(acks[0].applied).toBe(false);
+      expect(acks[0].documents).toEqual([]);
+      // Newly created file must have been rolled back from disk and Monaco!
+      expect(fsFiles.has("inflight.py")).toBe(false);
+      expect(Monaco.editor.getModel(createdUri)).toBeNull();
+      if (mode === "concurrent-edit") {
+        // User's concurrent edit must remain intact and never be overwritten by the stale edit or rollback!
+        expect(primary.getValue()).toBe("user_concurrent_edit = 99");
+      } else {
+        expect(primary.getValue()).toBe("value = 1");
+      }
+    }
   });
 
   it("still rejects malformed resource ops, out-of-workspace URIs, malformed commands, and empty unresolvable actions", async () => {

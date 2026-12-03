@@ -3,6 +3,7 @@ import { StandaloneServices } from "monaco-editor/editor/standalone/browser/stan
 import { IUndoRedoService } from "monaco-editor/platform/undoRedo/common/undoRedo.js";
 import { workspacePathWithin, workspacePathsEqual } from "../lib/workspace-path";
 import {
+  compareWriteWorkspaceFile,
   deleteWorkspacePath,
   readWorkspaceFile,
   renameWorkspacePath,
@@ -89,6 +90,8 @@ export interface LiveApplyEditEvent {
   label?: string;
   documentVersions: Map<string, LanguageDocumentVersion>;
   targetHashes: Map<string, string>;
+  runSelfEdit?: <R>(fn: () => R) => R;
+  isCurrent?: () => boolean;
 }
 
 export interface LiveApplyEditAck {
@@ -102,16 +105,23 @@ type AppliedJournalEntry =
       uri: Monaco.Uri;
       beforeContent: string;
       afterContent: string;
+      afterVersion?: number;
       writeDiskRelPath?: string;
+      beforeDiskHash?: string;
+      afterDiskHash?: string;
     }
   | {
       kind: "create";
       uri: Monaco.Uri;
       relPath: string;
       existedBefore: boolean;
+      existedOnDiskBefore: boolean;
       previousContent: string;
+      previousDiskContent: string;
       hadModelBefore: boolean;
       previousLanguage?: string;
+      modelMutated: boolean;
+      afterDiskHash?: string;
     }
   | {
       kind: "rename";
@@ -121,9 +131,12 @@ type AppliedJournalEntry =
       newPath: string;
       overwroteTarget: boolean;
       previousTargetContent: string;
+      previousTargetDiskContent: string;
       hadSourceModel: boolean;
       hadTargetModel: boolean;
       previousTargetLanguage?: string;
+      movedModel: boolean;
+      renamedTab: boolean;
     }
   | {
       kind: "delete";
@@ -131,8 +144,11 @@ type AppliedJournalEntry =
       relPath: string;
       recursive: boolean;
       previousContent: string;
+      previousDiskContent: string;
       hadModel: boolean;
       previousLanguage?: string;
+      disposedModel: boolean;
+      closedTab: boolean;
     };
 
 const toMonacoRange = (range: LspRange): Monaco.IRange => ({
@@ -291,24 +307,72 @@ async function readExistingWorkspaceContent(
   uri: Monaco.Uri,
   relPath: string,
   root: string,
-): Promise<{ exists: boolean; content: string; model: Monaco.editor.ITextModel | null }> {
+): Promise<{
+  exists: boolean;
+  existsOnDisk: boolean;
+  content: string;
+  diskContent: string;
+  diskHash: string;
+  model: Monaco.editor.ITextModel | null;
+}> {
   const existingModel = monaco.editor.getModel(uri);
-  if (existingModel && !existingModel.isDisposed()) {
-    return { exists: true, content: existingModel.getValue(undefined, true), model: existingModel };
-  }
+  const liveModel = existingModel && !existingModel.isDisposed() ? existingModel : null;
+  let existsOnDisk = false;
+  let diskContent = "";
+  let diskHash = "";
   try {
     const file = await readWorkspaceFile(relPath, root);
-    return { exists: true, content: file.content, model: null };
+    existsOnDisk = true;
+    diskContent = file.content;
+    diskHash = file.content_hash ?? "";
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
-      return { exists: false, content: "", model: null };
+      existsOnDisk = false;
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/404|not found|enoent|不存在/i.test(message)) {
+        existsOnDisk = false;
+      } else {
+        throw error;
+      }
     }
-    const message = error instanceof Error ? error.message : String(error);
-    if (/404|not found|enoent|不存在/i.test(message)) {
-      return { exists: false, content: "", model: null };
-    }
-    throw error;
   }
+  if (liveModel) {
+    return {
+      exists: true,
+      existsOnDisk,
+      content: liveModel.getValue(undefined, true),
+      diskContent: existsOnDisk ? diskContent : liveModel.getValue(undefined, true),
+      diskHash,
+      model: liveModel,
+    };
+  }
+  return {
+    exists: existsOnDisk,
+    existsOnDisk,
+    content: diskContent,
+    diskContent,
+    diskHash,
+    model: null,
+  };
+}
+
+async function updateExistingWorkspaceFile(
+  relPath: string,
+  content: string,
+  root: string,
+  expectedHash?: string,
+): Promise<string> {
+  let hash = expectedHash;
+  if (!hash) {
+    const current = await readWorkspaceFile(relPath, root);
+    hash = current.content_hash ?? "";
+  }
+  const result = await compareWriteWorkspaceFile(relPath, hash, content, root);
+  if (!result.ok) {
+    throw new Error(result.message || `Failed to update workspace file: ${relPath}`);
+  }
+  return result.file?.content_hash ?? "";
 }
 
 function replaceModelContentWithoutUndo(model: Monaco.editor.ITextModel, content: string): void {
@@ -320,90 +384,147 @@ async function rollbackJournal(
   monaco: typeof Monaco,
   root: string,
   journal: readonly AppliedJournalEntry[],
+  options?: {
+    preserveConcurrentEdits?: boolean;
+    runSelfEdit?: <R>(fn: () => R) => R;
+    createdFileHashes?: Map<string, string>;
+  },
 ): Promise<boolean> {
+  const runSelfEdit = options?.runSelfEdit ?? (<R,>(fn: () => R) => fn());
+  const preserveConcurrentEdits = options?.preserveConcurrentEdits ?? false;
+  const rollbackHashes = new Map<string, string>();
   let hadFileMutation = false;
   for (let index = journal.length - 1; index >= 0; index -= 1) {
     const entry = journal[index];
     if (entry.kind === "text") {
+      const key = entry.uri.toString();
       const model = monaco.editor.getModel(entry.uri);
-      if (model && !model.isDisposed()) {
-        replaceModelContentWithoutUndo(model, entry.beforeContent);
+      const userModifiedConcurrently =
+        preserveConcurrentEdits
+        && model !== null
+        && !model.isDisposed()
+        && entry.afterVersion !== undefined
+        && model.getVersionId() !== entry.afterVersion;
+      if (model && !model.isDisposed() && !userModifiedConcurrently) {
+        runSelfEdit(() => {
+          replaceModelContentWithoutUndo(model, entry.beforeContent);
+        });
+      }
+      if (entry.writeDiskRelPath) {
+        hadFileMutation = true;
+        const expectedHash = rollbackHashes.get(key) ?? entry.afterDiskHash;
+        const restoredHash = await updateExistingWorkspaceFile(
+          entry.writeDiskRelPath,
+          entry.beforeContent,
+          root,
+          expectedHash,
+        ).catch(() => undefined);
+        if (restoredHash !== undefined) {
+          rollbackHashes.set(key, restoredHash);
+          options?.createdFileHashes?.set(key, restoredHash);
+        }
       }
     } else if (entry.kind === "create") {
+      const key = entry.uri.toString();
       hadFileMutation = true;
-      if (entry.existedBefore) {
-        await writeWorkspaceFile(entry.relPath, entry.previousContent, root);
-        const model = monaco.editor.getModel(entry.uri);
-        if (entry.hadModelBefore) {
-          if (model && !model.isDisposed()) {
-            replaceModelContentWithoutUndo(model, entry.previousContent);
-          } else {
-            const restored = monaco.editor.createModel(entry.previousContent, entry.previousLanguage, entry.uri);
-            trackWorkspaceEditModel(monaco, root, {
-              path: entry.relPath,
-              resource: entry.uri,
-              before: entry.previousContent,
-              original: entry.previousContent,
-            }, restored);
-          }
-        } else if (model && !model.isDisposed()) {
-          model.dispose();
-        }
+      if (entry.existedOnDiskBefore) {
+        const expectedHash = rollbackHashes.get(key) ?? entry.afterDiskHash;
+        await updateExistingWorkspaceFile(entry.relPath, entry.previousDiskContent, root, expectedHash);
+        rollbackHashes.delete(key);
+        options?.createdFileHashes?.delete(key);
       } else {
-        const model = monaco.editor.getModel(entry.uri);
-        if (model && !model.isDisposed()) {
-          model.dispose();
-        }
-        useAppStore.getState().closeEditorTab(entry.relPath);
         await deleteWorkspacePath(entry.relPath, root, false).catch(() => undefined);
+        rollbackHashes.delete(key);
+        options?.createdFileHashes?.delete(key);
+      }
+      if (entry.modelMutated) {
+        const model = monaco.editor.getModel(entry.uri);
+        if (entry.existedBefore) {
+          if (entry.hadModelBefore) {
+            runSelfEdit(() => {
+              if (model && !model.isDisposed()) {
+                replaceModelContentWithoutUndo(model, entry.previousContent);
+              } else {
+                const restored = monaco.editor.createModel(entry.previousContent, entry.previousLanguage, entry.uri);
+                trackWorkspaceEditModel(monaco, root, {
+                  path: entry.relPath,
+                  resource: entry.uri,
+                  before: entry.previousContent,
+                  original: entry.previousContent,
+                }, restored);
+              }
+            });
+          } else if (model && !model.isDisposed()) {
+            runSelfEdit(() => {
+              model.dispose();
+            });
+          }
+        } else {
+          if (model && !model.isDisposed()) {
+            runSelfEdit(() => {
+              model.dispose();
+            });
+          }
+          useAppStore.getState().closeEditorTab(entry.relPath);
+        }
       }
     } else if (entry.kind === "rename") {
       hadFileMutation = true;
       await renameWorkspacePath(entry.newPath, entry.oldPath, root);
-      const renamedModel = monaco.editor.getModel(entry.newUri);
-      if (renamedModel && !renamedModel.isDisposed()) {
-        const content = renamedModel.getValue(undefined, true);
-        const languageId = renamedModel.getLanguageId();
-        renamedModel.dispose();
-        const existingOld = monaco.editor.getModel(entry.oldUri);
-        const restored =
-          existingOld && !existingOld.isDisposed()
-            ? (replaceModelContentWithoutUndo(existingOld, content), existingOld)
-            : monaco.editor.createModel(content, languageId, entry.oldUri);
-        trackWorkspaceEditModel(monaco, root, {
-          path: entry.oldPath,
-          resource: entry.oldUri,
-          before: content,
-        }, restored);
+      if (entry.movedModel) {
+        const renamedModel = monaco.editor.getModel(entry.newUri);
+        if (renamedModel && !renamedModel.isDisposed()) {
+          runSelfEdit(() => {
+            const content = renamedModel.getValue(undefined, true);
+            const languageId = renamedModel.getLanguageId();
+            renamedModel.dispose();
+            const existingOld = monaco.editor.getModel(entry.oldUri);
+            const restored =
+              existingOld && !existingOld.isDisposed()
+                ? (replaceModelContentWithoutUndo(existingOld, content), existingOld)
+                : monaco.editor.createModel(content, languageId, entry.oldUri);
+            trackWorkspaceEditModel(monaco, root, {
+              path: entry.oldPath,
+              resource: entry.oldUri,
+              before: content,
+            }, restored);
+          });
+        }
       }
-      useAppStore.getState().renameEditorPath(entry.newPath, entry.oldPath, root);
+      if (entry.renamedTab) {
+        useAppStore.getState().renameEditorPath(entry.newPath, entry.oldPath, root);
+      }
       if (entry.overwroteTarget) {
-        await writeWorkspaceFile(entry.newPath, entry.previousTargetContent, root);
-        if (entry.hadTargetModel) {
-          const recreated = monaco.editor.createModel(
-            entry.previousTargetContent,
-            entry.previousTargetLanguage,
-            entry.newUri,
-          );
-          trackWorkspaceEditModel(monaco, root, {
-            path: entry.newPath,
-            resource: entry.newUri,
-            before: entry.previousTargetContent,
-            original: entry.previousTargetContent,
-          }, recreated);
+        await writeWorkspaceFile(entry.newPath, entry.previousTargetDiskContent, root);
+        if (entry.movedModel && entry.hadTargetModel && !monaco.editor.getModel(entry.newUri)) {
+          runSelfEdit(() => {
+            const recreated = monaco.editor.createModel(
+              entry.previousTargetContent,
+              entry.previousTargetLanguage,
+              entry.newUri,
+            );
+            trackWorkspaceEditModel(monaco, root, {
+              path: entry.newPath,
+              resource: entry.newUri,
+              before: entry.previousTargetContent,
+              original: entry.previousTargetContent,
+            }, recreated);
+          });
         }
       }
     } else if (entry.kind === "delete") {
       hadFileMutation = true;
-      await writeWorkspaceFile(entry.relPath, entry.previousContent, root);
-      if (entry.hadModel && !monaco.editor.getModel(entry.uri)) {
-        const restored = monaco.editor.createModel(entry.previousContent, entry.previousLanguage, entry.uri);
-        trackWorkspaceEditModel(monaco, root, {
-          path: entry.relPath,
-          resource: entry.uri,
-          before: entry.previousContent,
-          original: entry.previousContent,
-        }, restored);
+      await writeWorkspaceFile(entry.relPath, entry.previousDiskContent, root);
+      if (entry.disposedModel && entry.hadModel && !monaco.editor.getModel(entry.uri)) {
+        runSelfEdit(() => {
+          const restored = monaco.editor.createModel(entry.previousContent, entry.previousLanguage, entry.uri);
+          trackWorkspaceEditModel(monaco, root, {
+            path: entry.relPath,
+            resource: entry.uri,
+            before: entry.previousContent,
+            original: entry.previousContent,
+          }, restored);
+        });
       }
     }
   }
@@ -415,20 +536,35 @@ async function redoJournal(
   root: string,
   journal: readonly AppliedJournalEntry[],
 ): Promise<boolean> {
+  const redoDiskHashes = new Map<string, string>();
   let hadFileMutation = false;
   for (const entry of journal) {
     if (entry.kind === "text") {
+      const key = entry.uri.toString();
       const model = monaco.editor.getModel(entry.uri);
       if (model && !model.isDisposed()) {
         replaceModelContentWithoutUndo(model, entry.afterContent);
       }
       if (entry.writeDiskRelPath) {
         hadFileMutation = true;
-        await writeWorkspaceFile(entry.writeDiskRelPath, entry.afterContent, root);
+        const nextHash = await updateExistingWorkspaceFile(
+          entry.writeDiskRelPath,
+          entry.afterContent,
+          root,
+          redoDiskHashes.get(key),
+        );
+        redoDiskHashes.set(key, nextHash);
       }
     } else if (entry.kind === "create") {
+      const key = entry.uri.toString();
       hadFileMutation = true;
-      await writeWorkspaceFile(entry.relPath, "", root);
+      if (entry.existedOnDiskBefore) {
+        const nextHash = await updateExistingWorkspaceFile(entry.relPath, "", root);
+        redoDiskHashes.set(key, nextHash);
+      } else {
+        const created = await writeWorkspaceFile(entry.relPath, "", root);
+        redoDiskHashes.set(key, created?.content_hash ?? "");
+      }
       const existing = monaco.editor.getModel(entry.uri);
       if (existing && !existing.isDisposed()) {
         replaceModelContentWithoutUndo(existing, "");
@@ -518,6 +654,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
   const touchedUris = new Map<string, Monaco.Uri>([[primaryModel.uri.toString(), primaryModel.uri]]);
   const mutatedModelKeys = new Set<string>();
   const createdFileKeys = new Set<string>();
+  const createdFileHashes = new Map<string, string>();
   let currentPrimaryUri = primaryModel.uri;
   let hadFileMutation = false;
 
@@ -527,7 +664,22 @@ export async function executeMixedWorkspaceEditTransaction(options: {
     targetHashes: ReadonlyMap<string, string> | undefined,
     snapshots: Map<string, TargetModelSnapshot>,
     strictPrimaryUnchanged: boolean,
+    liveHooks?: {
+      runSelfEdit?: <R>(fn: () => R) => R;
+      isCurrent?: () => boolean;
+    },
   ): Promise<void> => {
+    const runSelfEdit = liveHooks?.runSelfEdit ?? (<R,>(fn: () => R) => fn());
+    const isOwnerAndLiveCurrent = () =>
+      isOwnerStillCurrent() && (liveHooks?.isCurrent ? liveHooks.isCurrent() : true);
+    const isBeforeMutationCurrent = () =>
+      (strictPrimaryUnchanged ? workspace.isCurrent() : isOwnerStillCurrent())
+      && (liveHooks?.isCurrent ? liveHooks.isCurrent() : true);
+
+    if (!isBeforeMutationCurrent()) {
+      throw new Error("Workspace context changed before edit could be applied.");
+    }
+
     const steps = parseWorkspaceEditSteps(edit);
     if (!steps) {
       throw new Error("Invalid WorkspaceEdit payload.");
@@ -538,16 +690,43 @@ export async function executeMixedWorkspaceEditTransaction(options: {
     }
     if (validated.steps.length === 0) return;
 
+    const expectedModelVersions = new Map<string, TargetModelSnapshot>();
+    for (const [key, snapshot] of snapshots) {
+      if (!mutatedModelKeys.has(key) || !strictPrimaryUnchanged) {
+        expectedModelVersions.set(key, snapshot);
+      }
+    }
+
+    let hasMutatedInEdit = false;
+    const assertEditStillValid = (reason = "Workspace context changed before edit could be applied.") => {
+      const contextValid = hasMutatedInEdit ? isOwnerAndLiveCurrent() : isBeforeMutationCurrent();
+      if (!contextValid) {
+        throw new Error(reason);
+      }
+      for (const expected of expectedModelVersions.values()) {
+        const live = monaco.editor.getModel(expected.model.uri);
+        if (
+          !live
+          || live.isDisposed()
+          || live !== expected.model
+          || live.getVersionId() !== expected.version
+        ) {
+          throw new Error("Target model changed in the meantime.");
+        }
+      }
+    };
+
     const stepNewlyLoaded = new Map<string, TargetModelSnapshot>();
     const stepLoadedHashes = new Map<string, string | undefined>();
     if (validated.existingTextTargets.length > 0) {
       await ensureWorkspaceEditModels(monaco, workspace.root, validated.existingTextTargets, {
-        isCurrent: () => (strictPrimaryUnchanged ? workspace.isCurrent() : isOwnerStillCurrent()),
+        isCurrent: isBeforeMutationCurrent,
         onDidLoadModel: (target, info) => {
           const key = target.uri.toString();
           if (!snapshots.has(key)) {
             const snapshot = { model: target, version: target.getVersionId() };
             snapshots.set(key, snapshot);
+            expectedModelVersions.set(key, snapshot);
             if (info?.newlyLoaded !== false) {
               stepNewlyLoaded.set(key, snapshot);
               stepLoadedHashes.set(key, info?.contentHash);
@@ -557,9 +736,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
       });
     }
 
-    if (strictPrimaryUnchanged ? !workspace.isCurrent() : !isOwnerStillCurrent()) {
-      throw new Error("Workspace context changed before edit could be applied.");
-    }
+    assertEditStillValid();
 
     // Verify closed-target hashes match the snapshot taken when the LSP computed edits.
     for (const key of stepNewlyLoaded.keys()) {
@@ -575,7 +752,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
     // Verify all existing target models remained at their captured snapshot version before mutating.
     for (const uri of validated.existingTextTargets) {
       const key = uri.toString();
-      if (mutatedModelKeys.has(key)) continue;
+      if (mutatedModelKeys.has(key) && strictPrimaryUnchanged) continue;
       const model = monaco.editor.getModel(uri);
       const snapshot = snapshots.get(key);
       if (!model || model.isDisposed() || !snapshot || model !== snapshot.model || model.getVersionId() !== snapshot.version) {
@@ -585,6 +762,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
 
     const subJournal: AppliedJournalEntry[] = [];
     const subCreatedKeys: string[] = [];
+    const subCreatedHashes = new Map<string, string>();
     const subMutatedKeys: string[] = [];
     const subTouchedUris: Array<[string, Monaco.Uri]> = [];
     let subHadFileMutation = false;
@@ -592,14 +770,22 @@ export async function executeMixedWorkspaceEditTransaction(options: {
 
     try {
       for (const step of validated.steps) {
+        assertEditStillValid();
         if (step.kind === "text") {
           const resource = monaco.Uri.parse(step.uri);
           const key = resource.toString();
           let model = monaco.editor.getModel(resource);
           if ((!model || model.isDisposed()) && (mutatedModelKeys.has(key) || subMutatedKeys.includes(key))) {
             await ensureWorkspaceEditModels(monaco, workspace.root, [resource], {
-              isCurrent: () => isOwnerStillCurrent(),
+              isCurrent: isOwnerAndLiveCurrent,
+              onDidLoadModel: (target) => {
+                expectedModelVersions.set(target.uri.toString(), {
+                  model: target,
+                  version: target.getVersionId(),
+                });
+              },
             });
+            assertEditStillValid();
             model = monaco.editor.getModel(resource);
           }
           if (!model || model.isDisposed()) {
@@ -611,21 +797,46 @@ export async function executeMixedWorkspaceEditTransaction(options: {
             text: item.newText,
             forceMoveMarkers: true,
           }));
-          model.applyEdits(ops);
-          const afterContent = model.getValue(undefined, true);
-          let writeDiskRelPath: string | undefined;
+          let afterContent = beforeContent;
+          let afterVersion = model.getVersionId();
+          hasMutatedInEdit = true;
+          runSelfEdit(() => {
+            model!.applyEdits(ops);
+            afterContent = model!.getValue(undefined, true);
+            afterVersion = model!.getVersionId();
+          });
+          expectedModelVersions.set(key, { model, version: afterVersion });
+          const textJournalEntry: AppliedJournalEntry & { kind: "text" } = {
+            kind: "text",
+            uri: resource,
+            beforeContent,
+            afterContent,
+            afterVersion,
+          };
+          subJournal.push(textJournalEntry);
           if (createdFileKeys.has(key) || subCreatedKeys.includes(key)) {
-            writeDiskRelPath = workspaceRequestPath(resource.fsPath, workspace.root);
-            await writeWorkspaceFile(writeDiskRelPath, afterContent, workspace.root);
+            const writeDiskRelPath = workspaceRequestPath(resource.fsPath, workspace.root);
+            const expectedDiskHash = subCreatedHashes.get(key) ?? createdFileHashes.get(key);
+            const nextDiskHash = await updateExistingWorkspaceFile(
+              writeDiskRelPath,
+              afterContent,
+              workspace.root,
+              expectedDiskHash,
+            );
+            textJournalEntry.writeDiskRelPath = writeDiskRelPath;
+            textJournalEntry.beforeDiskHash = expectedDiskHash;
+            textJournalEntry.afterDiskHash = nextDiskHash;
+            subCreatedHashes.set(key, nextDiskHash);
             subHadFileMutation = true;
+            assertEditStillValid();
           }
           subMutatedKeys.push(key);
           subTouchedUris.push([key, resource]);
-          subJournal.push({ kind: "text", uri: resource, beforeContent, afterContent, writeDiskRelPath });
         } else if (step.kind === "create") {
           const resource = monaco.Uri.parse(step.uri);
           const relPath = workspaceRequestPath(resource.fsPath, workspace.root);
           const existing = await readExistingWorkspaceContent(monaco, resource, relPath, workspace.root);
+          assertEditStillValid();
           if (existing.exists) {
             if (step.ignoreIfExists && !step.overwrite) {
               continue;
@@ -634,37 +845,62 @@ export async function executeMixedWorkspaceEditTransaction(options: {
               throw new Error(`File already exists: ${relPath}`);
             }
           }
-          await writeWorkspaceFile(relPath, "", workspace.root);
-          if (existing.model && !existing.model.isDisposed()) {
-            replaceModelContentWithoutUndo(existing.model, "");
-          } else {
-            trackWorkspaceEditModel(monaco, workspace.root, {
-              path: relPath,
-              resource,
-              before: "",
-              original: "",
-            });
-          }
-          const key = resource.toString();
-          subCreatedKeys.push(key);
-          subMutatedKeys.push(key);
-          subTouchedUris.push([key, resource]);
-          subHadFileMutation = true;
-          subJournal.push({
+          const nextDiskHash = existing.existsOnDisk
+            ? await updateExistingWorkspaceFile(relPath, "", workspace.root, existing.diskHash)
+            : (await writeWorkspaceFile(relPath, "", workspace.root))?.content_hash ?? "";
+          const createJournalEntry: AppliedJournalEntry & { kind: "create" } = {
             kind: "create",
             uri: resource,
             relPath,
             existedBefore: existing.exists,
+            existedOnDiskBefore: existing.existsOnDisk,
             previousContent: existing.content,
+            previousDiskContent: existing.diskContent,
             hadModelBefore: Boolean(existing.model),
             previousLanguage: existing.model?.getLanguageId(),
+            modelMutated: false,
+            afterDiskHash: nextDiskHash,
+          };
+          subJournal.push(createJournalEntry);
+          subHadFileMutation = true;
+          assertEditStillValid();
+          const key = resource.toString();
+          hasMutatedInEdit = true;
+          runSelfEdit(() => {
+            if (existing.model && !existing.model.isDisposed()) {
+              replaceModelContentWithoutUndo(existing.model, "");
+              expectedModelVersions.set(key, {
+                model: existing.model,
+                version: existing.model.getVersionId(),
+              });
+            } else {
+              trackWorkspaceEditModel(monaco, workspace.root, {
+                path: relPath,
+                resource,
+                before: "",
+                original: "",
+              });
+              const createdModel = monaco.editor.getModel(resource);
+              if (createdModel && !createdModel.isDisposed()) {
+                expectedModelVersions.set(key, {
+                  model: createdModel,
+                  version: createdModel.getVersionId(),
+                });
+              }
+            }
           });
+          createJournalEntry.modelMutated = true;
+          subCreatedKeys.push(key);
+          subCreatedHashes.set(key, nextDiskHash);
+          subMutatedKeys.push(key);
+          subTouchedUris.push([key, resource]);
         } else if (step.kind === "rename") {
           const oldUri = monaco.Uri.parse(step.oldUri);
           const newUri = monaco.Uri.parse(step.newUri);
           const oldPath = workspaceRequestPath(oldUri.fsPath, workspace.root);
           const newPath = workspaceRequestPath(newUri.fsPath, workspace.root);
           const dest = await readExistingWorkspaceContent(monaco, newUri, newPath, workspace.root);
+          assertEditStillValid();
           let overwroteTarget = false;
           if (dest.exists) {
             if (step.ignoreIfExists && !step.overwrite) {
@@ -673,32 +909,23 @@ export async function executeMixedWorkspaceEditTransaction(options: {
             if (!step.overwrite) {
               throw new Error(`Rename destination already exists: ${newPath}`);
             }
-            overwroteTarget = true;
-            if (dest.model && !dest.model.isDisposed()) {
-              dest.model.dispose();
+            overwroteTarget = dest.existsOnDisk;
+            if (dest.existsOnDisk) {
+              await deleteWorkspacePath(newPath, workspace.root, false);
             }
-            await deleteWorkspacePath(newPath, workspace.root, false);
           }
-          await renameWorkspacePath(oldPath, newPath, workspace.root);
+          try {
+            assertEditStillValid();
+            await renameWorkspacePath(oldPath, newPath, workspace.root);
+          } catch (renameError) {
+            if (overwroteTarget) {
+              await writeWorkspaceFile(newPath, dest.diskContent, workspace.root).catch(() => undefined);
+            }
+            throw renameError;
+          }
           const sourceModel = monaco.editor.getModel(oldUri);
           const hadSourceModel = Boolean(sourceModel && !sourceModel.isDisposed());
-          if (sourceModel && !sourceModel.isDisposed()) {
-            const renamed = renameMonacoModel(monaco, sourceModel, newUri);
-            sourceModel.dispose();
-            trackWorkspaceEditModel(monaco, workspace.root, {
-              path: newPath,
-              resource: newUri,
-              before: renamed.getValue(undefined, true),
-            }, renamed);
-          }
-          useAppStore.getState().renameEditorPath(oldPath, newPath, workspace.root);
-          if (currentPrimaryUri.toString() === oldUri.toString()) {
-            currentPrimaryUri = newUri;
-          }
-          subMutatedKeys.push(oldUri.toString(), newUri.toString());
-          subTouchedUris.push([oldUri.toString(), oldUri], [newUri.toString(), newUri]);
-          subHadFileMutation = true;
-          subJournal.push({
+          const renameJournalEntry: AppliedJournalEntry & { kind: "rename" } = {
             kind: "rename",
             oldUri,
             newUri,
@@ -706,14 +933,50 @@ export async function executeMixedWorkspaceEditTransaction(options: {
             newPath,
             overwroteTarget,
             previousTargetContent: dest.content,
+            previousTargetDiskContent: dest.diskContent,
             hadSourceModel,
             hadTargetModel: Boolean(dest.model),
             previousTargetLanguage: dest.model?.getLanguageId(),
+            movedModel: false,
+            renamedTab: false,
+          };
+          subJournal.push(renameJournalEntry);
+          subHadFileMutation = true;
+          assertEditStillValid();
+          hasMutatedInEdit = true;
+          runSelfEdit(() => {
+            if (dest.exists && dest.model && !dest.model.isDisposed()) {
+              dest.model.dispose();
+            }
+            expectedModelVersions.delete(newUri.toString());
+            expectedModelVersions.delete(oldUri.toString());
+            if (sourceModel && !sourceModel.isDisposed()) {
+              const renamed = renameMonacoModel(monaco, sourceModel, newUri);
+              sourceModel.dispose();
+              trackWorkspaceEditModel(monaco, workspace.root, {
+                path: newPath,
+                resource: newUri,
+                before: renamed.getValue(undefined, true),
+              }, renamed);
+              expectedModelVersions.set(newUri.toString(), {
+                model: renamed,
+                version: renamed.getVersionId(),
+              });
+            }
           });
+          renameJournalEntry.movedModel = true;
+          useAppStore.getState().renameEditorPath(oldPath, newPath, workspace.root);
+          renameJournalEntry.renamedTab = true;
+          if (currentPrimaryUri.toString() === oldUri.toString()) {
+            currentPrimaryUri = newUri;
+          }
+          subMutatedKeys.push(oldUri.toString(), newUri.toString());
+          subTouchedUris.push([oldUri.toString(), oldUri], [newUri.toString(), newUri]);
         } else if (step.kind === "delete") {
           const resource = monaco.Uri.parse(step.uri);
           const relPath = workspaceRequestPath(resource.fsPath, workspace.root);
           const existing = await readExistingWorkspaceContent(monaco, resource, relPath, workspace.root);
+          assertEditStillValid();
           if (!existing.exists) {
             if (step.ignoreIfNotExists) {
               continue;
@@ -722,28 +985,44 @@ export async function executeMixedWorkspaceEditTransaction(options: {
           }
           const previousLanguage = existing.model?.getLanguageId();
           await deleteWorkspacePath(relPath, workspace.root, step.recursive);
-          if (existing.model && !existing.model.isDisposed()) {
-            existing.model.dispose();
-          }
-          useAppStore.getState().closeEditorTab(relPath);
-          subMutatedKeys.push(resource.toString());
-          subTouchedUris.push([resource.toString(), resource]);
-          subHadFileMutation = true;
-          subJournal.push({
+          const deleteJournalEntry: AppliedJournalEntry & { kind: "delete" } = {
             kind: "delete",
             uri: resource,
             relPath,
             recursive: step.recursive,
             previousContent: existing.content,
+            previousDiskContent: existing.diskContent,
             hadModel: Boolean(existing.model),
             previousLanguage,
-          });
+            disposedModel: false,
+            closedTab: false,
+          };
+          subJournal.push(deleteJournalEntry);
+          subHadFileMutation = true;
+          assertEditStillValid();
+          hasMutatedInEdit = true;
+          if (existing.model && !existing.model.isDisposed()) {
+            runSelfEdit(() => {
+              existing.model!.dispose();
+            });
+            deleteJournalEntry.disposedModel = true;
+          }
+          expectedModelVersions.delete(resource.toString());
+          useAppStore.getState().closeEditorTab(relPath);
+          deleteJournalEntry.closedTab = true;
+          subMutatedKeys.push(resource.toString());
+          subTouchedUris.push([resource.toString(), resource]);
         }
       }
+      assertEditStillValid();
     } catch (error) {
       currentPrimaryUri = previousPrimaryUri;
       if (subJournal.length > 0) {
-        const rolledBackFiles = await rollbackJournal(monaco, workspace.root, subJournal);
+        const rolledBackFiles = await rollbackJournal(monaco, workspace.root, subJournal, {
+          preserveConcurrentEdits: true,
+          runSelfEdit,
+          createdFileHashes,
+        });
         if (rolledBackFiles) {
           useAppStore.getState().bumpFileTreeVersion?.();
         }
@@ -753,6 +1032,7 @@ export async function executeMixedWorkspaceEditTransaction(options: {
 
     journal.push(...subJournal);
     for (const key of subCreatedKeys) createdFileKeys.add(key);
+    for (const [key, hash] of subCreatedHashes) createdFileHashes.set(key, hash);
     for (const key of subMutatedKeys) mutatedModelKeys.add(key);
     for (const [key, uri] of subTouchedUris) touchedUris.set(key, uri);
     if (subHadFileMutation) hadFileMutation = true;
@@ -790,6 +1070,10 @@ export async function executeMixedWorkspaceEditTransaction(options: {
             event.targetHashes,
             freshSnapshots,
             false,
+            {
+              runSelfEdit: event.runSelfEdit,
+              isCurrent: event.isCurrent,
+            },
           );
           return { applied: true };
         } catch (error) {
@@ -819,9 +1103,15 @@ export async function executeMixedWorkspaceEditTransaction(options: {
         }
       }
     }
+    if (!isOwnerStillCurrent()) {
+      throw new Error("Workspace context changed before command completed.");
+    }
   } catch (error) {
     if (journal.length > 0) {
-      const rolledBackFiles = await rollbackJournal(monaco, workspace.root, journal);
+      const rolledBackFiles = await rollbackJournal(monaco, workspace.root, journal, {
+        preserveConcurrentEdits: true,
+        createdFileHashes,
+      });
       if (rolledBackFiles) {
         useAppStore.getState().bumpFileTreeVersion?.();
       }

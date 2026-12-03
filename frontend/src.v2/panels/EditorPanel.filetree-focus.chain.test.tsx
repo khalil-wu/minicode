@@ -168,4 +168,15 @@ describe("real file row → openEditorFile → request → EditorPanel reveal", 
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "外部焦点" }));
     expect(useAppStore.getState().workingDirectory).toBe("/next-workspace");
   });
+  it("excludes .file-tree-find-input from the global input focus-visible shadow cascade", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const uiPolish = fs.readFileSync(
+      path.resolve(process.cwd(), "src.v2/styles/ui-polish.css"),
+      "utf-8",
+    );
+    const focusRule = uiPolish.match(/#root :where\(\s*input:not\(([\s\S]*?)\),[\s\S]*?\):focus-visible/);
+    expect(focusRule).not.toBeNull();
+    expect(focusRule![1]).toContain(".file-tree-find-input");
+  });
 });
