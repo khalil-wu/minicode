@@ -149,8 +149,9 @@ class GuardianAsyncConfig:
 
     def render_instructions(self, settings, model_info=None):
         messages = (model_info.model_messages or {}).get("auto_review", {}) if model_info is not None else {}
-        policy = settings.get("guardian_policy_config") or (settings.get("auto_review") or {}).get("policy") or messages.get("policy") or POLICY
-        extra = settings.get("guardian_extra_policy") or (settings.get("auto_review") or {}).get("extra_policy") or ""
+        auto_review = settings.get("auto_review") or {}
+        policy = next((v for v in (settings.get("guardian_policy_config"), auto_review.get("policy"), messages.get("policy")) if v is not None), POLICY)
+        extra = next((v for v in (settings.get("guardian_extra_policy"), auto_review.get("extra_policy")) if v is not None), "")
         if extra.strip():
             policy = f"{policy}\n\n{extra.strip()}"
         rendered = (self.instructions.replace("{{ tenant_policy_config }}", policy) if "{{ tenant_policy_config }}" in self.instructions else

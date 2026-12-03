@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,12 +32,37 @@ BUDGET_OMISSION = ("<guardian_context_omission>Conversation evidence, tool descr
     "User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>")
 
 
+def _first_present(*values: Any, default: str) -> str:
+    for value in values:
+        if value is not None:
+            return value
+    return default
+
+
 def build_guardian_policy(settings: dict[str, Any], model_info: Any | None = None) -> str:
     auto_review = settings.get("auto_review") or {}
-    messages = (model_info.extra.get("model_messages", {}).get("auto_review", {}) if model_info is not None else {}) or {}
-    tenant = settings.get("guardian_policy_config") or auto_review.get("policy") or messages.get("policy") or POLICY
-    extra = settings.get("guardian_extra_policy") or auto_review.get("extra_policy") or ""
-    template = auto_review.get("policy_template") or messages.get("policy_template") or POLICY_TEMPLATE
+    model_messages = getattr(model_info, "model_messages", None)
+    if model_messages is None and model_info is not None:
+        extra_meta = getattr(model_info, "extra", None)
+        if isinstance(extra_meta, Mapping):
+            model_messages = extra_meta.get("model_messages")
+    messages = (model_messages.get("auto_review") if isinstance(model_messages, Mapping) else None) or {}
+    tenant = _first_present(
+        settings.get("guardian_policy_config"),
+        auto_review.get("policy"),
+        messages.get("policy"),
+        default=POLICY,
+    )
+    extra = _first_present(
+        settings.get("guardian_extra_policy"),
+        auto_review.get("extra_policy"),
+        default="",
+    )
+    template = _first_present(
+        auto_review.get("policy_template"),
+        messages.get("policy_template"),
+        default=POLICY_TEMPLATE,
+    )
     # Source replaces only literal template text; replacement policy strings
     # can themselves contain placeholders without being reinterpreted.
     prompt = tenant.strip().join(part.replace("{{ extra_policy }}", extra.strip()) for part in template.rstrip().split("{{ tenant_policy_config }}"))
