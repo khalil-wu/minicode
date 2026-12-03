@@ -211,6 +211,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     # Prompt previews only read history/evidence; branch clones still own them.
     cloned._history_store = builder._history_store.clone() if copy_history else builder._history_store
     cloned._recovery_snapshot = None
+    cloned._last_pre_compaction_snapshot = None
     cloned.guardian_evidence = deepcopy(builder.guardian_evidence) if copy_history else builder.guardian_evidence
     cloned._withheld_media_timestamps = set()
     cloned._tool_execution_context = None
@@ -915,6 +916,7 @@ class ContextBuilder:
         self._context_window_model_info: Any = None
         self._context_window_state = ContextWindowState()
         self._inactive_context_windows: list[dict[str, Any]] = []
+        self._last_pre_compaction_snapshot: dict[str, Any] | None = None
         self._history_notes_backend = None
         self._history_notes_hint: dict[str, Any] = {}
         self._consecutive_autocompact_failures = 0
@@ -4652,6 +4654,7 @@ class ContextBuilder:
         """Install initial context, keeping the old window as durable evidence."""
         previous = self.export_snapshot()
         previous.pop("inactive_context_windows", None)
+        self._last_pre_compaction_snapshot = deepcopy(previous)
         self._inactive_context_windows.append(previous)
         self._context_window_state.advance()
         self._history_notes_hint = {}
@@ -4801,6 +4804,9 @@ class ContextBuilder:
         self, history: list[LLMMessage], *, removed_prefix: int, recent_count: int, restore_state: AgentState | None,
     ) -> None:
         """Publish a successful replacement and reset its derived context state."""
+        pre_compact_snapshot = self.export_snapshot()
+        pre_compact_snapshot.pop("inactive_context_windows", None)
+        self._last_pre_compaction_snapshot = pre_compact_snapshot
         self._guideline_load_reason = "compact"
         self._compaction_count += 1
         self._consecutive_autocompact_failures = 0

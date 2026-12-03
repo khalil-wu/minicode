@@ -3284,5 +3284,9 @@
   "选择 {v0} 的 URL 查看器": "Select URL viewer for {v0}",
   "移除 {v0} 的 URL 查看器": "Remove URL viewer for {v0}",
   "当前主机尚未配置或安装文件与 URL 查看器插件。": "No file or URL viewer plugins are installed or configured on this host.",
-  "URL": "URL"
+  "URL": "URL",
+  "删除全部 MiniCode 记忆？": "Delete all MiniCode memories?",
+  "这会删除 {v0} 上的全部 MiniCode 记忆。": "This will delete all MiniCode memories on {v0}.",
+  "MiniCode 记忆已删除": "MiniCode memories deleted",
+  "无法删除 MiniCode 记忆": "Unable to delete MiniCode memories"
 }

@@ -587,6 +587,45 @@ def build_v2_tool_item(
     return item
 
 
+_PLAN_STEP_STATUS_TO_WIRE: dict[str, str] = {
+    "pending": "pending",
+    "in_progress": "inProgress",
+    "inProgress": "inProgress",
+    "completed": "completed",
+}
+
+
+def _normalize_turn_plan_updated_payload(
+    event_data: Mapping[str, Any],
+    *,
+    thread_id: str,
+    turn_id: str,
+) -> dict[str, Any] | None:
+    raw_tid = str(event_data.get("threadId") or event_data.get("thread_id") or "").strip()
+    if raw_tid and raw_tid != thread_id:
+        return None
+    raw_plan = event_data.get("plan")
+    normalized_plan: list[dict[str, str]] = []
+    if isinstance(raw_plan, list):
+        for step in raw_plan:
+            if not isinstance(step, Mapping):
+                continue
+            raw_status = str(step.get("status") or "pending").strip()
+            normalized_plan.append({
+                "step": str(step.get("step") or ""),
+                "status": _PLAN_STEP_STATUS_TO_WIRE.get(raw_status, raw_status),
+            })
+    raw_explanation = event_data.get("explanation")
+    explanation = raw_explanation if isinstance(raw_explanation, str) else None
+    resolved_turn_id = str(event_data.get("turnId") or event_data.get("turn_id") or turn_id).strip() or turn_id
+    return {
+        "threadId": thread_id,
+        "turnId": resolved_turn_id,
+        "explanation": explanation,
+        "plan": normalized_plan,
+    }
+
+
 def build_restored_context_builder(
     record: Any,
     *,
@@ -986,6 +1025,8 @@ async def run_thread_turn(
     recoverable_error_payload: dict[str, Any] | None = None
     completed_emitted = False
     last_notified_goal_key: tuple[Any, ...] | None = None
+    emitted_plan_event_ids: set[int] = set()
+    turn_compaction_checkpoints: list[dict[str, Any]] = []
 
     started_messages: set[str] = set()
     completed_messages: set[str] = set()
@@ -1115,6 +1156,20 @@ async def run_thread_turn(
                             for snap_key, snap_val in old_snap.items():
                                 if str(snap_key).startswith("app_server_") and snap_key not in exported:
                                     exported[snap_key] = copy.deepcopy(snap_val)
+                        if turn_compaction_checkpoints:
+                            merged_cps = [
+                                copy.deepcopy(cp)
+                                for cp in (exported.get("app_server_compaction_checkpoints") or [])
+                                if isinstance(cp, Mapping)
+                            ]
+                            for cp in turn_compaction_checkpoints:
+                                cid_key = str(cp.get("compaction_id") or "")
+                                merged_cps = [
+                                    existing for existing in merged_cps
+                                    if str(existing.get("compaction_id") or "") != cid_key
+                                ]
+                                merged_cps.append(copy.deepcopy(cp))
+                            exported["app_server_compaction_checkpoints"] = merged_cps[-20:]
                         await to_thread_cancel_safe(repo.save_context_snapshot, thread_id, exported)
                 except Exception:
                     pass
@@ -1562,6 +1617,29 @@ async def run_thread_turn(
         async def _persist_compaction_item(cid: str, source_label: str = "automatic") -> None:
             if record is None or active_turn.termination_reason == "deleted":
                 return
+            if sdk_session is not None:
+                live_cb = getattr(sdk_session, "context_builder", None)
+                pre_snap = getattr(live_cb, "_last_pre_compaction_snapshot", None) if live_cb is not None else None
+                if isinstance(pre_snap, Mapping):
+                    try:
+                        setattr(live_cb, "_last_pre_compaction_snapshot", None)
+                    except Exception:
+                        pass
+                    clean_pre = {
+                        k: copy.deepcopy(v)
+                        for k, v in pre_snap.items()
+                        if not str(k).startswith("app_server_") and k != "inactive_context_windows"
+                    }
+                    if clean_pre.get("history"):
+                        turn_compaction_checkpoints[:] = [
+                            cp for cp in turn_compaction_checkpoints
+                            if str(cp.get("compaction_id") or "") != cid
+                        ]
+                        turn_compaction_checkpoints.append({
+                            "compaction_id": cid,
+                            "turn_id": turn_id,
+                            "snapshot": clean_pre,
+                        })
             now_ms = int(time.time() * 1000)
             try:
                 await to_thread_cancel_safe(
@@ -1827,11 +1905,30 @@ async def run_thread_turn(
                 merged_spec["command"] = data["command"]
             approval_specs[req_id] = (tname, merged_spec)
 
+        async def _notify_turn_plan_updated(event_data: Mapping[str, Any]) -> None:
+            if completed_emitted or active_turn.termination_reason == "deleted" or active_turn.cancel_event.is_set():
+                return
+            event_identity = id(event_data)
+            if event_identity in emitted_plan_event_ids:
+                return
+            payload = _normalize_turn_plan_updated_payload(
+                event_data,
+                thread_id=thread_id,
+                turn_id=turn_id,
+            )
+            if payload is None:
+                return
+            emitted_plan_event_ids.add(event_identity)
+            await session.notify("turn/plan/updated", payload)
+
         async def _on_runtime_emit(event_type: str, event_data: Mapping[str, Any]) -> None:
             if not isinstance(event_data, Mapping):
                 return
             if event_type in {"approval_request", "request_user_input"}:
                 _record_approval_spec(event_type, event_data)
+                return
+            if event_type == "turn.plan.updated":
+                await _notify_turn_plan_updated(event_data)
                 return
             if event_type == "goal.updated":
                 raw_goal = event_data.get("goal")
@@ -2165,11 +2262,7 @@ async def run_thread_turn(
                         **data,
                     })
                 elif etype == "turn.plan.updated":
-                    await session.notify("turn/plan/updated", {
-                        "threadId": thread_id,
-                        "turnId": turn_id,
-                        **data,
-                    })
+                    await _notify_turn_plan_updated(data)
                 elif etype == "goal.updated":
                     raw_goal = data.get("goal")
                     if isinstance(raw_goal, Mapping):

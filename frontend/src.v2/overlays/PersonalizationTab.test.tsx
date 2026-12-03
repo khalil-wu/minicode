@@ -215,12 +215,16 @@ it("keeps a failed instruction draft across hidden settings and task changes unt
 });
 
 it("confirms deletion for the captured host without sending conversation memory-mode commands", async () => {
-  mocks.confirm.mockResolvedValue(true);
+  mocks.confirm.mockImplementation(async (opts?: { onConfirm?: () => Promise<string | void> | string | void }) => {
+    const failure = await opts?.onConfirm?.();
+    return !failure;
+  });
   render(<PersonalizationTab />); await selectRemote();
   fireEvent.click(await screen.findByRole("button", { name: "删除", exact: true }));
   await waitFor(() => expect(mocks.request).toHaveBeenCalledWith("ssh-lab", "reset-memory", { confirmed: true }));
   expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "这会删除 Lab host 上的全部 MiniCode 记忆。" }));
   expect(mocks.request.mock.calls.some(call => String(call[1]).includes("memory_mode"))).toBe(false);
+  expect(mocks.toast).toHaveBeenCalledWith("MiniCode 记忆已删除", "success");
 });
 
 it("replaces stale controls with the actual host read error and retries the same owner", async () => {

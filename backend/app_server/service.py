@@ -543,6 +543,84 @@ def _carry_app_server_snapshot_keys(
     return target_snapshot
 
 
+def _strip_app_server_snapshot_keys(snapshot: Any) -> dict[str, Any]:
+    if not isinstance(snapshot, Mapping):
+        return {}
+    return {
+        key: copy.deepcopy(value)
+        for key, value in snapshot.items()
+        if not str(key).startswith("app_server_") and key != "inactive_context_windows"
+    }
+
+
+def _append_compaction_checkpoint(
+    target_snapshot: dict[str, Any],
+    *,
+    compaction_id: str,
+    turn_id: str,
+    snapshot: Mapping[str, Any],
+) -> None:
+    clean_snapshot = _strip_app_server_snapshot_keys(snapshot)
+    if not clean_snapshot.get("history"):
+        return
+    existing = [
+        copy.deepcopy(cp)
+        for cp in (target_snapshot.get("app_server_compaction_checkpoints") or [])
+        if isinstance(cp, Mapping) and str(cp.get("compaction_id") or "") != compaction_id
+    ]
+    existing.append({
+        "compaction_id": compaction_id,
+        "turn_id": turn_id,
+        "snapshot": clean_snapshot,
+    })
+    target_snapshot["app_server_compaction_checkpoints"] = existing[-20:]
+
+
+def _compaction_message_identifiers(msg: Mapping[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    for field in ("id", "turn_id"):
+        val = str(msg.get(field) or "").strip()
+        if val:
+            ids.add(val)
+    blocks = msg.get("blocks")
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, Mapping) and block.get("itemKind") == "context_compaction":
+                bid = str(block.get("id") or "").strip()
+                if bid:
+                    ids.add(bid)
+    return ids
+
+
+def _prune_compaction_checkpoints(
+    target_snapshot: dict[str, Any],
+    kept_transcript: list[dict[str, Any]],
+) -> dict[str, Any]:
+    raw_cps = target_snapshot.get("app_server_compaction_checkpoints")
+    if not isinstance(raw_cps, list):
+        return target_snapshot
+    kept_compact_ids: set[str] = set()
+    for msg in kept_transcript:
+        if isinstance(msg, Mapping) and _is_compaction_transcript_message(msg):
+            kept_compact_ids.update(_compaction_message_identifiers(msg))
+    if not kept_compact_ids:
+        target_snapshot.pop("app_server_compaction_checkpoints", None)
+        return target_snapshot
+    pruned = [
+        cp for cp in raw_cps
+        if isinstance(cp, Mapping)
+        and (
+            str(cp.get("compaction_id") or "").strip() in kept_compact_ids
+            or str(cp.get("turn_id") or "").strip() in kept_compact_ids
+        )
+    ]
+    if pruned:
+        target_snapshot["app_server_compaction_checkpoints"] = pruned
+    else:
+        target_snapshot.pop("app_server_compaction_checkpoints", None)
+    return target_snapshot
+
+
 def _build_thread_settings_snapshot(
     record: Any,
     *,
@@ -1110,20 +1188,97 @@ def _synthesize_clean_snapshot_from_transcript(
         if role not in {"user", "assistant"}:
             continue
         content = str(msg.get("content") or "")
-        if role == "assistant" and not content.strip():
-            calls = _transcript_tool_calls(msg)
+        if role == "user":
+            if not content:
+                continue
+            synthesized.append({
+                "role": "user",
+                "content": content,
+                "is_user_input": True,
+            })
+            continue
+
+        calls = _transcript_tool_calls(msg)
+        emitted_structured_tools = False
+        if calls:
+            call_ids = {
+                str(c.get("id") or c.get("tool_call_id") or c.get("toolCallId") or "").strip()
+                for c in calls
+            }
+            call_ids.discard("")
+            has_outer_tool_exec = any(
+                str(c.get("name") or "").strip() == "tool_exec"
+                for c in calls
+            )
+            top_level_calls: list[dict[str, Any]] = []
+            for call in calls:
+                parent_id = str(
+                    call.get("parent_tool_call_id")
+                    or call.get("parentToolCallId")
+                    or ""
+                ).strip()
+                if parent_id and parent_id in call_ids:
+                    continue
+                cid = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip()
+                cname = str(call.get("name") or "").strip()
+                if has_outer_tool_exec and cname != "tool_exec" and cid.startswith("code_"):
+                    continue
+                top_level_calls.append(call)
+
+            tool_calls_payload: list[dict[str, Any]] = []
+            tool_results_payload: list[dict[str, Any]] = []
+            for idx, call in enumerate(top_level_calls):
+                cname = str(call.get("name") or "").strip()
+                if not cname:
+                    continue
+                cid = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip() or f"restored_call_{idx}"
+                raw_args = call.get("arguments")
+                if not isinstance(raw_args, Mapping):
+                    raw_args = call.get("input") if isinstance(call.get("input"), Mapping) else {}
+                raw_output = call.get("output")
+                if raw_output is None:
+                    raw_output = call.get("error") if call.get("error") is not None else (call.get("summary") or "")
+                output_text = raw_output if isinstance(raw_output, str) else json.dumps(raw_output, ensure_ascii=False)
+                is_error = (
+                    str(call.get("status") or "").strip().lower() in {"failed", "error"}
+                    or bool(call.get("is_error"))
+                )
+                tool_calls_payload.append({
+                    "id": cid,
+                    "name": cname,
+                    "arguments": copy.deepcopy(dict(raw_args)),
+                })
+                tool_results_payload.append({
+                    "role": "tool",
+                    "tool_call_id": cid,
+                    "name": cname,
+                    "content": output_text,
+                    "is_error": is_error,
+                    "is_user_input": False,
+                })
+
+            if tool_calls_payload:
+                synthesized.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": tool_calls_payload,
+                    "is_user_input": False,
+                })
+                synthesized.extend(tool_results_payload)
+                emitted_structured_tools = True
+
+        if not content.strip() and not emitted_structured_tools and calls:
             summaries = [
                 f"{c.get('name', 'tool')}: {c.get('summary') or c.get('output') or ''}"
                 for c in calls
             ]
             content = "\n".join(part for part in summaries if part).strip()
-        if not content:
-            continue
-        synthesized.append({
-            "role": role,
-            "content": content,
-            "is_user_input": role == "user",
-        })
+        if content:
+            synthesized.append({
+                "role": "assistant",
+                "content": content,
+                "is_user_input": False,
+            })
     if not synthesized:
         return {}
     builder = ContextBuilder(workspace_root=cwd)
@@ -1131,65 +1286,79 @@ def _synthesize_clean_snapshot_from_transcript(
     return builder.export_snapshot()
 
 
-def _truncate_context_snapshot_for_fork(
-    source_record: Any,
+def _find_dropped_compaction_checkpoint(
+    raw_snapshot: Any,
+    dropped_transcript: list[dict[str, Any]],
+    *,
+    last_kept_compact_idx: int,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    if not isinstance(raw_snapshot, Mapping):
+        return None, dropped_transcript
+    raw_cps = raw_snapshot.get("app_server_compaction_checkpoints")
+    if not isinstance(raw_cps, list) or not raw_cps:
+        return None, dropped_transcript
+    checkpoints = [
+        cp for cp in raw_cps
+        if isinstance(cp, Mapping) and isinstance(cp.get("snapshot"), Mapping)
+    ]
+    if not checkpoints:
+        return None, dropped_transcript
+
+    earliest_dropped_compact_idx = next(
+        (
+            idx
+            for idx, msg in enumerate(dropped_transcript)
+            if isinstance(msg, Mapping) and _is_compaction_transcript_message(msg)
+        ),
+        -1,
+    )
+    if earliest_dropped_compact_idx >= 0:
+        dropped_scope = dropped_transcript[:earliest_dropped_compact_idx]
+        target_ids = _compaction_message_identifiers(dropped_transcript[earliest_dropped_compact_idx])
+        for cp in checkpoints:
+            cp_id = str(cp.get("compaction_id") or "").strip()
+            cp_tid = str(cp.get("turn_id") or "").strip()
+            if (cp_id and cp_id in target_ids) or (cp_tid and cp_tid in target_ids):
+                return copy.deepcopy(dict(cp["snapshot"])), dropped_scope
+        for msg in dropped_transcript[earliest_dropped_compact_idx:]:
+            if not isinstance(msg, Mapping) or not _is_compaction_transcript_message(msg):
+                continue
+            msg_ids = _compaction_message_identifiers(msg)
+            for cp in checkpoints:
+                cp_id = str(cp.get("compaction_id") or "").strip()
+                cp_tid = str(cp.get("turn_id") or "").strip()
+                if (cp_id and cp_id in msg_ids) or (cp_tid and cp_tid in msg_ids):
+                    return copy.deepcopy(dict(cp["snapshot"])), dropped_scope
+        if last_kept_compact_idx < 0:
+            return copy.deepcopy(dict(checkpoints[0]["snapshot"])), dropped_scope
+        return None, dropped_scope
+
+    if last_kept_compact_idx < 0:
+        return copy.deepcopy(dict(checkpoints[0]["snapshot"])), dropped_transcript
+    return None, dropped_transcript
+
+
+def _slice_snapshot_to_boundary(
+    snapshot_data: Mapping[str, Any],
     *,
     kept_transcript: list[dict[str, Any]],
     dropped_transcript: list[dict[str, Any]],
     kept_turns: list[dict[str, Any]],
+    last_kept_compact_idx: int,
     cwd: Path,
-) -> tuple[dict[str, Any], bool]:
-    """Slice source_record.context_snapshot cleanly to kept_transcript, purging post-cutoff turns and unsafe compaction."""
+) -> dict[str, Any] | None:
     from backend.agent.context import (
         ContextBuilder,
         _extract_compaction_summary,
         _is_internal_control_prompt,
-        native_compaction_windows,
     )
 
-    raw_snapshot = getattr(source_record, "context_snapshot", None)
-    if not kept_transcript:
-        return _carry_app_server_snapshot_keys(raw_snapshot, {}), True
-
-    snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
-    existing_history = snapshot.get("history")
+    existing_history = snapshot_data.get("history")
     if not isinstance(existing_history, list) or not existing_history:
-        return (
-            _carry_app_server_snapshot_keys(
-                raw_snapshot,
-                _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-            ),
-            False,
-        )
-
-    dropped_has_compaction = any(_is_compaction_transcript_message(msg) for msg in dropped_transcript)
-    last_kept_compact_idx = -1
-    for idx, msg in enumerate(kept_transcript):
-        if _is_compaction_transcript_message(msg):
-            last_kept_compact_idx = idx
+        return None
 
     builder = ContextBuilder(workspace_root=cwd)
-    builder.load_snapshot(snapshot)
-    has_compaction_in_history = any(
-        _extract_compaction_summary(str(m.content or "")) is not None or native_compaction_windows(m)
-        for m in builder._history
-    )
-    compacted_flag = (
-        str(getattr(source_record, "compaction_state", "") or "").strip().lower() not in {"", "clean", "none"}
-        or has_compaction_in_history
-    )
-
-    # If compaction happened after the kept boundary (or state indicates compaction
-    # that is not scoped strictly before the kept tail), fall back to rebuilding
-    # purely from kept_transcript so no post-cutoff summary or turns leak.
-    if dropped_has_compaction or (compacted_flag and last_kept_compact_idx < 0):
-        return (
-            _carry_app_server_snapshot_keys(
-                raw_snapshot,
-                _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-            ),
-            True,
-        )
+    builder.load_snapshot(copy.deepcopy(dict(snapshot_data)))
 
     kept_turn_ids = {str(t.get("id") or "") for t in kept_turns if t.get("id")}
     dropped_turn_ids = {
@@ -1241,16 +1410,104 @@ def _truncate_context_snapshot_for_fork(
             cut_end = user_indices[len(user_indices) - dropped_user_count]
 
     if cut_end is None or cut_end <= 0:
-        return (
-            _carry_app_server_snapshot_keys(
-                raw_snapshot,
-                _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
-            ),
-            True,
-        )
+        return None
 
     forked_builder = builder.fork_from(cut_end - 1)
-    return _carry_app_server_snapshot_keys(raw_snapshot, forked_builder.export_snapshot()), False
+    return forked_builder.export_snapshot()
+
+
+def _truncate_context_snapshot_for_fork(
+    source_record: Any,
+    *,
+    kept_transcript: list[dict[str, Any]],
+    dropped_transcript: list[dict[str, Any]],
+    kept_turns: list[dict[str, Any]],
+    cwd: Path,
+) -> tuple[dict[str, Any], bool]:
+    """Slice source_record.context_snapshot cleanly to kept_transcript, purging post-cutoff turns and unsafe compaction."""
+    from backend.agent.context import (
+        ContextBuilder,
+        _extract_compaction_summary,
+        native_compaction_windows,
+    )
+
+    raw_snapshot = getattr(source_record, "context_snapshot", None)
+    if not kept_transcript:
+        carried = _carry_app_server_snapshot_keys(raw_snapshot, {})
+        return _prune_compaction_checkpoints(carried, kept_transcript), True
+
+    snapshot = copy.deepcopy(dict(raw_snapshot)) if isinstance(raw_snapshot, dict) else {}
+    existing_history = snapshot.get("history")
+    if not isinstance(existing_history, list) or not existing_history:
+        carried = _carry_app_server_snapshot_keys(
+            raw_snapshot,
+            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
+        )
+        return _prune_compaction_checkpoints(carried, kept_transcript), False
+
+    dropped_has_compaction = any(_is_compaction_transcript_message(msg) for msg in dropped_transcript)
+    last_kept_compact_idx = -1
+    for idx, msg in enumerate(kept_transcript):
+        if _is_compaction_transcript_message(msg):
+            last_kept_compact_idx = idx
+
+    builder = ContextBuilder(workspace_root=cwd)
+    builder.load_snapshot(snapshot)
+    has_compaction_in_history = any(
+        _extract_compaction_summary(str(m.content or "")) is not None or native_compaction_windows(m)
+        for m in builder._history
+    )
+    compacted_flag = (
+        str(getattr(source_record, "compaction_state", "") or "").strip().lower() not in {"", "clean", "none"}
+        or has_compaction_in_history
+    )
+
+    # If compaction happened after the kept boundary (or state indicates compaction
+    # that is not scoped strictly before the kept tail), first restore from the
+    # durable pre-compaction checkpoint so retained turns keep lossless tool/media
+    # observations, falling back to structured transcript synthesis if absent.
+    if dropped_has_compaction or (compacted_flag and last_kept_compact_idx < 0):
+        checkpoint_snapshot, dropped_scope = _find_dropped_compaction_checkpoint(
+            raw_snapshot,
+            dropped_transcript,
+            last_kept_compact_idx=last_kept_compact_idx,
+        )
+        clear_compaction = last_kept_compact_idx < 0
+        if checkpoint_snapshot is not None:
+            sliced_checkpoint = _slice_snapshot_to_boundary(
+                checkpoint_snapshot,
+                kept_transcript=kept_transcript,
+                dropped_transcript=dropped_scope,
+                kept_turns=kept_turns,
+                last_kept_compact_idx=last_kept_compact_idx,
+                cwd=cwd,
+            )
+            if sliced_checkpoint is not None:
+                carried = _carry_app_server_snapshot_keys(raw_snapshot, sliced_checkpoint)
+                return _prune_compaction_checkpoints(carried, kept_transcript), clear_compaction
+        carried = _carry_app_server_snapshot_keys(
+            raw_snapshot,
+            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
+        )
+        return _prune_compaction_checkpoints(carried, kept_transcript), clear_compaction
+
+    sliced = _slice_snapshot_to_boundary(
+        snapshot,
+        kept_transcript=kept_transcript,
+        dropped_transcript=dropped_transcript,
+        kept_turns=kept_turns,
+        last_kept_compact_idx=last_kept_compact_idx,
+        cwd=cwd,
+    )
+    if sliced is None:
+        carried = _carry_app_server_snapshot_keys(
+            raw_snapshot,
+            _synthesize_clean_snapshot_from_transcript(kept_transcript, cwd=cwd),
+        )
+        return _prune_compaction_checkpoints(carried, kept_transcript), True
+
+    carried = _carry_app_server_snapshot_keys(raw_snapshot, sliced)
+    return _prune_compaction_checkpoints(carried, kept_transcript), False
 
 
 def _resolve_fs_path(raw: Any, default_root: Path) -> Path:
@@ -4576,6 +4833,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             if context_builder.history_length == 0:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
+            pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
             focus = str(params.get("focus") or "").strip()
             try:
                 summary = await context_builder.compact(focus=focus, manual=True)
@@ -4590,6 +4848,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
             summary_text = str(summary or "").strip()
             compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
+            _append_compaction_checkpoint(
+                saved_snapshot,
+                compaction_id=compact_turn_id,
+                turn_id=compact_turn_id,
+                snapshot=pre_compact_snapshot,
+            )
             now_ms = int(time.time() * 1000)
             compaction_item = {
                 "id": compact_turn_id,
