@@ -79,6 +79,17 @@ describe("MiniCode Monaco language services", () => {
       });
       expect(defaults.getCompilerOptions().noLib).not.toBe(true);
       expect(defaults.modeConfiguration).toMatchObject({ completionItems: true, hovers: true, definitions: true, rename: true, diagnostics: true });
+      expect(defaults.modeConfiguration.codeActions).toBe(false);
+    }
+    const { StandaloneServices } = await import("monaco-editor/editor/standalone/browser/standaloneServices.js");
+    const { ILanguageFeaturesService } = await import("monaco-editor/editor/common/services/languageFeatures.js");
+    const registry = StandaloneServices.get<{ codeActionProvider: { all(model: Monaco.editor.ITextModel): unknown[] } }>(ILanguageFeaturesService);
+    await import("monaco-editor/languages/definitions/typescript/register.js");
+    await import("monaco-editor/languages/definitions/javascript/register.js");
+    for (const language of ["typescript", "javascript"]) {
+      const model = Monaco.editor.createModel("export const value = 1;", language, Monaco.Uri.file(`/provider-count/${language}`));
+      try { expect(registry.codeActionProvider.all(model)).toHaveLength(1); }
+      finally { model.dispose(); }
     }
     expect(css.cssDefaults.modeConfiguration).toMatchObject({ completionItems: true, hovers: true, diagnostics: true });
     expect(html.htmlDefaults.modeConfiguration).toMatchObject({ completionItems: true, hovers: true, diagnostics: true });

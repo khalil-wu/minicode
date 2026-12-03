@@ -12,6 +12,7 @@ import { registerEditorLanguageServices } from "./editorLanguageClient";
 import { registerEditorSnippets } from "./editorSnippets";
 import { registerInlinePrediction } from "./editorInlineCompletion";
 import { installStandaloneBulkEditSnippetSupport } from "./workspaceBulkEditUndo";
+import { registerWorkspaceTypeScriptCodeActions } from "./workspaceTypeScriptCodeActions";
 
 export function configureMiniCodeMonacoWorkers(): void {
   globalThis.MonacoEnvironment = {
@@ -71,6 +72,9 @@ export function loadMiniCodeLanguageServices(): Promise<void> {
       allowSyntheticDefaultImports: true,
     };
     for (const defaults of [typescript.typescriptDefaults, typescript.javascriptDefaults]) {
+      // The native adapter drops cross-file code-fix targets. Replace only
+      // that provider before either native TS/JS mode is activated.
+      defaults.setModeConfiguration({ ...defaults.modeConfiguration, codeActions: false });
       defaults.setCompilerOptions({ ...defaults.getCompilerOptions(), ...compilerOptions });
       defaults.setEagerModelSync(true);
       defaults.setDiagnosticsOptions({ ...defaults.getDiagnosticsOptions(), onlyVisible: true });
@@ -108,6 +112,7 @@ export function loadMiniCodeLanguageServices(): Promise<void> {
     if (!editorExtensionsRegistered) {
       editorExtensionsRegistered = true;
       installStandaloneBulkEditSnippetSupport();
+      registerWorkspaceTypeScriptCodeActions(monaco, typescript);
       registerEditorLanguageServices(monaco);
       registerEditorSnippets(monaco);
       registerInlinePrediction(monaco);

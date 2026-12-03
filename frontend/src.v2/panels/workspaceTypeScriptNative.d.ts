@@ -3,6 +3,9 @@ declare module "monaco-editor/editor/common/languages/language.js" {
 }
 
 declare module "monaco-editor/languages/features/typescript/tsMode.js" {
+  export class FormatHelper {
+    static _convertOptions(options: { tabSize: number; insertSpaces: boolean }): object;
+  }
   export function setupTypeScript(defaults: unknown): void;
   export function setupJavaScript(defaults: unknown): void;
   export function getTypeScriptWorker(): Promise<(...uris: unknown[]) => Promise<unknown>>;
