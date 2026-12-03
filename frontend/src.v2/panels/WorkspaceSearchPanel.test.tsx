@@ -149,4 +149,31 @@ describe("project search and selected replacement UI", () => {
     await waitFor(() => expect(applyWorkspaceBufferEdits).toHaveBeenCalledOnce());
     expect(vi.mocked(applyWorkspaceBufferEdits).mock.calls[0][1][0].after).toBe("😀中文 一-一-\r\n\r\nsecond 二-二-\r\n\r\n");
   });
+
+  it("keeps match toggles inline with the query input and collapses include/exclude details on demand", () => {
+    useAppStore.setState({ workingDirectory: "/search-details-collapse", editorTabs: [], activeTabPath: null, activeEditorPath: null });
+    const view = render(<WorkspaceSearchPanel />);
+    const queryBox = view.container.querySelector(".workspace-search-input");
+    expect(queryBox?.contains(screen.getByRole("textbox", { name: "搜索项目内容" }))).toBe(true);
+    expect(queryBox?.contains(screen.getByRole("button", { name: "区分大小写" }))).toBe(true);
+    expect(queryBox?.contains(screen.getByRole("button", { name: "全词匹配" }))).toBe(true);
+    expect(queryBox?.contains(screen.getByRole("button", { name: "正则表达式" }))).toBe(true);
+
+    // Include/exclude inputs stay collapsed until requested
+    const detailsToggle = screen.getByRole("button", { name: "切换搜索详情" });
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox", { name: "包含文件" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "排除文件" })).toBeNull();
+
+    fireEvent.click(detailsToggle);
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("true");
+    const includeInput = screen.getByRole("textbox", { name: "包含文件" });
+    expect(screen.getByRole("textbox", { name: "排除文件" })).toBeTruthy();
+
+    // Non-empty include keeps details visible across remounts
+    fireEvent.change(includeInput, { target: { value: "src/**" } });
+    view.unmount();
+    render(<WorkspaceSearchPanel />);
+    expect((screen.getByRole("textbox", { name: "包含文件" }) as HTMLInputElement).value).toBe("src/**");
+  });
 });

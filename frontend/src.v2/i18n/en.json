@@ -1748,6 +1748,7 @@
   "全词匹配": "Match whole word",
   "搜索中…": "Searching…",
   "包含文件": "Include files",
+  "切换搜索详情": "Toggle search details",
   "包含：src/**, **/*.ts": "Include: src/**, **/*.ts",
   "排除文件": "Exclude files",
   "排除：**/*.test.*, generated/**": "Exclude: **/*.test.*, generated/**",
