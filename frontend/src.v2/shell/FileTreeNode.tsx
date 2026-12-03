@@ -217,7 +217,7 @@ export const TreeNode = memo(({
             });
             return;
           }
-          if (selectedPaths && selectedPaths.size > 0 && onMultiSelect) {
+          if (onMultiSelect) {
             onMultiSelect(targetNode.path, { metaKey: false, ctrlKey: false, shiftKey: false });
           }
           targetNode.is_dir ? toggle() : openFile(true);

@@ -3291,5 +3291,9 @@
   "删除全部 MiniCode 记忆？": "删除全部 MiniCode 记忆？",
   "这会删除 {v0} 上的全部 MiniCode 记忆。": "这会删除 {v0} 上的全部 MiniCode 记忆。",
   "MiniCode 记忆已删除": "MiniCode 记忆已删除",
-  "无法删除 MiniCode 记忆": "无法删除 MiniCode 记忆"
+  "无法删除 MiniCode 记忆": "无法删除 MiniCode 记忆",
+  "在编辑器中打开 ({count})": "在编辑器中打开 ({count})",
+  "复制路径 ({count})": "复制路径 ({count})",
+  "复制相对路径 ({count})": "复制相对路径 ({count})",
+  "删除 ({count})": "删除 ({count})"
 }

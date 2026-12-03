@@ -144,9 +144,6 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const conversationId = useAppStore((s) => s.conversationId);
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
   const pendingConversationCreateId = useAppStore((s) => s.pendingConversationCreateId);
-  const openContextMenu = useCallback((menu: ContextMenuState) => {
-    setContextMenu({ ...menu, workspaceRoot: workingDirectory });
-  }, [workingDirectory]);
   const fileTreeVersion = useAppStore((s) => s.fileTreeVersion);
   const fileTreeRevealRequests = useAppStore((s) => s.fileTreeRevealRequests);
   const consumeFileTreeRevealRequest = useAppStore((s) => s.consumeFileTreeRevealRequest);
@@ -162,6 +159,21 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const inlineCreateInputRef = useRef<HTMLInputElement | null>(null);
   const submittingCreateRef = useRef(false);
   const selectionAnchorRef = useRef<string | null>(null);
+  const openContextMenu = useCallback((menu: ContextMenuState) => {
+    if (selectedPaths.size > 1 && selectedPaths.has(menu.path)) {
+      setContextMenu({
+        ...menu,
+        selectedPaths: Array.from(selectedPaths),
+        workspaceRoot: workingDirectory,
+      });
+      return;
+    }
+    if (selectedPaths.size > 0) {
+      setSelectedPaths(new Set());
+    }
+    selectionAnchorRef.current = menu.path;
+    setContextMenu({ ...menu, selectedPaths: undefined, workspaceRoot: workingDirectory });
+  }, [selectedPaths, workingDirectory]);
   useEffect(() => {
     setSelectedPaths(new Set());
     setRenamingPath(null);
@@ -701,6 +713,11 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       setInlineCreate({ kind: event.shiftKey ? "folder" : "file", parentDir });
       return;
     }
+    if (event.key === "Escape" && selectedPaths.size > 0) {
+      event.preventDefault();
+      setSelectedPaths(new Set());
+      return;
+    }
     if (!current) return;
     const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]'));
     const index = rows.indexOf(current);
@@ -718,6 +735,16 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     } else return;
     event.preventDefault();
     if (next) {
+      if (event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp") && query.trim().length === 0) {
+        const nextPath = next.dataset.treePath;
+        const currentPath = current.dataset.treePath;
+        if (nextPath) {
+          if (!selectionAnchorRef.current && currentPath) {
+            selectionAnchorRef.current = currentPath;
+          }
+          handleMultiSelect(nextPath, { metaKey: false, ctrlKey: false, shiftKey: true });
+        }
+      }
       next.focus();
       next.scrollIntoView({ block: "nearest" });
     }
@@ -790,13 +817,20 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
 
   const handleMultiSelect = (path: string, mods: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
     if (!mods.metaKey && !mods.ctrlKey && !mods.shiftKey) {
-      setSelectedPaths(new Set());
+      setSelectedPaths((prev) => (prev.size > 0 ? new Set() : prev));
       selectionAnchorRef.current = path;
       return;
     }
+    const order = collectVisibleTreeOrder(children, expandedPaths, query, compactFolders, fileNesting);
+    const activeTreePath = activeEditorPath
+      ? order.find((item) => isSameTreePath(item, activeEditorPath, workingDirectory)) ?? null
+      : null;
+    const validAnchor = selectionAnchorRef.current && order.includes(selectionAnchorRef.current)
+      ? selectionAnchorRef.current
+      : activeTreePath;
     if (mods.shiftKey) {
-      const order = collectVisibleTreeOrder(children, expandedPaths, query, compactFolders, fileNesting);
-      const anchor = selectionAnchorRef.current ?? path;
+      const anchor = validAnchor ?? path;
+      selectionAnchorRef.current = anchor;
       const startIndex = order.indexOf(anchor);
       const endIndex = order.indexOf(path);
       if (startIndex >= 0 && endIndex >= 0) {
@@ -816,6 +850,9 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     selectionAnchorRef.current = path;
     setSelectedPaths((prev) => {
       const next = new Set(prev);
+      if (next.size === 0 && validAnchor && validAnchor !== path) {
+        next.add(validAnchor);
+      }
       if (next.has(path)) next.delete(path);
       else next.add(path);
       return next;
@@ -1374,6 +1411,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           workingDirectory={contextMenu.workspaceRoot}
           onRefresh={() => void refresh()}
           onNavigate={onNavigate}
+          onDeleteSelected={() => void handleDeleteSelected()}
+          isDirPath={(path) => Boolean(findTreeNode(tree, path)?.is_dir)}
           onClose={() => setContextMenu(null)}
         />
       )}

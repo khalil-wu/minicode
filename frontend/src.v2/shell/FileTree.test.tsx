@@ -352,4 +352,58 @@ describe("FileTree directory request ownership", () => {
     expect(screen.getByRole("treeitem", { name: "src", expanded: true })).toBeTruthy();
     expect(readExpandedPaths(rootB)).toEqual(new Set([`${rootB}/src`]));
   });
+
+  it("supports Meta/Ctrl multi-select, Shift range select, Escape clear, and batch context menu ownership", async () => {
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        { name: "alpha.ts", path: "alpha.ts", is_dir: false },
+        { name: "beta.ts", path: "beta.ts", is_dir: false },
+        { name: "gamma.ts", path: "gamma.ts", is_dir: false },
+      ],
+    });
+    render(<FileTree />);
+    const alpha = await screen.findByRole("treeitem", { name: /alpha\.ts/ });
+    const beta = screen.getByRole("treeitem", { name: /beta\.ts/ });
+    const gamma = screen.getByRole("treeitem", { name: /gamma\.ts/ });
+
+    // Click alpha, then Meta-click beta -> both alpha and beta are selected
+    fireEvent.click(alpha);
+    fireEvent.click(beta, { metaKey: true });
+    expect(alpha.getAttribute("data-multi-selected")).toBe("true");
+    expect(beta.getAttribute("data-multi-selected")).toBe("true");
+    expect(gamma.getAttribute("data-multi-selected")).toBeNull();
+    expect(screen.getByText("已选择 2 项")).toBeTruthy();
+
+    // Right-clicking a selected item opens batch context menu scoped to the 2 selected items
+    fireEvent.contextMenu(beta, { clientX: 20, clientY: 20 });
+    expect(screen.getByRole("menuitem", { name: "在编辑器中打开 (2)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "复制路径 (2)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "复制相对路径 (2)" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "删除 (2)" })).toBeTruthy();
+
+    // Shift-clicking gamma from alpha selects the full visible range [alpha, beta, gamma]
+    fireEvent.click(alpha);
+    fireEvent.click(gamma, { shiftKey: true });
+    expect(alpha.getAttribute("data-multi-selected")).toBe("true");
+    expect(beta.getAttribute("data-multi-selected")).toBe("true");
+    expect(gamma.getAttribute("data-multi-selected")).toBe("true");
+    expect(screen.getByText("已选择 3 项")).toBeTruthy();
+
+    // Escape clears multi-selection
+    act(() => gamma.focus());
+    fireEvent.keyDown(gamma, { key: "Escape" });
+    expect(screen.queryByText(/已选择/)).toBeNull();
+    expect(alpha.getAttribute("data-multi-selected")).toBeNull();
+
+    // Right-clicking an unselected item collapses multi-selection to single-item menu
+    fireEvent.click(alpha, { metaKey: true });
+    fireEvent.click(beta, { metaKey: true });
+    expect(screen.getByText("已选择 2 项")).toBeTruthy();
+    fireEvent.contextMenu(gamma, { clientX: 30, clientY: 30 });
+    expect(screen.queryByRole("menuitem", { name: "删除 (2)" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "重命名…" })).toBeTruthy();
+  });
 });

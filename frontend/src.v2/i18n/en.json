@@ -3291,5 +3291,9 @@
   "删除全部 MiniCode 记忆？": "Delete all MiniCode memories?",
   "这会删除 {v0} 上的全部 MiniCode 记忆。": "This will delete all MiniCode memories on {v0}.",
   "MiniCode 记忆已删除": "MiniCode memories deleted",
-  "无法删除 MiniCode 记忆": "Unable to delete MiniCode memories"
+  "无法删除 MiniCode 记忆": "Unable to delete MiniCode memories",
+  "在编辑器中打开 ({count})": "Open in editor ({count})",
+  "复制路径 ({count})": "Copy paths ({count})",
+  "复制相对路径 ({count})": "Copy relative paths ({count})",
+  "删除 ({count})": "Delete ({count})"
 }

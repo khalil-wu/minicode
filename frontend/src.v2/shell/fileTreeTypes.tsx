@@ -18,6 +18,7 @@ export interface ContextMenuState {
   y: number;
   path: string;
   isDir: boolean;
+  selectedPaths?: string[];
 }
 
 // ── Constants ──────────────────────────────────────────────────────────
