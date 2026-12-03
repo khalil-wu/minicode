@@ -94,6 +94,7 @@ describe("FE-FILE-TREE current content-search shortcut", () => {
 describe("FE-FILE-TREE search-result double-click request contract", () => {
   it("delivers preview-false through the real file-open action after the complete click/click/dblclick sequence", async () => {
     render(<FileTree />); await waitFor(() => expect(row("A.txt")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "在树中查找文件" }));
     fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "match" } });
     await waitFor(() => expect(mocks.search).toHaveBeenCalled());
     await waitFor(() => expect(row("A.txt")?.getAttribute("title")).toBe("A.txt"));
@@ -112,6 +113,7 @@ describe("FE-FILE-TREE search-result double-click request contract", () => {
     });
     try {
       render(<FileTree />); await waitFor(() => expect(row("A.txt")).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: "在树中查找文件" }));
       fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "match" } });
       await waitFor(() => expect(mocks.search).toHaveBeenCalled());
       await waitFor(() => expect(row("folder")?.getAttribute("title")).toBe("folder"));

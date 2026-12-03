@@ -2,17 +2,20 @@ import { useI18n } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   Check,
+  ChevronRight,
   Crosshair,
   FilePlus2,
   FoldVertical,
   FolderOpen,
   FolderPlus,
+  ListFilter,
   MoreHorizontal,
   RefreshCw,
   Search,
   Trash2,
   X,
 } from "../lib/icons";
+import "./FileTree.css";
 import {
   listWorkspaceTree,
   writeWorkspaceFile,
@@ -33,12 +36,7 @@ import {
   type GitStatus,
   type ContextMenuState,
   fileTreeRootStyle,
-  fileTreeHeaderStyle,
-  fileTreeRootLabelStyle,
-  fileTreeToolbarStyle,
   fileTreeListStyle,
-  fileTreeSearchStyle,
-  fileTreeSearchInputStyle,
   toolbarMenuWrapStyle,
   toolbarMenuStyle,
   toolbarMenuItemStyle,
@@ -130,6 +128,9 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
+  const [rootSectionExpanded, setRootSectionExpanded] = useState(true);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [searchResults, setSearchResults] = useState<{ path: string; name: string; score?: number; kind?: "file" | "folder" }[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState("");
@@ -713,6 +714,20 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       setInlineCreate({ kind: event.shiftKey ? "folder" : "file", parentDir });
       return;
     }
+    if (
+      (((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f")
+        || (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === "/"))
+      && workingDirectory
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      setFindOpen(true);
+      window.requestAnimationFrame(() => {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      });
+      return;
+    }
     if (event.key === "Escape" && selectedPaths.size > 0) {
       event.preventDefault();
       setSelectedPaths(new Set());
@@ -1125,80 +1140,155 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     </div>
   );
 
+  const openTreeFind = () => {
+    setFindOpen(true);
+    window.requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  };
+
+  const closeTreeFind = (returnFocusToTree = true) => {
+    setQuery("");
+    setFindOpen(false);
+    if (returnFocusToTree) {
+      window.requestAnimationFrame(() => {
+        const target = listRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+          ?? listRef.current?.querySelector<HTMLElement>('[role="treeitem"]');
+        target?.focus();
+      });
+    }
+  };
+
+  const treeFindVisible = findOpen || hasQuery;
+
   return (
     <div style={fileTreeRootStyle}>
-      <div style={fileTreeHeaderStyle} onContextMenu={(event) => {
-        if (!workingDirectory) return;
-        event.preventDefault();
-        setWorkspaceMenu({ x: event.clientX, y: event.clientY, path: workingDirectory });
-      }}>
-        <div title={workingDirectory || tree.path} style={fileTreeRootLabelStyle}>
-          {workspaceLabel(workingDirectory || tree.path)}
+      <div className="file-tree-part-header">
+        <span className="file-tree-part-title">{tr("资源管理器")}</span>
+        <div className="file-tree-part-actions">
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact file-tree-action"
+            aria-label={tr("在树中查找文件")}
+            title={tr("在树中查找文件")}
+            aria-expanded={treeFindVisible}
+            onClick={() => {
+              if (treeFindVisible) closeTreeFind(true);
+              else openTreeFind();
+            }}
+          >
+            <ListFilter size={14} />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact file-tree-action"
+            aria-label={tr("搜索项目内容")}
+            title={workspaceSearchShortcut ? `${tr("搜索项目内容")} · ${workspaceSearchShortcut}` : tr("搜索项目内容")}
+            disabled={!globalSearchEnabled}
+            onClick={() => useAppStore.getState().openWorkspaceSearch()}
+          >
+            <Search size={14} />
+          </button>
+          <button
+            type="button"
+            title={tr("刷新文件")}
+            aria-label={tr("刷新文件")}
+            onClick={() => { void refresh(); setSearchVersion((version) => version + 1); }}
+            disabled={loading}
+            className="mc-icon-button mc-icon-button-compact file-tree-action"
+          >
+            <RefreshCw size={14} className={loading ? "animate-spin" : undefined} />
+          </button>
+          {renderToolbarMenu()}
         </div>
       </div>
+      {treeFindVisible && (
+        <div className="file-tree-find-widget">
+          <div className="file-tree-find-box">
+            <ListFilter size={13} aria-hidden="true" />
+            <input
+              ref={findInputRef}
+              className="file-tree-find-input"
+              aria-label={tr("搜索工作区文件")}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeTreeFind(true);
+                } else if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  listRef.current?.querySelector<HTMLElement>('[role="treeitem"]')?.focus();
+                }
+              }}
+              placeholder={tr("筛选文件…")}
+            />
+            <button
+              type="button"
+              className="file-tree-find-close"
+              aria-label={tr("关闭文件查找")}
+              title={tr("关闭文件查找")}
+              onClick={() => closeTreeFind(true)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
       {workspaceMenu && workspaceRootsEqual(workspaceMenu.path, workingDirectory) && <WorkspaceContextMenu path={workspaceMenu.path} position={workspaceMenu} onClose={() => setWorkspaceMenu(null)} />}
-      <div style={fileTreeToolbarStyle}>
-        <button type="button" className="mc-icon-button mc-icon-button-compact file-tree-action" aria-label={tr("搜索项目内容")} title={workspaceSearchShortcut ? `${tr("搜索项目内容")} · ${workspaceSearchShortcut}` : tr("搜索项目内容")} disabled={!globalSearchEnabled} onClick={() => useAppStore.getState().openWorkspaceSearch()}><Search size={14} /></button>
-        <div style={fileTreeSearchStyle}>
-          <Search size={14} aria-hidden="true" />
-          <input aria-label={tr("搜索工作区文件")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tr("搜索文件")} style={fileTreeSearchInputStyle} />
-        </div>
-        <button type="button" title={tr("刷新文件")} aria-label={tr("刷新文件")} onClick={() => { void refresh(); setSearchVersion((version) => version + 1); }} disabled={loading} className="mc-icon-button mc-icon-button-compact file-tree-action">
-          <RefreshCw size={14} className={loading ? "animate-spin" : undefined} />
-        </button>
-        {renderToolbarMenu()}
-      </div>
       {!hasQuery && editorTabs.length > 0 && (
         <details
           className="file-tree-open-editors"
           open={openEditorsExpanded}
           onToggle={(event) => setOpenEditorsExpanded(event.currentTarget.open)}
-          style={{ padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)", fontSize: "var(--text-xs)" }}
         >
-          <summary style={{ cursor: "pointer", userSelect: "none", color: "var(--text-secondary)", fontWeight: 500 }}>
-            {tr("已打开的编辑器（{count}）", { count: editorTabs.length })}
+          <summary>
+            <span className="file-tree-section-chevron" data-expanded={openEditorsExpanded || undefined} aria-hidden="true">
+              <ChevronRight size={12} />
+            </span>
+            <span className="file-tree-section-label">
+              {tr("已打开的编辑器（{count}）", { count: editorTabs.length })}
+            </span>
           </summary>
           {openEditorsExpanded && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 4 }}>
+            <div className="file-tree-open-editors-list">
               {editorTabs.map((tab) => {
                 const isDirty = !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && tab.content !== tab.original;
                 const isActive = Boolean(activeEditorPath && isSameTreePath(tab.path, activeEditorPath, workingDirectory));
                 const label = tab.path.split(/[/\\]/).filter(Boolean).pop() || tab.path;
                 return (
-                  <div key={tab.path} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <div
+                    key={tab.path}
+                    className="file-tree-open-editor-row"
+                    data-active={isActive || undefined}
+                    data-dirty={isDirty ? "true" : "false"}
+                  >
                     <button
                       type="button"
-                      className="btn-ghost"
+                      className="file-tree-open-editor-main"
                       aria-current={isActive ? "page" : undefined}
                       onClick={() => {
                         useAppStore.getState().openEditorFile(tab.path, label, { exact: true });
                         onNavigate?.();
                       }}
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        justifyContent: "flex-start",
-                        textAlign: "left",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        fontWeight: isActive ? 600 : 400,
-                        padding: "2px 4px",
-                        fontSize: "var(--text-xs)",
-                      }}
                       title={tab.path}
                     >
-                      {isDirty ? "● " : ""}{label}
+                      {label}
                     </button>
-                    <button
-                      type="button"
-                      className="mc-icon-button mc-icon-button-compact"
-                      aria-label={tr("从已打开列表关闭 {name}", { name: label })}
-                      title={tr("从已打开列表关闭 {name}", { name: label })}
-                      onClick={() => useAppStore.getState().closeEditorTab(tab.path)}
-                    >
-                      <X size={12} />
-                    </button>
+                    <span className="file-tree-open-editor-slot">
+                      {isDirty && <span className="file-tree-open-editor-dirty" aria-hidden="true" />}
+                      <button
+                        type="button"
+                        className="file-tree-open-editor-close"
+                        aria-label={tr("从已打开列表关闭 {name}", { name: label })}
+                        title={tr("从已打开列表关闭 {name}", { name: label })}
+                        onClick={() => useAppStore.getState().closeEditorTab(tab.path)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
                   </div>
                 );
               })}
@@ -1206,6 +1296,24 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           )}
         </details>
       )}
+      <button
+        type="button"
+        className="file-tree-section-header"
+        aria-expanded={rootSectionExpanded}
+        onClick={() => setRootSectionExpanded((open) => !open)}
+        onContextMenu={(event) => {
+          if (!workingDirectory) return;
+          event.preventDefault();
+          setWorkspaceMenu({ x: event.clientX, y: event.clientY, path: workingDirectory });
+        }}
+      >
+        <span className="file-tree-section-chevron" data-expanded={rootSectionExpanded || undefined} aria-hidden="true">
+          <ChevronRight size={12} />
+        </span>
+        <span className="file-tree-section-label" title={workingDirectory || tree.path}>
+          {workspaceLabel(workingDirectory || tree.path)}
+        </span>
+      </button>
       {!hasQuery && selectedPaths.size > 1 && (
         <div
           className="file-tree-batch-bar"
@@ -1368,7 +1476,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         ) : (
           <div style={fileTreeEmptyStyle}>{tr("没有与“")}{query.trim()}{tr("”匹配的文件。")}</div>
         )
-      ) : topEntries.length > 0 ? (
+      ) : !rootSectionExpanded ? null : topEntries.length > 0 ? (
         topEntries.map(({ node, nestedChildren }) => (
           <TreeNode
             key={node.path}

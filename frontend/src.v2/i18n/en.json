@@ -3295,5 +3295,8 @@
   "在编辑器中打开 ({count})": "Open in editor ({count})",
   "复制路径 ({count})": "Copy paths ({count})",
   "复制相对路径 ({count})": "Copy relative paths ({count})",
-  "删除 ({count})": "Delete ({count})"
+  "删除 ({count})": "Delete ({count})",
+  "资源管理器": "Explorer",
+  "在树中查找文件": "Find files in tree",
+  "关闭文件查找": "Close file find"
 }

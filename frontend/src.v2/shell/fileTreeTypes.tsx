@@ -24,8 +24,8 @@ export interface ContextMenuState {
 // ── Constants ──────────────────────────────────────────────────────────
 
 export const ROW_HEIGHT: Record<ExplorerDensity, number> = {
-  compact: 30,
-  comfortable: 34,
+  compact: 22,
+  comfortable: 26,
 };
 
 export const HIDDEN_TREE_NAMES = new Set([
@@ -109,19 +109,19 @@ export const fileTreeListStyle: React.CSSProperties = {
   flex: 1,
   minHeight: 0,
   overflowY: "auto",
-  padding: "8px 0",
+  padding: "4px 0",
 };
 
 export const fileTreeSearchStyle: React.CSSProperties = {
   flex: 1,
   minWidth: 0,
-  height: 32,
+  height: 26,
   display: "flex",
   alignItems: "center",
-  gap: 5,
-  padding: "0 9px",
+  gap: 4,
+  padding: "0 4px 0 6px",
   border: "1px solid var(--border-subtle)",
-  borderRadius: 9,
+  borderRadius: 4,
   background: "var(--surface-base)",
   color: "var(--text-muted)",
 };
@@ -133,7 +133,7 @@ export const fileTreeSearchInputStyle: React.CSSProperties = {
   outline: 0,
   background: "transparent",
   color: "var(--text-primary)",
-  fontSize: "var(--text-sm)",
+  fontSize: "var(--text-xs)",
 };
 
 export const toolbarMenuWrapStyle: React.CSSProperties = {
@@ -143,26 +143,26 @@ export const toolbarMenuWrapStyle: React.CSSProperties = {
 
 export const toolbarMenuStyle: React.CSSProperties = {
   position: "absolute",
-  top: 34,
+  top: 26,
   right: 0,
   zIndex: "var(--z-dropdown)",
-  minWidth: 150,
+  minWidth: 160,
   padding: 4,
   border: "1px solid var(--border-subtle)",
-  borderRadius: "var(--radius-sm, 7px)",
+  borderRadius: 8,
   background: "var(--surface-raised)",
   boxShadow: "var(--shadow-md)",
 };
 
 export const toolbarMenuItemStyle: React.CSSProperties = {
   width: "100%",
-  height: 30,
+  height: 24,
   display: "flex",
   alignItems: "center",
   gap: 8,
   padding: "0 8px",
   border: 0,
-  borderRadius: "var(--radius-sm, 5px)",
+  borderRadius: 6,
   background: "transparent",
   color: "var(--text-secondary)",
   cursor: "pointer",
@@ -171,7 +171,7 @@ export const toolbarMenuItemStyle: React.CSSProperties = {
 };
 
 export const treeChevronStyle: React.CSSProperties = {
-  width: 16,
+  width: 14,
   display: "inline-flex",
   justifyContent: "center",
   color: "var(--text-muted)",
@@ -179,7 +179,7 @@ export const treeChevronStyle: React.CSSProperties = {
 };
 
 export const treeIconStyle: React.CSSProperties = {
-  width: 20,
+  width: 16,
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
@@ -187,14 +187,14 @@ export const treeIconStyle: React.CSSProperties = {
 };
 
 export const gitBadgeStyle: React.CSSProperties = {
-  minWidth: 16,
-  height: 16,
+  minWidth: 14,
+  height: 14,
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
   fontSize: "var(--text-3xs)",
   fontWeight: "var(--fw-bold)",
-  borderRadius: 4,
+  borderRadius: 3,
   background: "var(--surface-page)",
   border: "1px solid var(--border-subtle)",
   flexShrink: 0,
@@ -241,12 +241,12 @@ export const openWorkspaceButtonStyle: React.CSSProperties = {
 export const searchResultRowStyle: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
-  gap: 8,
-  minHeight: 40,
-  margin: "2px 8px",
-  padding: "5px 9px",
+  gap: 6,
+  minHeight: 36,
+  margin: "1px 4px",
+  padding: "3px 6px",
   border: "1px solid transparent",
-  borderRadius: "var(--radius-sm, 6px)",
+  borderRadius: 4,
 };
 
 export const searchResultNameStyle: React.CSSProperties = {

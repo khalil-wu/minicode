@@ -81,6 +81,7 @@ function Host() { return <><button>外部焦点</button><EditorPanel /></>; }
 async function ready(search = false) {
   render(<Host />); await waitFor(() => expect(row("a.txt")).toBeTruthy());
   if (search) {
+    fireEvent.click(screen.getByRole("button", { name: "在树中查找文件" }));
     fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "match" } });
     await waitFor(() => expect(files.search).toHaveBeenCalled());
     await waitFor(() => expect(row("a.txt").title).toBe("a.txt"));

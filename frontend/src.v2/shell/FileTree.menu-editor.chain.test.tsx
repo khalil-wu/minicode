@@ -49,6 +49,7 @@ afterEach(() => { unsubscribe(); cleanup(); useAppStore.setState(originals); vi.
 async function ready(search: boolean) {
   render(<EditorPanel />); await waitFor(() => expect(row(editable[0])).toBeTruthy());
   if (search) {
+    fireEvent.click(screen.getByRole("button", { name: "在树中查找文件" }));
     fireEvent.change(screen.getByRole("textbox", { name: "搜索工作区文件" }), { target: { value: "owned-match" } });
     await waitFor(() => expect(io.search).toHaveBeenCalled());
     await waitFor(() => expect(row(editable[0]).title).toBe(editable[0]));
@@ -96,6 +97,7 @@ describe("real file tree menu → exact open request → actual EditorPanel tab/
 describe("toolbar dismissal preserves the clicked input's focus", () => {
   it.each([false, true])("types into the actual file search after a click with toolbar menu open=%s", async open => {
     await ready(false);
+    fireEvent.click(screen.getByRole("button", { name: "在树中查找文件" }));
     const input = screen.getByRole("textbox", { name: "搜索工作区文件" });
     if (open) {
       fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
