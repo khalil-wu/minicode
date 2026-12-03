@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
@@ -175,5 +177,14 @@ describe("project search and selected replacement UI", () => {
     view.unmount();
     render(<WorkspaceSearchPanel />);
     expect((screen.getByRole("textbox", { name: "包含文件" }) as HTMLInputElement).value).toBe("src/**");
+  });
+
+  it("overrides nested query input border/padding with higher specificity and excludes it from global focus-visible border overrides", () => {
+    const searchCss = readFileSync(path.resolve(__dirname, "WorkspaceSearchPanel.css"), "utf8");
+    const polishCss = readFileSync(path.resolve(__dirname, "../styles/ui-polish.css"), "utf8");
+    expect(searchCss).toContain(".workspace-search-form .workspace-search-input input:not([type=checkbox])");
+    expect(searchCss).toContain("height:26px; min-height:26px;");
+    expect(searchCss).toContain(".workspace-search-input:focus-within");
+    expect(polishCss).toContain(".workspace-search-input input,");
   });
 });

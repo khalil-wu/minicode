@@ -4,10 +4,11 @@
 .workspace-search-form { display:grid; gap:6px; padding:6px 8px 8px; border-bottom:1px solid var(--border-subtle); }
 .workspace-search-form input:not([type=checkbox]) { width:100%; min-width:0; height:26px; padding:3px 6px; border:1px solid var(--border-subtle); border-radius:4px; background:var(--surface-base); color:var(--text-primary); font:inherit; box-sizing:border-box; }
 .workspace-search-form input:not([type=checkbox]):focus { outline:1px solid var(--accent-primary); outline-offset:-1px; }
-.workspace-search-input { display:flex; align-items:center; gap:2px; min-height:26px; padding:2px 3px 2px 6px; border:1px solid var(--border-subtle); border-radius:4px; background:var(--surface-base); box-sizing:border-box; }
-.workspace-search-input:focus-within { outline:1px solid var(--accent-primary); outline-offset:-1px; }
-.workspace-search-input input { flex:1; height:20px; padding:0; border:0; border-radius:0; background:transparent; }
-.workspace-search-input input:focus { outline:none; }
+.workspace-search-input { display:flex; align-items:center; gap:2px; height:26px; min-height:26px; padding:2px 3px 2px 6px; border:1px solid var(--border-subtle); border-radius:4px; background:var(--surface-base); box-sizing:border-box; }
+.workspace-search-input:focus-within { border-color:var(--border-focus); outline:1px solid var(--accent-primary); outline-offset:-1px; }
+.workspace-search-form .workspace-search-input input:not([type=checkbox]) { flex:1; width:auto; height:20px; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+.workspace-search-form .workspace-search-input input:not([type=checkbox]):focus,
+.workspace-search-form .workspace-search-input input:not([type=checkbox]):focus-visible { outline:none; border-color:transparent; box-shadow:none; }
 .workspace-search-inline-options { display:inline-flex; align-items:center; gap:2px; flex-shrink:0; }
 .workspace-search-inline-options button { display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px; padding:0 3px; border:1px solid transparent; border-radius:3px; background:transparent; color:var(--text-secondary); font:inherit; font-size:11px; line-height:1; cursor:pointer; }
 .workspace-search-inline-options button:hover { background:var(--surface-hover); color:var(--text-primary); }

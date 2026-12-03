@@ -297,7 +297,7 @@ button.mc-editor-status-eol:focus-visible { outline: 1px solid var(--accent-prim
 .mc-editor-indent-select .mc-select-trigger:hover { background: var(--surface-hover); color: var(--text-primary); }
 .mc-editor-indent-select .mc-select-trigger > svg { width: 12px; height: 12px; }
 .mc-editor-status-save { flex: 0 0 auto; }
-.mc-editor-status-cursor { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.mc-editor-status-cursor { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 button.mc-editor-status-cursor {
   display: block;
   height: 22px;

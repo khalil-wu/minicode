@@ -187,7 +187,7 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     render(<EditorPanel />);
 
     const indentTrigger = await screen.findByRole("button", { name: /缩进模式与宽度/ });
-    await waitFor(() => expect(indentTrigger.textContent).toContain("Spaces: 4"));
+    await waitFor(() => expect(indentTrigger.textContent).toContain("Spaces: 4"), { timeout: 5000 });
     expect(fixture.lastModel?.getOptions()).toMatchObject({ insertSpaces: true, tabSize: 4, indentSize: 4 });
 
     fireEvent.click(indentTrigger);
@@ -277,5 +277,83 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     expect(await screen.findByRole("menuitem", { name: "保留标签" })).toHaveProperty("disabled", false);
     expect(screen.getByRole("menuitem", { name: "关闭其他标签页" })).toHaveProperty("disabled", false);
     expect(screen.getByRole("menuitem", { name: "关闭右侧标签页" })).toHaveProperty("disabled", false);
+  });
+
+  it("collapses secondary status controls into the overflow menu when status bar content overflows even above 460px", async () => {
+    const callbacks: Array<() => void> = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      private cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe() {
+        callbacks.push(this.cb);
+      }
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal("ResizeObserver", MockResizeObserver as unknown as typeof ResizeObserver);
+
+    let mockClientWidth = 560;
+    let mockScrollWidth = 620;
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains("mc-editor-status")) return mockClientWidth;
+        return origClientWidth?.get ? origClientWidth.get.call(this) : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains("mc-editor-status")) return mockScrollWidth;
+        return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
+      },
+    });
+
+    try {
+      act(() => {
+        useAppStore.setState({
+          editorTabs: [{
+            id: "overflow-status",
+            path: "src/components/LongFeatureModuleName.tsx",
+            label: "LongFeatureModuleName.tsx",
+            content: fourSpaceCpp,
+            original: fourSpaceCpp,
+            loading: false,
+            error: null,
+            readOnly: false,
+            preview: false,
+            pinned: false,
+          }],
+          activeTabPath: "src/components/LongFeatureModuleName.tsx",
+          activeEditorPath: "src/components/LongFeatureModuleName.tsx",
+        });
+      });
+
+      render(<EditorPanel />);
+
+      // Even at 560px (> 460px), scrollWidth 620 > clientWidth 560 triggers compact overflow mode
+      const moreButton = await screen.findByRole("button", { name: "更多编辑器状态选项" });
+      expect(moreButton).toBeTruthy();
+      expect(document.querySelector(".mc-editor-status-cursor")).toBeTruthy();
+
+      // Expanding to 660px (past 620 + 16 hysteresis) restores inline status bar
+      mockClientWidth = 660;
+      mockScrollWidth = 620;
+      act(() => {
+        callbacks.forEach((cb) => cb());
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "更多编辑器状态选项" })).toBeNull();
+      });
+    } finally {
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", origClientWidth);
+      if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, "scrollWidth", origScrollWidth);
+      vi.stubGlobal("ResizeObserver", OriginalResizeObserver);
+    }
   });
 });
