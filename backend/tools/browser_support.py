@@ -275,6 +275,8 @@ async def _resolved_navigation_url(
     url = str(raw_url or "").strip()
     if not url:
         return "", "Missing url for navigate"
+    if url == "about:blank":
+        return "about:blank", ""
     if urlparse(url).scheme in {"http", "https"}:
         return url, ""
 
@@ -312,6 +314,8 @@ async def _navigation_policy_error(
     url = str(raw_url or "").strip()
     if not url:
         return "Missing url for navigate"
+    if url == "about:blank":
+        return ""
     assessment = await asyncio.to_thread(assess_network_url, url)
     if assessment.allowed:
         return ""

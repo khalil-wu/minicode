@@ -129,7 +129,7 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
   return {
     name: computerEnabled ? 'MiniCode native ' + label + ' computer companion' : 'MiniCode Embedded Browser companion',
     instructions: (computerEnabled ? 'Independent ' + label + ' computer control through cua.getState() and cua.getApp({window_id}). Start with cua.getState() for the actual API documentation.' : 'Start with cua.getState() for the actual Embedded Browser state and API documentation.')
-      + (browserEnabled ? ' Existing MiniCode Embedded Browser tabs are available through cua.getBrowser({id:"iab"}) and cua.getTab(id,{browser:"iab"}), with the actual host invocation and browser policy.' : ''),
+      + (browserEnabled ? ' MiniCode Embedded Browser tabs are available through cua.getBrowser({id:"iab"}), cua.getTab(id,{browser:"iab"}), cua.createBrowserTab("iab", url?), browser.tabs.new()/selected()/list()/get(id), and tab.goto(url)/close(), with the actual host invocation and browser policy.' : ''),
     workerData: { apiModule, implementation, enabledSurfaces },
     async initialize() { if (computerEnabled) await receivingHelper(); },
     acceptResponse(message) {

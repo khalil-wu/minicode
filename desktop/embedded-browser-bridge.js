@@ -346,7 +346,7 @@ async function handleRequest(request, response) {
       if (["wait", "approval"].includes(payload.action)) return sendJson(response, 200, await waitForOperation(operation, response));
       return sendJson(response, 200, { ok: true, cleanup_receipt: operationReceipt(operation) });
     }
-    if (remote && ["navigate", "allow_download"].includes(payload.action) && /^https?:/i.test(payload.url || "")) {
+    if (remote && ["navigate", "create_tab", "allow_download"].includes(payload.action) && /^https?:/i.test(payload.url || "")) {
       const host = remote[1];
       const authorization = payload.navigation_authorization;
       payload = { ...payload, url: await host.mapUrl(payload.url),

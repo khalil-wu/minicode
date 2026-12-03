@@ -59,7 +59,7 @@ BROWSER_PRIVATE_READ_ACTIONS = {
     "history_search",
     "webmcp_list_tools",
 }
-BROWSER_WRITE_ACTIONS = {"navigate", "click", "type", "press_key", "scroll", "evaluate", "allow_download", "set_blob_download_origin",
+BROWSER_WRITE_ACTIONS = {"create_tab", "close_tab", "navigate", "click", "type", "press_key", "scroll", "evaluate", "allow_download", "set_blob_download_origin",
     "wait_for_file_chooser", "upload_files", "cdp", "webmcp_invoke_tool"}
 BROWSER_ACTIONS = BROWSER_READ_ACTIONS | BROWSER_WRITE_ACTIONS
 
@@ -82,19 +82,34 @@ def validate_browser_input(args: dict[str, Any] | None = None, *, actions=BROWSE
     if max_chars_error:
         return max_chars_error
 
-    if action == "navigate":
+    if action == "create_tab":
+        if str(payload.get("target_id") or "").strip():
+            return "create_tab creates a new tab and does not accept target_id"
+        raw_url = str(payload.get("url") or "").strip()
+        if raw_url and raw_url != "about:blank":
+            parsed = urlparse(raw_url)
+            if parsed.scheme not in {"http", "https"} and not _is_workspace_html_target(raw_url):
+                return (
+                    "create_tab url must be about:blank, use http or https, or name a workspace HTML file "
+                    "(that file is served over loopback automatically)."
+                )
+    elif action == "close_tab":
+        if not str(payload.get("target_id") or "").strip():
+            return "close_tab requires the original embedded target_id"
+    elif action == "navigate":
         raw_url = str(payload.get("url") or "").strip()
         if not raw_url:
             return "Missing url for navigate"
-        parsed = urlparse(raw_url)
-        # A workspace HTML target (``file://`` URL or a plain path) is a
-        # valid navigation request: ``execute`` serves it over loopback
-        # first. Only a genuinely unusable scheme is rejected here.
-        if parsed.scheme not in {"http", "https"} and not _is_workspace_html_target(raw_url):
-            return (
-                "navigate url must use http or https, or name a workspace HTML file "
-                "(that file is served over loopback automatically)."
-            )
+        if raw_url != "about:blank":
+            parsed = urlparse(raw_url)
+            # A workspace HTML target (``file://`` URL or a plain path) is a
+            # valid navigation request: ``execute`` serves it over loopback
+            # first. Only a genuinely unusable scheme is rejected here.
+            if parsed.scheme not in {"http", "https"} and not _is_workspace_html_target(raw_url):
+                return (
+                    "navigate url must use http or https, or name a workspace HTML file "
+                    "(that file is served over loopback automatically)."
+                )
     elif action == "allow_download":
         if not str(payload.get("target_id") or "").strip():
             return "allow_download requires the original embedded target_id"
@@ -390,18 +405,20 @@ class EmbeddedBrowserService:
     async def _execute_operation(self, admitted, args):
         context = admitted.context
         action = str(args["action"]).strip().lower()
-        if action == "navigate":
-            resolved_url, resolve_error = await _resolved_navigation_url(str(args["url"]).strip(), context)
-            if resolve_error:
-                return {"ok": False, "status": "failed", "error": resolve_error}
-            args = {**args, "url": resolved_url}
-            navigation_error = await _navigation_policy_error(resolved_url, context)
-            if navigation_error:
-                return {"ok": False, "status": "blocked", "error_kind": "network_policy",
-                    "error": "Browser navigation was blocked: this target is not an active preview owned by the current session and conversation. For workspace HTML, navigate using the workspace-relative HTML path. For a preview URL, check preview_server(action='status'); start or restart the owned preview and verify its new URL before navigating. Do not guess a localhost port or bypass the private-network boundary. " + navigation_error,
-                    "user_summary": "浏览器访问受限：目标不是当前会话正在运行的预览。请检查预览服务状态，或直接使用工作区内的 HTML 路径。",
-                    "developer_detail": navigation_error, "recoverable": True, "projection": "error",
-                    "model_observation": "Preview ownership or liveness must be established before local browser navigation. Check status/verify or navigate a workspace HTML path; do not bypass the boundary."}
+        if action == "navigate" or (action == "create_tab" and str(args.get("url") or "").strip()):
+            raw_url = str(args.get("url") or "").strip()
+            if raw_url != "about:blank":
+                resolved_url, resolve_error = await _resolved_navigation_url(raw_url, context)
+                if resolve_error:
+                    return {"ok": False, "status": "failed", "error": resolve_error}
+                args = {**args, "url": resolved_url}
+                navigation_error = await _navigation_policy_error(resolved_url, context)
+                if navigation_error:
+                    return {"ok": False, "status": "blocked", "error_kind": "network_policy",
+                        "error": "Browser navigation was blocked: this target is not an active preview owned by the current session and conversation. For workspace HTML, navigate using the workspace-relative HTML path. For a preview URL, check preview_server(action='status'); start or restart the owned preview and verify its new URL before navigating. Do not guess a localhost port or bypass the private-network boundary. " + navigation_error,
+                        "user_summary": "浏览器访问受限：目标不是当前会话正在运行的预览。请检查预览服务状态，或直接使用工作区内的 HTML 路径。",
+                        "developer_detail": navigation_error, "recoverable": True, "projection": "error",
+                        "model_observation": "Preview ownership or liveness must be established before local browser navigation. Check status/verify or navigate a workspace HTML path; do not bypass the boundary."}
         self._operations[admitted.captured.operation_id]["execution_arguments"] = deepcopy(args)
         if action != "upload_files":
             return await self._execute_request(admitted, args)
@@ -432,7 +449,7 @@ class EmbeddedBrowserService:
             payload["source_url"] = original["command"]["url"]
         if controller_file_paths is not None:
             payload["controller_file_paths"] = controller_file_paths
-        if payload["action"] == "navigate":
+        if payload["action"] in {"navigate", "create_tab"} and str(args.get("url") or "").strip() not in {"", "about:blank"}:
             authorization = _owned_preview_navigation_authorization(str(args["url"]), context)
             if authorization is not None:
                 payload["navigation_authorization"] = {**authorization, "operation_id": operation_id}

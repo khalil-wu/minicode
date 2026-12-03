@@ -938,3 +938,210 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
 
   manager.disposeAll();
 });
+
+test("H-CUA-BROWSER-TAB-LIFECYCLE-MISSING: create_tab and close_tab preserve existing tabs, enforce owner/origin policy, and handle about:blank cleanly", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-browser-lifecycle-"));
+  const settingsPath = path.join(tmpDir, "browser-settings.json");
+  const { defaultBrowserUsePermissions } = require("./browser-use-permissions");
+  const basePerms = defaultBrowserUsePermissions();
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    browserEnabled: true,
+    browserUse: {
+      ...basePerms,
+      approvalMode: "neverAsk",
+      defaultOriginPolicy: { access: "allow" },
+      origins: {
+        "https://denied.example": { access: "deny" },
+      },
+    },
+  }));
+
+  const session = {
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {} },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    on() {},
+  };
+  let nextWebContentsId = 100;
+  class View {
+    constructor() {
+      const wcId = nextWebContentsId++;
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: wcId,
+        mainFrame: { frameToken: `frame-${wcId}` },
+        session,
+        url: "about:blank",
+        title: "Blank",
+        navigationHistory: {},
+        destroyed: false,
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle() { return this.title; },
+        isLoading: () => false,
+        isDestroyed() { return this.destroyed; },
+        getBackgroundThrottling: () => true,
+        setBackgroundThrottling() {},
+        close() { this.destroyed = true; },
+        async loadURL(url) {
+          this.url = url;
+          this.title = url === "about:blank" ? "about:blank" : `Title ${url}`;
+        },
+        async executeJavaScript() { return "dom"; },
+      });
+    }
+    getBounds() { return this.bounds; }
+    setBounds(bounds) { this.bounds = { ...bounds }; }
+    setVisible() {}
+  }
+  const ownerWindow = {
+    isDestroyed: () => false,
+    webContents: { send() {}, getZoomFactor: () => 1 },
+    getContentBounds: () => ({ width: 1000, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox,
+    exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename),
+    __filename: managerFilename,
+    process,
+    console,
+    URL,
+    Buffer,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: View,
+          app: { getPath: () => tmpDir, getLocale: () => "zh-CN" },
+          dialog: {},
+          Menu: {},
+          shell: {},
+          session: { fromPartition: () => session },
+        };
+      }
+      if (name === "node:dns" || name === "dns") {
+        return {
+          promises: {
+            lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+          },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+
+  const manager = managerBox.exports;
+  manager.init({
+    getWindowByInstanceId: id => (id === "win-life" ? ownerWindow : null),
+    browserSettingsPath: settingsPath,
+  });
+
+  try {
+    // Seed 2 existing tabs in conv-a.
+    await manager.create({ id: "tab-a", conversation_id: "conv-a", url: "https://a.example/", window_instance_id: "win-life" });
+    await manager.create({ id: "tab-b", conversation_id: "conv-a", url: "https://b.example/", window_instance_id: "win-life" });
+    manager.activate("tab-a", "conv-a", "win-life");
+
+    const runAgentCommand = async (payload) => {
+      const fullPayload = {
+        conversation_id: "conv-a",
+        window_instance_id: "win-life",
+        agent_control_id: "ctrl-1",
+        agent_turn_id: "turn-1",
+        operation_id: `op_${Math.random().toString(36).slice(2)}`,
+        ...payload,
+      };
+      const capture = manager.captureControlRequest(fullPayload, { agentControl: true });
+      if (capture.decision === "deny") {
+        throw new Error("Browser Use permissions block this action.");
+      }
+      return await manager.executeControlCommand(fullPayload, {
+        agentControl: true,
+        browserCapture: capture,
+        onSubmitted() {},
+      });
+    };
+
+    // 1) create_tab defaults to about:blank, allocates independent ID, and preserves tab-a & tab-b.
+    const created = await runAgentCommand({ action: "create_tab" });
+    assert.equal(created.ok, true);
+    assert.equal(created.action, "create_tab");
+    assert.equal(created.target.url, "about:blank");
+    assert.notEqual(created.target.id, "tab-a");
+    assert.notEqual(created.target.id, "tab-b");
+
+    const afterCreate = await runAgentCommand({ action: "list_targets" });
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(afterCreate.targets.map(t => [t.id, t.url]))),
+      [
+        ["tab-a", "https://a.example/"],
+        ["tab-b", "https://b.example/"],
+        [created.target.id, "about:blank"],
+      ],
+    );
+
+    // 2) create_tab rejects explicit target_id.
+    await assert.rejects(
+      () => runAgentCommand({ action: "create_tab", target_id: "tab-a" }),
+      /does not accept target_id/,
+    );
+
+    // 3) Denied origin on create_tab fails without creating a tab.
+    await assert.rejects(
+      () => runAgentCommand({ action: "create_tab", url: "https://denied.example/secret" }),
+      /permissions block/,
+    );
+    const afterDeniedCreate = await runAgentCommand({ action: "list_targets" });
+    assert.equal(afterDeniedCreate.targets.length, 3);
+
+    // 4) close_tab closes ONLY the exact created tab; tab-a and tab-b stay intact.
+    const closed = await runAgentCommand({ action: "close_tab", target_id: created.target.id });
+    assert.equal(closed.ok, true);
+    assert.equal(closed.action, "close_tab");
+    assert.equal(closed.closed, true);
+    assert.equal(closed.target.id, created.target.id);
+
+    const afterClose = await runAgentCommand({ action: "list_targets" });
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(afterClose.targets.map(t => [t.id, t.url]))),
+      [
+        ["tab-a", "https://a.example/"],
+        ["tab-b", "https://b.example/"],
+      ],
+    );
+
+    // 5) Closing an already-closed tab, missing target_id, or another conversation's tab fails closed.
+    await assert.rejects(
+      () => runAgentCommand({ action: "close_tab", target_id: created.target.id }),
+      /No embedded browser tab is available/,
+    );
+    await assert.rejects(
+      () => runAgentCommand({ action: "close_tab" }),
+      /requires an explicit target_id/,
+    );
+    await assert.rejects(
+      () => runAgentCommand({ action: "close_tab", conversation_id: "conv-b", target_id: "tab-a" }),
+      /another conversation/,
+    );
+
+    // 6) Closing a tab currently at a denied origin is blocked by host permission policy.
+    await manager.create({ id: "tab-denied", conversation_id: "conv-a", url: "https://denied.example/doc", window_instance_id: "win-life" });
+    await assert.rejects(
+      () => runAgentCommand({ action: "close_tab", target_id: "tab-denied" }),
+      /permissions block/,
+    );
+  } finally {
+    manager.disposeAll();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

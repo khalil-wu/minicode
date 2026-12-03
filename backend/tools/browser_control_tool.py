@@ -455,7 +455,7 @@ class BrowserControlTool(BaseTool):
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
         action = str(args.get("action") or "").strip().lower()
-        if action in {"history_search", "wait_for_file_chooser", "upload_files", "cdp", "webmcp_list_tools", "webmcp_invoke_tool"}:
+        if action in {"create_tab", "close_tab", "history_search", "wait_for_file_chooser", "upload_files", "cdp", "webmcp_list_tools", "webmcp_invoke_tool"}:
             return self._error_result(f"{action} requires the configured embedded browser")
         if action == "navigate":
             # A workspace HTML file (or a file:// URL pointing at one) is a
@@ -614,6 +614,10 @@ class BrowserControlTool(BaseTool):
                 artifact_media_type=media_type if artifact_id else None,
                 artifact_bytes=raw_size if artifact_id else None,
             )
+        if action == "create_tab":
+            return ToolResult(content=f"Tab created.\nTarget: {target.get('id') or ''} {target.get('title') or ''}\nURL: {target.get('url') or args.get('url') or 'about:blank'}", result_kind=self.result_kind, display_summary="已新建浏览器标签页")
+        if action == "close_tab":
+            return ToolResult(content=f"Tab closed.\nTarget: {target.get('id') or args.get('target_id') or ''} {target.get('title') or ''}", result_kind=self.result_kind, display_summary="已关闭浏览器标签页")
         if action == "navigate":
             return ToolResult(content=f"Navigation requested.\nTarget: {target.get('id') or ''} {target.get('title') or ''}\nURL: {target.get('url') or args.get('url') or ''}", result_kind=self.result_kind, display_summary="浏览器已导航")
         if action == "allow_download":

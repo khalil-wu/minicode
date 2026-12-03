@@ -2211,8 +2211,16 @@ function waitForBrowserNavigation(entry, control) {
   });
 }
 
+const isBlankNavigationUrl = (value) => value === "about:blank";
+const ORIGIN_ONLY_BLANK_SAFE_ACTIONS = new Set([
+  "navigate", "create_tab", "close_tab",
+  "screenshot", "get_url", "get_text", "get_html", "get_dom", "wait_for_element",
+  "get_console_logs", "get_network_logs", "click", "type", "press_key", "scroll", "evaluate",
+]);
+
 async function authorizeBrowserOrigin(url, conversationId, entry, control) {
   if (!control.agentControl) return;
+  if (isBlankNavigationUrl(url)) return;
   const capture = control.browserCapture || { conversationId, windowInstanceId: entry.windowInstanceId };
   const subject = { url, origin: normalizeOrigin(url), resource: "origin", pageUrl: entry?.view.webContents.getURL() || url };
   for (;;) {
@@ -2277,7 +2285,27 @@ function captureControlRequest(payload, control) {
     capture.subjects.push(subject);
   };
   if (action === "history_search") addSubject("", "history");
-  else if (!["discover", "list_targets", "list_downloads"].includes(action)) {
+  else if (action === "create_tab") {
+    if (typeof command.target_id === "string" && command.target_id.trim()) {
+      throw new Error("create_tab creates a new tab and does not accept target_id.");
+    }
+    capture.target = { id: `agent_${randomUUID().replaceAll("-", "")}`, newTarget: true };
+    const requestedUrl = typeof command.url === "string" ? command.url.trim() : "";
+    if (requestedUrl && !isBlankNavigationUrl(requestedUrl)) {
+      const url = URL.parse(requestedUrl);
+      capture.workspaceNavigation = !url || url.protocol === "file:";
+      if (capture.workspaceNavigation) {
+        capture.decision = document.defaultOriginPolicy.access === "deny" ? "deny"
+          : document.approvalMode === "neverAsk" ? "allow" : "ask";
+      } else addSubject(requestedUrl, "origin");
+    }
+  } else if (action === "close_tab") {
+    const requestedId = typeof command.target_id === "string" ? command.target_id.trim() : "";
+    if (!requestedId) throw new Error("close_tab requires an explicit target_id.");
+    const entry = selectEntry(requestedId, conversationId, windowInstanceId);
+    capture.target = browserPageSnapshot(entry);
+    if (!isBlankNavigationUrl(capture.target.url)) addSubject(capture.target.url, "origin");
+  } else if (!["discover", "list_targets", "list_downloads"].includes(action)) {
     const requestedId = typeof command.target_id === "string" ? command.target_id.trim() : "";
     const hasPage = requestedId || Array.from(views.values()).some(entry => entry.conversationId === conversationId
       && entry.windowInstanceId === windowInstanceId);
@@ -2285,14 +2313,18 @@ function captureControlRequest(payload, control) {
     if (!entry && action !== "navigate") throw new Error("No embedded browser tab is available. Open the browser panel first.");
     capture.target = entry ? browserPageSnapshot(entry) : { id: `agent_${randomUUID().replaceAll("-", "")}`, newTarget: true };
     if (action === "navigate") {
-      const url = URL.parse(command.url);
-      capture.workspaceNavigation = !url || url.protocol === "file:";
-      if (capture.workspaceNavigation) {
-        capture.decision = document.defaultOriginPolicy.access === "deny" ? "deny"
-          : document.approvalMode === "neverAsk" ? "allow" : "ask";
-      } else addSubject(command.url, "origin");
+      if (!isBlankNavigationUrl(command.url)) {
+        const url = URL.parse(command.url);
+        capture.workspaceNavigation = !url || url.protocol === "file:";
+        if (capture.workspaceNavigation) {
+          capture.decision = document.defaultOriginPolicy.access === "deny" ? "deny"
+            : document.approvalMode === "neverAsk" ? "allow" : "ask";
+        } else addSubject(command.url, "origin");
+      }
     } else {
-      addSubject(capture.target.url, "origin");
+      if (!(isBlankNavigationUrl(capture.target.url) && ORIGIN_ONLY_BLANK_SAFE_ACTIONS.has(action))) {
+        addSubject(capture.target.url, "origin");
+      }
       if (["allow_download", "set_blob_download_origin"].includes(action)) addSubject(capture.target.url, "download");
       if (action === "upload_files") {
         addSubject(capture.target.url, "upload");
@@ -2375,9 +2407,10 @@ function admitCapturedBrowserRequest(payload, control) {
   for (const subject of approvedSubjects) if (subject.decision === "ask" && ["origin", "fullCdp"].includes(subject.resource)) {
     browserUseSessionGrants.set(browserUseGrantKey(capture, subject), true);
   }
-  const allowsNavigation = ["navigate", "click", "press_key", "evaluate", "cdp", "webmcp_invoke_tool"].includes(payload.action);
+  const allowsNavigation = ["navigate", "create_tab", "click", "press_key", "evaluate", "cdp", "webmcp_invoke_tool"].includes(payload.action);
+  const closesTarget = payload.action === "close_tab";
   return { ...control, assertPermissions, assertOriginalDocument, navigationRequests: new Set(), navigationErrors: [],
-    assertAfterDispatch: allowsNavigation ? () => { assertPermissions(); selectCapturedEntry(); } : assertOriginalDocument,
+    assertAfterDispatch: closesTarget ? assertPermissions : (allowsNavigation ? () => { assertPermissions(); selectCapturedEntry(); } : assertOriginalDocument),
     onTargetCreated(entry) { createdEntry = entry; createdPage = browserPageSnapshot(entry); },
     capturedTargetId: capture.target?.id };
 }
@@ -2395,7 +2428,7 @@ async function executeControlCommand(payload = {}, control = {}) {
   if (control.browserCapture?.target && !control.browserCapture.target.newTarget) register(views.get(viewKey(payload.window_instance_id, control.browserCapture.target.id)));
   try {
     const result = await dispatchControlCommand(payload, control);
-    if (control.agentControl && ["navigate", "click", "press_key", "evaluate", "cdp", "webmcp_invoke_tool"].includes(payload.action)) {
+    if (control.agentControl && ["navigate", "create_tab", "click", "press_key", "evaluate", "cdp", "webmcp_invoke_tool"].includes(payload.action)) {
       const ownedPages = new Set([...registered, ...[...views.values()].filter(entry => entry.activeBrowserRequests.get(payload.operation_id) === control)]);
       await Promise.all([...ownedPages].map(entry => waitForBrowserNavigation(entry, control)));
     }
@@ -2426,6 +2459,30 @@ async function dispatchControlCommand(payload = {}, control = {}) {
   }
   if (action === "history_search") return { ok: true, action, value: browserHistory.search({ text: payload.query ?? "", source: payload.source ?? "all" }) };
 
+  if (action === "create_tab") {
+    const requestedTargetId = control.capturedTargetId || `agent_${randomUUID().replaceAll("-", "")}`;
+    if (views.has(viewKey(windowInstanceId, requestedTargetId))) {
+      throw new Error("Embedded browser tab id already exists.");
+    }
+    const url = typeof payload.url === "string" && payload.url.trim() ? payload.url.trim() : "about:blank";
+    await create({ id: requestedTargetId, url, conversation_id: conversationId, window_instance_id: windowInstanceId }, control);
+    const entry = selectEntry(requestedTargetId, conversationId, windowInstanceId);
+    if (control.requestPresentation) emit(entry, "presentation-requested");
+    const waitMs = Math.max(0, Math.min(Number(payload.wait_ms) || 0, 5000));
+    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    return { ok: true, action, target: targetState(entry) };
+  }
+  if (action === "close_tab") {
+    const requestedTargetId = control.capturedTargetId ?? (typeof payload.target_id === "string" ? payload.target_id.trim() : "");
+    if (!requestedTargetId) throw new Error("close_tab requires an explicit target_id.");
+    const entry = selectEntry(requestedTargetId, conversationId, windowInstanceId);
+    claimAgentControl(entry, control);
+    control.assertOriginalDocument?.();
+    const target = targetState(entry);
+    submit();
+    closeEntry(entry);
+    return { ok: true, action, target, closed: true };
+  }
   if (action === "navigate") {
     const url = typeof payload.url === "string" ? payload.url.trim() : "";
     const requestedTargetId = control.capturedTargetId ?? (typeof payload.target_id === "string" ? payload.target_id.trim() : "");

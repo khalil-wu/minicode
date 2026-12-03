@@ -71,9 +71,19 @@ class CuaBrowserInvocation:
         if method == "execute":
             return result
         enabled = result["browserEnabled"]
-        return {"browserEnabled": enabled, "browser": result["browser"],
+        browser_type = str(result.get("browserType") or "iab").strip() or "iab"
+        setup_payload = {
+            "browserEnabled": enabled,
+            "browser": result["browser"],
+            "browserType": browser_type,
             "targets": result["targets"] if enabled else [],
-            "actions": sorted(CUA_BROWSER_ACTIONS) if enabled else []}
+            "actions": sorted(CUA_BROWSER_ACTIONS) if enabled else [],
+        }
+        if isinstance(result.get("apiSupportOverrides"), dict):
+            setup_payload["apiSupportOverrides"] = dict(result["apiSupportOverrides"])
+        if isinstance(result.get("disabledMemberIds"), list):
+            setup_payload["disabledMemberIds"] = [str(item) for item in result["disabledMemberIds"]]
+        return setup_payload
 
     async def finish(self):
         if self._finish_task is None:

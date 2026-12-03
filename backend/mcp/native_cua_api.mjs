@@ -85,6 +85,74 @@ const NEWTAB_OBSERVATION_EXEMPT_URLS = new Set([
   'chrome-extension://njkekoimnfiafpgdgahjjnmhckkfojea/newtab.html',
 ]);
 const AUTHORITY_ERROR_RE = /no matching active parent execution|original active js execution|original active execution/i;
+const BROWSER_MEMBER_SPECS = Object.freeze({
+  'Tabs.list': { action: 'list_targets' },
+  'Tabs.get': { action: 'list_targets' },
+  'Tabs.new': { action: 'create_tab', unsupportedByDefaultIn: ['mcpapps'] },
+  'Tabs.selected': { action: 'list_targets', unsupportedByDefaultIn: ['mcpapps'] },
+  'Tab.goto': { action: 'navigate', unsupportedByDefaultIn: ['mcpapps'] },
+  'Tab.close': { action: 'close_tab', unsupportedByDefaultIn: ['mcpapps'] },
+});
+
+function readEnvObject(nodeRepl) {
+  return (nodeRepl && typeof nodeRepl.env === 'object' && nodeRepl.env !== null)
+    ? nodeRepl.env
+    : (typeof process !== 'undefined' && process.env ? process.env : {});
+}
+
+function parseDisabledMembers(envValue, stateValue) {
+  const disabled = new Set();
+  if (typeof envValue === 'string' && envValue.trim()) {
+    try {
+      const parsed = JSON.parse(envValue);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) if (typeof item === 'string' && item.trim()) disabled.add(item.trim());
+      }
+    } catch {
+      for (const item of envValue.split(',')) if (item.trim()) disabled.add(item.trim());
+    }
+  }
+  if (Array.isArray(stateValue)) {
+    for (const item of stateValue) if (typeof item === 'string' && item.trim()) disabled.add(item.trim());
+  }
+  return disabled;
+}
+
+function parseApiSupportOverrides(envValue, stateValue) {
+  const overrides = {};
+  if (typeof envValue === 'string' && envValue.trim()) {
+    try {
+      const parsed = JSON.parse(envValue);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, val] of Object.entries(parsed)) {
+          if (typeof val === 'boolean') overrides[key] = val;
+        }
+      }
+    } catch {
+      // Ignore malformed env overrides
+    }
+  }
+  if (stateValue && typeof stateValue === 'object' && !Array.isArray(stateValue)) {
+    for (const [key, val] of Object.entries(stateValue)) {
+      if (typeof val === 'boolean') overrides[key] = val;
+    }
+  }
+  return overrides;
+}
+
+function normalizeBrowserUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    throw new Error('Browser URL must be a string.');
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error('Browser URL cannot be empty.');
+  }
+  if (trimmed === 'about:blank') return 'about:blank';
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return trimmed;
+  if (/\.html?$/i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
 
 function readValidPolicy(map, key) {
   if (typeof map !== 'object' || map === null || Array.isArray(map)) return undefined;
@@ -226,21 +294,24 @@ Legacy helpers remain available: app.getState(), app.screenshot(), app.click({x,
 Coordinates use physical pixels relative to the screenshot. ${macOS ? 'Take a screenshot before coordinate input; take another after the window moves or resizes. META/CMD is Command. Input requires Accessibility permission and the same original focused AX window.' : 'Input requires Windows to grant foreground to that same target.'}
 Selected targets belong to their original turn. Select again after turn completion or reset.
 ${macOS ? 'Window screenshots require Screen Recording permission and use ScreenCaptureKit for the exact selected window. Both app approval and macOS permissions are required.' : 'No Accessibility tree is exposed. PrintWindow can fail or return blank/protected content.'} Desktop capture is never substituted. Use nodeRepl.write for extra text.`;
-  const browserDocumentationBase = `MiniCode Embedded Browser API. It operates existing tabs only.
+  const browserDocumentationBase = `MiniCode Embedded Browser API.
 await cua.getState() returns ${computerEnabled ? '{windows,browser}' : '{browser}'} (plus errors if one surface fails) and prints the actual browser state and API documentation.
 let browser = await cua.getBrowser({id:'iab'}); let tab = await cua.getTab('<id from targets>', {browser:'iab'});
-getBrowser prints this documentation and the actual browser state. getTab automatically observes and prints the latest page state for ordinary pages; for chrome://newtab, chrome://newtab/, and Orbit's signed new-tab extension page it prints tab metadata without reading the page.
+let newTab = await cua.createBrowserTab('iab', 'https://example.com'); // creates a new tab (defaults to about:blank when url is omitted), leaves existing tabs untouched, navigates, and observes initial page state.
+getBrowser prints this documentation and the actual browser state. getTab and createBrowserTab automatically observe and print the latest page state for ordinary pages; for chrome://newtab, chrome://newtab/, and Orbit's signed new-tab extension page they print tab metadata without reading the page.
 await browser.listTabs() returns {targets:[{id,type,title,url,faviconUrl,active,loading,canGoBack,canGoForward}]}.
+browser.tabs provides list(), get(id), new() (creates a blank tab without emitting page state, when supported), and selected() (returns the active tab or undefined, when supported).
 await tab.getState() prints the actual get_dom response. await tab.screenshot() emits the actual page image through nodeRepl.emitImage and returns the original response.
+await tab.goto('https://example.com'); await tab.close(); // when supported by the browser capabilities; Tab has no activate/focus method.
 await tab.navigate({url:'...'}); await tab.click({selector:'...'}); await tab.type({selector:'...',text:'...',clear:true});
 await tab.keypress({key:'Enter'}); await tab.scroll({selector:'...',delta_x:0,delta_y:600});
 await tab.getUrl(); await tab.getText({max_chars:20000}); await tab.getHtml({max_chars:20000});
 await tab.waitForElement({selector:'...',timeout_ms:5000}); await tab.getConsoleLogs({wait_ms:100}); await tab.getNetworkLogs({wait_ms:100});
 await tab.evaluate({expression:'...'}); executes selected-page JavaScript, subject to the original browser policy.
-await browser.execute({action:'...',target_id:'<actual id>',...}); await tab.execute({action:'...',...}); pass the original BrowserControl parameters. Only actions from the actual setup.actions list are available. Tab methods retain that exact returned target.id.
+await browser.execute({action:'...',target_id:'<actual id>',...}); await tab.execute({action:'...',...}); pass the original BrowserControl parameters. Only actions from the actual setup.actions list (and enabled capability overrides) are available. Tab methods retain that exact returned target.id.
 For allow_download, pass the exact url before the action; for set_blob_download_origin, pass the current main-frame origin (or null to clear). list_downloads reports the actual conversation results. wait_for_file_chooser/upload_files retain the original chooser id and file_paths. history_search uses query/source/limit within the user's task.
-No createBrowserTab, tab close/activate, raw CDP, WebMCP or external-browser API is supplied. Select an existing target; never navigate another tab to simulate creating one.
-Navigation accepts public HTTP(S) URLs or existing workspace .html/.htm paths and applies the original network/preview ownership policy. Navigation acceptance, HTTP readiness and rendered-page verification are separate observations.
+Window selection options (window, sessionName, visible), raw CDP, WebMCP, tab.activate and external-browser APIs are not supplied.
+Navigation accepts about:blank, public HTTP(S) URLs, or existing workspace .html/.htm paths and applies the original network/preview ownership policy. Navigation acceptance, HTTP readiness and rendered-page verification are separate observations.
 Each browser action remains bound to the real current MCP execution, window and turn. Respect actual approvals and cleanup receipts. Await every operation; reset, timeout and cancellation await its original cleanup. Browser screenshots never use whole-desktop capture. Use nodeRepl.write for extra text.`;
 
   const getComputerDocumentation = () => {
@@ -267,14 +338,46 @@ Each browser action remains bound to the real current MCP execution, window and 
   };
 
   const setupBrowser = () => request('setup', {}, 'browser');
+  const resolveBrowserCapabilities = state => {
+    const env = readEnvObject(nodeRepl);
+    const rawBrowserType = typeof state?.browserType === 'string' && state.browserType.trim()
+      ? state.browserType.trim()
+      : (typeof env.CUA_REPL_BROWSER_TYPE === 'string' && env.CUA_REPL_BROWSER_TYPE.trim() ? env.CUA_REPL_BROWSER_TYPE.trim() : 'iab');
+    const rawActions = new Set(Array.isArray(state?.actions) ? state.actions : []);
+    const disabledMembers = parseDisabledMembers(env.CUA_REPL_BROWSER_DISABLED_MEMBERS, state?.disabledMemberIds);
+    const overrides = parseApiSupportOverrides(env.CUA_REPL_BROWSER_API_SUPPORT_OVERRIDES, state?.apiSupportOverrides);
+    const supportsMember = memberId => {
+      if (disabledMembers.has(memberId)) return false;
+      const spec = BROWSER_MEMBER_SPECS[memberId];
+      if (spec?.action && !rawActions.has(spec.action)) return false;
+      if (Object.hasOwn(overrides, memberId)) return overrides[memberId];
+      if (spec?.unsupportedByDefaultIn?.includes(rawBrowserType)) return false;
+      return true;
+    };
+    const effectiveActions = [...rawActions].filter(action => {
+      if (action === 'create_tab' && !supportsMember('Tabs.new')) return false;
+      if (action === 'close_tab' && !supportsMember('Tab.close')) return false;
+      if (action === 'navigate' && !supportsMember('Tab.goto')) return false;
+      return true;
+    });
+    return {
+      browserType: rawBrowserType,
+      supportsMember,
+      effectiveActions,
+      effectiveActionSet: new Set(effectiveActions),
+    };
+  };
   const selectBrowser = async selector => {
     const state = await setupBrowser();
     if (!state.browserEnabled) throw new Error('MiniCode Embedded Browser control is disabled in the actual host settings');
-    if (selector && selector.id !== 'iab' && selector.id !== state.browser) throw new Error('Only the actual MiniCode Embedded Browser is available');
+    const requestedId = typeof selector === 'string' ? selector : selector?.id;
+    if (requestedId && requestedId !== 'iab' && requestedId !== state.browser) {
+      throw new Error('Only the actual MiniCode Embedded Browser is available');
+    }
     return state;
   };
-  const browserExecutor = state => {
-    const actions = new Set(state.actions);
+  const browserExecutor = (state, capabilities = resolveBrowserCapabilities(state)) => {
+    const actions = capabilities.effectiveActionSet;
     return async args => {
       if (!actions.has(args.action)) throw new Error('The actual browser host does not expose action: ' + args.action);
       const result = await request('execute', args, 'browser');
@@ -291,19 +394,16 @@ Each browser action remains bound to the real current MCP execution, window and 
       return result;
     };
   };
-  const selectTab = async (id, options = { browser: 'iab' }) => {
-    const state = await selectBrowser({ id: options?.browser ?? 'iab' });
-    const target = state.targets.find(item => item.id === id && item.type === 'page');
-    if (!target) throw new Error('The actual browser has no existing page target: ' + id);
-    const execute = browserExecutor(state);
+  const buildTabHandle = (state, target, capabilities, execute) => {
     const invoke = (action, args = {}) => execute({ ...args, action, target_id: target.id });
-    const tab = { id: target.id, execute: args => invoke(args.action, args) };
-    if (state.actions.includes('get_dom')) tab.getState = async (opts = {}) => {
+    const actions = capabilities.effectiveActionSet;
+    const tab = { id: target.id, browserId: 'iab', execute: args => invoke(args.action, args) };
+    if (actions.has('get_dom')) tab.getState = async (opts = {}) => {
       const result = await invoke('get_dom');
       if (opts?.emit !== false) nodeRepl.write(result);
       return result;
     };
-    if (state.actions.includes('screenshot')) tab.screenshot = async () => {
+    if (actions.has('screenshot')) tab.screenshot = async () => {
       const result = await invoke('screenshot');
       if (result.ok !== false && result.data && result.mimeType) {
         await nodeRepl.emitImage({ data: result.data, mimeType: result.mimeType });
@@ -312,20 +412,147 @@ Each browser action remains bound to the real current MCP execution, window and 
       }
       return result;
     };
+    if (capabilities.supportsMember('Tab.goto')) {
+      tab.goto = async urlOrOpts => {
+        const rawUrl = typeof urlOrOpts === 'string'
+          ? urlOrOpts
+          : (urlOrOpts && typeof urlOrOpts === 'object' && typeof urlOrOpts.url === 'string' ? urlOrOpts.url : undefined);
+        const normalized = normalizeBrowserUrl(rawUrl);
+        return invoke('navigate', { url: normalized });
+      };
+    }
+    if (capabilities.supportsMember('Tab.close')) {
+      tab.close = () => invoke('close_tab');
+    }
     for (const [name, action] of Object.entries({ navigate: 'navigate', click: 'click', type: 'type', keypress: 'press_key', scroll: 'scroll',
       getUrl: 'get_url', getText: 'get_text', getHtml: 'get_html', waitForElement: 'wait_for_element',
       getConsoleLogs: 'get_console_logs', getNetworkLogs: 'get_network_logs', evaluate: 'evaluate' })) {
-      if (state.actions.includes(action)) tab[name] = args => invoke(action, args);
+      if (actions.has(action)) tab[name] = args => invoke(action, args);
     }
+    return Object.freeze(tab);
+  };
+  const observeAndEmitTab = async (state, target, capabilities, execute) => {
     const browserDoc = getBrowserDocumentation();
     if (NEWTAB_OBSERVATION_EXEMPT_URLS.has(target.url)) {
-      nodeRepl.write({ tab: target, documentation: browserDoc, actions: state.actions });
-      return Object.freeze(tab);
+      nodeRepl.write({ tab: target, documentation: browserDoc, actions: capabilities.effectiveActions });
+      return;
     }
-    const observationAction = state.actions.includes('get_ax_state') ? 'get_ax_state' : 'get_dom';
-    const initialState = await invoke(observationAction);
-    nodeRepl.write({ tab: target, state: initialState, documentation: browserDoc, actions: state.actions });
-    return Object.freeze(tab);
+    const observationAction = capabilities.effectiveActionSet.has('get_ax_state') ? 'get_ax_state' : 'get_dom';
+    if (!capabilities.effectiveActionSet.has(observationAction)) {
+      nodeRepl.write({ tab: target, documentation: browserDoc, actions: capabilities.effectiveActions });
+      return;
+    }
+    const initialState = await execute({ action: observationAction, target_id: target.id });
+    nodeRepl.write({ tab: target, state: initialState, documentation: browserDoc, actions: capabilities.effectiveActions });
+  };
+  const buildBrowserHandle = (state, capabilities, execute) => {
+    const listPageTargets = async () => {
+      const result = await execute({ action: 'list_targets' });
+      return Array.isArray(result?.targets) ? result.targets.filter(item => item.type === 'page') : [];
+    };
+    const tabs = {};
+    if (capabilities.supportsMember('Tabs.list')) {
+      tabs.list = async () => {
+        const pageTargets = await listPageTargets();
+        return pageTargets.map(target => buildTabHandle(state, target, capabilities, execute));
+      };
+    }
+    if (capabilities.supportsMember('Tabs.get')) {
+      tabs.get = async id => {
+        if (typeof id !== 'string' || !id.trim()) throw new Error('Tab id must be a non-empty string.');
+        const pageTargets = await listPageTargets();
+        const target = pageTargets.find(item => item.id === id);
+        if (!target) throw new Error('The actual browser has no existing page target: ' + id);
+        return buildTabHandle(state, target, capabilities, execute);
+      };
+    }
+    if (capabilities.supportsMember('Tabs.new')) {
+      tabs.new = async () => {
+        const result = await execute({ action: 'create_tab' });
+        const target = result?.target;
+        if (!target || typeof target.id !== 'string' || !target.id) {
+          throw new Error('The browser host did not return a created tab target.');
+        }
+        return buildTabHandle(state, target, capabilities, execute);
+      };
+    }
+    if (capabilities.supportsMember('Tabs.selected')) {
+      tabs.selected = async () => {
+        const pageTargets = await listPageTargets();
+        const active = pageTargets.find(item => item.active === true);
+        return active ? buildTabHandle(state, active, capabilities, execute) : undefined;
+      };
+    }
+    return Object.freeze({
+      id: 'iab',
+      browserId: 'iab',
+      name: state.browser,
+      browserType: capabilities.browserType,
+      execute,
+      tabs: Object.freeze(tabs),
+      async listTabs() { const result = await execute({ action: 'list_targets' }); nodeRepl.write(result); return result; },
+      getTab: id => selectTab(id),
+    });
+  };
+  const selectTab = async (id, options = { browser: 'iab' }) => {
+    const state = await selectBrowser({ id: options?.browser ?? 'iab' });
+    const capabilities = resolveBrowserCapabilities(state);
+    const target = state.targets.find(item => item.id === id && item.type === 'page');
+    if (!target) throw new Error('The actual browser has no existing page target: ' + id);
+    const execute = browserExecutor(state, capabilities);
+    const tab = buildTabHandle(state, target, capabilities, execute);
+    await observeAndEmitTab(state, target, capabilities, execute);
+    return tab;
+  };
+  const createBrowserTab = async (browserId, url, options) => {
+    if (typeof browserId !== 'string' || !browserId.trim()) {
+      throw new Error('browserId must be a non-empty string.');
+    }
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' || Array.isArray(options)) {
+        throw new Error('createBrowserTab options must be an object.');
+      }
+      if (options.window !== undefined) {
+        throw new Error(`Browser ${browserId} does not support window selection.`);
+      }
+      if (options.sessionName !== undefined) {
+        throw new Error(`Browser ${browserId} does not support sessionName selection.`);
+      }
+      if (options.visible !== undefined) {
+        throw new Error(`Browser ${browserId} does not support visible window options.`);
+      }
+    }
+    const normalizedUrl = url === undefined ? 'about:blank' : normalizeBrowserUrl(url);
+    const state = await selectBrowser({ id: browserId });
+    const capabilities = resolveBrowserCapabilities(state);
+    if (!capabilities.supportsMember('Tabs.new')) {
+      throw new Error(`Browser ${browserId} does not support creating tabs.`);
+    }
+    if (url !== undefined && !capabilities.supportsMember('Tab.goto')) {
+      throw new Error(`Browser ${browserId} does not support navigating tabs.`);
+    }
+    const execute = browserExecutor(state, capabilities);
+    const created = await execute({ action: 'create_tab' });
+    let target = created?.target;
+    if (!target || typeof target.id !== 'string' || !target.id) {
+      throw new Error('The browser host did not return a created tab target.');
+    }
+    const tab = buildTabHandle(state, target, capabilities, execute);
+    if (url !== undefined) {
+      try {
+        const navigated = await tab.goto(normalizedUrl);
+        if (navigated?.target && navigated.target.id === target.id) {
+          target = navigated.target;
+        }
+      } catch (error) {
+        if (typeof tab.close === 'function') {
+          try { await tab.close(); } catch { /* preserve original navigation error */ }
+        }
+        throw error;
+      }
+    }
+    await observeAndEmitTab(state, target, capabilities, execute);
+    return tab;
   };
   const api = {
     async getState() {
@@ -529,14 +756,13 @@ Each browser action remains bound to the real current MCP execution, window and 
   if (browserEnabled) {
     api.getBrowser = async selector => {
       const state = await selectBrowser(selector);
-      const execute = browserExecutor(state);
-      nodeRepl.write({ documentation: getBrowserDocumentation(), ...state });
-      return Object.freeze({ id: 'iab', name: state.browser, execute,
-        async listTabs() { const result = await execute({ action: 'list_targets' }); nodeRepl.write(result); return result; },
-        getTab: id => selectTab(id),
-      });
+      const capabilities = resolveBrowserCapabilities(state);
+      const execute = browserExecutor(state, capabilities);
+      nodeRepl.write({ documentation: getBrowserDocumentation(), ...state, actions: capabilities.effectiveActions });
+      return buildBrowserHandle(state, capabilities, execute);
     };
     api.getTab = selectTab;
+    api.createBrowserTab = createBrowserTab;
   }
   return Object.freeze(api);
 }
