@@ -3239,6 +3239,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               <>
                 <SelectMenu
                   className="mc-editor-indent-select"
+                  popoverClassName="mc-editor-select-popover"
                   ariaLabel={tr("缩进模式与宽度")}
                   title={bufferFormat.insertSpaces ? tr("Spaces: {v0}", { v0: bufferFormat.tabSize }) : tr("Tabs: {v0}", { v0: bufferFormat.tabSize })}
                   align="end"
@@ -3291,6 +3292,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             {activeTab && canAskAboutSelection && !canRenderMarkdown ? (
               <SelectMenu
                 className="mc-editor-language-select"
+                popoverClassName="mc-editor-select-popover"
                 ariaLabel={tr("文件语言")}
                 title={tr("更改文件语言模式；纯文本不会显示语法颜色")}
                 align="end"
@@ -3443,6 +3445,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const canCloseTabsToRight = ctxIndex >= 0 && tabs.slice(ctxIndex + 1).some((tab) => !tab.pinned);
         return (
         <ContextMenu
+          className="mc-editor-menu-surface"
           position={{ x: ctxMenu.x, y: ctxMenu.y }}
           onClose={() => setCtxMenu(null)}
           items={[

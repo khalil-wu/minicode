@@ -457,4 +457,17 @@ describe("FileContextMenu desktop deletion", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "复制相对路径" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expectedRelative));
   });
+
+  it("tags the portaled explorer context menu with the editor-scoped menu surface class", () => {
+    render(
+      <FileContextMenu
+        menu={{ path: "src/app.ts", isDir: false, x: 10, y: 10 }}
+        workingDirectory="C:/repo"
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const menu = screen.getByRole("menu");
+    expect(menu.classList.contains("mc-editor-menu-surface")).toBe(true);
+  });
 });

@@ -293,6 +293,7 @@ export const FileContextMenu = ({
 
   return (
     <ContextMenu
+      className="mc-editor-menu-surface"
       position={{ x: menu.x, y: menu.y }}
       items={items.map(({ action, ...item }) => ({ ...item, onClick: action }))}
       onClose={onClose}
