@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import base64
 from dataclasses import replace
-import gzip
+import io
 import json
 import ntpath
 from pathlib import Path
 import posixpath
 import sys
+import tokenize
+import zlib
 
 from backend.mcp.node_repl import _SERVER
 
@@ -17,6 +19,35 @@ PROVIDER = "minicode-win32"
 MACOS_PROVIDER = "minicode-macos"
 NATIVE_PROVIDER = "minicode-native"
 NATIVE_PROVIDERS = (PROVIDER, MACOS_PROVIDER, NATIVE_PROVIDER)
+_B85_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+
+
+def _strip_py_comments(source: str) -> str:
+    tokens = [tok for tok in tokenize.generate_tokens(io.StringIO(source).readline) if tok.type != tokenize.COMMENT]
+    return tokenize.untokenize(tokens)
+
+
+def _compact_js(source: str) -> str:
+    out: list[str] = []
+    in_template = False
+    for line in source.splitlines():
+        if not in_template:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            out.append(stripped)
+        else:
+            out.append(line)
+        # Track unescaped backticks so multiline template literals keep exact indentation.
+        escaped = False
+        for ch in line:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "`":
+                in_template = not in_template
+    return "\n".join(out)
 
 
 def is_native_cua(config):
@@ -52,38 +83,49 @@ def build_native_bootstrap(*, python, app_access, native_source=None, approval_h
             "nativeHelper": native_helper, "enabledSurfaces": list(enabled_surfaces)}
         return ("const {startNativeCua}=await import(" + json.dumps((ROOT / "native_cua_entry.mjs").as_uri())
             + ");await startNativeCua(" + json.dumps(options, separators=(",", ":")) + ");")
-    python_bundle = None
+    session_src = ""
+    receiver_src = ""
     python_prefix = ""
     if "computer" in enabled_surfaces:
         module_name = {PROVIDER: "native_cua_windows.py", MACOS_PROVIDER: "native_cua_macos.py"}[implementation]
         source = native_source if native_source is not None else (ROOT / module_name).read_text(encoding="utf-8")
         # The remote payload executes the same shared session and platform receiver;
         # no receiving checkout is assumed or duplicated into a compatibility shim.
-        python_bundle = {"session": (ROOT / "native_cua_session.py").read_text(encoding="utf-8"),
-            "receiver": source.replace("\nfrom backend.mcp.native_cua_session import NativeCuaSession\n", "\n")}
+        session_src = _strip_py_comments((ROOT / "native_cua_session.py").read_text(encoding="utf-8"))
+        receiver_src = _strip_py_comments(source).replace("\nfrom backend.mcp.native_cua_session import NativeCuaSession\n", "\n")
         python_prefix = "import sys;sys.path.insert(0," + repr(python_module_root) + ");" if python_module_root is not None else ""
     options = {"python": python, "pythonSource": None, "appAccess": app_access, "approvalHome": approval_home,
         "implementation": implementation, "nativeHelper": native_helper, "enabledSurfaces": list(enabled_surfaces)}
-    sources = {"api": (ROOT / "native_cua_api.mjs").read_text(encoding="utf-8"),
-        "bridge": (ROOT / "native_cua_bridge.mjs").read_text(encoding="utf-8"), "node": _SERVER,
-        "pythonBundle": python_bundle, "pythonPrefix": python_prefix}
-    # Compress actual source together once. Nesting base64 module URLs or
-    # pre-compressed Python bundles before compression inflates the captured
-    # Windows execution wrapper past CreateProcess's 32 KiB argv limit.
-    module = ("const sources=" + json.dumps(sources, separators=(",", ":")) + ";\n"
-        "const asModule=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');\n"
-        "const options=" + json.dumps(options, separators=(",", ":")) + ";\n"
-        "if(sources.pythonBundle){const {gzipSync}=await import('node:zlib');"
-        "const c=gzipSync(JSON.stringify(sources.pythonBundle)).toString('base64');"
-        "options.pythonSource=sources.pythonPrefix+\"import base64,gzip,json;native_bundle=json.loads(gzip.decompress(base64.b64decode('\"+c+\"')));exec(native_bundle['session']);exec(native_bundle['receiver'])\";}\n"
-        "options.apiModule=asModule(sources.api);\n"
-        "const {createNativeCuaExtension}=await import(asModule(sources.bridge));\n"
-        "globalThis.__minicodeNodeReplExtension=({send})=>createNativeCuaExtension({...options,send});\n"
-        "await import(asModule(sources.node));")
-    payload = base64.b64encode(gzip.compress(module.encode(), mtime=0)).decode()
-    return ("await import('data:text/javascript;base64,' + "
-        "(await import('node:zlib')).gunzipSync(Buffer.from('" + payload
-        + "', 'base64')).toString('base64'))")
+    parts = [
+        _compact_js((ROOT / "native_cua_api.mjs").read_text(encoding="utf-8")),
+        _compact_js((ROOT / "native_cua_bridge.mjs").read_text(encoding="utf-8")),
+        _compact_js(_SERVER),
+        session_src,
+        receiver_src,
+        python_prefix,
+        json.dumps(options, separators=(",", ":")),
+    ]
+    # Pack raw sources once with NUL separators + zlib level-9 + RFC 1924 Base85
+    # (no quotes or backslashes, 1.25x vs base64 1.33x) so the remote Windows
+    # command line stays comfortably below CreateProcess's 32,767-char limit.
+    payload = base64.b85encode(zlib.compress("\x00".join(parts).encode("utf-8"), level=9)).decode("ascii")
+    return (
+        'const A="' + _B85_ALPHABET + '",s=\'' + payload + "',"
+        "o=Buffer.alloc(Math.floor(s.length/5)*4+Math.max(0,s.length%5-1));let p=0;"
+        "for(let i=0;i<s.length;i+=5){let v=0,n=Math.min(5,s.length-i);"
+        "for(let j=0;j<5;j++)v=v*85+(j<n?A.indexOf(s[i+j]):84);"
+        "for(let j=3;j>=4-(n===5?4:n-1);j--)o[p++]=(v>>>(j*8))&255;}"
+        "const Z=await import('node:zlib');"
+        "const [api,bridge,node,sess,recv,pfx,optStr]=Z.inflateSync(o).toString().split('\\0');"
+        "const options=JSON.parse(optStr);"
+        "if(recv){const c=Z.gzipSync(JSON.stringify({session:sess,receiver:recv})).toString('base64');"
+        "options.pythonSource=pfx+\"import base64,gzip,json;native_bundle=json.loads(gzip.decompress(base64.b64decode('\"+c+\"')));exec(native_bundle['session']);exec(native_bundle['receiver'])\";}"
+        "const asM=t=>'data:text/javascript;base64,'+Buffer.from(t).toString('base64');"
+        "options.apiModule=asM(api);"
+        "const {createNativeCuaExtension}=await import(asM(bridge));"
+        "globalThis.__minicodeNodeReplExtension=({send})=>createNativeCuaExtension({...options,send});"
+        "await import(asM(node));"
+    )
 
 
 def native_cua_config(selected, attachment, app_access):

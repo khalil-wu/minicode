@@ -11,7 +11,11 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
   if (platform === 'win32' && appAccess.windows?.exes?.length) throw new Error('MiniCode native CUA does not implement Windows publisher/signer rules');
   const approvals = new Map(), kernelTurns = new Map(), grants = new Set(), cleanupPins = new Map();
   const persistModes = approvalHome ? ['session', 'always'] : ['session'];
-  const publicMethods = new Set(['list_windows', 'select_window', 'get_state', 'screenshot', 'click', 'move', 'type_text', 'keypress', 'scroll', 'focus']);
+  const publicMethods = new Set([
+    'list_windows', 'select_window', 'get_state', 'screenshot',
+    'click', 'move', 'drag', 'type_text', 'keypress', 'press_key',
+    'scroll', 'focus', 'paste', 'set_value', 'select_text', 'perform_secondary_action',
+  ]);
   let helper, failure, closed = false, sequence = 0;
   const keyFor = owner => JSON.stringify([owner.session_id, owner.turn_id]);
   const ownerFor = metadata => {
@@ -77,13 +81,16 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
       args = { ...args, target: randomUUID() };
       // Allocate the nonce before selection so cancellation owns its cleanup,
       // even when native selection has not returned yet.
-      entry.pins.set(args.target, { window_id: args.window_id, target: args.target, owner });
+      entry.pins.set(args.target, { window_id: args.window_id ?? args.windowId ?? null, target: args.target, owner });
     }
     const result = await new Promise((resolve, reject) => {
       const id = ++sequence;
       entry.pending.set(id, { resolve, reject, owner });
       entry.child.stdin.write(JSON.stringify({ id, method, args, owner }) + '\n');
     });
+    if (method === 'select_window' && result?.window_id) {
+      entry.pins.set(args.target, { window_id: result.window_id, target: args.target, owner });
+    }
     if (method === 'end_turn') for (const [token, pin] of entry.pins) if (keyFor(pin.owner) === keyFor(owner)) entry.pins.delete(token);
     return result;
   };

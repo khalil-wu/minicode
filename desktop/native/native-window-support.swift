@@ -40,12 +40,17 @@ func attribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef? {
 
 final class AccessibilityTree {
     private var visited: [CFHashCode: [AXUIElement]] = [:]
+    private var nextIndex: Int = 0
+    private(set) var elementsByIndex: [Int: AXUIElement] = [:]
 
     func read(_ element: AXUIElement) throws -> [String: Any]? {
         let hash = CFHash(element)
         if visited[hash]?.contains(where: { CFEqual($0, element) }) == true { return nil }
         visited[hash, default: []].append(element)
-        var node: [String: Any] = [:]
+        let index = nextIndex
+        nextIndex += 1
+        elementsByIndex[index] = element
+        var node: [String: Any] = ["element_index": index]
         for (key, name) in [("role", kAXRoleAttribute), ("subrole", kAXSubroleAttribute),
                             ("title", kAXTitleAttribute), ("description", kAXDescriptionAttribute),
                             ("value", kAXValueAttribute), ("help", kAXHelpAttribute),
@@ -57,6 +62,11 @@ final class AccessibilityTree {
                 else if let strings = value as? [String] { node[key] = strings }
             }
         }
+        var actionNamesRef: CFArray?
+        if AXUIElementCopyActionNames(element, &actionNamesRef) == .success,
+           let actionNames = actionNamesRef as? [String], !actionNames.isEmpty {
+            node["actions"] = actionNames
+        }
         var children: [[String: Any]] = []
         // Rows and contents can expose logical children outside a scroll view.
         // AXParent/AXWindow would introduce back edges into this native graph.
@@ -67,6 +77,33 @@ final class AccessibilityTree {
         }
         if !children.isEmpty { node["children"] = children }
         return node
+    }
+
+    func formatText(_ node: [String: Any], depth: Int = 0) -> String {
+        var lines: [String] = []
+        appendFormatted(node, depth: depth, into: &lines)
+        return lines.joined(separator: "\n")
+    }
+
+    private func appendFormatted(_ node: [String: Any], depth: Int, into lines: inout [String]) {
+        let indent = String(repeating: "  ", count: depth)
+        let idx = node["element_index"] as? Int ?? 0
+        let role = node["role"] as? String ?? "AXElement"
+        let subrole = (node["subrole"] as? String).map { "(\($0))" } ?? ""
+        var parts = ["\(indent)[\(idx)] \(role)\(subrole)"]
+        if let title = node["title"] as? String, !title.isEmpty { parts.append("title=\(title.debugDescription)") }
+        if let desc = node["description"] as? String, !desc.isEmpty { parts.append("desc=\(desc.debugDescription)") }
+        if let val = node["value"] {
+            let text = String(describing: val)
+            if !text.isEmpty { parts.append("value=\(text.debugDescription)") }
+        }
+        if let actions = node["actions"] as? [String], !actions.isEmpty {
+            parts.append("actions=[\(actions.joined(separator: ","))]")
+        }
+        lines.append(parts.joined(separator: " "))
+        if let children = node["children"] as? [[String: Any]] {
+            for child in children { appendFormatted(child, depth: depth + 1, into: &lines) }
+        }
     }
 }
 

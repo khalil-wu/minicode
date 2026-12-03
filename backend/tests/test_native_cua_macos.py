@@ -218,3 +218,126 @@ async def test_production_macos_companion_reads_actual_windows_and_closes_its_na
         and record.args[2].get("pid") == parent]
     assert len(receipts) == 1 and receipts[0]["code"] == 0
     assert receipts[0]["reason"] == "natural exit"
+
+
+@pytest.mark.asyncio
+async def test_mac_codex_list_apps_and_get_app_selectors_and_initial_ax_emission(tmp_path, monkeypatch, mac_wire):
+    async with native_companion(tmp_path, monkeypatch,
+            choice={"action": "accept", "content": {"persist": "session"}}, provider=MACOS_PROVIDER,
+            receiving_os="macos", receiver_source=mac_wire.source) as case:
+        listed = await case.client.call_tool("js", {"code": """
+            const apps = await cua.listApps({ emit: false });
+            nodeRepl.write(JSON.stringify({ count: apps.length, first: apps[0] }));
+        """}, request_owner=REQUEST_OWNER)
+        assert not listed.is_error, text(listed)
+        parsed = json.loads(text(listed))
+        assert parsed["count"] == 1
+        assert parsed["first"]["id"] == "fixture.mac.editor"
+        assert parsed["first"]["isRunning"] is True
+        assert parsed["first"]["windows"][0]["id"] == 11
+
+        # Select by app display name: triggers approval and emits initial AX tree text automatically.
+        by_name = await case.client.call_tool("js", {"code": """
+            const app = await cua.getApp("Fixture Mac Editor");
+            nodeRepl.write(JSON.stringify({ window_id: app.window_id, app_id: app.app_id, name: app.name }));
+        """}, request_owner=REQUEST_OWNER)
+        assert not by_name.is_error, text(by_name)
+        assert len(case.approvals) == 1
+        assert case.approvals[0]["_meta"]["tool_params"]["app"] == "fixture.mac.editor"
+        assert "[0] AXWindow" in text(by_name)
+        assert "[1] AXTextArea" in text(by_name) and "unsaved fixture draft" in text(by_name)
+
+        # Select by bundle ID, .app path, { windowId }, and { window_id } (session already approved).
+        selectors = await case.client.call_tool("js", {"code": """
+            const a1 = await cua.getApp("fixture.mac.editor");
+            const a2 = await cua.getApp("/fixture/Mac Editor.app");
+            const a3 = await cua.getApp({ windowId: 11 });
+            const a4 = await cua.getApp({ window_id: "11" });
+            let missingErr = "";
+            try { await cua.getApp("Nonexistent App"); } catch (e) { missingErr = e.message; }
+            nodeRepl.write(JSON.stringify({
+                ids: [a1.window_id, a2.window_id, a3.window_id, a4.window_id],
+                missingErr,
+            }));
+        """}, request_owner=REQUEST_OWNER)
+        assert not selectors.is_error, text(selectors)
+        assert len(case.approvals) == 1
+        assert '"ids":["11","11","11","11"]' in text(selectors)
+        assert "No running window found for app" in text(selectors)
+
+
+@pytest.mark.asyncio
+async def test_mac_codex_app_methods_and_validation_parity(tmp_path, monkeypatch, mac_wire):
+    async with native_companion(tmp_path, monkeypatch,
+            choice={"action": "accept", "content": {"persist": "session"}}, provider=MACOS_PROVIDER,
+            receiving_os="macos", receiver_source=mac_wire.source) as case:
+        result = await case.client.call_tool("js", {"code": """
+            const app = await cua.getApp("Fixture Mac Editor");
+            const diffState = await app.getAXState({ emit: false });
+            const fullState = await app.getAXState({ disableDiffing: true, emit: false });
+            const silentShot = await app.getScreenshot({ emit: false });
+            const both = await app.getAXStateAndScreenshot({ disableDiffing: true });
+
+            await app.click(5);
+            await app.click([10, 20], { mouseButton: "r", clickCount: 2, key: "Shift", durationMs: 500 });
+            await app.drag([1, 2], [3, 4]);
+            await app.scroll(5, "down", 2);
+            await app.scroll([10, 20], "up", 1);
+            await app.selectText(5, "draft", { prefix: "fixture ", suffix: "", selectionType: "extend" });
+            await app.setValue(5, "hello");
+            await app.performSecondaryAction(5, "AXShowMenu");
+            await app.paste("copied", { format: "md" });
+            await app.typeText("typed");
+            await app.pressKey("CMD+A", { durationMs: 500 });
+
+            const errors = {};
+            try { await app.scroll(5, "down", { pixels: 100 }); } catch (e) { errors.scrollPixels = e.message; }
+            try { await app.typeText("nope", 5); } catch (e) { errors.typeElement = e.message; }
+            try { await app.pressKey("A", { durationMs: 30001 }); } catch (e) { errors.badDuration = e.message; }
+
+            nodeRepl.write(JSON.stringify({
+                diffState,
+                hasAxWindow: fullState.includes("[0] AXWindow"),
+                isUint8: ArrayBuffer.isView(silentShot) && Object.prototype.toString.call(silentShot) === "[object Uint8Array]",
+                pngMagic: Array.from(silentShot.slice(0, 4)),
+                bothHasState: both.state.includes("[1] AXTextArea"),
+                bothIsUint8: ArrayBuffer.isView(both.screenshot) && Object.prototype.toString.call(both.screenshot) === "[object Uint8Array]",
+                errors,
+            }));
+        """}, request_owner=REQUEST_OWNER)
+        assert not result.is_error, text(result)
+        # Only getAXStateAndScreenshot emitted an image (silentShot had emit: false).
+        assert len([item for item in result.content if item["type"] == "image"]) == 1
+        summary = json.loads(result.content[-1]["text"])
+        assert summary["diffState"] == "(no accessibility changes)"
+        assert summary["hasAxWindow"] is True
+        assert summary["isUint8"] is True
+        assert summary["pngMagic"] == [0x89, 0x50, 0x4E, 0x47]
+        assert summary["bothHasState"] is True
+        assert summary["bothIsUint8"] is True
+        assert "pages, not pixels" in summary["errors"]["scrollPixels"]
+        assert "only supported on Linux" in summary["errors"]["typeElement"]
+        assert "0 to 30000" in summary["errors"]["badDuration"]
+
+        native_calls = [row for row in rows(case.log) if row.get("native_mac") and row.get("method")]
+        by_method = {}
+        for call in native_calls:
+            by_method.setdefault(call["method"], []).append(call["args"])
+
+        assert by_method["click"][0]["element_index"] == 5
+        assert by_method["click"][1]["x"] == 10 and by_method["click"][1]["y"] == 20
+        assert by_method["click"][1]["mouse_button"] == "right"
+        assert by_method["click"][1]["click_count"] == 2
+        assert by_method["click"][1]["key"] == "Shift"
+        assert by_method["click"][1]["duration"] == 0.5
+        assert by_method["drag"][0]["from_x"] == 1 and by_method["drag"][0]["to_y"] == 4
+        assert by_method["scroll"][0]["element_index"] == 5 and by_method["scroll"][0]["direction"] == "down" and by_method["scroll"][0]["pages"] == 2
+        assert by_method["scroll"][1]["x"] == 10 and by_method["scroll"][1]["direction"] == "up" and by_method["scroll"][1]["pages"] == 1
+        assert by_method["select_text"][0]["element_index"] == 5 and by_method["select_text"][0]["text"] == "draft"
+        assert by_method["select_text"][0]["prefix"] == "fixture " and by_method["select_text"][0]["selection_type"] == "extend"
+        assert by_method["set_value"][0]["element_index"] == 5 and by_method["set_value"][0]["value"] == "hello"
+        assert by_method["perform_secondary_action"][0]["element_index"] == 5 and by_method["perform_secondary_action"][0]["action"] == "AXShowMenu"
+        assert by_method["paste"][0]["text"] == "copied" and by_method["paste"][0]["format"] == "md"
+        assert by_method["type_text"][0]["text"] == "typed"
+        assert by_method["press_key"][0]["key"] == "CMD+A" and by_method["press_key"][0]["duration"] == 0.5
+

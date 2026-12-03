@@ -31,11 +31,27 @@ private struct CuaArguments: Decodable {
     let target: String?
     let text: String?
     let keys: [String]?
+    let key: String?
     let x: Double?
     let y: Double?
+    let from_x: Double?
+    let from_y: Double?
+    let to_x: Double?
+    let to_y: Double?
     let button: String?
+    let mouse_button: String?
     let click_count: Int?
     let delta: Int32?
+    let direction: String?
+    let pages: Double?
+    let duration: Double?
+    let element_index: Int?
+    let value: String?
+    let format: String?
+    let prefix: String?
+    let suffix: String?
+    let selection_type: String?
+    let action: String?
 
     var windowNumber: UInt32 {
         get throws {
@@ -77,6 +93,7 @@ private final class PinnedWindow {
     let identity: ProcessIdentity
     var accessibilityWindow: AXUIElement?
     var coordinates: CoordinateSpace?
+    var axElements: [Int: AXUIElement] = [:]
 
     init(_ windowNumber: UInt32, _ identity: ProcessIdentity) {
         self.windowNumber = windowNumber
@@ -246,19 +263,46 @@ private final class CuaRuntime {
         return pin
     }
 
-    private func point(_ args: CuaArguments, _ pin: PinnedWindow) throws -> CGPoint {
+    private func mapPoint(x: Double?, y: Double?, _ pin: PinnedWindow) throws -> CGPoint {
         guard let coordinates = pin.coordinates else {
             throw CaptureFailure("Take a screenshot of the selected window before using image coordinates.")
         }
         guard try nativeWindowFrame(windowRecord(pin.windowNumber)) == coordinates.frame else {
             throw CaptureFailure("The selected window moved or resized; take another screenshot before sending coordinates.")
         }
-        guard let x = args.x, let y = args.y, x >= 0, y >= 0,
+        guard let x = x, let y = y, x >= 0, y >= 0,
               x < Double(coordinates.width), y < Double(coordinates.height) else {
             throw CaptureFailure("Input coordinates must remain inside the selected window image.")
         }
         return CGPoint(x: coordinates.frame.minX + CGFloat(x) * coordinates.frame.width / CGFloat(coordinates.width),
                        y: coordinates.frame.minY + CGFloat(y) * coordinates.frame.height / CGFloat(coordinates.height))
+    }
+
+    private func point(_ args: CuaArguments, _ pin: PinnedWindow) throws -> CGPoint {
+        return try mapPoint(x: args.x, y: args.y, pin)
+    }
+
+    private func resolveAxElement(_ index: Int?, _ pin: PinnedWindow) throws -> AXUIElement {
+        guard let index = index else {
+            throw CaptureFailure("This accessibility action requires an element_index.")
+        }
+        guard let element = pin.axElements[index] else {
+            throw CaptureFailure("Accessibility element index \(index) was not found; call getAXState() first.")
+        }
+        return element
+    }
+
+    private func axElementCenter(_ element: AXUIElement) throws -> CGPoint {
+        guard let frame = try accessibilityWindowFrame(element) else {
+            throw CaptureFailure("Accessibility element does not expose a screen position and size.")
+        }
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    private func sleepDuration(_ seconds: Double?) async throws {
+        guard let seconds = seconds, seconds > 0 else { return }
+        let clamped = min(seconds, 30.0)
+        try await Task.sleep(nanoseconds: UInt64((clamped * 1_000_000_000.0).rounded()))
     }
 
     private func post(_ event: CGEvent, _ args: CuaArguments) throws {
@@ -301,13 +345,28 @@ private final class CuaRuntime {
         }
     }
 
-    private func keypress(_ names: [String], _ args: CuaArguments) async throws {
-        let codes: [String: CGKeyCode] = ["A":0,"S":1,"D":2,"F":3,"H":4,"G":5,"Z":6,"X":7,"C":8,"V":9,
+    private func keyCodeTable() -> [String: CGKeyCode] {
+        return ["A":0,"S":1,"D":2,"F":3,"H":4,"G":5,"Z":6,"X":7,"C":8,"V":9,
             "B":11,"Q":12,"W":13,"E":14,"R":15,"Y":16,"T":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,
-            "9":25,"7":26,"8":28,"0":29,"O":31,"U":32,"I":34,"P":35,"L":37,"J":38,"K":40,"N":45,"M":46,
-            "ENTER":36,"TAB":48,"SPACE":49,"BACKSPACE":51,"ESC":53,"META":55,"CMD":55,"COMMAND":55,
-            "SHIFT":56,"ALT":58,"OPTION":58,"CTRL":59,"CONTROL":59,"HOME":115,"PAGEUP":116,
-            "DELETE":117,"END":119,"PAGEDOWN":121,"LEFT":123,"RIGHT":124,"DOWN":125,"UP":126]
+            "EQUAL":24,"=":24,"9":25,"7":26,"MINUS":27,"-":27,"8":28,"0":29,"]":30,"O":31,"U":32,"[":33,
+            "I":34,"P":35,"ENTER":36,"RETURN":36,"L":37,"J":38,"'":39,"K":40,";":41,"\\":42,",":43,"/":44,
+            "N":45,"M":46,".":47,"TAB":48,"SPACE":49,"`":50,"BACKSPACE":51,"ESC":53,"ESCAPE":53,
+            "META":55,"CMD":55,"COMMAND":55,"SUPER":55,"SUPER_L":55,"SHIFT":56,"SHIFT_L":56,
+            "ALT":58,"OPTION":58,"ALT_L":58,"CTRL":59,"CONTROL":59,"CONTROL_L":59,
+            "KP_0":82,"KP_1":83,"KP_2":84,"KP_3":85,"KP_4":86,"KP_5":87,"KP_6":88,"KP_7":89,"KP_8":91,"KP_9":92,
+            "F5":96,"F6":97,"F7":98,"F3":99,"F8":100,"F9":101,"F11":103,"F10":109,"F12":111,
+            "HOME":115,"PAGEUP":116,"PAGE_UP":116,"PRIOR":116,"DELETE":117,"F4":118,"END":119,"F2":120,
+            "PAGEDOWN":121,"PAGE_DOWN":121,"NEXT":121,"F1":122,"LEFT":123,"RIGHT":124,"DOWN":125,"UP":126]
+    }
+
+    private func parseKeyChord(_ keySpec: String) -> [String] {
+        let trimmed = keySpec.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "+" { return ["="] }
+        return trimmed.split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    private func keypress(_ names: [String], _ args: CuaArguments, holdSeconds: Double? = nil) async throws {
+        let codes = keyCodeTable()
         let modifiers: [CGKeyCode: CGEventFlags] = [55:.maskCommand, 56:.maskShift, 58:.maskAlternate, 59:.maskControl]
         let keys = try names.map { name -> CGKeyCode in
             guard let code = codes[name.uppercased()] else { throw CaptureFailure("Unsupported macOS key: \(name).") }
@@ -326,6 +385,7 @@ private final class CuaRuntime {
             try post(down, args)
             await Task.yield()
         }
+        try await sleepDuration(holdSeconds)
         for code in keys.reversed() {
             if let modifier = modifiers[code] { flags.subtract(modifier) }
             let up = pressedKeys[code]!.1
@@ -333,6 +393,100 @@ private final class CuaRuntime {
             try post(up, args)
             pressedKeys.removeValue(forKey: code)
             await Task.yield()
+        }
+    }
+
+    private func modifierFlagForKey(_ keyName: String?) throws -> (CGKeyCode, CGEventFlags)? {
+        guard let keyName = keyName?.trimmingCharacters(in: .whitespacesAndNewlines), !keyName.isEmpty else { return nil }
+        let codes = keyCodeTable()
+        let modifiers: [CGKeyCode: CGEventFlags] = [55:.maskCommand, 56:.maskShift, 58:.maskAlternate, 59:.maskControl]
+        guard let code = codes[keyName.uppercased()], let flag = modifiers[code] else {
+            throw CaptureFailure("Unsupported macOS click modifier key: \(keyName).")
+        }
+        return (code, flag)
+    }
+
+    private func pasteText(_ text: String, format: String, _ args: CuaArguments) async throws {
+        let pasteboard = NSPasteboard.general
+        let savedItems: [[(NSPasteboard.PasteboardType, Data)]] = (pasteboard.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        }
+        defer {
+            pasteboard.clearContents()
+            if !savedItems.isEmpty {
+                let restored: [NSPasteboardItem] = savedItems.map { pairs in
+                    let item = NSPasteboardItem()
+                    for (type, data) in pairs { item.setData(data, forType: type) }
+                    return item
+                }
+                pasteboard.writeObjects(restored)
+            }
+        }
+        pasteboard.clearContents()
+        if format.lowercased() == "html" {
+            pasteboard.setString(text, forType: .html)
+        }
+        pasteboard.setString(text, forType: .string)
+        try await keypress(["CMD", "V"], args)
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    private func setAxValue(_ args: CuaArguments, _ pin: PinnedWindow) throws {
+        let element = try resolveAxElement(args.element_index, pin)
+        guard let value = args.value else { throw CaptureFailure("The set_value operation requires value.") }
+        let status = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFTypeRef)
+        guard status == .success else {
+            throw CaptureFailure("Accessibility set_value failed (\(status.rawValue)).")
+        }
+    }
+
+    private func selectAxText(_ args: CuaArguments, _ pin: PinnedWindow) throws {
+        let element = try resolveAxElement(args.element_index, pin)
+        guard let targetText = args.text else { throw CaptureFailure("The select_text operation requires text.") }
+        guard let current = try attribute(element, kAXValueAttribute) as? String else {
+            throw CaptureFailure("Accessibility element does not expose an editable string value.")
+        }
+        let prefix = args.prefix ?? ""
+        let suffix = args.suffix ?? ""
+        let pattern = prefix + targetText + suffix
+        let nsCurrent = current as NSString
+        let found = nsCurrent.range(of: pattern)
+        guard found.location != NSNotFound else {
+            throw CaptureFailure("Target text was not found in the accessibility element.")
+        }
+        let prefixLen = (prefix as NSString).length
+        let textLen = (targetText as NSString).length
+        let matchLoc = found.location + prefixLen
+        let selectionType = args.selection_type ?? "text"
+        var range: CFRange
+        switch selectionType {
+        case "cursor_before": range = CFRange(location: matchLoc, length: 0)
+        case "cursor_after": range = CFRange(location: matchLoc + textLen, length: 0)
+        default: range = CFRange(location: matchLoc, length: textLen)
+        }
+        guard let axRange = AXValueCreate(.cfRange, &range) else {
+            throw CaptureFailure("Could not encode CFRange for select_text.")
+        }
+        let status = AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange)
+        guard status == .success else {
+            throw CaptureFailure("Accessibility select_text failed (\(status.rawValue)).")
+        }
+    }
+
+    private func performSecondaryAxAction(_ args: CuaArguments, _ pin: PinnedWindow) throws {
+        let element = try resolveAxElement(args.element_index, pin)
+        guard let requested = args.action, !requested.isEmpty else {
+            throw CaptureFailure("The perform_secondary_action operation requires action.")
+        }
+        var namesRef: CFArray?
+        let available = (AXUIElementCopyActionNames(element, &namesRef) == .success ? (namesRef as? [String]) : nil) ?? []
+        let resolved = available.first(where: { $0 == requested })
+            ?? available.first(where: { $0.caseInsensitiveCompare(requested) == .orderedSame })
+            ?? available.first(where: { $0.caseInsensitiveCompare("AX" + requested) == .orderedSame })
+            ?? requested
+        let status = AXUIElementPerformAction(element, resolved as CFString)
+        guard status == .success else {
+            throw CaptureFailure("Accessibility action \(resolved) failed (\(status.rawValue)).")
         }
     }
 
@@ -347,41 +501,135 @@ private final class CuaRuntime {
             try await typeText(text, args)
         case "keypress":
             guard let keys = args.keys else { throw CaptureFailure("The keypress operation requires keys.") }
-            try await keypress(keys, args)
+            try await keypress(keys, args, holdSeconds: args.duration)
+        case "press_key":
+            guard let keySpec = args.key else { throw CaptureFailure("The press_key operation requires key.") }
+            let chord = parseKeyChord(keySpec)
+            guard !chord.isEmpty else { throw CaptureFailure("The press_key operation requires a non-empty key.") }
+            try await keypress(chord, args, holdSeconds: args.duration)
+        case "paste":
+            guard let text = args.text else { throw CaptureFailure("The paste operation requires text.") }
+            try await pasteText(text, format: args.format ?? "text", args)
+        case "set_value":
+            let pin = try checkInputTarget(args)
+            try setAxValue(args, pin)
+        case "select_text":
+            let pin = try checkInputTarget(args)
+            try selectAxText(args, pin)
+        case "perform_secondary_action":
+            let pin = try checkInputTarget(args)
+            try performSecondaryAxAction(args, pin)
+        case "drag":
+            let pin = try checkInputTarget(args)
+            let start = try mapPoint(x: args.from_x, y: args.from_y, pin)
+            let end = try mapPoint(x: args.to_x, y: args.to_y, pin)
+            let move = CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left)!
+            move.flags = []
+            try post(move, args)
+            let down = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)!
+            let up = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)!
+            down.flags = []; up.flags = []
+            pressedButtons[.left] = (pin.identity.processId, up)
+            try post(down, args)
+            for step in 1...8 {
+                let t = CGFloat(step) / 8.0
+                let pos = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+                let dragged = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseDragged, mouseCursorPosition: pos, mouseButton: .left)!
+                dragged.flags = []
+                try post(dragged, args)
+                await Task.yield()
+            }
+            try post(up, args)
+            pressedButtons.removeValue(forKey: .left)
         case "move", "click", "scroll":
             let pin = try checkInputTarget(args)
-            let location = try point(args, pin)
+            let clickCount = args.click_count ?? 1
+            let buttonName: String = {
+                let raw = (args.mouse_button ?? args.button ?? "left").lowercased()
+                switch raw {
+                case "l": return "left"
+                case "r": return "right"
+                case "m": return "middle"
+                default: return raw
+                }
+            }()
+            if request.method == "click", let elemIdx = args.element_index,
+               buttonName == "left", clickCount == 1, args.key == nil, (args.duration ?? 0) == 0 {
+                let element = try resolveAxElement(elemIdx, pin)
+                if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
+                    return
+                }
+            }
+            let location: CGPoint
+            if let elemIdx = args.element_index {
+                let element = try resolveAxElement(elemIdx, pin)
+                location = try axElementCenter(element)
+            } else {
+                location = try point(args, pin)
+            }
             let move = CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved,
                                mouseCursorPosition: location, mouseButton: .left)!
             move.flags = []
             try post(move, args)
             if request.method == "click" {
-                let clickCount = args.click_count ?? 1
                 guard clickCount > 0 else { throw CaptureFailure("The click operation requires a positive click_count.") }
                 let buttons: [String: (CGMouseButton, CGEventType, CGEventType)] = [
                     "left": (.left, .leftMouseDown, .leftMouseUp), "right": (.right, .rightMouseDown, .rightMouseUp),
                     "middle": (.center, .otherMouseDown, .otherMouseUp)]
-                guard let (button, downType, upType) = buttons[args.button ?? "left"] else {
+                guard let (button, downType, upType) = buttons[buttonName] else {
                     throw CaptureFailure("Unsupported macOS mouse button.")
+                }
+                let modifier = try modifierFlagForKey(args.key)
+                var eventFlags: CGEventFlags = []
+                if let (modCode, modFlag) = modifier {
+                    eventFlags.insert(modFlag)
+                    let modDown = CGEvent(keyboardEventSource: eventSource, virtualKey: modCode, keyDown: true)!
+                    let modUp = CGEvent(keyboardEventSource: eventSource, virtualKey: modCode, keyDown: false)!
+                    modDown.type = .flagsChanged; modUp.type = .flagsChanged
+                    modDown.flags = eventFlags; modUp.flags = []
+                    pressedKeys[modCode] = (pin.identity.processId, modUp)
+                    try post(modDown, args)
+                    await Task.yield()
                 }
                 for count in 1...clickCount {
                     let down = CGEvent(mouseEventSource: eventSource, mouseType: downType,
                                        mouseCursorPosition: location, mouseButton: button)!
                     let up = CGEvent(mouseEventSource: eventSource, mouseType: upType,
                                      mouseCursorPosition: location, mouseButton: button)!
-                    down.flags = []; up.flags = []
+                    down.flags = eventFlags; up.flags = eventFlags
                     down.setIntegerValueField(.mouseEventClickState, value: Int64(count))
                     up.setIntegerValueField(.mouseEventClickState, value: Int64(count))
                     pressedButtons[button] = (pin.identity.processId, up)
                     try post(down, args)
+                    try await sleepDuration(args.duration)
                     try post(up, args)
                     pressedButtons.removeValue(forKey: button)
                     await Task.yield()
                 }
+                if let (modCode, _) = modifier, let (_, modUp) = pressedKeys[modCode] {
+                    try post(modUp, args)
+                    pressedKeys.removeValue(forKey: modCode)
+                }
             } else if request.method == "scroll" {
-                guard let delta = args.delta else { throw CaptureFailure("The scroll operation requires delta.") }
-                let event = CGEvent(scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 1,
-                                    wheel1: delta, wheel2: 0, wheel3: 0)!
+                let wheel1: Int32
+                let wheel2: Int32
+                if let delta = args.delta {
+                    wheel1 = delta
+                    wheel2 = 0
+                } else if let dir = args.direction?.lowercased() {
+                    let pixels = Int32(((args.pages ?? 1.0) * 480.0).rounded())
+                    switch dir {
+                    case "up", "u": wheel1 = pixels; wheel2 = 0
+                    case "down", "d": wheel1 = -pixels; wheel2 = 0
+                    case "left", "l": wheel1 = 0; wheel2 = pixels
+                    case "right", "r": wheel1 = 0; wheel2 = -pixels
+                    default: throw CaptureFailure("Unsupported macOS scroll direction: \(dir).")
+                    }
+                } else {
+                    throw CaptureFailure("The scroll operation requires delta or direction.")
+                }
+                let event = CGEvent(scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 2,
+                                    wheel1: wheel1, wheel2: wheel2, wheel3: 0)!
                 event.location = location
                 event.flags = []
                 try post(event, args)
@@ -413,9 +661,14 @@ private final class CuaRuntime {
                                                               windowNumber: pin.windowNumber).window
         case "get_state":
             let (pin, window) = try approvedWindow(args)
+            let tree = AccessibilityTree()
+            let axTree = try tree.read(window)
+            pin.axElements = tree.elementsByIndex
+            let text = axTree.map { tree.formatText($0) } ?? ""
             return ["title": try attribute(window, kAXTitleAttribute) as Any? ?? NSNull(),
                     "bounds": bounds(try nativeWindowFrame(windowRecord(pin.windowNumber))),
-                    "axTree": try AccessibilityTree().read(window) as Any? ?? NSNull()]
+                    "axTree": axTree as Any? ?? NSNull(),
+                    "text": text]
         case "screenshot":
             let (pin, _) = try approvedWindow(args)
             try await screenPermission()

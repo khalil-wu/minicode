@@ -139,21 +139,93 @@ function isAuthorityError(error) {
   return AUTHORITY_ERROR_RE.test(errorMessage(error));
 }
 
+function durationSeconds(ms) {
+  if (!(Number.isSafeInteger(ms) && ms >= 0 && ms <= 30000)) {
+    throw new Error('durationMs must be an integer from 0 to 30000 milliseconds.');
+  }
+  return ms / 1000;
+}
+
+function normalizeMouseButton(button) {
+  return ({ l: 'left', r: 'right', m: 'middle' })[button] ?? button;
+}
+
+function formatAxNode(node, lines, depth, counter) {
+  if (!node || typeof node !== 'object') return;
+  const idx = Number.isInteger(node.element_index) ? node.element_index
+    : Number.isInteger(node.index) ? node.index : counter.next++;
+  const role = node.role || 'AXElement';
+  const parts = [`${'  '.repeat(depth)}[${idx}] ${role}${node.subrole ? `(${node.subrole})` : ''}`];
+  if (node.title !== undefined && node.title !== null && node.title !== '') parts.push(`title=${JSON.stringify(String(node.title))}`);
+  if (node.description !== undefined && node.description !== null && node.description !== '') parts.push(`desc=${JSON.stringify(String(node.description))}`);
+  if (node.value !== undefined && node.value !== null && node.value !== '') parts.push(`value=${JSON.stringify(String(node.value))}`);
+  if (Array.isArray(node.actions) && node.actions.length) parts.push(`actions=[${node.actions.join(',')}]`);
+  lines.push(parts.join(' '));
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) formatAxNode(child, lines, depth + 1, counter);
+  }
+}
+
+function formatAxState(state) {
+  if (typeof state?.text === 'string') return state.text;
+  if (state?.axTree && typeof state.axTree === 'object') {
+    const lines = [];
+    formatAxNode(state.axTree, lines, 0, { next: 0 });
+    return lines.join('\n');
+  }
+  return JSON.stringify(state);
+}
+
+function computeAxDiff(previousText, currentText) {
+  if (previousText === currentText) return '(no accessibility changes)';
+  const prevLines = previousText.split('\n');
+  const nextLines = currentText.split('\n');
+  const prevSet = new Set(prevLines);
+  const nextSet = new Set(nextLines);
+  const diff = [];
+  for (const line of prevLines) if (!nextSet.has(line)) diff.push(`- ${line}`);
+  for (const line of nextLines) if (!prevSet.has(line)) diff.push(`+ ${line}`);
+  return diff.length > 0 && diff.length < nextLines.length ? diff.join('\n') : currentText;
+}
+
+function decodeImageBytes(data) {
+  return Uint8Array.from(Buffer.from(data, 'base64'));
+}
+
+function groupWindowsIntoApps(windows) {
+  const byApp = new Map();
+  for (const win of Array.isArray(windows) ? windows : []) {
+    const id = win.bundle_id || win.app_id || win.app || String(win.pid ?? win.window_id ?? 'unknown');
+    let entry = byApp.get(id);
+    if (!entry) {
+      entry = { id, displayName: win.app || win.name || id, isRunning: true, windows: [] };
+      byApp.set(id, entry);
+    }
+    const numericId = Number(win.window_id);
+    entry.windows.push({
+      id: Number.isSafeInteger(numericId) ? numericId : win.window_id,
+      window_id: win.window_id,
+      app: entry.displayName,
+      title: win.title ?? undefined,
+    });
+  }
+  return [...byApp.values()];
+}
+
 export function createCuaApi(request, nodeRepl, implementation, enabledSurfaces) {
   const macOS = implementation === 'minicode-macos';
   const computerEnabled = enabledSurfaces.includes('computer'), browserEnabled = enabledSurfaces.includes('browser');
   const computerDocumentationBase = `MiniCode native ${macOS ? 'macOS' : 'Windows'} computer API (independent implementation).
-await cua.getState() lists running visible windows; it does not capture the desktop.
-let app = await cua.getApp({window_id: '<id from getState>'}) selects and requests access to that exact app/window.
-await app.getState() returns title, window bounds${macOS ? ' in macOS points and the actual Accessibility tree' : ' in physical pixels'}.
-await app.screenshot() emits the target window PNG and returns its dimensions.
-await app.click({x,y,button:'left',click_count:1}); await app.move({x,y});
-await app.type({text:'...'}); await app.keypress({keys:['${macOS ? 'META' : 'CTRL'}','L']});
-await app.scroll({x,y,delta:-120}); await app.focus();
-Coordinates use physical pixels relative to the screenshot. ${macOS ? 'Take a target screenshot before coordinate input; take another after the window moves or resizes. The native receiver maps that exact image into macOS points. META/CMD is Command. Input requires Accessibility permission and the same original focused AX window.' : 'Input requires Windows to grant foreground to that same target.'}
+await cua.getState() lists running visible windows; await cua.listApps() lists running apps. Neither captures the desktop.
+${macOS ? 'let app = await cua.getApp("App Name" | "bundle.id" | "/path/App.app" | {window_id}) selects, requests approval, and automatically emits initial AX state.' : 'let app = await cua.getApp({windowId} | {window_id}) selects and requests access to that exact app/window.'}
+await app.getAXState({disableDiffing?, emit?}) returns indexed AX text; await app.getScreenshot({emit?}) returns PNG Uint8Array; await app.getAXStateAndScreenshot({disableDiffing?, emit?}) returns {state, screenshot}.
+await app.click(elementIndex | [x,y], {mouseButton?, clickCount?, key?, durationMs?}); await app.drag([x1,y1], [x2,y2]);
+await app.scroll(elementIndex | [x,y], direction, pages?); await app.setValue(elementIndex, value); await app.selectText(elementIndex, text, {prefix?, suffix?, selectionType?});
+await app.performSecondaryAction(elementIndex, action); await app.paste(text, {format?}); await app.typeText(text); await app.pressKey(key, {durationMs?});
+Legacy helpers remain available: app.getState(), app.screenshot(), app.click({x,y,button,click_count}), app.move({x,y}), app.type({text}), app.keypress({keys:['${macOS ? 'META' : 'CTRL'}','L']}), app.scroll({x,y,delta}), app.focus().
+Coordinates use physical pixels relative to the screenshot. ${macOS ? 'Take a screenshot before coordinate input; take another after the window moves or resizes. META/CMD is Command. Input requires Accessibility permission and the same original focused AX window.' : 'Input requires Windows to grant foreground to that same target.'}
 Selected targets belong to their original turn. Select again after turn completion or reset.
-Only running-window computer control is implemented. App launch and audio are unavailable.
-${macOS ? 'Window screenshots require Screen Recording permission and use ScreenCaptureKit for the exact selected window. Both app approval and macOS permissions are required.' : 'No Accessibility tree is exposed. PrintWindow can fail or return application-rendered blank/protected content.'} Desktop capture is never substituted. Use nodeRepl.write for extra text.`;
+${macOS ? 'Window screenshots require Screen Recording permission and use ScreenCaptureKit for the exact selected window. Both app approval and macOS permissions are required.' : 'No Accessibility tree is exposed. PrintWindow can fail or return blank/protected content.'} Desktop capture is never substituted. Use nodeRepl.write for extra text.`;
   const browserDocumentationBase = `MiniCode Embedded Browser API. It operates existing tabs only.
 await cua.getState() returns ${computerEnabled ? '{windows,browser}' : '{browser}'} (plus errors if one surface fails) and prints the actual browser state and API documentation.
 let browser = await cua.getBrowser({id:'iab'}); let tab = await cua.getTab('<id from targets>', {browser:'iab'});
@@ -305,22 +377,152 @@ Each browser action remains bound to the real current MCP execution, window and 
     },
   };
   if (computerEnabled) {
-    api.getApp = async ({ window_id }) => {
-      const selected = await request('select_window', { window_id });
+    api.listApps = async (options = {}) => {
+      const windows = await request('list_windows', {});
+      const apps = groupWindowsIntoApps(windows);
+      if (options?.emit !== false) nodeRepl.write(apps);
+      return apps;
+    };
+    api.getApp = async selector => {
+      let selectArgs;
+      if (typeof selector === 'string') {
+        if (!selector.trim()) throw new Error('macOS getApp requires an app name, path, or bundle ID.');
+        selectArgs = { app: selector };
+      } else if (selector && typeof selector === 'object') {
+        if (selector.window_id !== undefined && selector.window_id !== null) {
+          selectArgs = { window_id: String(selector.window_id) };
+        } else if (selector.windowId !== undefined && selector.windowId !== null) {
+          selectArgs = { window_id: String(selector.windowId) };
+        } else if (typeof selector.app === 'string' && selector.app.trim()) {
+          selectArgs = { app: selector.app };
+        } else {
+          throw new Error(macOS
+            ? 'macOS getApp requires an app name, path, or bundle ID (or { window_id }).'
+            : 'getApp requires { windowId } or { window_id }.');
+        }
+      } else {
+        throw new Error(macOS
+          ? 'macOS getApp requires an app name, path, or bundle ID.'
+          : 'getApp requires { windowId } or { window_id }.');
+      }
+      const selected = await request('select_window', selectArgs);
       const invoke = (method, args = {}) => request(method, { ...args, target: selected.target });
-      nodeRepl.write({ app: selected.name, window_id: selected.window_id, title: selected.title,
-        bounds: selected.bounds, documentation: getDocumentation() });
+      let lastAxText = null;
+      const readAxText = async options => {
+        const stateArgs = options?.disableDiffing !== undefined ? { disableDiff: options.disableDiffing } : {};
+        const raw = await invoke('get_state', stateArgs);
+        const fullText = formatAxState(raw);
+        const text = (options?.disableDiffing || lastAxText === null) ? fullText : computeAxDiff(lastAxText, fullText);
+        lastAxText = fullText;
+        return text;
+      };
+      if (macOS) {
+        const initialText = await readAxText({ disableDiffing: true });
+        nodeRepl.write({ app: selected.name, window_id: selected.window_id, title: selected.title,
+          bounds: selected.bounds, state: initialText, documentation: getDocumentation() });
+      } else {
+        nodeRepl.write({ app: selected.name, window_id: selected.window_id, title: selected.title,
+          bounds: selected.bounds, documentation: getDocumentation() });
+      }
       return Object.freeze({
-        window_id: selected.window_id, app_id: selected.app_id,
+        window_id: selected.window_id, app_id: selected.app_id, name: selected.name,
+        async getAXState(options = {}) {
+          const text = await readAxText(options);
+          if (options?.emit !== false) nodeRepl.write(text);
+          return text;
+        },
+        async getScreenshot(options = {}) {
+          const image = await invoke('screenshot');
+          if (!image || !image.data) throw new Error(`Screenshot unavailable for ${selected.name || selected.app_id}.`);
+          const bytes = decodeImageBytes(image.data);
+          if (options?.emit !== false) await nodeRepl.emitImage(image);
+          return bytes;
+        },
+        async getAXStateAndScreenshot(options = {}) {
+          const stateText = await readAxText(options);
+          if (options?.emit !== false) nodeRepl.write(stateText);
+          const image = await invoke('screenshot');
+          if (!image || !image.data) return { state: stateText };
+          const bytes = decodeImageBytes(image.data);
+          if (options?.emit !== false) await nodeRepl.emitImage(image);
+          return { state: stateText, screenshot: bytes };
+        },
         async getState() { const state = await invoke('get_state'); nodeRepl.write(state); return state; },
         async screenshot() {
           const image = await invoke('screenshot');
           await nodeRepl.emitImage(image);
           return { width: image.width, height: image.height };
         },
-        click: args => invoke('click', args), move: args => invoke('move', args),
-        type: args => invoke('type_text', args), keypress: args => invoke('keypress', args),
-        scroll: args => invoke('scroll', args), focus: () => invoke('focus'),
+        click(targetOrArgs, options) {
+          if (typeof targetOrArgs === 'number' || Array.isArray(targetOrArgs)) {
+            const payload = Array.isArray(targetOrArgs)
+              ? { x: targetOrArgs[0], y: targetOrArgs[1] }
+              : { element_index: targetOrArgs };
+            if (options?.mouseButton !== undefined) payload.mouse_button = normalizeMouseButton(options.mouseButton);
+            if (options?.clickCount !== undefined) payload.click_count = options.clickCount;
+            if (options?.key !== undefined) payload.key = options.key;
+            if (options?.durationMs !== undefined) payload.duration = durationSeconds(options.durationMs);
+            return invoke('click', payload);
+          }
+          const args = targetOrArgs && typeof targetOrArgs === 'object' ? { ...targetOrArgs } : {};
+          if (args.mouseButton !== undefined && args.mouse_button === undefined) {
+            args.mouse_button = normalizeMouseButton(args.mouseButton);
+            delete args.mouseButton;
+          }
+          if (args.clickCount !== undefined && args.click_count === undefined) {
+            args.click_count = args.clickCount;
+            delete args.clickCount;
+          }
+          if (args.durationMs !== undefined && args.duration === undefined) {
+            args.duration = durationSeconds(args.durationMs);
+            delete args.durationMs;
+          }
+          return invoke('click', args);
+        },
+        drag(fromOrArgs, to) {
+          if (Array.isArray(fromOrArgs) && Array.isArray(to)) {
+            return invoke('drag', { from_x: fromOrArgs[0], from_y: fromOrArgs[1], to_x: to[0], to_y: to[1] });
+          }
+          return invoke('drag', fromOrArgs);
+        },
+        scroll(targetOrArgs, direction, pages) {
+          if (typeof targetOrArgs === 'number' || Array.isArray(targetOrArgs)) {
+            if (macOS && typeof pages === 'object' && pages !== null) {
+              throw new Error('macOS scroll accepts pages, not pixels.');
+            }
+            const payload = Array.isArray(targetOrArgs)
+              ? { x: targetOrArgs[0], y: targetOrArgs[1], direction }
+              : { element_index: targetOrArgs, direction };
+            if (pages !== undefined) payload.pages = pages;
+            return invoke('scroll', payload);
+          }
+          return invoke('scroll', targetOrArgs);
+        },
+        selectText(elementIndex, text, options) {
+          const payload = { element_index: elementIndex, text };
+          if (options?.prefix !== undefined) payload.prefix = options.prefix;
+          if (options?.suffix !== undefined) payload.suffix = options.suffix;
+          if (options?.selectionType !== undefined) payload.selection_type = options.selectionType;
+          return invoke('select_text', payload);
+        },
+        setValue: (elementIndex, value) => invoke('set_value', { element_index: elementIndex, value }),
+        performSecondaryAction: (elementIndex, action) => invoke('perform_secondary_action', { element_index: elementIndex, action }),
+        paste: (text, options) => invoke('paste', { text, format: options?.format ?? 'text' }),
+        typeText(text, elementIndex) {
+          if (macOS && elementIndex !== undefined) {
+            throw new Error('Typing into a specific element is only supported on Linux.');
+          }
+          return invoke('type_text', elementIndex !== undefined ? { text, element_index: elementIndex } : { text });
+        },
+        pressKey(key, options) {
+          const payload = { key };
+          if (options?.durationMs !== undefined) payload.duration = durationSeconds(options.durationMs);
+          return invoke('press_key', payload);
+        },
+        move: args => invoke('move', args),
+        type: args => invoke('type_text', args),
+        keypress: args => invoke('keypress', args),
+        focus: () => invoke('focus'),
       });
     };
   }
