@@ -111,6 +111,7 @@ it("applies the workspace receipt mode when its conversation and root are still 
 it("keeps the selected conversation, editor mode and draft after the real removal receipt", async () => {
   send.mockResolvedValue({ level: "success", data: { removed: true, path: "C:/a" } });
   render(<WorkspaceContextMenu path="C:/a" position={{ x: 200, y: 100 }} onClose={vi.fn()} />);
+  expect(screen.getByRole("menu").classList.contains("mc-editor-menu-surface")).toBe(false);
   await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "移除工作区" })));
   expect(useAppStore.getState()).toMatchObject({ conversationId: "owner-a", workingDirectory: "C:/a", appMode: "code", draft: "Keep workspace draft" });
   expect(send).toHaveBeenCalledExactlyOnceWith({ type: "workspace.recent.remove", path: "C:/a" }, "workspace.recent.remove");

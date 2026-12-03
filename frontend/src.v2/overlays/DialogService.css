@@ -129,6 +129,13 @@
   cursor: pointer;
 }
 
+.mc-dialog-btn-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .mc-dialog-panel.mc-service-dialog-panel .mc-dialog-btn:disabled {
   opacity: 0.4;
   cursor: default;

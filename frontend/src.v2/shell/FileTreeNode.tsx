@@ -466,7 +466,7 @@ export const TreeNode = memo(({
         <div style={{ position: "relative" }}>
           <span style={{
             position: "absolute",
-            left: 21 + depth * 15,
+            left: 16 + depth * 8,
             top: 0,
             bottom: 0,
             width: 1,

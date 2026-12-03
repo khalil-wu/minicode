@@ -804,4 +804,53 @@ describe("desktop remote connection controls", () => {
     view.rerender(<LanguageProvider locale="zh-CN"><ConnectionsTab active /></LanguageProvider>);
     expect(screen.getByRole("button", { name: "连接" })).toBeTruthy();
   });
+
+  it("FE-CONNECTION-SSH-DELETE-CONFIRMATION & FE-CONNECTION-ERROR-PRESENTATION (delete): removes disconnected SSH directly without modal and localizes delete I/O failures", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      let resolveRemove!: () => void;
+      api.remove.mockImplementationOnce(() => new Promise<void>(resolve => { resolveRemove = resolve; }));
+
+      const view = render(<LanguageProvider locale="zh-CN"><ConnectionsTab active /></LanguageProvider>);
+      await screen.findByText("Build server");
+
+      // Direct removal: no secondary confirm modal, immediate api.remove call.
+      fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "移除连接" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(api.remove).toHaveBeenCalledExactlyOnceWith("host-one");
+
+      // While removal is in flight, opening the menu keeps "移除连接" disabled.
+      fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+      expect((await screen.findByRole("menuitem", { name: "移除连接" }) as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => { resolveRemove(); });
+
+      // Delete failure with raw EISDIR + path -> concise localized zh-CN error without leaking raw details.
+      api.remove.mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:connections:remove': Error: EISDIR: illegal operation on a directory, open '/Users/demo/.minicode/connections.json'"));
+      fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "移除连接" }));
+      const zhAlert = await screen.findByRole("alert");
+      expect(zhAlert.textContent).toBe("无法保存远程连接");
+      expect(zhAlert.textContent).not.toMatch(/EISDIR|connections\.json|Error invoking remote method/);
+      expect(screen.getByText("Build server")).toBeTruthy();
+      expect(errSpy).toHaveBeenCalled();
+
+      // Same delete failure in en-US -> localized Codex English error and clean retry succeeds.
+      view.rerender(<LanguageProvider locale="en-US"><ConnectionsTab active /></LanguageProvider>);
+      api.remove.mockRejectedValueOnce(new Error("EISDIR: illegal operation on a directory, rename '/tmp/connections.json'"));
+      fireEvent.click(screen.getByRole("button", { name: "Build server connection actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Remove connection" }));
+      const enAlert = await screen.findByRole("alert");
+      expect(enAlert.textContent).toBe("Failed to save remote connections");
+      expect(enAlert.textContent).not.toMatch(/EISDIR|connections\.json/);
+
+      api.remove.mockResolvedValueOnce(undefined);
+      fireEvent.click(screen.getByRole("button", { name: "Build server connection actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Remove connection" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(api.remove).toHaveBeenCalledTimes(4);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

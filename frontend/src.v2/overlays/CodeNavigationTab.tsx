@@ -364,17 +364,17 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
                 </button>
               </div>
             </div>
-          ) : !snapshot || snapshot.servers.length === 0 ? (
+          ) : !snapshot || snapshot.servers.filter((server) => server.installed || server.status === "running").length === 0 ? (
             <div className="settings-row settings-row-compact">
               <div className="settings-row-copy">
                 <div className="settings-row-title">{t("未安装任何语言服务器")}</div>
               </div>
             </div>
           ) : (
-            snapshot.servers.map((server) => {
+            snapshot.servers.filter((server) => server.installed || server.status === "running").map((server) => {
               const statusText = server.status === "running"
                 ? t("运行中（{count}）", { count: server.running_count })
-                : server.installed ? t("已安装") : t("未安装");
+                : t("已安装");
               return (
                 <div className="settings-row settings-row-compact" key={server.id}>
                   <div className="settings-row-copy">
@@ -401,7 +401,7 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
             })
           )}
         </div>
-        {snapshot && snapshot.servers.length > 0 && (
+        {snapshot && snapshot.servers.some((server) => server.installed || server.status === "running") && (
           <p className="settings-page-note">{t("内置或系统链接的语言服务器无法从设置中删除。")}</p>
         )}
       </section>

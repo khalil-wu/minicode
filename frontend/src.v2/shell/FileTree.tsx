@@ -1069,7 +1069,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         <MoreHorizontal size={14} />
       </button>
       {toolbarMenuOpen && (
-        <div id="file-tree-actions-menu" ref={toolbarMenuRef} className="mc-dropdown-menu" role="menu" style={toolbarMenuStyle} onClick={(event) => event.stopPropagation()}>
+        <div id="file-tree-actions-menu" ref={toolbarMenuRef} className="mc-dropdown-menu mc-editor-menu-surface" role="menu" style={toolbarMenuStyle} onClick={(event) => event.stopPropagation()}>
           {isDesktop() && (
             <button type="button" role="menuitem" className="btn-ghost" onClick={() => { setToolbarMenuOpen(false); void openWorkspaceFolder(); }} style={toolbarMenuItemStyle}>
               <FolderOpen size={14} /><span>{tr("打开文件夹")}</span>
@@ -1237,7 +1237,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           </div>
         </div>
       )}
-      {workspaceMenu && workspaceRootsEqual(workspaceMenu.path, workingDirectory) && <WorkspaceContextMenu path={workspaceMenu.path} position={workspaceMenu} onClose={() => setWorkspaceMenu(null)} />}
+      {workspaceMenu && workspaceRootsEqual(workspaceMenu.path, workingDirectory) && <WorkspaceContextMenu path={workspaceMenu.path} position={workspaceMenu} className="mc-editor-menu-surface" onClose={() => setWorkspaceMenu(null)} />}
       {!hasQuery && editorTabs.length > 0 && (
         <details
           className="file-tree-open-editors"

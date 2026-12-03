@@ -52,4 +52,32 @@ describe("TreeNode", () => {
     expect(openEditorFile).toHaveBeenCalledWith("app.ts", "app.ts", { exact: true, preview: true, preserveFocus: true });
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });
+
+  it("VSSTYLE-EXPLORER-DENSITY: aligns file-nesting indent guide to the 16 + depth * 8 rhythm used by directory guides", () => {
+    const depth = 3;
+    const { container } = render(
+      <TreeNode
+        node={{ name: "package.json", path: "a/b/c/package.json", is_dir: false }}
+        depth={depth}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set(["a/b/c/package.json"])}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        fileNesting
+        nestedChildren={[{ name: "package-lock.json", path: "a/b/c/package-lock.json", is_dir: false }]}
+      />,
+    );
+
+    const guide = Array.from(container.querySelectorAll<HTMLSpanElement>("span")).find(
+      (el) => el.style.position === "absolute" && el.style.width === "1px",
+    );
+    expect(guide).toBeTruthy();
+    expect(guide?.style.left).toBe(`${16 + depth * 8}px`);
+    expect(guide?.style.left).toBe("40px");
+  });
 });

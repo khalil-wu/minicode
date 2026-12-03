@@ -96,18 +96,23 @@ it("FE-COMPUTER-USE-REVOKE-CLOSES-BEFORE-SAVE: keeps dialog open while pending a
   expect(dialog.textContent).toContain("Owned Editor");
   const confirmButton = within(dialog).getByRole("button", { name: "移除" }) as HTMLButtonElement;
   const cancelButton = within(dialog).getByRole("button", { name: "取消" }) as HTMLButtonElement;
+  expect(confirmButton.querySelector("[data-loading-indicator]")).toBeNull();
 
-  // Pending state: dialog stays open, Cancel & Confirm disabled, Confirm marked aria-busy, Escape ignored.
+  // Pending state: dialog stays open, Cancel & Confirm disabled, Confirm marked aria-busy with visible spinner, Escape ignored.
   fireEvent.click(confirmButton);
   await waitFor(() => expect(postAttempt).toBe(1));
   expect(screen.getByRole("dialog")).toBe(dialog);
   expect(confirmButton.disabled).toBe(true);
   expect(cancelButton.disabled).toBe(true);
   expect(confirmButton.getAttribute("aria-busy")).toBe("true");
+  const loadingIndicator = confirmButton.querySelector("[data-loading-indicator]");
+  expect(loadingIndicator).toBeTruthy();
+  expect(loadingIndicator?.className).toContain("animate-spin");
+  expect(loadingIndicator?.querySelector("svg")).toBeTruthy();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(screen.getByRole("dialog")).toBe(dialog);
 
-  // Failure state: dialog stays open with alert error, both apps remain, no toast, buttons re-enabled for retry.
+  // Failure state: dialog stays open with alert error, spinner removed, both apps remain, no toast, buttons re-enabled for retry.
   await act(async () => {
     resolveFirstPost(new Response("Permission denied writing approval store", { status: 500 }));
   });
@@ -115,6 +120,7 @@ it("FE-COMPUTER-USE-REVOKE-CLOSES-BEFORE-SAVE: keeps dialog open while pending a
   expect(within(dialog).getByRole("alert").textContent).toBe("Permission denied writing approval store");
   expect(confirmButton.disabled).toBe(false);
   expect(cancelButton.disabled).toBe(false);
+  expect(confirmButton.querySelector("[data-loading-indicator]")).toBeNull();
   expect(screen.getByText("Owned Editor")).toBeTruthy();
   expect(screen.getByText("Owned Notes")).toBeTruthy();
   expect(mocks.toast).not.toHaveBeenCalled();

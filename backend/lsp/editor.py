@@ -1235,7 +1235,9 @@ class EditorLanguageServers:
             resolved = resolve_editor_language_server_binary(probe_lang)
             running_count = running_counts.get(server_id, 0)
             installed = bool(resolved["installed"])
-            status = "running" if running_count > 0 else ("installed" if installed else "not_installed")
+            if not installed and running_count == 0:
+                continue
+            status = "running" if running_count > 0 else "installed"
             inventory.append({
                 "id": server_id,
                 "name": display_name,

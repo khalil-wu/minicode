@@ -853,7 +853,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 #root .composer-menu-list .composer-menu-item:focus-visible { outline: none; }
 
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu),
+.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface),
 .queued-message-menu,
 .mc-conversation-menu,
 .prompt-history-card {
@@ -862,7 +862,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   box-shadow: var(--shadow-medium) !important;
 }
 
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu),
+.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface),
 .queued-message-menu,
 .mc-conversation-menu,
 .prompt-history-card {
@@ -876,7 +876,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   letter-spacing: 0;
 }
 
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu) :where(button, [role="option"]),
+.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface) :where(button, [role="option"]),
 .queued-message-menu button,
 .mc-conversation-menu [role="menuitem"] {
   border-radius: var(--radius-sm) !important;

@@ -8,7 +8,6 @@ import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { copyText } from "../lib/clipboard";
-import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import "./ConnectionsTab.css";
 
@@ -92,10 +91,10 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
       (reason: Error) => { if (!cancelled) setError(reason.message); });
     return () => { cancelled = true; };
   }, [active, kind, api]);
-  const operate = async (id: string, operation: () => Promise<unknown>) => {
+  const operate = async (id: string, operation: () => Promise<unknown>, formatError?: (reason: unknown) => string) => {
     setBusy(id); setError("");
     try { await operation(); }
-    catch (reason) { setError((reason as Error).message); }
+    catch (reason) { setError(formatError ? formatError(reason) : (reason as Error).message); }
     finally { setBusy(null); }
   };
   const discoverSsh = async (options?: { openOnSuccess?: boolean }) => {
@@ -126,9 +125,11 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
     setEditor({ mode: "add", draft: { id: crypto.randomUUID(), displayName: "", kind: "ssh", source: "manual", sshHost: "", sshPort: null, identity: "" } });
   };
   const remove = async (connection: RemoteDesktopConnection) => {
-    if (await showConfirm({ title: tr("移除连接"), message: tr("移除“{name}”的连接配置？", { name: connection.displayName }), confirmLabel: tr("移除") })) {
-      await operate(connection.id, () => api!.remove(connection.id));
-    }
+    if (busy === connection.id || connection.status !== "disconnected") return;
+    await operate(connection.id, () => api!.remove(connection.id), (reason) => {
+      console.error("[connections] remove_failed", { id: connection.id, reason });
+      return formatConnectionSaveError(reason, tr);
+    });
   };
   if (!api) return <p className="settings-note">{tr("请在 MiniCode 桌面端管理连接。")}</p>;
   const visible = connections.filter(connection => connection.kind === kind);
@@ -212,7 +213,7 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
     {active && menu && <ContextMenu anchor={menu.anchor} position={{ x: menu.anchor.getBoundingClientRect().left, y: menu.anchor.getBoundingClientRect().bottom }} onClose={() => setMenu(null)} items={[
       { label: tr("详情"), icon: <Info size={16} />, onClick: () => setDetailsId(menu.connection.id) },
       ...(menu.connection.status === "connected" ? [{ label: tr("断开连接"), onClick: () => void operate(menu.connection.id, () => api.disconnect(menu.connection.id)) }] : []),
-      { label: tr("移除连接"), disabled: menu.connection.status !== "disconnected", onClick: () => void remove(menu.connection) },
+      { label: tr("移除连接"), disabled: menu.connection.status !== "disconnected" || busy === menu.connection.id, onClick: () => void remove(menu.connection) },
     ]} />}
     {details && <ConnectionDetails active={active} connection={details} editDisabled={busy !== null || discovering || savingAliases} onClose={() => setDetailsId(null)} onEdit={() => {
       setDetailsId(null); setError(""); setEditor({ mode: "edit", draft: { ...details } });

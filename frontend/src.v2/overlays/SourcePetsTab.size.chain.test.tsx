@@ -83,25 +83,27 @@ it("does not surface superseded failures after a later size and Reset have been 
   await settle(2); expect(persisted.size).toBe(112); expect(slider.disabled).toBe(false);
 });
 
-it.each(["zh-CN", "en-US"] as const)("reports slider failure inside the %s dialog and clears it on retry", async locale => {
-  const { dialog, slider } = await open(locale);
-  slider.focus(); change(slider, 160); await settle(0, true);
+it.each(["zh-CN", "en-US"] as const)("reports slider failure inside the %s dialog, immediately rolls back slider and preview to saved size, and clears error on retry", async locale => {
+  const { view, dialog, slider } = await open(locale);
+  slider.focus(); change(slider, 160);
+  expect(slider.value).toBe("160"); expect(spriteWidth(view)).toBe("160px");
+  await settle(0, true);
   const alert = within(dialog).getByRole("alert");
   expect(alert.textContent).toBe(locale === "zh-CN" ? "无法保存虚拟宠物大小，请重试。" : "Could not save pet size. Try again.");
   expect(alert.className).toBe("settings-pet-size-error");
   expect(screen.getAllByRole("alert")).toEqual([alert]);
-  expect(slider.disabled).toBe(false); expect(slider.value).toBe("160"); expect(document.activeElement).toBe(slider);
+  expect(slider.disabled).toBe(false); expect(slider.value).toBe("112"); expect(spriteWidth(view)).toBe("112px"); expect(document.activeElement).toBe(slider);
   change(slider, 180); expect(within(dialog).queryByRole("alert")).toBeNull();
-  await settle(1); expect(persisted.size).toBe(180); expect(slider.value).toBe("180");
+  await settle(1); expect(persisted.size).toBe(180); expect(slider.value).toBe("180"); expect(spriteWidth(view)).toBe("180px");
   fireEvent.keyDown(dialog, { key: "Escape" }); expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it.each(["zh-CN", "en-US"] as const)("reports Reset failure inside the %s dialog and allows a later size", async locale => {
+it.each(["zh-CN", "en-US"] as const)("reports Reset failure inside the %s dialog, immediately rolls back to saved size, and allows a later size", async locale => {
   persisted = { ...persisted, size: 180 };
-  const { dialog, slider, reset } = await open(locale);
+  const { view, dialog, slider, reset } = await open(locale);
   fireEvent.click(reset); await settle(0, true);
   expect(within(dialog).getByRole("alert").textContent).toBe(locale === "zh-CN" ? "无法保存虚拟宠物大小，请重试。" : "Could not save pet size. Try again.");
-  expect(slider.disabled).toBe(false); expect(slider.value).toBe("112");
+  expect(slider.disabled).toBe(false); expect(slider.value).toBe("180"); expect(spriteWidth(view)).toBe("180px"); expect(reset.disabled).toBe(false);
   change(slider, 144); await settle(1); expect(persisted.size).toBe(144);
   expect(within(dialog).queryByRole("alert")).toBeNull(); expect(reset.disabled).toBe(false);
 });
@@ -151,17 +153,27 @@ it("completes queued accepted sizes on unmount and lets the next mount read thei
   const next = await open(); expect(next.slider.value).toBe("180"); expect(persisted.size).toBe(180);
 });
 
-it("clears failed size draft and alert when closing the customizer so reopening reflects the committed size", async () => {
-  const { view, dialog, slider } = await open();
-  change(slider, 224);
-  await settle(0, true);
+it("immediately rolls back failed size draft to the last saved size, keeps alert until close, and never lets an older failure overwrite a newer saved size", async () => {
+  const { view, dialog, slider, reset } = await open();
+  // Rapid sequence: 168 succeeds while 196 is already queued, then 196 fails -> rolls back to 168 (not 112).
+  change(slider, 168);
+  await waitFor(() => expect(writes).toHaveLength(1));
+  change(slider, 196);
+  expect(slider.value).toBe("196");
+  expect(spriteWidth(view)).toBe("196px");
+  await settle(0);
+  await settle(1, true);
   expect(within(dialog).getByRole("alert")).toBeTruthy();
-  expect(slider.value).toBe("224");
+  expect(slider.value).toBe("168");
+  expect(spriteWidth(view)).toBe("168px");
+  expect(reset.disabled).toBe(false);
+
+  // Closing the dialog clears the alert and preserves saved 168 on reopen.
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(spriteWidth(view)).toBe("112px");
+  expect(spriteWidth(view)).toBe("168px");
   fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
   const reopened = screen.getByRole("dialog");
-  expect((within(reopened).getByRole("slider") as HTMLInputElement).value).toBe("112");
+  expect((within(reopened).getByRole("slider") as HTMLInputElement).value).toBe("168");
   expect(within(reopened).queryByRole("alert")).toBeNull();
 });

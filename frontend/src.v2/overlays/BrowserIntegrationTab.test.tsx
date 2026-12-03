@@ -448,3 +448,42 @@ it("FE-BROWSER-CLEAR-DATA-SUMMARY-FAILURE-SILENT: shows busy state while opening
   expect(button.getAttribute("aria-busy")).toBeNull();
   expect(document.activeElement).toBe(button);
 });
+
+it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-selected browser preference value is a no-op with zero writes or error toasts", async () => {
+  const toastSpy = vi.spyOn(toast, "pushToast");
+  preferenceState.current = {
+    urlOpenTarget: "external-browser",
+    localUrlOpenTarget: "in-app-browser",
+    showFullUrl: false,
+    annotationScreenshotsMode: "always",
+  };
+  preferenceUpdate.mockRejectedValue(new Error("should not write unchanged value"));
+  try {
+    render(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
+    await screen.findByRole("button", { name: /^Web URL and link open destination/ });
+
+    // 1. Re-select already-selected urlOpenTarget ("Default browser" / external-browser)
+    fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Default browser" }));
+    expect(preferenceUpdate).not.toHaveBeenCalled();
+
+    // 2. Re-select already-selected localUrlOpenTarget ("MiniCode" / in-app-browser)
+    fireEvent.click(screen.getByRole("button", { name: /^Local URL open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    expect(preferenceUpdate).not.toHaveBeenCalled();
+
+    // 3. Re-select already-selected annotationScreenshotsMode ("Always include" / always)
+    fireEvent.click(screen.getByRole("button", { name: /^Annotation screenshots/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Always include" }));
+    expect(preferenceUpdate).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    // 4. Selecting a different value still persists normally.
+    preferenceUpdate.mockResolvedValueOnce({ ...preferenceState.current, urlOpenTarget: "in-app-browser" });
+    fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    await waitFor(() => expect(preferenceUpdate).toHaveBeenCalledExactlyOnceWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true }));
+  } finally {
+    toastSpy.mockRestore();
+  }
+});

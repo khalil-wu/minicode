@@ -138,4 +138,33 @@ describe("toolbar dismissal preserves the clicked input's focus", () => {
       expect(screen.queryByRole("menu")).toBeNull(); expect(document.activeElement).toBe(external); retained();
     } finally { external.remove(); }
   });
+
+  it("VSSTYLE-EDITOR-LOCAL-MENU-STATUS: applies editor-local menu surface class to both toolbar More dropdown and root-section WorkspaceContextMenu without affecting non-editor CSS exclusions", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    await ready(false);
+
+    // 1. Toolbar More dropdown carries mc-dropdown-menu + mc-editor-menu-surface
+    fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
+    const toolbarMenu = document.getElementById("file-tree-actions-menu");
+    expect(toolbarMenu).toBeTruthy();
+    expect(toolbarMenu?.classList.contains("mc-dropdown-menu")).toBe(true);
+    expect(toolbarMenu?.classList.contains("mc-editor-menu-surface")).toBe(true);
+    fireEvent.keyDown(toolbarMenu!, { key: "Escape" });
+
+    // 2. Root-section header right-click opens WorkspaceContextMenu with mc-editor-menu-surface
+    const rootHeader = document.querySelector<HTMLButtonElement>(".file-tree-section-header")!;
+    fireEvent.contextMenu(rootHeader, { clientX: 80, clientY: 60 });
+    const rootMenu = screen.getByRole("menu");
+    expect(rootMenu.classList.contains("context-menu-surface")).toBe(true);
+    expect(rootMenu.classList.contains("mc-editor-menu-surface")).toBe(true);
+    fireEvent.keyDown(rootMenu, { key: "Escape" });
+
+    // 3. CSS contract excludes .mc-editor-menu-surface from ui-polish !important rules and defines 8px/6px/24px in EditorChrome.css
+    const uiPolish = readFileSync(resolve(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+    const editorChrome = readFileSync(resolve(process.cwd(), "src.v2/panels/EditorChrome.css"), "utf8");
+    expect(uiPolish).toContain(".mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface)");
+    expect(editorChrome).toMatch(/\.mc-dropdown-menu\.mc-editor-menu-surface\s*\{[^}]*border-radius:\s*8px;/s);
+    expect(editorChrome).toMatch(/\.mc-dropdown-menu\.mc-editor-menu-surface :where\(button, \[role\^="menuitem"\]\)\s*\{[^}]*height:\s*24px;[^}]*border-radius:\s*6px;/s);
+  });
 });

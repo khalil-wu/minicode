@@ -53,6 +53,9 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
     return t("无法保存浏览器设置。");
   };
   const updatePreference = (patch: DesktopPreferencesPatch) => {
+    if (preferences && Object.entries(patch).every(([key, value]) => preferences[key as keyof DesktopPreferencesPatch] === value)) {
+      return;
+    }
     void Promise.resolve(update(patch, { silent: true, rethrow: true })).catch(error => {
       console.error("[browser-settings] preference_save_failed", { patch, error });
       pushToast(formatPreferenceSaveError(patch), "error");
