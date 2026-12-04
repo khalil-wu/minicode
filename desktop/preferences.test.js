@@ -573,3 +573,12 @@ test("corrupt browser-history, browser-bookmarks, and preferences JSON files are
   assert.ok(entries.some(name => name.startsWith("desktop-preferences.json.corrupt-")));
   assert.ok(logs.some(line => line.includes("recovered corrupt JSON file")));
 });
+
+test("showFullAccess defaults to false for safe fail-closed startup and persists explicit opt-in", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  assert.equal(preferences.getPreferences().showFullAccess, false);
+  preferences.setPreferences({ showFullAccess: true });
+  preferences.init(file, { defaultTaskDirectory: path.join(directory, "tasks") });
+  assert.equal(preferences.getPreferences().showFullAccess, true);
+});

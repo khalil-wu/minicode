@@ -676,6 +676,8 @@ function decodeDataUrlImage(rawUrl) {
   return { type: match[1], bytes: new Uint8Array(bytes) };
 }
 
+const DRAGGED_IMAGE_GRACE_MS = 2_000;
+
 function handleImageDragStarted(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   if (!entry || views.get(entry.key) !== entry) return false;
@@ -683,12 +685,19 @@ function handleImageDragStarted(event, payload) {
   if (!url || !/^(?:https?|data|blob):/i.test(url)) return false;
   const ownerId = ownerWebContentsIdForEntry(entry);
   if (ownerId == null) return false;
+  const previous = activeDraggedImagesByOwnerWebContentsId.get(ownerId);
+  if (previous?.cleanupTimer) {
+    clearTimeout(previous.cleanupTimer);
+    previous.cleanupTimer = null;
+  }
+  const inlineDataUrl = typeof payload?.dataUrl === "string" ? payload.dataUrl.trim() : "";
   const record = {
     url,
     alt: typeof payload?.alt === "string" ? payload.alt : "",
     documentUrl: typeof payload?.documentUrl === "string" ? payload.documentUrl : "",
     startedAt: Date.now(),
-    cached: decodeDataUrlImage(url),
+    cached: decodeDataUrlImage(inlineDataUrl) ?? decodeDataUrlImage(url),
+    cleanupTimer: null,
     entry,
   };
   activeDraggedImagesByOwnerWebContentsId.set(ownerId, record);
@@ -700,6 +709,26 @@ function handleImageDragStarted(event, payload) {
       const buf = Buffer.from(await resp.arrayBuffer());
       if (buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
         record.cached = { type: contentType, bytes: new Uint8Array(buf) };
+      }
+    }).catch(() => {});
+  } else if (!record.cached && /^blob:/i.test(url) && typeof entry.view?.webContents?.executeJavaScript === "function") {
+    const readBlobScript = `(async () => {
+      const resp = await fetch(${JSON.stringify(url)});
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob.size || blob.size > ${MAX_DRAGGED_IMAGE_BYTES}) return null;
+      const mime = (blob.type && blob.type.startsWith("image/")) ? blob.type : "image/png";
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return "data:" + mime + ";base64," + btoa(binary);
+    })()`;
+    void entry.view.webContents.executeJavaScript(readBlobScript, true).then((dataUrl) => {
+      const decoded = decodeDataUrlImage(dataUrl);
+      if (decoded && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+        record.cached = decoded;
       }
     }).catch(() => {});
   }
@@ -715,7 +744,18 @@ function handleImageDragEnded(event) {
   if (!entry) return false;
   const ownerId = ownerWebContentsIdForEntry(entry);
   if (ownerId != null) {
-    activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+    const record = activeDraggedImagesByOwnerWebContentsId.get(ownerId);
+    if (record) {
+      if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
+      // Keep the dragged image briefly after dragend so a concurrent drop -> readDraggedImage
+      // synchronous IPC call does not race with dragend teardown.
+      record.cleanupTimer = setTimeout(() => {
+        if (activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+          activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+        }
+      }, DRAGGED_IMAGE_GRACE_MS);
+      record.cleanupTimer.unref?.();
+    }
     const win = getWindowByInstanceId(entry.windowInstanceId);
     if (win && !win.isDestroyed()) {
       win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: false, url: null, alt: "" });

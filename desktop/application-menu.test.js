@@ -542,3 +542,53 @@ test("zoom targets the native page or the owner window, and help opens the actua
   const notice = submenu(h, "help").find(item => /Unsigned build/.test(item.label));
   assert.equal(notice.enabled, false);
 });
+
+test("A11Y-01: browser back/forward never hijack Alt+Left/Right outside browser and editor/terminal focus yield conflicting accelerators", () => {
+  // 1. macOS defaults use Command+Left/Right (never Option+Left/Right) and stay disabled/unbound when browser is hidden
+  const mac = applicationMenuHarness("en-US", "darwin");
+  const macBackOff = submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserBack");
+  const macFwdOff = submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserForward");
+  assert.equal(macBackOff.enabled, false);
+  assert.equal(macBackOff.accelerator, undefined);
+  assert.equal(macFwdOff.enabled, false);
+  assert.equal(macFwdOff.accelerator, undefined);
+
+  mac.setBrowser(true);
+  mac.buildApplicationMenu(mac.owner);
+  const macBackOn = submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserBack");
+  const macFwdOn = submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserForward");
+  assert.equal(macBackOn.enabled, true);
+  assert.equal(macBackOn.accelerator, "Command+Left");
+  assert.equal(macFwdOn.enabled, true);
+  assert.equal(macFwdOn.accelerator, "Command+Right");
+
+  // 2. Windows/Linux gate Alt+Left/Right strictly to active browser visibility
+  const win = applicationMenuHarness("en-US", "win32");
+  assert.equal(submenu(win, "view").find(item => item.id === "minicode-shortcut-browserBack").accelerator, undefined);
+  win.setBrowser(true);
+  win.buildApplicationMenu(win.owner);
+  assert.equal(submenu(win, "view").find(item => item.id === "minicode-shortcut-browserBack").accelerator, "Alt+Left");
+  assert.equal(submenu(win, "view").find(item => item.id === "minicode-shortcut-browserForward").accelerator, "Alt+Right");
+
+  // 3. Editor focus yields Ctrl+Shift+O, Ctrl+T, Ctrl+K, Ctrl+F while preserving Ctrl+B and clickability
+  win.setBrowser(false);
+  win.setApplicationMenuState(win.owner, { terminalEnabled: true, bottomPanelToggleEnabled: true, editorFocused: true });
+  assert.equal(submenu(win, "file").some(item => item.accelerator === "Ctrl+Shift+O"), false);
+  const browserSub = submenu(win, "view").find(item => item.label === "Browser").submenu;
+  assert.equal(browserSub.find(item => item.id === "minicode-shortcut-browserTab").accelerator, undefined);
+  assert.equal(submenu(win, "view").find(item => item.id === "minicode-shortcut-commandPalette").accelerator, undefined);
+  assert.equal(submenu(win, "view").find(item => item.id === "minicode-shortcut-find").accelerator, undefined);
+  assert.equal(submenu(win, "view").find(item => item.id === "minicode-shortcut-leftSidebar").accelerator, "Ctrl+B");
+
+  // 4. Terminal focus on Windows yields Ctrl+T, Ctrl+F and POSIX/Readline Ctrl+<letter> keys (Ctrl+W/R/N/P/B/J/K/G)
+  win.setApplicationMenuState(win.owner, { terminalEnabled: true, bottomPanelToggleEnabled: true, terminalFocused: true });
+  const winFile = submenu(win, "file");
+  const winView = submenu(win, "view");
+  assert.equal(winFile.find(item => item.id === "minicode-shortcut-closeTab").accelerator, undefined);
+  assert.equal(winFile.find(item => item.id === "minicode-shortcut-newConversation").accelerator, undefined);
+  assert.equal(winView.find(item => item.id === "minicode-shortcut-find").accelerator, undefined);
+  assert.equal(winView.find(item => item.id === "minicode-shortcut-commandPalette").accelerator, undefined);
+  assert.equal(winView.find(item => item.id === "minicode-shortcut-globalSearch").accelerator, undefined);
+  assert.equal(winView.find(item => item.id === "minicode-shortcut-bottomPanel").accelerator, undefined);
+  assert.equal(winView.find(item => item.label === "Browser").submenu.find(item => item.id === "minicode-shortcut-browserTab").accelerator, undefined);
+});

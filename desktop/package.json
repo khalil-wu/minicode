@@ -56,7 +56,9 @@
     "asarUnpack": [
       "workspace-search-worker.js",
       "chat-search-worker.js",
-      "thread-catalog-store.js"
+      "thread-catalog-store.js",
+      "sounds/codex-notification.wav",
+      "sounds/codex-classic.wav"
     ],
     "protocols": [
       {

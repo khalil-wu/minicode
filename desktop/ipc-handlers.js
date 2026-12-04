@@ -1548,8 +1548,27 @@ function registerIpcHandlers() {
   }));
 
   const DRAG_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const FALLBACK_DRAG_ICON_PATH = typeof __dirname === "string" ? path.join(__dirname, "build", "icon.png") : "";
   const dragIconCache = new Map();
   const MAX_DRAG_ICON_CACHE = 64;
+  let cachedFallbackDragIcon = null;
+
+  function getFallbackDragIcon() {
+    if (cachedFallbackDragIcon) return cachedFallbackDragIcon;
+    try {
+      if (typeof nativeImage.createFromPath === "function" && fs.existsSync(FALLBACK_DRAG_ICON_PATH)) {
+        const loaded = nativeImage.createFromPath(FALLBACK_DRAG_ICON_PATH);
+        if (loaded && (typeof loaded.isEmpty !== "function" || !loaded.isEmpty())) {
+          cachedFallbackDragIcon = typeof loaded.resize === "function"
+            ? loaded.resize({ width: 32, height: 32 })
+            : loaded;
+          return cachedFallbackDragIcon;
+        }
+      }
+    } catch {}
+    cachedFallbackDragIcon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    return cachedFallbackDragIcon;
+  }
 
   function cacheDragIcon(resolvedPath, icon) {
     if (!icon || (typeof icon.isEmpty === "function" && icon.isEmpty())) return;
@@ -1573,7 +1592,11 @@ function registerIpcHandlers() {
   }
 
   function resolveLocalDraggableFile(event, payload) {
-    const record = ctx.windowManager?.getWindowRecordByContents?.(event.sender);
+    if (payload?.hostId !== undefined && payload.hostId !== null && payload.hostId !== "" && payload.hostId !== "local") {
+      return null;
+    }
+    const win = getWin(event);
+    const record = win ? getWindowRecord(win) : null;
     if (record?.remoteHostId) return null;
     const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
     if (!rawPath || !path.isAbsolute(rawPath)) return null;
@@ -1676,7 +1699,7 @@ function registerIpcHandlers() {
     let icon = dragIconCache.get(resolvedPath);
     if (!icon) {
       void warmDragIcon(resolvedPath);
-      icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+      icon = getFallbackDragIcon();
     }
     event.sender.startDrag({ file: resolvedPath, icon });
     event.returnValue = true;
@@ -1694,7 +1717,7 @@ function registerIpcHandlers() {
       return;
     }
     const title = typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : parsed.hostname || parsed.href;
-    const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    const icon = getFallbackDragIcon();
     const { dragDir, filePath } = createTemporaryLinkDragFile(parsed, title);
     try {
       event.sender.startDrag({ file: filePath, icon });

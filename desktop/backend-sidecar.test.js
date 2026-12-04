@@ -298,3 +298,132 @@ test("readiness failure retires the child that failed startup", async () => {
     backendSidecar.clearBackendRestartTimer();
   }
 });
+
+test("orderUnixDescendantsFromPs orders deep descendants leaf-to-root, captures PGID orphans, and excludes selfPid", () => {
+  const psOutput = [
+    "  100   1  100", // root sidecar
+    "  101 100  100", // depth 1 child (mcp)
+    "  102 101  100", // depth 2 grandchild (shell)
+    "  103 102  200", // depth 3 great-grandchild (reparented pgid)
+    "  104   1  100", // reparented to init(1) but still in PGID 100
+    "  999 100  100", // selfPid must be excluded
+    "  555   1  555", // unrelated process
+  ].join("\n");
+  const ordered = backendSidecar.orderUnixDescendantsFromPs(psOutput, 100, 999);
+  assert.equal(ordered[0], 103);
+  assert.equal(ordered[1], 102);
+  assert.ok(ordered.slice(2).includes(101));
+  assert.ok(ordered.slice(2).includes(104));
+  assert.equal(ordered.includes(999), false);
+  assert.equal(ordered.includes(555), false);
+  assert.equal(ordered.includes(100), false);
+});
+
+test("Unix sidecar teardown signals descendants leaf-to-root plus detached PGID and crash exit cleans up orphaned PGID", { skip: process.platform === "win32" }, async () => {
+  const child = createChild(4100);
+  const signals = [];
+  backendSidecar.resetStopRequested();
+  backendSidecar.clearBackendRestartTimer();
+  backendSidecar.init({
+    writeStdout: () => {},
+    writeStderr: () => {},
+    getAppRoot: () => process.cwd(),
+    sleep: async () => {},
+    spawnProcess: () => child,
+    listDescendants: async (pid) => (pid === 4100 ? [4103, 4102, 4101] : []),
+    killProcess: (targetPid, sig) => {
+      signals.push([targetPid, sig]);
+      if (targetPid === -4100 && sig === "SIGTERM") {
+        queueMicrotask(() => exitChild(child, null, "SIGTERM"));
+      }
+    },
+    config: {
+      manageBackend: true,
+      pythonCommand: "python3",
+      backendHost: "127.0.0.1",
+      resolvedBackendPort: 8000,
+      resolvedApiBaseUrl: "http://127.0.0.1:8000",
+      restartInitialDelayMs: 60_000,
+      restartMaxDelayMs: 60_000,
+      restartJitterRatio: 0,
+    },
+  });
+
+  let spawnedEnv;
+  backendSidecar.init({
+    writeStdout: () => {},
+    writeStderr: () => {},
+    getAppRoot: () => process.cwd(),
+    sleep: async () => {},
+    spawnProcess: (_cmd, _args, opts) => { spawnedEnv = opts.env; return child; },
+    listDescendants: async (pid) => (pid === 4100 ? [4103, 4102, 4101] : []),
+    killProcess: (targetPid, sig) => {
+      signals.push([targetPid, sig]);
+      if (targetPid === -4100 && sig === "SIGTERM") {
+        queueMicrotask(() => exitChild(child, null, "SIGTERM"));
+      }
+    },
+    config: {
+      manageBackend: true,
+      pythonCommand: "python3",
+      backendHost: "127.0.0.1",
+      resolvedBackendPort: 8000,
+      resolvedApiBaseUrl: "http://127.0.0.1:8000",
+      restartInitialDelayMs: 60_000,
+      restartMaxDelayMs: 60_000,
+      restartJitterRatio: 0,
+    },
+  });
+
+  backendSidecar.startBackendSidecar();
+  // PERF-11: allow Python .pyc bytecode caching instead of setting PYTHONDONTWRITEBYTECODE=1
+  assert.equal("PYTHONDONTWRITEBYTECODE" in spawnedEnv, false);
+
+  await backendSidecar.terminateProcessTree(child, "SIGTERM");
+  assert.deepEqual(signals.slice(0, 4), [
+    [4103, "SIGTERM"],
+    [4102, "SIGTERM"],
+    [4101, "SIGTERM"],
+    [-4100, "SIGTERM"],
+  ]);
+  // Let child's queued exit microtask settle before switching killProcess mock
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Unexpected child crash also triggers orphaned process group cleanup
+  const crashedChild = createChild(4200);
+  const crashSignals = [];
+  backendSidecar.init({
+    writeStdout: () => {},
+    writeStderr: () => {},
+    getAppRoot: () => process.cwd(),
+    sleep: async () => {},
+    spawnProcess: () => crashedChild,
+    listDescendants: async (pid) => (pid === 4200 ? [4202, 4201] : []),
+    killProcess: (targetPid, sig) => { crashSignals.push([targetPid, sig]); },
+    config: { manageBackend: true, restartInitialDelayMs: 60_000, restartMaxDelayMs: 60_000, restartJitterRatio: 0 },
+  });
+  backendSidecar.startBackendSidecar();
+  exitChild(crashedChild, 137, null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(crashSignals, [[4202, "SIGTERM"], [4201, "SIGTERM"], [-4200, "SIGTERM"]]);
+  backendSidecar.clearBackendRestartTimer();
+});
+
+test("waitForBackendReady uses progressive fast backoff instead of a fixed 400ms interval", async () => {
+  const delays = [];
+  initialize({
+    sleep: async (ms) => { delays.push(ms); },
+  });
+  const originalFetch = global.fetch;
+  let calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    return { ok: calls >= 6 };
+  };
+  try {
+    await backendSidecar.waitForBackendReady("http://127.0.0.1:1", 5000);
+    assert.deepEqual(delays, [40, 80, 150, 250, 250]);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});

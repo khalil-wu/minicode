@@ -782,3 +782,114 @@ test("linux bwrap protected read metadata names match exact cross-layer contract
     "settings.local.json",
   ]);
 });
+
+test("DESKTOP-02: minicode:fs:startDrag enforces trusted paths, blocks remote windows, caches real file icons, and returns sync booleans", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-drag-sec-"));
+  const trusted = path.join(tempRoot, "trusted");
+  const outside = path.join(tempRoot, "outside");
+  fs.mkdirSync(trusted);
+  fs.mkdirSync(outside);
+  const trustedFile = path.join(trusted, "note.md");
+  const outsideFile = path.join(outside, "secret.txt");
+  fs.writeFileSync(trustedFile, "hello");
+  fs.writeFileSync(outsideFile, "secret");
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+
+  const originalRoots = [...security.getTrustedWorkspaceRoots()];
+  security.init({ initialRoots: new Set([trusted]) });
+  t.after(() => security.init({ initialRoots: new Set(originalRoots) }));
+
+  const syncHandlers = new Map();
+  const asyncHandlers = new Map();
+  const startedDrags = [];
+  const iconQueries = [];
+  const mainFrame = {};
+  const webContents = {
+    id: 501,
+    mainFrame,
+    startDrag: (arg) => startedDrags.push(arg),
+  };
+  const win = { webContents, isDestroyed: () => false };
+  const record = { windowInstanceId: "drag-win", remoteHostId: null };
+  const fakeRealIcon = { kind: "os-file-icon", isEmpty: () => false };
+  const fakeFallbackIcon = { kind: "fallback-icon", isEmpty: () => false };
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox,
+    process,
+    console,
+    __dirname,
+    URL,
+    Buffer,
+    setTimeout,
+    clearTimeout,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          ipcMain: {
+            on: (channel, handler) => syncHandlers.set(channel, handler),
+            handle: (channel, handler) => asyncHandlers.set(channel, handler),
+          },
+          app: {
+            getFileIcon: async (filePath) => {
+              iconQueries.push(filePath);
+              return fakeRealIcon;
+            },
+          },
+          nativeImage: {
+            createFromPath: () => fakeFallbackIcon,
+            createFromDataURL: () => fakeFallbackIcon,
+          },
+          dialog: {},
+          shell: {},
+          Menu: {},
+        };
+      }
+      return require(name);
+    },
+  });
+  moduleBox.exports.init({
+    getWindowForSender: (sender) => (sender === webContents ? win : null),
+    getWindowRecord: () => record,
+    getMainWindows: () => [win],
+    getRemoteDesktop: () => ({ invokes: () => false }),
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  // 1. Untrusted outside path is rejected with boolean false and never invokes startDrag
+  const untrustedEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(untrustedEvent, { path: outsideFile });
+  assert.equal(untrustedEvent.returnValue, false);
+  assert.equal(startedDrags.length, 0);
+
+  // 2. Trusted path warms real OS icon via prepareDrag and passes it to startDrag returning true
+  const prepared = await asyncHandlers.get("minicode:fs:prepareDrag")(
+    { sender: webContents, senderFrame: mainFrame },
+    { path: trustedFile },
+  );
+  assert.equal(prepared, true);
+  assert.equal(iconQueries.length, 1);
+
+  const trustedEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(trustedEvent, { path: trustedFile });
+  assert.equal(trustedEvent.returnValue, true);
+  assert.equal(startedDrags.length, 1);
+  assert.equal(startedDrags[0].icon, fakeRealIcon);
+
+  // 3. Remote window (record.remoteHostId set) or non-local hostId is strictly blocked from reading local disk
+  record.remoteHostId = "ssh-lab";
+  const remoteWinEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(remoteWinEvent, { path: trustedFile });
+  assert.equal(remoteWinEvent.returnValue, false);
+  assert.equal(startedDrags.length, 1);
+  assert.equal(
+    await asyncHandlers.get("minicode:fs:prepareDrag")({ sender: webContents, senderFrame: mainFrame }, { path: trustedFile }),
+    false,
+  );
+  record.remoteHostId = null;
+
+  const remotePayloadEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(remotePayloadEvent, { path: trustedFile, hostId: "ssh-lab" });
+  assert.equal(remotePayloadEvent.returnValue, false);
+  assert.equal(startedDrags.length, 1);
+});

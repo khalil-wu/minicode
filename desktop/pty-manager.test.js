@@ -695,14 +695,13 @@ test("restartSession accepts an optional cwd override, validates directory exist
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const spawnedCwds = [];
-  let pid = 700;
   manager.init({
     pty: {
       spawn: (_shell, _args, opts) => {
         spawnedCwds.push(opts.cwd);
         let onExitCb;
         return {
-          pid: pid++,
+          pid: 0,
           process: "sh",
           write: () => {},
           resize: () => {},

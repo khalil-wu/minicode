@@ -101,3 +101,98 @@ test("window-binding bridge failure reaches startup recovery and retry proves th
   assert.deepEqual(calls, ["bridge", "error-surface", "bridge", "backend", "appshots", "window", "popout", "tray", "close-error"]);
   assert.equal(trayPreferenceSyncs, 1);
 });
+
+test("cold startup launches main window concurrently with backend readiness and tears it down cleanly on backend failure", async () => {
+  const startupSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8")
+    .match(/async function attemptAppStartup\(source = "startup"\) \{[\s\S]*?\n\}/)[0];
+  let resolveBackend;
+  let rejectBackend;
+  let backendResolved = false;
+  let windowCreatedBeforeBackendReady = false;
+  let destroyedWindow = false;
+  let errorSurfaceShown = false;
+  const fakeWindow = {
+    isDestroyed: () => destroyedWindow,
+    destroy: () => { destroyedWindow = true; },
+  };
+  const makeContext = () => ({
+    startupRetryInFlight: false, rollbackPreparationInProgress: false, desktopCleanupFailed: false,
+    appendDesktopLog() {}, process: { env: {} }, EMBEDDED_BROWSER_TOKEN: "tok", MANAGE_BACKEND: true,
+    petManager: null, petInitialization: null, generalMaintenance: null, path,
+    popoutWindow: { initialize() {} },
+    appshots: { async initialize() {} },
+    taskPresence: { syncPreferences() {} },
+    dialog: { showErrorBox() {} },
+    app: { isPackaged: false, getPath: () => "fixture-home" }, getAppRoot: () => "fixture-app",
+    createPetManager: () => ({ initialize: async () => {}, restoreMini: async () => {} }),
+    desktopPreferences: { getPreferences: () => ({}) }, startGeneralMaintenance: () => ({ dispose() {} }),
+    backendSidecar: { resetStopRequested() {} },
+    embeddedBrowserBridge: { async start() { return "http://127.0.0.1:43123"; } },
+    launchManagedBackend: () => new Promise((resolve, reject) => {
+      resolveBackend = () => { backendResolved = true; resolve(); };
+      rejectBackend = reject;
+    }),
+    windowManager: {
+      createMainWindow: async () => {
+        windowCreatedBeforeBackendReady = !backendResolved;
+        return fakeWindow;
+      },
+    },
+    serializeError: (error) => ({ message: error.message }),
+    createStartupFailureWindow: async () => { errorSurfaceShown = true; },
+    closeStartupFailureWindow: () => {},
+  });
+
+  // 1) Main window is launched without waiting for backend readiness to resolve
+  const okCtx = makeContext();
+  const okStartup = vm.runInNewContext(`${startupSource}\nattemptAppStartup;`, okCtx);
+  const running = okStartup("cold-start");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(windowCreatedBeforeBackendReady, true);
+  resolveBackend();
+  assert.equal(await running, true);
+  assert.equal(destroyedWindow, false);
+
+  // 2) If backend readiness ultimately fails, concurrently created window is torn down and recovery surface appears
+  backendResolved = false;
+  destroyedWindow = false;
+  errorSurfaceShown = false;
+  const failCtx = makeContext();
+  const failStartup = vm.runInNewContext(`${startupSource}\nattemptAppStartup;`, failCtx);
+  const failing = failStartup("cold-start-fail");
+  await new Promise((resolve) => setImmediate(resolve));
+  rejectBackend(new Error("backend crashed during boot"));
+  assert.equal(await failing, false);
+  assert.equal(destroyedWindow, true);
+  assert.equal(errorSurfaceShown, true);
+
+  // 3) pty-manager lazy-loads native PTY only on first spawnSession
+  const ptyManager = require("./pty-manager");
+  let loadCount = 0;
+  ptyManager.init({
+    loadPty: () => {
+      loadCount += 1;
+      return {
+        spawn: () => {
+          let onExitCb;
+          return {
+            pid: 0,
+            process: "sh",
+            write() {},
+            resize() {},
+            kill() { onExitCb?.({ exitCode: 0 }); },
+            onData() {},
+            onExit(cb) { onExitCb = cb; },
+          };
+        },
+      };
+    },
+    sanitizedPtyEnv: () => ({}),
+    assertTrustedPath: (cwd) => cwd,
+    getWindowByInstanceId: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
+  });
+  assert.equal(loadCount, 0);
+  const spawned = ptyManager.spawnSession(process.cwd(), "conv-lazy-pty", "win-lazy-pty");
+  assert.equal(loadCount, 1);
+  await ptyManager.killSession(spawned.session_id, "conv-lazy-pty", "win-lazy-pty");
+});

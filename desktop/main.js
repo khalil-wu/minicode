@@ -133,20 +133,21 @@ app.on("browser-window-blur", (_event, window) => {
 });
 
 // ---------------------------------------------------------------------------
-// Optional native PTY
+// Optional native PTY (lazy-loaded on first terminal spawn to avoid cold-start C++ addon load)
 // ---------------------------------------------------------------------------
 
-let pty;
-if (process.platform === "win32") {
-  const { createWindowsPty } = require("./windows-pty");
-  pty = createWindowsPty(app.isPackaged
-    ? path.join(process.resourcesPath, "windows-sandbox", "codex.exe")
-    : path.join(__dirname, "windows-sandbox-runtime", "codex.exe"));
-} else {
+function loadNativePty() {
+  if (process.platform === "win32") {
+    const { createWindowsPty } = require("./windows-pty");
+    return createWindowsPty(app.isPackaged
+      ? path.join(process.resourcesPath, "windows-sandbox", "codex.exe")
+      : path.join(__dirname, "windows-sandbox-runtime", "codex.exe"));
+  }
   try {
-    pty = require("node-pty");
-  } catch (e) {
+    return require("node-pty");
+  } catch {
     // A missing native Unix PTY is reported when its actual owner starts it.
+    return null;
   }
 }
 
@@ -531,6 +532,7 @@ async function resolveBackendRuntime() {
       process.env.MINICODE_WS_BASE_URL || `ws://${BACKEND_HOST}:${nextBackendPort}`;
   }
 
+  const previousRuntime = getBackendRuntimeConfig();
   const runtimeChanged =
     nextBackendPort !== resolvedBackendPort
     || nextApiBaseUrl !== resolvedApiBaseUrl
@@ -547,7 +549,11 @@ async function resolveBackendRuntime() {
     process.env.MINICODE_FRONTEND_URL = resolvedFrontendUrl;
   }
   process.env.MINICODE_RUNTIME_TOKEN = RUNTIME_TOKEN;
-  return getBackendRuntimeConfig();
+  const nextRuntime = getBackendRuntimeConfig();
+  if (runtimeChanged && windowManager.getMainWindows().length > 0) {
+    publishBackendRuntimeChange(previousRuntime, nextRuntime);
+  }
+  return nextRuntime;
 }
 
 function getBackendRuntimeConfig() {
@@ -929,6 +935,12 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     }
   };
   const canReloadBrowser = owner && embeddedBrowserManager.canReloadVisiblePage(owner, webContents.getFocusedWebContents());
+  const editorFocused = state?.editorFocused === true && !canReloadBrowser;
+  const terminalFocused = state?.terminalFocused === true && !canReloadBrowser;
+  const editableFocused = state?.editableFocused === true || state?.textInputFocused === true;
+  const canNavigateBrowser = Boolean(canReloadBrowser) && !editorFocused && !terminalFocused && !editableFocused;
+  const browserBackAccelerator = process.platform === "darwin" ? "Command+Left" : "Alt+Left";
+  const browserForwardAccelerator = process.platform === "darwin" ? "Command+Right" : "Alt+Right";
   const hidden = (title, accelerator, click) => ({
     label: title, accelerator, acceleratorWorksWhenHidden: true, visible: false, click,
   });
@@ -1048,8 +1060,8 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           ],
         },
         { ...hidden("Force Reload Browser Page", "Ctrl+Shift+R", () => browserCommand("hard-reload")), enabled: Boolean(canReloadBrowser) },
-        hidden("Browser Back", "Alt+Left", () => browserCommand("back")),
-        hidden("Browser Forward", "Alt+Right", () => browserCommand("forward")),
+        { ...hidden("Browser Back", canNavigateBrowser ? browserBackAccelerator : undefined, () => browserCommand("back")), enabled: canNavigateBrowser },
+        { ...hidden("Browser Forward", canNavigateBrowser ? browserForwardAccelerator : undefined, () => browserCommand("forward")), enabled: canNavigateBrowser },
         { type: "separator" },
         {
           label: label("查找", "Find"), accelerator: "Ctrl+F",
@@ -1160,6 +1172,21 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   const commandByLabel = new Map(commands.flatMap(([action, labels]) => labels.map(title => [title, action])));
   const assigned = new Set();
   const additionalShortcuts = [];
+  const overrides = new Set(state?.shortcutOverrides || []);
+  const isUnmodifiedCtrlLetter = (chord) => typeof chord === "string" && /^(?:Ctrl|CommandOrControl)\+[A-Za-z]$/i.test(chord.trim());
+  const shouldYieldAccelerator = (action, chord, isAlias) => {
+    if (!chord) return false;
+    if ((action === "browserBack" || action === "browserForward") && !canNavigateBrowser) return true;
+    if (editorFocused && !overrides.has(action)) {
+      if (action === "browserTab" || action === "commandPalette" || action === "find") return true;
+      if (action === "newConversation" && isAlias && /^(?:Ctrl|CommandOrControl)\+Shift\+O$/i.test(chord.trim())) return true;
+    }
+    if (terminalFocused && !overrides.has(action)) {
+      if (action === "browserTab" || action === "find") return true;
+      if (process.platform !== "darwin" && isUnmodifiedCtrlLetter(chord)) return true;
+    }
+    return false;
+  };
   const applyKeymap = (items) => {
     for (const item of items) {
       const action = commandByLabel.get(item.label);
@@ -1175,11 +1202,16 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
               ? state.acceleratorBindings.leftSidebar.find(chord => !state.acceleratorBindings.saveAllFiles.includes(chord))
               : state.shortcutOverrides.includes("leftSidebar") ? undefined : "Ctrl+B";
           }
+          if (shouldYieldAccelerator(action, item.accelerator, false)) {
+            item.accelerator = undefined;
+          }
           for (const accelerator of (state?.acceleratorBindings?.[action] || []).slice(1)) {
             if (accelerator === item.accelerator || action === "leftSidebar" && state.editorFocused && state.acceleratorBindings.saveAllFiles.includes(accelerator)) continue;
+            if (shouldYieldAccelerator(action, accelerator, true)) continue;
             additionalShortcuts.push({ ...item, id: undefined, accelerator, visible: false, acceleratorWorksWhenHidden: true });
           }
-        } else if (state?.acceleratorBindings || state?.shortcutOverrides?.includes(action) || state?.accelerators && !state.accelerators[action]) {
+        } else if (state?.acceleratorBindings || state?.shortcutOverrides?.includes(action) || state?.accelerators && !state.accelerators[action]
+          || shouldYieldAccelerator(action, item.accelerator, true)) {
           item.accelerator = undefined;
         }
       }
@@ -1355,7 +1387,7 @@ cdpBridge.init({
 });
 
 ptyManager.init({
-  pty,
+  loadPty: loadNativePty,
   sanitizedPtyEnv: utils.sanitizedPtyEnv,
   appendDesktopLog,
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
@@ -1561,6 +1593,7 @@ async function attemptAppStartup(source = "startup") {
 
   startupRetryInFlight = true;
   appendDesktopLog(`[desktop] startup attempt (${source})`);
+  let mainWindowReady = null;
   try {
     if (desktopCleanupFailed) await drainDesktopResources();
     backendSidecar.resetStopRequested();
@@ -1569,14 +1602,19 @@ async function attemptAppStartup(source = "startup") {
     // native endpoint before the backend can publish a connected session.
     process.env.MINICODE_EMBEDDED_BROWSER_ENDPOINT = await embeddedBrowserBridge.start();
     process.env.MINICODE_EMBEDDED_BROWSER_TOKEN = EMBEDDED_BROWSER_TOKEN;
+    let backendReadyPromise = null;
     if (MANAGE_BACKEND) {
-      await launchManagedBackend();
+      // Managed sidecar cold start: overlap backend launch with appshots, pets,
+      // and main window creation so the shell mounts without blocking behind /readyz.
+      backendReadyPromise = launchManagedBackend();
     } else {
+      // External backend host: prove host-private peer identity before opening
+      // any main window or initializing capture routes against the peer.
       const runtime = await resolveBackendRuntime();
       await backendSidecar.waitForBackendReady(runtime.apiBaseUrl, BACKEND_STARTUP_TIMEOUT_MS);
       await verifyExternalBackendHostContract(runtime.apiBaseUrl, RUNTIME_TOKEN, externalContract);
     }
-    await appshots.initialize();
+    const appshotsPromise = appshots.initialize();
     if (!petManager) {
       petManager = createPetManager({
         configRoot: process.env.MINICODE_CONFIG_DIR || path.join(app.getPath("home"), ".minicode"),
@@ -1606,14 +1644,19 @@ async function attemptAppStartup(source = "startup") {
     }
     petInitialization = petManager.initialize();
     const initializedPets = petManager;
-    // The workspace can open while this optional local feature reports its
-    // own load error. Pet requests retain the rejected initialization receipt.
-    const mainWindowReady = windowManager.createMainWindow();
+    mainWindowReady = windowManager.createMainWindow();
+    const [backendResult, appshotsResult, windowResult] = await Promise.allSettled([
+      backendReadyPromise ?? Promise.resolve(),
+      appshotsPromise,
+      mainWindowReady,
+    ]);
+    if (backendResult.status === "rejected") throw backendResult.reason;
+    if (appshotsResult.status === "rejected") throw appshotsResult.reason;
+    if (windowResult.status === "rejected") throw windowResult.reason;
     void petInitialization.then(async () => {
       await mainWindowReady;
       if (petManager === initializedPets) return initializedPets.restoreMini();
     }).catch(error => appendDesktopLog(`[pets] restore failed: ${error.message}`));
-    await mainWindowReady;
     generalMaintenance?.dispose();
     generalMaintenance = startGeneralMaintenance({
       getPreferences: desktopPreferences.getPreferences,
@@ -1636,6 +1679,12 @@ async function attemptAppStartup(source = "startup") {
     appendDesktopLog(`[desktop] startup attempt succeeded (${source})`);
     return true;
   } catch (error) {
+    if (mainWindowReady) {
+      const openedWindow = await Promise.resolve(mainWindowReady).catch(() => null);
+      if (openedWindow && typeof openedWindow.isDestroyed === "function" && !openedWindow.isDestroyed()) {
+        try { openedWindow.destroy(); } catch {}
+      }
+    }
     const message = error instanceof Error ? error.message : String(error);
     appendDesktopLog(`[desktop] startup attempt failed (${source}): ${message}`);
     await createStartupFailureWindow(
@@ -1800,10 +1849,12 @@ app.on("child-process-gone", (_event, details) => {
 app.whenReady().then(async () => {
   if (!singleInstanceLock) return;
   app.setAppUserModelId("MiniCode.Desktop");
-  await loadLoginShellEnvironment({
+  // Load packaged login shell PATH concurrently with Electron subsystem setup
+  // and updater initialization rather than serially blocking window launch.
+  const loginShellEnvPromise = loadLoginShellEnvironment({
     isPackaged: app.isPackaged,
     logger: appendDesktopLog,
-  });
+  }).catch(error => appendDesktopLog(`[startup-env] login shell load failed: ${error?.message || error}`));
   dockIcon.initialize();
   sandboxServices = createSandboxServices({ session, ipcMain, logger: appendDesktopLog });
   mcpAppSandbox = sandboxServices.mcpAppSandbox;
@@ -1847,7 +1898,7 @@ app.whenReady().then(async () => {
   }
   let rollbackLaunched;
   try {
-    rollbackLaunched = await updater.init({
+    const updaterInitPromise = updater.init({
       app,
       getMainWindows: windowManager.getMainWindows,
       getWindowRecord: windowManager.getWindowRecord,
@@ -1860,6 +1911,7 @@ app.whenReady().then(async () => {
       getPreferences: desktopPreferences.getPreferences,
       onStatusChanged: () => buildApplicationMenu(),
     });
+    [rollbackLaunched] = await Promise.all([updaterInitPromise, loginShellEnvPromise]);
   } catch (error) {
     await createStartupFailureWindow(serializeError(error, "MiniCode could not safely prepare the previous version. Current user content was preserved."));
     return;

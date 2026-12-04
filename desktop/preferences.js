@@ -15,7 +15,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   preferredUrlViewers: {},
   defaultTaskDirectory: path.join(os.homedir(), "Documents", "MiniCode"),
   defaultPermissionMode: "confirm",
-  showFullAccess: true,
+  showFullAccess: false,
   showContextWindowUsage: false,
   enabledReasoningEfforts: reasoningEffortOptions.default,
   localeOverride: null,
