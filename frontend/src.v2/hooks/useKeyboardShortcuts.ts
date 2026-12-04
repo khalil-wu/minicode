@@ -79,7 +79,9 @@ export const useKeyboardShortcuts = () => {
       const threadAction = THREAD_ACTION_IDS.find(match);
       const nativeAction = NATIVE_MENU_SHORTCUT_ACTIONS.find(match);
       if (window.__MINICODE_RUNTIME__?.desktop?.menu && nativeAction) {
-        if (threadAction && (modalOpen || isModalTarget(e.target))) return;
+        if ((modalOpen || isModalTarget(e.target)) && !MODAL_SHORTCUT_ACTIONS.has(nativeAction)) {
+          return;
+        }
         e.preventDefault();
         void window.__MINICODE_RUNTIME__.desktop.menu.execute(nativeAction);
         return;
@@ -298,8 +300,7 @@ export const useKeyboardShortcuts = () => {
       const owner = captureThreadActionOwner();
       const modalContext = isTopLevelModalOpen(state) || isModalTarget(event.target);
       const enabled = (action: ShortcutActionId) => (state.appMode === "code" || !isCodeShortcut(action))
-        && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action)
-          || Boolean(window.__MINICODE_RUNTIME__?.desktop?.menu) && NATIVE_MENU_SHORTCUT_ACTIONS.includes(action))
+        && (!modalContext || MODAL_SHORTCUT_ACTIONS.has(action))
         && (!THREAD_ACTION_IDS.includes(action as ThreadActionId)
           || owner !== null && !modalContext && canExecuteThreadAction(action as ThreadActionId, owner));
       const matchesNext = (candidate: { action: ShortcutActionId; chords: string[] }) => enabled(candidate.action)

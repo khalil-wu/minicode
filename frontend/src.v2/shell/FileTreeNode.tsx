@@ -334,7 +334,7 @@ export const TreeNode = memo(({
             ? expanded
               ? folderIcon(true, 16, targetNode.name)
               : folderIcon(false, 16, targetNode.name)
-            : fileIcon(targetNode.name)}
+            : fileIcon(targetNode.name, { size: 16 })}
         </span>
         {isRenaming ? (
           <input
@@ -402,11 +402,11 @@ export const TreeNode = memo(({
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
-            fontSize: "var(--text-xs)",
+            fontSize: "13px",
             lineHeight: "20px",
             fontFamily: "var(--font-ui)",
             color: gitStatus ? GIT_STATUS_COLOR[gitStatus] : undefined,
-            fontWeight: isHighlighted ? 600 : targetNode.is_dir ? 520 : 440,
+            fontWeight: isHighlighted ? 600 : 400,
           }}>
             {displayName}
           </span>

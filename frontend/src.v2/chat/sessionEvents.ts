@@ -9,6 +9,7 @@ import { composerDraftOf, composerWorkspaceKey, emptyComposerDraft, isComposerCo
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { captureCommittedUserMessage, capturePendingUserMessageQueueUpdate } from "./sendChatMessage";
 import { hydrateGuardianApprovedReviews } from "./guardianApprovalState";
+import { openArchivedConversationPreview } from "./archivedPreviewStore";
 import { subagentModelPatch } from "../lib/subagent-model";
 import type {
   ConversationListEvent,
@@ -1375,7 +1376,7 @@ export const applyRuntimeSessionSnapshot = (session: RuntimeSessionSnapshot | un
 
 export const handleSessionEvent = (
   e: ServerEvent,
-  buffers: { textStreamBuffer: StreamBuffer; thinkingStreamBuffer: StreamBuffer },
+  buffers: { textStreamBuffer: StreamBuffer; thinkingStreamBuffer: StreamBuffer; toolOutputBuffer?: { destroy: () => void } },
 ): boolean => {
   const s = useAppStore.getState();
   switch (e.type) {
@@ -1592,6 +1593,7 @@ export const handleSessionEvent = (
       // Flush pending text before projecting ownership. An idle session is not
       // a turn outcome: only the durable transcript or a terminal event can
       // seal its tools and reject late same-turn evidence.
+      buffers.toolOutputBuffer?.destroy();
       buffers.textStreamBuffer.destroy();
       buffers.thinkingStreamBuffer.destroy();
 
@@ -1608,6 +1610,9 @@ export const handleSessionEvent = (
           { activate: false, forceAuthoritative: authoritativeEpochReset, preserveStreamingAssistant: hasActiveStream });
       } else if (activeConversationIsHidden) {
         clearActiveConversationView();
+        if (activeConversation?.archived) {
+          void openArchivedConversationPreview(toConversationMeta(activeConversation));
+        }
       } else if (switchEventWillHydrate) {
         // The backend will immediately emit the canonical conversation.switched
         // event. Keep conversation activation on that single path so restore and
@@ -1858,8 +1863,15 @@ export const handleSessionEvent = (
             hydrateActiveConversation(activeConversation, effectiveActiveConversationId, undefined, { upsertMeta: false });
           }
         } else {
+          const archivedActiveFromOtherWindow = Boolean(
+            eventActiveConversation?.archived
+            && storeState.conversationId === eventActiveConversation.id
+            && (ev as unknown as { archive_navigation?: string }).archive_navigation !== "home",
+          );
           clearActiveConversationView({ preserveMode: (ev as unknown as { archive_navigation?: string }).archive_navigation === "home" });
-          if (activationNeedsBackendSync && fallbackActiveConversationId) {
+          if (archivedActiveFromOtherWindow && eventActiveConversation) {
+            void openArchivedConversationPreview(toConversationMeta(eventActiveConversation));
+          } else if (activationNeedsBackendSync && fallbackActiveConversationId) {
             sendClientCommand({ type: "conversation.switch", conversation_id: fallbackActiveConversationId });
           }
         }
@@ -1932,7 +1944,11 @@ export const handleSessionEvent = (
           { activate: false, preserveStreamingAssistant: !ev.authoritative_empty, forceAuthoritative });
       } else if (ev.conversation_id === null && ev.conversation === null) {
         clearActiveConversationView({ preserveMode: (ev as unknown as { archive_navigation?: string }).archive_navigation === "home" });
-      } else if (ev.conversation?.archived || ev.conversation?.conversation_type === "side_chat") {
+      } else if (ev.conversation?.archived) {
+        const archivedMeta = toConversationMeta(ev.conversation);
+        clearActiveConversationView();
+        void openArchivedConversationPreview(archivedMeta);
+      } else if (ev.conversation?.conversation_type === "side_chat") {
         clearActiveConversationView();
       } else if (ev.conversation) {
         const nextConversationId = switchedConversationId ?? ev.conversation.id;

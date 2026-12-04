@@ -273,6 +273,10 @@ describe("useDesktopEvents open actions", () => {
     fireEvent(window, new Event("new-project"));
     expect(useAppStore.getState()).toMatchObject({ projectsOpen: false, projectEditTarget: "create", settingsOpen: false,
       conversationId: original.conversationId, draft: original.draft, workingDirectory: original.workingDirectory });
+    // W10FW2-01 (A11Y-02): while projectEditTarget modal is open, native open-import-modal is blocked.
+    fireEvent(window, new Event("open-import-modal"));
+    expect(openWorkspaceFolder).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ projectEditTarget: null }));
     fireEvent(window, new Event("open-import-modal"));
     expect(openWorkspaceFolder).toHaveBeenCalledOnce();
   });
@@ -388,11 +392,61 @@ describe("useDesktopEvents open actions", () => {
     expect(useAppStore.getState().quickOpenVisible).toBe(true);
     fireEvent(window, new Event("open-shortcuts"));
     expect(useAppStore.getState().shortcutsHelpOpen).toBe(true);
+    // W10FW2-01 (A11Y-02): native menu actions do not leak through while modal surfaces are open.
+    fireEvent(window, new Event("next-thread"));
+    expect(switchChat).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ commandPaletteOpen: false, quickOpenVisible: false, shortcutsHelpOpen: false }));
     fireEvent(window, new Event("next-thread"));
     expect(switchChat).toHaveBeenCalledExactlyOnceWith("next");
     act(() => useAppStore.setState({ conversationId: "next" }));
     fireEvent(window, new Event("previous-thread"));
     expect(switchChat).toHaveBeenLastCalledWith("native-current");
+  });
+
+  it("W10FW2-01 (A11Y-02): blocks native menu actions while a blocking modal is open", () => {
+    const switchChat = vi.fn(async () => {});
+    const startDraft = vi.fn(async () => true);
+    const chatSearch = vi.fn();
+    const chatFindNext = vi.fn();
+    const chatFindPrev = vi.fn();
+    window.addEventListener("chat:request-search", chatSearch);
+    window.addEventListener("chat:find-next", chatFindNext);
+    window.addEventListener("chat:find-previous", chatFindPrev);
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      requestConversationSwitch: switchChat,
+      startConversationDraft: startDraft,
+      conversations: [
+        { id: "native-current", title: "Current", updatedAt: "2026-10-19" },
+        { id: "next", title: "Next", updatedAt: "2026-10-18" },
+      ],
+    });
+    render(<Harness />);
+    try {
+      for (const name of [
+        "new-conversation",
+        "quick-chat",
+        "open-browser-tab",
+        "open-import-modal",
+        "previous-thread",
+        "next-thread",
+        "find-in-thread",
+        "find-next-in-thread",
+        "find-previous-in-thread",
+      ]) {
+        fireEvent(window, new Event(name));
+      }
+      expect(startDraft).not.toHaveBeenCalled();
+      expect(switchChat).not.toHaveBeenCalled();
+      expect(openWorkspaceFolder).not.toHaveBeenCalled();
+      expect(chatSearch).not.toHaveBeenCalled();
+      expect(chatFindNext).not.toHaveBeenCalled();
+      expect(chatFindPrev).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("chat:request-search", chatSearch);
+      window.removeEventListener("chat:find-next", chatFindNext);
+      window.removeEventListener("chat:find-previous", chatFindPrev);
+    }
   });
 
   it("reports actual menu availability and editor focus to the native template", async () => {

@@ -46,6 +46,19 @@
   cursor: default;
 }
 
+.file-tree-activity-settings {
+  margin-left: auto;
+}
+
+.file-tree-embedded-view {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .file-tree-activity-badge {
   position: absolute;
   top: 1px;

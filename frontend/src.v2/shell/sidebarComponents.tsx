@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { Folder } from "../lib/codex-source-icons";
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
@@ -94,9 +95,13 @@ export const MenuItem = ({
   </button>
 );
 
-export const threadMenuIcon = (name: "copy" | "local" | "worktree" | "rename" | "archive" | "pin" | "unpin" | "read" | "project" | "project-target" | "remove-project" | "section" | "project-remove" | "project-folder" | "mark-read-all" | "pin-row" | "pin-row-filled" | "new-window") => <span aria-hidden="true" style={{
-  width: 16, height: 16, background: "currentColor", mask: `url(${import.meta.env.BASE_URL}apps/thread-${name}.svg) center / contain no-repeat`,
-}} />;
+export const threadMenuIcon = (name: "copy" | "local" | "worktree" | "rename" | "archive" | "pin" | "unpin" | "read" | "project" | "project-target" | "remove-project" | "section" | "project-remove" | "project-folder" | "mark-read-all" | "pin-row" | "pin-row-filled" | "new-window") => (
+  name === "project-folder"
+    ? <Folder size={16} aria-hidden="true" />
+    : <span aria-hidden="true" style={{
+        width: 16, height: 16, background: "currentColor", mask: `url(${import.meta.env.BASE_URL}apps/thread-${name}.svg) center / contain no-repeat`,
+      }} />
+);
 
 export { ConversationMenu } from "./ConversationMenu";
 

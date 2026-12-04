@@ -9,10 +9,14 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   MessageSquarePlus,
+  Plus,
   RefreshCw,
+  Sparkles,
   X,
 } from "../lib/icons";
 import { pushToast } from "./ToastContainer";
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
 import {
   checkoutWorkspacePullRequest,
   fetchWorkspacePullRequestDetail,
@@ -22,7 +26,7 @@ import {
   type WorkspacePullRequestItem,
 } from "../protocol/workspace-prs";
 import { useAppStore } from "../stores";
-import { consumePendingPullRequestSelection } from "../lib/changes-panel";
+import { consumePendingPullRequestCreate, consumePendingPullRequestSelection } from "../lib/changes-panel";
 import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 import "./PullRequestsModal.css";
@@ -55,7 +59,8 @@ export function PullRequestsModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const dialogRef = useFocusTrap(open);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -70,6 +75,17 @@ export function PullRequestsModal({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [checkingOut, setCheckingOut] = useState(false);
+  const [createMode, setCreateMode] = useState(false);
+  const [createTitle, setCreateTitle] = useState("");
+  const [createBase, setCreateBase] = useState("main");
+  const [createBody, setCreateBody] = useState("");
+  const [createDraft, setCreateDraft] = useState(false);
+  const [createBranch, setCreateBranch] = useState("");
+  const [createRegistrationId, setCreateRegistrationId] = useState("");
+  const [availableBranches, setAvailableBranches] = useState<string[]>([]);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [generatingPr, setGeneratingPr] = useState(false);
+  const [createError, setCreateError] = useState("");
 
   const loadList = useCallback(async () => {
     if (!workingDirectory) {
@@ -116,18 +132,149 @@ export function PullRequestsModal({
     };
     const initial = consumePendingPullRequestSelection();
     if (initial) applyTarget(initial);
+    if (consumePendingPullRequestCreate()) setCreateMode(true);
     const onSelect = (event: Event) => {
       const detail = (event as CustomEvent<{ pullRequest?: string }>).detail;
       if (detail?.pullRequest) {
         consumePendingPullRequestSelection();
+        setCreateMode(false);
         applyTarget(detail.pullRequest);
       }
     };
+    const onOpenCreate = () => {
+      consumePendingPullRequestCreate();
+      setCreateMode(true);
+    };
     window.addEventListener("pull-requests:select", onSelect);
+    window.addEventListener("pull-requests:open-create", onOpenCreate);
     void loadList();
     window.setTimeout(() => inputRef.current?.focus(), 0);
-    return () => window.removeEventListener("pull-requests:select", onSelect);
+    return () => {
+      window.removeEventListener("pull-requests:select", onSelect);
+      window.removeEventListener("pull-requests:open-create", onOpenCreate);
+    };
   }, [open, loadList]);
+
+  useEffect(() => {
+    if (!open || !createMode || !workingDirectory) return;
+    let cancelled = false;
+    setCreateError("");
+    const deliveryUrl = new URL("/api/workspace/git/delivery", apiBase());
+    deliveryUrl.searchParams.set("workspace_root", workingDirectory);
+    appendWorkspaceOwner(deliveryUrl, workspaceRequestOwner());
+    const branchesUrl = new URL("/api/workspace/git/branches", apiBase());
+    branchesUrl.searchParams.set("workspace_root", workingDirectory);
+    appendWorkspaceOwner(branchesUrl, workspaceRequestOwner());
+    void Promise.all([
+      fetchWithTimeout(deliveryUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchWithTimeout(branchesUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([delivery, branchPayload]) => {
+      if (cancelled) return;
+      if (delivery && typeof delivery === "object") {
+        const d = delivery as { branch?: string; registration_id?: string };
+        setCreateBranch(d.branch ?? "");
+        setCreateRegistrationId(d.registration_id ?? "");
+      }
+      if (branchPayload && typeof branchPayload === "object") {
+        const bp = branchPayload as { branches?: string[]; default_branch?: string };
+        const list = Array.isArray(bp.branches) ? bp.branches : [];
+        setAvailableBranches(list);
+        if (bp.default_branch) setCreateBase(bp.default_branch);
+        else if (list.includes("main")) setCreateBase("main");
+        else if (list.includes("master")) setCreateBase("master");
+      }
+    });
+    return () => { cancelled = true; };
+  }, [open, createMode, workingDirectory]);
+
+  const handleGeneratePr = async () => {
+    if (!workingDirectory || generatingPr) return;
+    setGeneratingPr(true);
+    setCreateError("");
+    try {
+      const url = new URL("/api/workspace/git/generate-message", apiBase());
+      url.searchParams.set("workspace_root", workingDirectory);
+      appendWorkspaceOwner(url, workspaceRequestOwner());
+      const response = await fetchWithTimeout(
+        url,
+        {
+          method: "POST",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({
+            kind: "pull_request",
+            message: "",
+            base: createBase.trim(),
+            expected_branch: createBranch,
+            expected_registration_id: createRegistrationId,
+          }),
+        },
+        { timeoutMs: 60000 },
+      );
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      }
+      const generated = await response.json() as { title?: string; body?: string };
+      if (generated.title) setCreateTitle(generated.title);
+      if (generated.body) setCreateBody(generated.body);
+    } catch (reason) {
+      setCreateError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setGeneratingPr(false);
+    }
+  };
+
+  const handleSubmitCreatePr = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!workingDirectory || createBusy) return;
+    const trimmedTitle = createTitle.trim();
+    const trimmedBase = createBase.trim();
+    if (!trimmedTitle || !trimmedBase) {
+      setCreateError(isEn ? "Enter a PR title and base branch." : "请填写 PR 标题与目标基础分支。");
+      return;
+    }
+    setCreateBusy(true);
+    setCreateError("");
+    try {
+      const url = new URL("/api/workspace/git/delivery", apiBase());
+      url.searchParams.set("workspace_root", workingDirectory);
+      appendWorkspaceOwner(url, workspaceRequestOwner());
+      const response = await fetchWithTimeout(
+        url,
+        {
+          method: "POST",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({
+            action: createDraft ? "draft_pr" : "create_pr",
+            title: trimmedTitle,
+            base: trimmedBase,
+            body: createBody,
+            expected_branch: createBranch,
+            expected_registration_id: createRegistrationId,
+          }),
+        },
+        { timeoutMs: 130000 },
+      );
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      }
+      const result = await response.json() as { url?: string; message?: string };
+      pushToast(
+        result.url
+          ? (isEn ? `Pull request created: ${result.url}` : `已创建 Pull Request：${result.url}`)
+          : (isEn ? "Pull request created" : "Pull Request 已创建"),
+        "success",
+      );
+      setCreateTitle("");
+      setCreateBody("");
+      setCreateDraft(false);
+      setCreateMode(false);
+      void loadList();
+    } catch (reason) {
+      setCreateError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCreateBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!open || !workingDirectory || selectedNumber == null) {
@@ -245,6 +392,16 @@ export function PullRequestsModal({
           />
           <button
             type="button"
+            className="mc-pr-create-toggle"
+            data-testid="pr-create-toggle"
+            data-active={createMode ? "true" : "false"}
+            onClick={() => setCreateMode((current) => !current)}
+          >
+            <Plus size={13} aria-hidden="true" />
+            <span>{createMode ? (isEn ? "Back to list" : "返回列表") : (isEn ? "Create PR" : "创建 PR")}</span>
+          </button>
+          <button
+            type="button"
             className="mc-icon-btn"
             aria-label={tr("刷新")}
             title={tr("刷新")}
@@ -263,6 +420,81 @@ export function PullRequestsModal({
           </button>
         </div>
 
+        {createMode ? (
+          <form className="mc-pr-create-form" data-testid="pr-create-form" onSubmit={(event) => { void handleSubmitCreatePr(event); }}>
+            <div className="mc-pr-create-head">
+              <div className="mc-pr-create-branches">
+                <GitBranch size={14} aria-hidden="true" />
+                <span>{createBranch || (isEn ? "Current branch" : "当前分支")}</span>
+                <span>→</span>
+                <input
+                  type="text"
+                  list="mc-pr-base-branches"
+                  className="mc-pr-create-base-input"
+                  aria-label={isEn ? "Base branch" : "目标分支"}
+                  placeholder="main"
+                  value={createBase}
+                  onChange={(event) => setCreateBase(event.target.value)}
+                />
+                <datalist id="mc-pr-base-branches">
+                  {availableBranches.map((b) => <option key={b} value={b} />)}
+                </datalist>
+              </div>
+              <button
+                type="button"
+                className="mc-pr-generate-btn"
+                disabled={generatingPr || createBusy}
+                onClick={() => { void handleGeneratePr(); }}
+              >
+                <Sparkles size={13} aria-hidden="true" />
+                <span>{generatingPr ? (isEn ? "Generating…" : "生成中…") : (isEn ? "Generate description" : "AI 生成说明")}</span>
+              </button>
+            </div>
+            <label className="mc-pr-create-field">
+              <span>{isEn ? "Title" : "PR 标题"}</span>
+              <input
+                type="text"
+                required
+                placeholder={isEn ? "Summarize your changes" : "概括本次变更"}
+                value={createTitle}
+                onChange={(event) => setCreateTitle(event.target.value)}
+              />
+            </label>
+            <label className="mc-pr-create-field mc-pr-create-field-body">
+              <span>{isEn ? "Description" : "变更说明"}</span>
+              <textarea
+                rows={7}
+                placeholder={isEn ? "Describe what changed and how it was verified…" : "描述改动内容与验证结果…"}
+                value={createBody}
+                onChange={(event) => setCreateBody(event.target.value)}
+              />
+            </label>
+            {createError && <div className="mc-pr-error" role="alert">{createError}</div>}
+            <div className="mc-pr-create-footer">
+              <label className="mc-pr-draft-checkbox">
+                <input
+                  type="checkbox"
+                  checked={createDraft}
+                  onChange={(event) => setCreateDraft(event.target.checked)}
+                />
+                <span>{isEn ? "Create as draft PR" : "创建为草稿 PR"}</span>
+              </label>
+              <div className="mc-pr-create-actions">
+                <button type="button" onClick={() => setCreateMode(false)} disabled={createBusy}>
+                  {tr("取消")}
+                </button>
+                <button type="submit" className="mc-pr-submit-btn" disabled={createBusy || !createTitle.trim() || !createBase.trim()}>
+                  {createBusy
+                    ? (isEn ? "Creating…" : "创建中…")
+                    : createDraft
+                      ? (isEn ? "Create draft PR" : "创建草稿 PR")
+                      : (isEn ? "Create pull request" : "创建 Pull Request")}
+                </button>
+              </div>
+            </div>
+          </form>
+        ) : (
+        <>
         <div className="mc-pr-filters" role="tablist" aria-label={tr("PR 状态筛选")}>
           {(
             [
@@ -396,6 +628,8 @@ export function PullRequestsModal({
             )}
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

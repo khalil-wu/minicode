@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Gauge, GitBranch, Plus, TerminalSquare, X } from "../lib/icons";
+import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
@@ -15,12 +15,10 @@ import { PanelSkeleton } from "./PanelSkeleton";
 import "./BottomDock.css";
 
 const TABS = [
-  { id: "terminal", label: "终端", icon: TerminalSquare },
   { id: "problems", label: "问题", icon: CircleAlert },
   { id: "output", label: "输出", icon: FileText },
-  { id: "git", label: "Git", icon: GitBranch },
-  { id: "budget", label: "用量", icon: Gauge },
   { id: "debug", label: "调试", icon: Bug },
+  { id: "terminal", label: "终端", icon: TerminalSquare },
 ] as const;
 
 const LazyTerminalPanel = lazy(() =>
@@ -44,8 +42,7 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
   const dockHeight = useAppStore((s) => s.dockHeight);
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
-  const totalBudgetPercent = useAppStore((s) => s.totalBudgetPercent);
-  const hasBudget = useAppStore((s) => s.budgetBuckets.length > 0);
+  const activeTerminalSessionId = useAppStore((s) => s.activeTerminalSessionId);
   const openBottomTab = useAppStore((s) => s.openBottomTab);
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const setDockHeight = useAppStore((s) => s.setDockHeight);
@@ -63,7 +60,13 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   useEffect(() => { if (terminalVisible) setTerminalVisited(true); }, [terminalVisible]);
   const dockRef = useRef<HTMLElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
-  const terminalPanelRef = useRef<TerminalPanelHandle>(null);
+  const terminalSidebarRef = useRef<HTMLElement>(null);
+  const terminalPanelRef = useRef<TerminalPanelHandle | null>(null);
+  const [terminalReady, setTerminalReady] = useState(false);
+  const bindTerminalPanelRef = useCallback((instance: TerminalPanelHandle | null) => {
+    terminalPanelRef.current = instance;
+    setTerminalReady((prev) => (prev === Boolean(instance) ? prev : Boolean(instance)));
+  }, []);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTabSummary[]>([]);
   const [terminalSplit, setTerminalSplit] = useState(false);
   const [maximized, setMaximized] = useState(false);
@@ -90,17 +93,27 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
     const remaining = terminalTabs.filter(tab => tab.id !== id);
     if (remaining.length) useAppStore.getState().setActiveTerminalSession(remaining[Math.min(index, remaining.length - 1)].id);
   };
-  const navigateTabs = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    const buttons = Array.from(tabListRef.current!.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
+  const navigateTabContainer = (
+    container: HTMLElement | null,
+    event: React.KeyboardEvent<HTMLElement>,
+    vertical = false,
+  ) => {
+    const keys = vertical
+      ? ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]
+      : ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!container || !keys.includes(event.key)) return;
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
     const current = buttons.indexOf((event.target as HTMLElement).closest<HTMLButtonElement>('button[role="tab"]')!);
-    if (current < 0) return;
+    if (current < 0 || !buttons.length) return;
     event.preventDefault(); event.stopPropagation();
+    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
     const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-      : (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+      : (current + (forward ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next].click();
     window.setTimeout(() => buttons[next].focus(), 0);
   };
+  const navigateTabs = (event: React.KeyboardEvent<HTMLElement>) => navigateTabContainer(tabListRef.current, event, false);
+  const navigateTerminalTabs = (event: React.KeyboardEvent<HTMLElement>) => navigateTabContainer(terminalSidebarRef.current, event, true);
   useEffect(() => {
     const route = (event: Event) => {
       if (!isOpen || !dockRef.current?.contains(document.activeElement)) return;
@@ -111,7 +124,12 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
         else closeBottomDock();
         return;
       }
-      const buttons = Array.from(tabListRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? []);
+      const terminalButtons = terminalVisible
+        ? Array.from(terminalSidebarRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? [])
+        : [];
+      const buttons = terminalButtons.length > 1
+        ? terminalButtons
+        : Array.from(tabListRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? []);
       if (!buttons.length) return;
       const current = buttons.findIndex(button => button.getAttribute("aria-selected") === "true");
       const next = (current + (event.type === "next-tab" ? 1 : -1) + buttons.length) % buttons.length;
@@ -190,12 +208,8 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
       {isOpen && <div className="mc-bottom-drawer-header">
         <div ref={tabListRef} role="tablist" aria-label={tr("底部工具面板")} style={{ display: "contents" }}>
         {tabs.map((t) => {
-          if (t.id === "terminal" && terminalTabs.length) return <div key={t.id} style={{ display: "contents" }}>
-            {terminalTabs.map(tab => <div key={tab.id} ref={terminalHostRef(tab.id)} className="mc-terminal-tab-host" />)}
-          </div>;
           const Icon = t.icon;
           let badge: string | null = null;
-          if (t.id === "budget" && totalBudgetPercent > 0.7) badge = `${Math.round(totalBudgetPercent * 100)}%`;
           if (t.id === "problems" && problemsCount.workspaceRoot === workingDirectory && problemsCount.count !== null) badge = String(problemsCount.count);
 
           return (
@@ -214,76 +228,113 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
               data-active={visibleTab === t.id ? "true" : "false"}
             >
               <Icon size={14} />
-              {t.label === "Git" ? t.label : tr(t.label)}
+              {tr(t.label)}
               {badge && (
-                <span className="mc-bottom-drawer-badge" data-danger={(t.id === "problems" ? (problemsCount.count ?? 0) > 0 : totalBudgetPercent > 0.9) ? "true" : "false"}>{badge}</span>
+                <span className="mc-bottom-drawer-badge" data-danger={(problemsCount.count ?? 0) > 0 ? "true" : "false"}>{badge}</span>
               )}
             </button>
           );
         })}
         </div>
-        {visibleTab === "terminal" && <button type="button" className="mc-icon-button" title={tr("新建终端")} aria-label={tr("新建终端")}
-          disabled={!terminalPanelRef.current} onClick={() => { void terminalPanelRef.current!.create(); }}><Plus size={16} /></button>}
-        {visibleTab === "terminal" && (
-          <TerminalShellProfilePicker
-            disabled={!terminalPanelRef.current}
-            onSelectProfile={(shell) => { void terminalPanelRef.current?.create(shell); }}
-          />
-        )}
-        {visibleTab === "terminal" && <button type="button" className="mc-icon-button"
-          aria-label={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
-          title={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
-          aria-pressed={terminalSplit}
-          disabled={!terminalPanelRef.current}
-          onClick={() => {
-            if (terminalSplit) terminalPanelRef.current?.closeSplit();
-            else void terminalPanelRef.current?.split();
-          }}><Columns2 size={15} /></button>}
         <div className="mc-bottom-drawer-spacer" />
-        {appMode === "code" && (
-          <button
-            type="button"
-            className="mc-icon-button"
-            aria-label={maximizeLabel}
-            title={maximizeLabel}
-            aria-pressed={maximized}
-            onClick={() => setMaximized((current) => !current)}
-          >
-            {maximized ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+        <div className="mc-bottom-drawer-actions">
+          {visibleTab === "terminal" && (
+            <>
+              <button
+                type="button"
+                className="mc-icon-button"
+                title={tr("新建终端")}
+                aria-label={tr("新建终端")}
+                disabled={!terminalReady}
+                onClick={() => { void terminalPanelRef.current?.create(); }}
+              >
+                <Plus size={15} />
+              </button>
+              <TerminalShellProfilePicker
+                disabled={!terminalReady}
+                onSelectProfile={(shell) => { void terminalPanelRef.current?.create(shell); }}
+              />
+              <button
+                type="button"
+                className="mc-icon-button"
+                aria-label={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
+                title={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
+                aria-pressed={terminalSplit}
+                disabled={!terminalReady}
+                onClick={() => {
+                  if (terminalSplit) terminalPanelRef.current?.closeSplit();
+                  else void terminalPanelRef.current?.split();
+                }}
+              >
+                <Columns2 size={15} />
+              </button>
+              <button
+                type="button"
+                className="mc-icon-button"
+                aria-label={locale === "en-US" ? "Kill terminal" : "终止终端"}
+                title={locale === "en-US" ? "Kill terminal" : "终止终端"}
+                disabled={!terminalReady || !activeTerminalSessionId}
+                onClick={() => {
+                  if (activeTerminalSessionId) void terminalPanelRef.current?.close(activeTerminalSessionId);
+                }}
+              >
+                <Trash2 size={14} />
+              </button>
+            </>
+          )}
+          {appMode === "code" && (
+            <button
+              type="button"
+              className="mc-icon-button"
+              aria-label={maximizeLabel}
+              title={maximizeLabel}
+              aria-pressed={maximized}
+              onClick={() => setMaximized((current) => !current)}
+            >
+              {maximized ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+            </button>
+          )}
+          <button type="button" className="mc-icon-button" aria-label={tr("关闭底部工具")} title={tr("关闭底部工具")} onClick={closeBottomDock}>
+            <X size={15} />
           </button>
-        )}
-        <button type="button" className="mc-icon-button" aria-label={tr("关闭底部工具")} title={tr("关闭底部工具")} onClick={closeBottomDock}>
-          <X size={15} />
-        </button>
+        </div>
       </div>}
       <div
         className="mc-bottom-drawer-content"
         id={`bottom-dock-panel-${visibleTab}`}
         role="tabpanel"
-        aria-labelledby={visibleTab === "terminal" && terminalTabs.length ? `bottom-terminal-tab-${terminalTabs.find(tab => tab.active)?.id}` : `bottom-dock-tab-${visibleTab}`}
+        aria-labelledby={`bottom-dock-tab-${visibleTab}`}
       >
-          {(terminalVisited || terminalVisible) && <div className="h-full" hidden={!terminalVisible} aria-hidden={!terminalVisible}>
-            <ChunkErrorBoundary>
-              <Suspense fallback={<PanelSkeleton kind="terminal" />}>
-                <SafeBoundary fallback={<PanelErrorFallback panelName={tr("终端")} />}>
-                  <LazyTerminalPanel ref={terminalPanelRef} visible={terminalVisible} hostLocation="bottom" tabHosts={terminalTabHosts}
-                    tabIdPrefix="bottom-terminal-tab" panelId="bottom-dock-panel-terminal" onTabsChanged={setTerminalTabs}
-                    onSplitChanged={setTerminalSplit}
-                    tabInteractions={() => ({ onKeyDown: navigateTabs })} onActivateTab={() => openBottomTab("terminal")}
-                    onTabClosed={terminalTabClosed} onLastTabClosed={closeBottomDock} />
-                </SafeBoundary>
-              </Suspense>
-            </ChunkErrorBoundary>
-          </div>}
-          {isOpen && visibleTab === "budget" && (
-            <div className="p-3">
-              <div className="mb-2" style={{ color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
-                {hasBudget ? tr("上下文占用：{v0}%", { v0: (totalBudgetPercent * 100).toFixed(1) }) : tr("暂无上下文数据")}
-              </div>
-              <PromptCacheStats />
-              <BudgetBars />
+          {(terminalVisited || terminalVisible) && <div className="mc-bottom-terminal-layout" hidden={!terminalVisible} aria-hidden={!terminalVisible}>
+            <div className="mc-bottom-terminal-viewport">
+              <ChunkErrorBoundary>
+                <Suspense fallback={<PanelSkeleton kind="terminal" />}>
+                  <SafeBoundary fallback={<PanelErrorFallback panelName={tr("终端")} />}>
+                    <LazyTerminalPanel ref={bindTerminalPanelRef} visible={terminalVisible} hostLocation="bottom" tabHosts={terminalTabHosts}
+                      tabIdPrefix="bottom-terminal-tab" panelId="bottom-dock-panel-terminal" onTabsChanged={setTerminalTabs}
+                      onSplitChanged={setTerminalSplit}
+                      tabInteractions={() => ({ onKeyDown: navigateTerminalTabs })} onActivateTab={() => openBottomTab("terminal")}
+                      onTabClosed={terminalTabClosed} onLastTabClosed={closeBottomDock} />
+                  </SafeBoundary>
+                </Suspense>
+              </ChunkErrorBoundary>
             </div>
-          )}
+            {terminalTabs.length > 0 && (
+              <aside
+                ref={terminalSidebarRef}
+                className="mc-bottom-terminal-sidebar"
+                data-testid="bottom-terminal-sidebar"
+                role="tablist"
+                aria-orientation="vertical"
+                aria-label={tr("终端会话")}
+              >
+                {terminalTabs.map(tab => (
+                  <div key={tab.id} ref={terminalHostRef(tab.id)} className="mc-terminal-tab-host" />
+                ))}
+              </aside>
+            )}
+          </div>}
+          {isOpen && visibleTab === "budget" && <BudgetPanelBody />}
           {isOpen && visibleTab === "git" && (
             <ChunkErrorBoundary>
               <Suspense fallback={<PanelSkeleton kind="inspector" />}>
@@ -308,6 +359,21 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
           )}
       </div>
     </section>
+  );
+};
+
+const BudgetPanelBody = () => {
+  const { t: tr } = useI18n();
+  const totalBudgetPercent = useAppStore((s) => s.totalBudgetPercent);
+  const hasBudget = useAppStore((s) => s.budgetBuckets.length > 0);
+  return (
+    <div className="p-3">
+      <div className="mb-2" style={{ color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
+        {hasBudget ? tr("上下文占用：{v0}%", { v0: (totalBudgetPercent * 100).toFixed(1) }) : tr("暂无上下文数据")}
+      </div>
+      <PromptCacheStats />
+      <BudgetBars />
+    </div>
   );
 };
 
@@ -416,7 +482,7 @@ const cacheStatsStyle: React.CSSProperties = {
 
 const DebugLog = () => {
   const { t: tr } = useI18n();
-  const messages = useAppStore((s) => s.messages);
+  const messageCount = useAppStore((s) => s.messages.length);
   const toolCallCount = useAppStore((s) => s.toolCallCount);
   const isStreaming = useAppStore((s) => s.isStreaming);
   const isConnected = useAppStore((s) => s.isConnected);
@@ -424,7 +490,7 @@ const DebugLog = () => {
     <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
       <div>{tr("连接：")}{String(isConnected)}</div>
       <div>{tr("流式输出：")}{String(isStreaming)}</div>
-      <div>{tr("消息：")}{messages.length}</div>
+      <div>{tr("消息：")}{messageCount}</div>
       <div>{tr("工具调用：")}{toolCallCount}</div>
     </div>
   );

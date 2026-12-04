@@ -54,6 +54,7 @@ export type WorkspaceCompareWriteResult =
 export interface WorkspaceTreeNode {
   name: string;
   path: string;
+  path_uri?: string;
   is_dir: boolean;
   size_bytes?: number | null;
   modified_at?: string;
@@ -64,6 +65,8 @@ export interface WorkspaceTreeNode {
 interface WorkspaceTreeEntry {
   name?: string;
   path?: string;
+  path_uri?: string;
+  pathUri?: string;
   is_dir?: boolean;
   isDirectory?: boolean;
   size_bytes?: number | null;
@@ -316,9 +319,15 @@ const normalizeWorkspaceTree = (payload: unknown, fallbackPath: string): Workspa
       is_dir: true,
       children: value.entries.map((entry) => {
         const entryPath = entry.path ?? entry.name ?? "";
+        const entryPathUri = typeof entry.path_uri === "string"
+          ? entry.path_uri
+          : typeof entry.pathUri === "string"
+            ? entry.pathUri
+            : undefined;
         return {
           name: entry.name ?? entryPath.split(/[/\\]/).filter(Boolean).pop() ?? entryPath,
           path: entryPath,
+          ...(entryPathUri ? { path_uri: entryPathUri } : {}),
           is_dir: Boolean(entry.is_dir ?? entry.isDirectory),
           size_bytes: entry.size_bytes ?? entry.sizeBytes,
           modified_at: entry.modified_at ?? entry.modifiedAt,

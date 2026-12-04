@@ -8,6 +8,7 @@ import { activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/openW
 import { isDesktop } from "../desktop/runtime";
 import { PanelVisibilityContext } from "../shell/panelVisibility";
 import { MessageList } from "../chat/MessageList";
+import { useCodeSidebarStore } from "../shell/codeSidebarStore";
 import { ProjectScopePicker } from "./ProjectScopePicker";
 vi.mock("../workspace/openWorkspaceFolder",()=>({activateWorkspaceFolder:vi.fn(async()=>"C:/selected"),openWorkspaceFolder:vi.fn()}));
 vi.mock("../desktop/runtime",async()=>({...await vi.importActual<typeof import("../desktop/runtime")>("../desktop/runtime"),isDesktop:vi.fn(()=>true)}));
@@ -134,7 +135,10 @@ it("opens named project creation and starts a projectless conversation without e
   useAppStore.setState({startConversationDraft:create});
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  fireEvent.click(screen.getByRole("button",{name:"新建项目"}));
+  const createBtn = screen.getByRole("button",{name:"新建项目"});
+  // W10FW2-09 (W10ICO-01): New Project action renders canonical Codex folder-badge-plus icon.
+  expect(createBtn.querySelector('svg[data-source-icon="folder-badge-plus-light-16"]')).toBeTruthy();
+  fireEvent.click(createBtn);
   expect(useAppStore.getState().projectEditTarget).toBe("create");
   expect(openWorkspaceFolder).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
@@ -144,11 +148,14 @@ it("opens named project creation and starts a projectless conversation without e
 });
 
 it("shows only branch metadata for the selected workspace and opens its Git workspace",()=>{
-  useAppStore.setState({workspaceGit:{branch:"feature/scope",currentPath:"c:/FIRST",isWorktree:false}});
+  useAppStore.setState({appMode:"code",workspaceGit:{branch:"feature/scope",currentPath:"c:/FIRST",isWorktree:false}});
+  useCodeSidebarStore.setState({activeView:"files"});
   render(<ProjectScopePicker />);
   expect(screen.getByText("本地")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"查看分支 feature/scope"}));
-  expect(useAppStore.getState().activeBottomTab).toBe("git");
+  // W10FW2-07: routes to Code Source Control sidebar rather than removed BottomDock "git" tab.
+  expect(useCodeSidebarStore.getState().activeView).toBe("git");
+  expect(useAppStore.getState().activeBottomTab).not.toBe("git");
   act(()=>useAppStore.setState({workspaceGit:{branch:"foreign",currentPath:"C:/other",isWorktree:false}}));
   expect(screen.queryByRole("button",{name:/查看分支/})).toBeNull();
 });

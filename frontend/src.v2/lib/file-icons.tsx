@@ -1,44 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "@iconify/react";
 import type { IconifyIcon } from "@iconify/types";
-import folderSvg from "material-icon-theme/icons/folder.svg?url";
-import folderOpenSvg from "material-icon-theme/icons/folder-open.svg?url";
-import folderApi from "material-icon-theme/icons/folder-api.svg?url";
-import folderApiOpen from "material-icon-theme/icons/folder-api-open.svg?url";
-import folderClient from "material-icon-theme/icons/folder-client.svg?url";
-import folderClientOpen from "material-icon-theme/icons/folder-client-open.svg?url";
-import folderComponents from "material-icon-theme/icons/folder-components.svg?url";
-import folderComponentsOpen from "material-icon-theme/icons/folder-components-open.svg?url";
-import folderConfig from "material-icon-theme/icons/folder-config.svg?url";
-import folderConfigOpen from "material-icon-theme/icons/folder-config-open.svg?url";
-import folderCss from "material-icon-theme/icons/folder-css.svg?url";
-import folderCssOpen from "material-icon-theme/icons/folder-css-open.svg?url";
-import folderDist from "material-icon-theme/icons/folder-dist.svg?url";
-import folderDistOpen from "material-icon-theme/icons/folder-dist-open.svg?url";
-import folderDocs from "material-icon-theme/icons/folder-docs.svg?url";
-import folderDocsOpen from "material-icon-theme/icons/folder-docs-open.svg?url";
-import folderGit from "material-icon-theme/icons/folder-git.svg?url";
-import folderGitOpen from "material-icon-theme/icons/folder-git-open.svg?url";
-import folderGithub from "material-icon-theme/icons/folder-github.svg?url";
-import folderGithubOpen from "material-icon-theme/icons/folder-github-open.svg?url";
-import folderImages from "material-icon-theme/icons/folder-images.svg?url";
-import folderImagesOpen from "material-icon-theme/icons/folder-images-open.svg?url";
-import folderJavascript from "material-icon-theme/icons/folder-javascript.svg?url";
-import folderJavascriptOpen from "material-icon-theme/icons/folder-javascript-open.svg?url";
-import folderNode from "material-icon-theme/icons/folder-node.svg?url";
-import folderNodeOpen from "material-icon-theme/icons/folder-node-open.svg?url";
-import folderPublic from "material-icon-theme/icons/folder-public.svg?url";
-import folderPublicOpen from "material-icon-theme/icons/folder-public-open.svg?url";
-import folderScripts from "material-icon-theme/icons/folder-scripts.svg?url";
-import folderScriptsOpen from "material-icon-theme/icons/folder-scripts-open.svg?url";
-import folderServer from "material-icon-theme/icons/folder-server.svg?url";
-import folderServerOpen from "material-icon-theme/icons/folder-server-open.svg?url";
-import folderSrc from "material-icon-theme/icons/folder-src.svg?url";
-import folderSrcOpen from "material-icon-theme/icons/folder-src-open.svg?url";
-import folderTest from "material-icon-theme/icons/folder-test.svg?url";
-import folderTestOpen from "material-icon-theme/icons/folder-test-open.svg?url";
-import folderTypescript from "material-icon-theme/icons/folder-typescript.svg?url";
-import folderTypescriptOpen from "material-icon-theme/icons/folder-typescript-open.svg?url";
 import defaultFileIcon from "@iconify-icons/material-icon-theme/document";
 import cIcon from "@iconify-icons/material-icon-theme/c";
 import cppIcon from "@iconify-icons/material-icon-theme/cpp";
@@ -187,7 +149,7 @@ const FILE_GLYPH_COLORS: Record<FileGlyphKind, string> = {
 export const fileGlyphColor = (name: string): string => FILE_GLYPH_COLORS[fileGlyphKind(name)];
 
 export const fileIcon = (name: string, options: { size?: number; className?: string } = {}): ReactNode => {
-  const size = options.size ?? 18;
+  const size = options.size ?? 16;
   return <Icon
     icon={officialFileIcon(name)}
     width={size}
@@ -199,45 +161,36 @@ export const fileIcon = (name: string, options: { size?: number; className?: str
   />;
 };
 
-const FOLDER_ICONS: Record<string, [string, string]> = {
-  api: [folderApi, folderApiOpen],
-  backend: [folderServer, folderServerOpen],
-  build: [folderDist, folderDistOpen],
-  client: [folderClient, folderClientOpen],
-  components: [folderComponents, folderComponentsOpen],
-  config: [folderConfig, folderConfigOpen],
-  css: [folderCss, folderCssOpen],
-  dist: [folderDist, folderDistOpen],
-  docs: [folderDocs, folderDocsOpen],
-  frontend: [folderClient, folderClientOpen],
-  ".git": [folderGit, folderGitOpen],
-  ".github": [folderGithub, folderGithubOpen],
-  images: [folderImages, folderImagesOpen],
-  img: [folderImages, folderImagesOpen],
-  js: [folderJavascript, folderJavascriptOpen],
-  javascript: [folderJavascript, folderJavascriptOpen],
-  node_modules: [folderNode, folderNodeOpen],
-  public: [folderPublic, folderPublicOpen],
-  scripts: [folderScripts, folderScriptsOpen],
-  server: [folderServer, folderServerOpen],
-  src: [folderSrc, folderSrcOpen],
-  styles: [folderCss, folderCssOpen],
-  test: [folderTest, folderTestOpen],
-  tests: [folderTest, folderTestOpen],
-  ts: [folderTypescript, folderTypescriptOpen],
-  typescript: [folderTypescript, folderTypescriptOpen],
-};
-
-export const folderIcon = (expanded: boolean, size = 18, name = ""): ReactNode => {
-  const [closed, open] = FOLDER_ICONS[baseName(name)] ?? [folderSvg, folderOpenSvg];
-  return <img
-    src={expanded ? open : closed}
+/**
+ * Monochrome VS Code / Codicon-aligned 16x16 folder glyph.
+ * Replaces saturated multi-color material-icon-theme folder <img> boxes so
+ * directory trees stay crisp and theme-adaptive in both light and dark modes.
+ */
+export const folderIcon = (expanded: boolean, size = 16, _name = ""): ReactNode => (
+  <svg
     width={size}
     height={size}
-    style={{ width: size, height: size }}
+    viewBox="0 0 16 16"
+    fill="none"
+    style={{ width: size, height: size, color: "color-mix(in srgb, var(--text-secondary) 84%, transparent)" }}
     className="mc-file-icon file-tree-folder-icon"
-    alt=""
+    data-folder-state={expanded ? "open" : "closed"}
     aria-hidden="true"
-    draggable={false}
-  />;
-};
+  >
+    {expanded ? (
+      <path
+        d="M1.5 3.25A1.25 1.25 0 0 1 2.75 2h3.1c.34 0 .66.14.9.38l.87.87h5.63A1.25 1.25 0 0 1 14.5 4.5v1.25H3.65a1 1 0 0 0-.96.73L1.5 10.65V3.25Zm1.19 9.5a.75.75 0 0 1-.72-.96l1.36-4.76A.5.5 0 0 1 3.81 6.7h10.44a.5.5 0 0 1 .48.64l-1.36 4.76a.9.9 0 0 1-.86.65H2.69Z"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+    ) : (
+      <path
+        d="M2.75 2.5A1.25 1.25 0 0 0 1.5 3.75v8.5A1.25 1.25 0 0 0 2.75 13.5h10.5a1.25 1.25 0 0 0 1.25-1.25v-6.5A1.25 1.25 0 0 0 13.25 4.5H7.62l-.9-.9a1.25 1.25 0 0 0-.88-.35H2.75Z"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+    )}
+  </svg>
+);

@@ -2024,4 +2024,60 @@ describe("handleChatStreamEvent typed lifecycle", () => {
       .toContain("memories/release.md:3-9");
   });
 
+  it("PERF-02: batches same-frame tool output chunks without flushing text/thinking buffers and flushes before tool_result", async () => {
+    const { createToolOutputStreamBuffer } = await import("./chatStreamEvents");
+    const flushText = vi.fn();
+    const flushThinking = vi.fn();
+    const toolOutputBuffer = createToolOutputStreamBuffer();
+    const batchedHandlers = {
+      textStreamBuffer: { push: vi.fn(), flush: flushText, destroy: vi.fn() },
+      thinkingStreamBuffer: { push: vi.fn(), flush: flushThinking, destroy: vi.fn() },
+      toolOutputBuffer,
+    };
+    const updateSpy = vi.spyOn(useAppStore.getState(), "updateToolCall");
+    try {
+      handleChatStreamEvent({
+        type: "tool_call",
+        id: "cmd-raf",
+        name: "run_command",
+        args: { command: "seq 1 10" },
+        status: "running",
+        message_id: "assistant-stream",
+      } as ServerEvent, "conv-stream", batchedHandlers);
+      flushText.mockClear();
+      flushThinking.mockClear();
+      updateSpy.mockClear();
+
+      for (let i = 1; i <= 5; i += 1) {
+        handleChatStreamEvent({
+          type: "tool_output_delta",
+          id: "cmd-raf",
+          output: `line-${i}\n`,
+          stream: "stdout",
+          seq: i,
+          message_id: "assistant-stream",
+        } as ServerEvent, "conv-stream", batchedHandlers);
+      }
+      expect(flushText).not.toHaveBeenCalled();
+      expect(flushThinking).not.toHaveBeenCalled();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+
+      handleChatStreamEvent({
+        type: "tool_result",
+        id: "cmd-raf",
+        status: "success",
+        summary: "Exit code: 0",
+        seq: 6,
+        message_id: "assistant-stream",
+      } as ServerEvent, "conv-stream", batchedHandlers);
+      const tool = getToolCallsFromMessage(useAppStore.getState().messages[0]).find((item) => item.id === "cmd-raf");
+      expect(tool?.stdoutPreview).toBe("line-1\nline-2\nline-3\nline-4\nline-5\n");
+      expect(tool?.status).toBe("success");
+      expect(updateSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      toolOutputBuffer.destroy();
+      updateSpy.mockRestore();
+    }
+  });
+
 });

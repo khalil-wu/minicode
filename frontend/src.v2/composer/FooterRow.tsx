@@ -555,7 +555,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       const ok = await showConfirm({
         title: tr("要开启完全访问吗？"),
         titleIcon: <ShieldAlert size={17} />,
-        message: <FullAccessDetails tr={tr} />,
+        message: <FullAccessDetails tr={tr} ultra={owner.effortLevel === "ultra"} isEn={locale === "en-US"} />,
         confirmLabel: tr("确认"),
         cancelLabel: tr("取消"),
         danger: true,
@@ -1710,7 +1710,14 @@ const permissionLabel = (mode: PermissionMode, tr: Translate): string => {
   return tr("请求批准");
 };
 
-const FullAccessDetails = ({ tr }: { tr: Translate }) => <div className="composer-full-access-details">
+const FullAccessDetails = ({ tr, ultra = false, isEn = false }: { tr: Translate; ultra?: boolean; isEn?: boolean }) => <div className="composer-full-access-details">
+  {ultra && (
+    <p className="composer-full-access-ultra-note" role="note" data-testid="full-access-ultra-warning">
+      {isEn
+        ? "High autonomy alert: Ultra reasoning combined with Full Access executes longer autonomous actions without confirmation."
+        : "高危组合提醒：Ultra 推理强度叠加完全访问权限后，代理将自主执行更长链路操作且无需人工确认。"}
+    </p>
+  )}
   <p>{tr("MiniCode 将能够在未经您许可的情况下，在这台计算机上的任何位置运行命令、使用互联网，以及创建和编辑文件。这包括但不限于：")}</p>
   <div className="composer-full-access-capabilities">
     {[

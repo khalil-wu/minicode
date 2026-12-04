@@ -84,25 +84,37 @@ it.each(["filter", "project", "project-actions"])("closes the %s portal when its
   expect(deleteCommand).not.toHaveBeenCalled();
 });
 
-it("finds archived body-only matches without reading or reprojecting their transcript", async () => {
+it("finds archived body-only matches and opens read-only preview without mutating the active conversation", async () => {
+  const { closeArchivedConversationPreview, useArchivedPreviewStore } = await import("../chat/archivedPreviewStore");
   readSearch.mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{
     conversation: { id: "archive-A", title: "检查项目", archived: true, workspace_root: "C:/alpha", updated_at: "2026-10-01" },
     message_id: "old-body", snippet: "buried body-only phrase",
   }], next_cursor: null }) });
+  readArchive.mockResolvedValueOnce({ ok: true, json: async () => ({
+    conversation_id: "archive-A",
+    revision: 1,
+    transcript: [{ id: "old-body", role: "user", content: "buried body-only phrase", timestamp: 1 }],
+    transcript_page: { before_message_id: "", has_more: false },
+  }) });
   const drafts = useAppStore.getState().conversationDrafts;
-  render(<ArchivedTab />);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "body-only phrase" } });
-  const match = await screen.findByText("检查项目");
-  expect(readSearch.mock.calls[0][0].searchParams.get("session_id")).toBe("read-session");
-  expect(readSearch.mock.calls[0][0].searchParams.get("archived")).toBe("true");
-  expect(readSearch.mock.calls[0][0].searchParams.get("query")).toBe("body-only phrase");
-  fireEvent.click(match);
-  expect(screen.queryByRole("button", { name: "检查项目" })).toBeNull();
-  expect(readArchive).not.toHaveBeenCalled();
-  expect(useAppStore.getState()).toMatchObject({ conversationId: "active", workingDirectory: "C:/active", draft: "unsent current owner text" });
-  expect(useAppStore.getState().conversationDrafts).toBe(drafts);
-  expect(command).not.toHaveBeenCalled();
-  expect(sent).not.toHaveBeenCalled();
+  try {
+    render(<ArchivedTab />);
+    fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "body-only phrase" } });
+    const match = await screen.findByText("检查项目");
+    expect(readSearch.mock.calls[0][0].searchParams.get("session_id")).toBe("read-session");
+    expect(readSearch.mock.calls[0][0].searchParams.get("archived")).toBe("true");
+    expect(readSearch.mock.calls[0][0].searchParams.get("query")).toBe("body-only phrase");
+    fireEvent.click(match);
+    await waitFor(() => expect(readArchive).toHaveBeenCalledTimes(1));
+    expect(String(readArchive.mock.calls[0][0])).toContain("/api/conversations/archive-A/messages?session_id=read-session");
+    expect(useArchivedPreviewStore.getState().conversation?.id).toBe("archive-A");
+    expect(useAppStore.getState()).toMatchObject({ conversationId: "active", workingDirectory: "C:/active", draft: "unsent current owner text" });
+    expect(useAppStore.getState().conversationDrafts).toBe(drafts);
+    expect(command).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+  } finally {
+    closeArchivedConversationPreview();
+  }
 });
 
 it("binds archived body requests to the selected project and sort without clearing the input", async () => {

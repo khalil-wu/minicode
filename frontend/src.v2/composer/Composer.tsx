@@ -1,5 +1,7 @@
 import { useI18n, type Translate } from "../i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ShieldAlert, X } from "../lib/icons";
+import { isFullAccessWarningSnoozed, snoozeFullAccessWarningFor30Days } from "./fullAccessSafety";
 import { useAppStore } from "../stores";
 import { pendingPlanImplementation, PlanImplementationPrompt } from "../chat/PlanImplementationPrompt";
 import { promptDraftKey } from "../stores/prompt-drafts";
@@ -164,6 +166,16 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(installQueuedEditRecovery, []);
   useEffect(installRetainedInputEditRecovery, []);
   const { t: tr, locale } = useI18n();
+  const permissionMode = useAppStore((s) => s.permissionMode);
+  const [fullAccessWarningDismissed, setFullAccessWarningDismissed] = useState(false);
+  const [fullAccessWarningSnoozed, setFullAccessWarningSnoozed] = useState(() => isFullAccessWarningSnoozed());
+  useEffect(() => {
+    if (permissionMode === "bypass") {
+      setFullAccessWarningDismissed(false);
+      setFullAccessWarningSnoozed(isFullAccessWarningSnoozed());
+    }
+  }, [permissionMode]);
+  const showFullAccessWarning = !minimal && permissionMode === "bypass" && !fullAccessWarningDismissed && !fullAccessWarningSnoozed;
   const draft = useAppStore((s) => s.draft);
   const richDraft = useAppStore(s => s.richDraft);
   const setDraft = useAppStore((s) => s.setDraft);
@@ -1487,6 +1499,46 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       {!minimal && <TurnPlanProgress wide={wideMode} />}
       <QueuedMessageList wide={wideMode} minimal={minimal} />
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
+      {showFullAccessWarning && (
+        <div
+          className="composer-full-access-warning-banner"
+          role="status"
+          data-testid="full-access-warning-banner"
+          style={{
+            width: wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)",
+          }}
+        >
+          <span className="composer-full-access-warning-copy">
+            <ShieldAlert size={14} aria-hidden="true" />
+            <span>
+              {locale === "en-US"
+                ? "Full Access is enabled. Agent actions run without approval — keep sensitive directories protected."
+                : "Full Access 已开启：代理可直接读写文件、运行命令与联网，请注意保护敏感目录。"}
+            </span>
+          </span>
+          <span className="composer-full-access-warning-actions">
+            <button
+              type="button"
+              className="composer-full-access-warning-snooze"
+              onClick={() => {
+                snoozeFullAccessWarningFor30Days();
+                setFullAccessWarningSnoozed(true);
+              }}
+            >
+              {locale === "en-US" ? "Don't show for 30 days" : "30 天内不再提示"}
+            </button>
+            <button
+              type="button"
+              className="composer-full-access-warning-dismiss"
+              aria-label={locale === "en-US" ? "Dismiss Full Access warning" : "关闭完全访问警示"}
+              title={locale === "en-US" ? "Dismiss" : "关闭"}
+              onClick={() => setFullAccessWarningDismissed(true)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      )}
       <div
         ref={containerRef}
         onDragOver={(e) => {

@@ -431,4 +431,64 @@ describe("useKeyboardShortcuts modal routing", () => {
       window.__MINICODE_RUNTIME__ = undefined;
     }
   });
+
+  it("A11Y-02: blocks non-modal desktop native menu shortcuts and Escape interrupts while any top-level modal or aria-modal dialog is open", async () => {
+    const { sendClientCommand } = await import("../protocol/ws-outbox");
+    const sendMock = vi.mocked(sendClientCommand);
+    sendMock.mockClear();
+    const execute = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+    useAppStore.setState({
+      appMode: "cowork",
+      settingsOpen: false,
+      modelsOpen: false,
+      shortcutsHelpOpen: false,
+      skillsMarketplaceOpen: false,
+      liveArtifactsOpen: false,
+      commandPaletteOpen: false,
+      quickOpenVisible: false,
+      agentEditorOpen: false,
+      projectsOpen: false,
+      projectEditTarget: null,
+      taskRunnerOpen: false,
+      testExplorerOpen: false,
+      pullRequestsOpen: true,
+      isStreaming: true,
+      conversationId: "conv-stream-guard",
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, terminal: ["Mod+Shift+Y"] },
+    });
+    const view = render(<ShortcutHarness />);
+    fireEvent.keyDown(window, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true });
+    expect(execute).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+    expect(sendMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: ",", code: "Comma", ctrlKey: true });
+    expect(execute).toHaveBeenCalledWith("settings");
+    execute.mockClear();
+
+    useAppStore.setState({ pullRequestsOpen: false });
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+    expect(sendMock).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true });
+    expect(execute).not.toHaveBeenCalled();
+    modal.remove();
+    view.unmount();
+  });
+
+  it("W10FW2-01 (A11Y-02): does not swallow native-menu chord sequence prefixes while a modal is open", () => {
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, newConversation: ["Mod+G Mod+N"] },
+    });
+    const view = render(<ShortcutHarness />);
+    const event = new KeyboardEvent("keydown", { key: "g", code: "KeyG", ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    view.unmount();
+  });
 });

@@ -160,4 +160,31 @@ describe("workspace request errors", () => {
       dest: "/home/dev/.minicode/worktrees/ab12/repo",
     });
   });
+
+  it("W5FE1-04: preserves path_uri/has_children and safely round-trips remote file:// URIs with %, #, ?", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      workspace_root: "file://remote-host/repo",
+      requested_path: ".",
+      entries: [{
+        name: "100% #draft?v=1.md",
+        path: "notes/100% #draft?v=1.md",
+        path_uri: "file://remote-host/repo/notes/100%25%20%23draft%3Fv%3D1.md",
+        is_dir: false,
+        has_children: false,
+      }],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { listWorkspaceTree } = await loadWorkspace();
+    const { workspaceRequestPath } = await import("./workspace-request-path");
+    const tree = await listWorkspaceTree("file://remote-host/repo", ".");
+    expect(tree?.children?.[0]).toMatchObject({
+      name: "100% #draft?v=1.md",
+      path: "notes/100% #draft?v=1.md",
+      path_uri: "file://remote-host/repo/notes/100%25%20%23draft%3Fv%3D1.md",
+      has_children: false,
+    });
+    expect(workspaceRequestPath(tree!.children![0].path_uri!, "file://remote-host/repo")).toBe("notes/100% #draft?v=1.md");
+    expect(workspaceRequestPath("file://remote-host/repo/notes/100%.md", "file://remote-host/repo")).toBe("notes/100%.md");
+  });
 });

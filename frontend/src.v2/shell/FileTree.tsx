@@ -1,11 +1,12 @@
 import { useI18n } from "../i18n";
-import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   Bug,
   ChevronRight,
   Crosshair,
   FilePlus2,
   Files,
+  FlaskConical,
   FoldVertical,
   FolderOpen,
   FolderPlus,
@@ -14,6 +15,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   Search,
+  Settings,
   Trash2,
   X,
 } from "../lib/icons";
@@ -96,6 +98,15 @@ import {
   workspaceFilePathComparisonKey,
   workspaceRootsEqual,
 } from "../lib/workspace-path";
+import { useCodeSidebarStore, setCodeSidebarView } from "./codeSidebarStore";
+import { PanelSkeleton } from "./PanelSkeleton";
+
+const LazyGitPanel = lazy(() =>
+  import("../panels/GitPanel").then((module) => ({ default: module.GitPanel })),
+);
+const LazyTestExplorerPanel = lazy(() =>
+  import("../overlays/TestExplorerModal").then((module) => ({ default: module.TestExplorerPanel })),
+);
 
 const CODE_EXPLORER_WIDTH_KEY = "minicode.code.explorerWidth";
 const CODE_EXPLORER_WIDTH_DEFAULT = 240;
@@ -149,8 +160,7 @@ function writeTreeBoolPreference(key: string, value: boolean): void {
 export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const { t: tr, locale } = useI18n();
   const appMode = useAppStore((s) => s.appMode);
-  const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
-  const rightStackTab = useAppStore((s) => s.rightStackTab);
+  const codeSidebarView = useCodeSidebarStore((s) => s.activeView);
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
   const globalSearchEnabled = useAppStore(s => capabilityFeatureEnabled(s.runtimeCapabilities, "global_search", true));
@@ -849,10 +859,17 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     }
   };
 
+  const effectiveCodeView = appMode === "code"
+    ? (workspaceSearchOpen ? "search" : codeSidebarView)
+    : "files";
+
   const renderCodeActivityBar = () => {
     if (appMode !== "code") return null;
-    const gitActive = rightPanelOpen && rightStackTab === "diff";
+    const filesActive = effectiveCodeView === "files";
+    const searchActive = effectiveCodeView === "search";
+    const gitActive = effectiveCodeView === "git";
     const debugActive = !dockCollapsed && activeBottomTab === "debug";
+    const testingActive = effectiveCodeView === "testing";
     return (
       <div
         className="file-tree-activity-bar"
@@ -864,9 +881,9 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           className="file-tree-activity-btn"
           aria-label={locale === "en-US" ? "Explorer view" : "资源管理器视图"}
           title={locale === "en-US" ? "Explorer" : "资源管理器"}
-          aria-pressed={!workspaceSearchOpen}
+          aria-pressed={filesActive}
           onClick={() => {
-            if (workspaceSearchOpen) useAppStore.getState().closeWorkspaceSearch();
+            setCodeSidebarView("files");
           }}
         >
           <Files size={14} />
@@ -876,12 +893,11 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           className="file-tree-activity-btn"
           aria-label={locale === "en-US" ? "Global search view" : "全局搜索视图"}
           title={workspaceSearchShortcut ? `${tr("搜索项目内容")} · ${workspaceSearchShortcut}` : tr("搜索项目内容")}
-          aria-pressed={workspaceSearchOpen}
+          aria-pressed={searchActive}
           disabled={!globalSearchEnabled}
           onClick={() => {
-            const store = useAppStore.getState();
-            if (store.workspaceSearchOpen) store.closeWorkspaceSearch();
-            else store.openWorkspaceSearch();
+            if (searchActive) setCodeSidebarView("files");
+            else setCodeSidebarView("search");
           }}
         >
           <Search size={14} />
@@ -893,13 +909,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           title={locale === "en-US" ? "Source Control" : "源代码管理"}
           aria-pressed={gitActive}
           onClick={() => {
-            const store = useAppStore.getState();
-            if (store.rightPanelOpen && store.rightStackTab === "diff") {
-              store.setRightPanelOpen(false);
-            } else {
-              store.setRightStackTab("diff");
-              store.setRightPanelOpen(true);
-            }
+            if (gitActive) setCodeSidebarView("files");
+            else setCodeSidebarView("git");
           }}
         >
           <GitBranch size={14} />
@@ -926,6 +937,28 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         >
           <Bug size={14} />
         </button>
+        <button
+          type="button"
+          className="file-tree-activity-btn"
+          aria-label={locale === "en-US" ? "Testing view" : "测试资源管理器视图"}
+          title={locale === "en-US" ? "Testing" : "测试"}
+          aria-pressed={testingActive}
+          onClick={() => {
+            if (testingActive) setCodeSidebarView("files");
+            else setCodeSidebarView("testing");
+          }}
+        >
+          <FlaskConical size={14} />
+        </button>
+        <button
+          type="button"
+          className="file-tree-activity-btn file-tree-activity-settings"
+          aria-label={tr("设置")}
+          title={tr("设置")}
+          onClick={() => useAppStore.getState().toggleSettings()}
+        >
+          <Settings size={14} />
+        </button>
       </div>
     );
   };
@@ -944,11 +977,39 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     ) : null
   );
 
-  if (workspaceSearchOpen) {
+  if (effectiveCodeView === "search" || workspaceSearchOpen) {
     return (
       <div ref={rootRef} style={fileTreeRootStyle}>
         {renderCodeActivityBar()}
         <WorkspaceSearchPanel onNavigate={onNavigate} />
+        {renderCodeResizeSash()}
+      </div>
+    );
+  }
+
+  if (effectiveCodeView === "git") {
+    return (
+      <div ref={rootRef} style={fileTreeRootStyle} data-testid="code-source-control-sidebar">
+        {renderCodeActivityBar()}
+        <div className="file-tree-embedded-view">
+          <Suspense fallback={<PanelSkeleton kind="inspector" />}>
+            <LazyGitPanel active />
+          </Suspense>
+        </div>
+        {renderCodeResizeSash()}
+      </div>
+    );
+  }
+
+  if (effectiveCodeView === "testing") {
+    return (
+      <div ref={rootRef} style={fileTreeRootStyle}>
+        {renderCodeActivityBar()}
+        <div className="file-tree-embedded-view">
+          <Suspense fallback={<PanelSkeleton kind="inspector" />}>
+            <LazyTestExplorerPanel active embedded />
+          </Suspense>
+        </div>
         {renderCodeResizeSash()}
       </div>
     );

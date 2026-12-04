@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, LoaderCircle, Search, X } from "../../lib/icons";
+import { ChevronDown, ChevronRight, Folder, LoaderCircle, Search, X } from "../../lib/icons";
 import { ContextMenu } from "../../components/ContextMenu";
 import { uploadComposerFiles } from "../../composer/uploads";
 import { useDesktopPreferences } from "../../hooks/useDesktopPreferences";
@@ -9,7 +9,6 @@ import { FileOpenTargetIcon } from "../../components/FileOpenTargetIcon";
 import { isNativeExternalFile, preferredFileTargetForWorkspace } from "../../lib/open-preferred-target";
 import { useI18n } from "../../i18n";
 import { copyText } from "../../lib/clipboard";
-import { folderIcon } from "../../lib/file-icons";
 import { workspacePathWithin, workspaceRootsEqual } from "../../lib/workspace-path";
 import { isTextMediaType } from "../../lib/media-types";
 import { saveBlobFile } from "../../lib/save-blob";
@@ -265,7 +264,7 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
   const rootNavigation = <button type="button" className={navigationPosition === "header" ? "mc-file-tree-root mc-file-browser-root" : "mc-file-tree-root"}
     title={browserRoot} aria-label={t("选择文件树根目录")} aria-haspopup="menu" aria-expanded={Boolean(rootMenu)} onClick={event => {
       const rect = event.currentTarget.getBoundingClientRect(); setRootMenu({ x: rect.left, y: rect.bottom + 4 });
-    }}>{navigationPosition === "tree" && folderIcon(true, 16)}<span>{browserRoot ? rootLabel(browserRoot) : t("选择文件夹")}</span>{navigationPosition === "tree" && <ChevronDown size={14} />}</button>;
+    }}>{navigationPosition === "tree" && <Folder size={16} aria-hidden="true" />}<span>{browserRoot ? rootLabel(browserRoot) : t("选择文件夹")}</span>{navigationPosition === "tree" && <ChevronDown size={14} />}</button>;
   const sectioned = changes.length > 0;
   const changedTree = { ...tree, directories: changesTree.directories, loading: NO_LOADING,
     expanded: new Set([...changesTree.directoryPaths].filter(path => !view.collapsedChangedPaths.has(path))),

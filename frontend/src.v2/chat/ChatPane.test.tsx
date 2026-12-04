@@ -607,4 +607,55 @@ describe("ChatPane search shortcuts", () => {
       snapshotsSpy.mockRestore();
     }
   });
+
+  it("UI13-03: renders read-only archived banner instead of Composer during archived preview and allows closing preview", async () => {
+    const {
+      closeArchivedConversationPreview,
+      useArchivedPreviewStore,
+    } = await import("./archivedPreviewStore");
+    const archivedMeta = {
+      id: "conv-archived-preview",
+      title: "Archived architecture note",
+      archived: true,
+      updatedAt: "2026-12-04T00:00:00Z",
+    } as unknown as import("../stores/types").ConversationMeta;
+    useAppStore.setState({
+      conversationId: "conv-chat-pane",
+      conversations: [archivedMeta],
+      conversationMessages: {
+        "conv-archived-preview": [{ id: "arch-m1", role: "user", content: "archived question", timestamp: 1, artifacts: [] }],
+      },
+    });
+    try {
+      const { container } = render(<ChatPane />);
+      expect(screen.getByRole("textbox", { name: "composer" })).toBeTruthy();
+
+      act(() => {
+        useArchivedPreviewStore.setState({ conversation: archivedMeta, loading: false, error: "" });
+      });
+
+      expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
+      const banner = screen.getByTestId("archived-conversation-readonly-banner");
+      expect(banner.textContent).toContain("Archived architecture note");
+      expect(banner.textContent).toContain("取消归档");
+      expect(banner.textContent).toContain("删除");
+      expect(container.querySelector<HTMLElement>(".chat-pane-composer-region")?.inert).toBe(false);
+
+      fireEvent.click(screen.getByRole("button", { name: "返回" }));
+      expect(screen.queryByTestId("archived-conversation-readonly-banner")).toBeNull();
+      expect(screen.getByRole("textbox", { name: "composer" })).toBeTruthy();
+
+      // W10FW2-03: clicking the already-active conversation exits archived preview via store event.
+      act(() => {
+        useArchivedPreviewStore.setState({ conversation: archivedMeta, loading: false, error: "" });
+      });
+      expect(screen.getByTestId("archived-conversation-readonly-banner")).toBeTruthy();
+      await act(async () => {
+        await useAppStore.getState().requestConversationSwitch("conv-chat-pane");
+      });
+      expect(screen.queryByTestId("archived-conversation-readonly-banner")).toBeNull();
+    } finally {
+      closeArchivedConversationPreview();
+    }
+  });
 });

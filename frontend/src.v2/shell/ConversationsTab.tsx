@@ -943,8 +943,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         moved_conversation_id: movedId, before_conversation_id: beforeId, visible_conversation_ids: visibleIds,
       }))} />;
   };
-  const projectExpanded = (projectKey: string, group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey)
-    && Boolean(group.items.length || directory?.projectCursors[projectKey] || loadingDirectory === projectKey);
+  const projectExpanded = (projectKey: string, _group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey);
   const renderWorkspaceHeader = (projectKey: string, group: WorkspaceConversationGroup, binding?: SidebarDragBinding, overlay = false) => (
     <div className="mc-workspace-group-header" data-active={!(pendingConversationSwitchId || conversationId) && workspaceGroupIdentity(group.path) === workspaceGroupIdentity(workingDirectory) ? "true" : undefined}
       onContextMenu={overlay ? undefined : event => { event.preventDefault(); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>

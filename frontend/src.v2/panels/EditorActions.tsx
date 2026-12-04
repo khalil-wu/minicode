@@ -37,7 +37,7 @@ const configuredShortcut = (bindings: readonly string[] | undefined): string => 
 
 const withShortcut = (label: string, shortcut: string): string => (shortcut ? `${label} · ${shortcut}` : label);
 
-export function EditorActions({ onAction, supportedActions, actionShortcuts, wordWrap, onToggleWordWrap, minimap, onToggleMinimap, showMinimap, columnSelection = false, onToggleColumnSelection, gitBlameInline = false, onToggleGitBlame, gitChangeCount = 0, onNextGitChange, onPrevGitChange, showMarkdownSplit = false, markdownSplit = false, onToggleMarkdownSplit, splitOpen = false, onToggleSplitEditor, canCompareSaved = false, onCompareSaved, onCompareClipboard, onCompareGitHead, onInlineAiEdit, onNextEditPrediction, onOpenTimeline, onCompileLatex, compilingLatex = false, readOnly, onSaveAll, dirtyCount, compact = false, overflowItems = [] }: {
+export function EditorActions({ onAction, supportedActions, actionShortcuts, wordWrap, onToggleWordWrap, minimap, onToggleMinimap, showMinimap, columnSelection = false, onToggleColumnSelection, gitBlameInline = false, onToggleGitBlame, gitChangeCount = 0, onNextGitChange, onPrevGitChange, showMarkdownSplit = false, markdownSplit = false, onToggleMarkdownSplit, splitOpen = false, onToggleSplitEditor, canCompareSaved = false, onCompareSaved, onCompareClipboard, onCompareGitHead, onInlineAiEdit, onNextEditPrediction, onOpenTimeline, onCompileLatex, compilingLatex = false, readOnly, onSaveAll, dirtyCount, compact = false, hideFindButton = false, overflowItems = [] }: {
   onAction: (action: EditorAction) => void;
   supportedActions: EditorAction[];
   actionShortcuts?: Partial<Record<EditorAction, string>>;
@@ -71,6 +71,7 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
   onSaveAll: () => void;
   dirtyCount: number;
   compact?: boolean;
+  hideFindButton?: boolean;
   overflowItems?: ContextMenuItem[];
 }) {
   const { t: tr } = useI18n();
@@ -105,6 +106,7 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
     ...(supports("rename") && !readOnly ? [{ label: tr("重命名符号"), icon: <PencilLine size={14} />, shortcut: renameShortcut || undefined, onClick: () => onAction("rename") }] : []),
   ];
   const editAndAiGroup: ContextMenuItem[] = [
+    ...(hideFindButton && supports("find") ? [{ label: tr("查找"), icon: <Search size={14} />, shortcut: findShortcut || undefined, onClick: () => onAction("find") }] : []),
     ...(supports("replace") && !readOnly ? [{ label: tr("查找并替换"), icon: <FileSearch size={14} />, shortcut: replaceShortcut || undefined, onClick: () => onAction("replace") }] : []),
     ...(supports("format") && !readOnly ? [{ label: tr("格式化文档"), icon: <Code2 size={14} />, shortcut: formatShortcut || undefined, onClick: () => onAction("format") }] : []),
     ...(!readOnly && onInlineAiEdit ? [{ label: tr("行内 AI 编辑"), icon: <Sparkles size={14} />, onClick: onInlineAiEdit }] : []),
@@ -136,9 +138,20 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
   const menuGroups = [fileGroup, navigationGroup, editAndAiGroup, compareAndSplitGroup, viewOptionsGroup].filter((group) => group.length > 0);
   const menuItems: ContextMenuItem[] = menuGroups.flatMap((group, idx) => (idx > 0 ? [{ label: "", separator: true }, ...group] : group));
   return <div className="mc-editor-actions" role="toolbar" aria-label={tr("编辑器操作")}>
-    {supports("find") && <button type="button" aria-label={tr("查找")} title={withShortcut(tr("查找"), findShortcut)} onClick={() => onAction("find")}><Search size={15} /></button>}
+    {!hideFindButton && supports("find") && <button type="button" aria-label={tr("查找")} title={withShortcut(tr("查找"), findShortcut)} onClick={() => onAction("find")}><Search size={15} /></button>}
     {!compact && supports("gotoLine") && <button type="button" aria-label={tr("跳转到行")} title={withShortcut(tr("跳转到行"), gotoLineShortcut)} onClick={() => onAction("gotoLine")}><ListOrdered size={15} /></button>}
     {!compact && <button type="button" aria-label={tr("自动换行")} title={withShortcut(tr("自动换行"), wordWrapShortcut)} aria-pressed={wordWrap} onClick={onToggleWordWrap}><WrapText size={15} /></button>}
+    {onToggleSplitEditor && (
+      <button
+        type="button"
+        aria-label={tr("在右侧拆分编辑器")}
+        title={splitOpen ? tr("关闭拆分编辑器") : tr("在右侧拆分编辑器")}
+        aria-pressed={splitOpen}
+        onClick={onToggleSplitEditor}
+      >
+        <Columns2 size={15} />
+      </button>
+    )}
     <button type="button" aria-label={tr("更多编辑器操作")} title={tr("更多编辑器操作")} aria-haspopup="menu" aria-expanded={Boolean(menuAnchor)} onClick={(event) => {
       const target = event.currentTarget;
       setMenuAnchor((current) => (current ? null : target));

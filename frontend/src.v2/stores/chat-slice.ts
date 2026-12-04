@@ -642,6 +642,9 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       return;
     }
     set({ modelsOpen: false });
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("minicode:close-archived-preview"));
+    }
     if (targetId === get().conversationId && !get().activeConversationDraftId && !get().pendingConversationSwitchId) return;
     get().setAppMode("cowork");
     if (get().activeConversationDraftId) {

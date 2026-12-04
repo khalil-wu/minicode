@@ -3811,4 +3811,31 @@ describe("authoritative empty resets clear stale history without disturbing draf
     expect(useAppStore.getState().messages[1]?.role).toBe("system");
     expect(useAppStore.getState().messages[1]?.content).toContain("gpt-5.5");
   });
+
+  it("W10FW2-03 (UI13-03): routes archived conversation.switched into archived read-only preview instead of blank home", async () => {
+    const { closeArchivedConversationPreview, useArchivedPreviewStore } = await import("./archivedPreviewStore");
+    const buffers = { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() };
+    useAppStore.setState({
+      conversationId: "conv-active",
+      conversations: [
+        { id: "conv-active", title: "Active", updatedAt: "2026-12-04T00:00:00Z" },
+        { id: "conv-arch", title: "Archived deep link", archived: true, updatedAt: "2026-12-03T00:00:00Z" },
+      ],
+      conversationMessages: {
+        "conv-arch": [{ id: "am1", role: "user", content: "Archived body", artifacts: [], timestamp: 1 }],
+      },
+    });
+    try {
+      handleSessionEvent({
+        type: "conversation.switched",
+        conversation_id: "conv-arch",
+        conversation: { id: "conv-arch", title: "Archived deep link", archived: true, updated_at: "2026-12-03T00:00:00Z" },
+        messages: [],
+      } as unknown as ServerEvent, buffers);
+      expect(useArchivedPreviewStore.getState().conversation?.id).toBe("conv-arch");
+      expect(useArchivedPreviewStore.getState().conversation?.title).toBe("Archived deep link");
+    } finally {
+      closeArchivedConversationPreview();
+    }
+  });
 });

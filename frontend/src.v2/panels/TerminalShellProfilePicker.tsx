@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { ChevronDown } from "../lib/icons";
 import {
@@ -18,14 +19,19 @@ export function TerminalShellProfilePicker({
 }) {
   const { t: tr } = useI18n();
   const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const resolvedPlatform = platform ?? detectTerminalPlatform();
   const profiles = defaultTerminalShellProfiles(resolvedPlatform);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+        setOpen(false);
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
@@ -38,6 +44,21 @@ export function TerminalShellProfilePicker({
     };
   }, [open]);
 
+  const toggleOpen = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      setMenuPos({
+        top: Math.min(window.innerHeight - 160, rect.bottom + 4),
+        right: Math.max(8, window.innerWidth - rect.right),
+      });
+    }
+    setOpen(true);
+  };
+
   return (
     <div ref={rootRef} style={{ position: "relative", display: "inline-flex" }}>
       <button
@@ -48,20 +69,21 @@ export function TerminalShellProfilePicker({
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={toggleOpen}
       >
         <ChevronDown size={13} />
       </button>
-      {open && (
+      {open && createPortal(
         <div
+          ref={menuRef}
           role="menu"
           aria-label={tr("选择终端配置")}
           style={{
-            position: "absolute",
-            top: "calc(100% + 4px)",
-            left: 0,
-            minWidth: 140,
-            zIndex: 40,
+            position: "fixed",
+            top: menuPos?.top ?? 40,
+            right: menuPos?.right ?? 12,
+            minWidth: 148,
+            zIndex: 120,
             padding: 4,
             borderRadius: 6,
             border: "1px solid var(--border-subtle)",
@@ -99,7 +121,8 @@ export function TerminalShellProfilePicker({
               {profile.shell === "system" ? tr("默认 Shell") : profile.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

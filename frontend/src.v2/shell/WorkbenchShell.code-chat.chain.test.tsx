@@ -238,7 +238,8 @@ describe("Code main chat visibility across the real shell", () => {
     expectChatVisible(true);
     expect(frame("editor").style.display).toBe("flex");
     expect(screen.queryByRole("button", { name: "切换到编辑器" })).toBeNull();
-    expect(screen.getByRole("button", { name: "切换为单页显示" })).toBeTruthy();
+    // W10FW2-06: Code macOS titlebar no longer injects duplicate Columns2 split toggle.
+    expect(screen.queryByRole("button", { name: "切换为单页显示" })).toBeNull();
     dimensions(1200, 899);
     expectChatVisible(false);
     fireEvent.click(expectCompactSwitch(false));
@@ -259,14 +260,15 @@ describe("Code main chat visibility across the real shell", () => {
     expectChatVisible(true);
   });
 
-  it("responds to a real HeaderBar left-sidebar expansion without changing the active file or draft", async () => {
+  it("responds to a real HeaderBar left-sidebar toggle in Code mode without changing the active file or draft", async () => {
     dimensions(1114, 1062);
+    useAppStore.setState({ editorExplorerOpen: false });
     render(<WorkbenchShell />);
     const input = await screen.findByRole("textbox", { name: "Retained editor buffer" });
     expectChatVisible(true);
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
-    expect(useAppStore.getState().leftSidebarWidth).toBe(320);
-    dimensions(1114, 742, useAppStore.getState().leftSidebarWidth);
+    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
+    dimensions(1114, 742, 0);
     expectChatVisible(false);
     fireEvent.click(headerToggle());
     expectChatVisible(true);
@@ -310,12 +312,12 @@ describe("Code main chat visibility across the real shell", () => {
     editor.setSelectionRange(6, 12);
     composer.setSelectionRange(3, 8);
     expectCompactSwitch(false);
-    fireEvent.click(screen.getByRole("button", { name: "专注当前面板" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-editor"));
     expect(useAppStore.getState().panelSlots.find(slot => slot.maximized)?.kind).toBe("editor");
     fireEvent.click(expectCompactSwitch(false));
     expectChatVisible(true);
     expect(useAppStore.getState().panelSlots.some(slot => slot.maximized)).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "专注当前面板" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(useAppStore.getState().panelSlots.find(slot => slot.maximized)?.kind).toBe("chat");
     fireEvent.click(expectCompactSwitch(true));
     expectChatVisible(false);
@@ -341,14 +343,12 @@ describe("Code main chat visibility across the real shell", () => {
     expect(screen.queryByRole("button", { name: "切换到编辑器" })).toBeNull();
     expect(screen.queryByRole("button", { name: "切换到主聊天" })).toBeNull();
     dimensions(1200, 900);
-    const split = screen.getByRole("button", { name: "并排显示对话与文件" });
-    expect(split.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(split);
+    fireEvent.click(headerToggle());
     expect(useAppStore.getState().rightPanelOpen).toBe(false);
     expectChatVisible(true);
     expect(frame("editor").style.display).toBe("flex");
     expect(screen.getByRole("textbox", { name: "Retained editor buffer" })).toBe(editor);
-    expect(screen.getByRole("button", { name: "切换为单页显示" }).getAttribute("aria-pressed")).toBe("true");
+    expect(headerToggle().getAttribute("aria-expanded")).toBe("true");
   });
 
   it("returns from Files opened through the visible main-chat + after narrowing, using the original composer", async () => {

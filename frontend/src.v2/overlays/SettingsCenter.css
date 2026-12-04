@@ -2464,3 +2464,45 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   background: var(--state-success);
   flex-shrink: 0;
 }
+
+.settings-page-heading-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-active-host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: var(--mc-font-caption);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
+}
+
+.settings-active-host-badge[data-remote="true"] {
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.settings-active-host-switch-local {
+  margin-left: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  font-size: var(--mc-font-caption);
+  cursor: pointer;
+}
+
+.settings-active-host-switch-local:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}

@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { LoaderCircle } from "../lib/icons";
+import { Archive, LoaderCircle, Trash2 } from "../lib/icons";
 import { MessageList, type MessageListHandle } from "./MessageList";
 import { OrdinaryVisualizationSurface } from "./visualizations/OrdinaryVisualizationSurface";
 import { Composer } from "../composer/Composer";
@@ -18,6 +18,15 @@ import { TranscriptSearchContext } from "./TranscriptSearchContext";
 import { threadSummaryDisplayMode, type ThreadSummaryDisplayMode } from "./thread-summary-layout";
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { useComposerOverlayHeight } from "./ScrollToBottomButton";
+import {
+  closeArchivedConversationPreview,
+  retryArchivedConversationPreview,
+  useArchivedPreviewStore,
+} from "./archivedPreviewStore";
+import { setConversationArchived } from "./archiveConversation";
+import { commandResultSucceeded, sendConversationDeleteCommand } from "../protocol/ws-outbox";
+import { showConfirm } from "../overlays/DialogService";
+import { pushToast } from "../overlays/ToastContainer";
 
 const ThreadSummary = ({ pane }: { pane: HTMLDivElement }) => {
   const [displayMode, setDisplayMode] = useState<ThreadSummaryDisplayMode>(() => (
@@ -54,10 +63,13 @@ const ThreadSummary = ({ pane }: { pane: HTMLDivElement }) => {
 };
 
 export const ChatPane = memo(function ChatPane({ active = true }: { active?: boolean }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const panelVisible = usePanelVisible();
   const [showSearch, setShowSearch] = useState(false);
   const [initialSearchQuery, setInitialSearchQuery] = useState("");
+  const [unarchivingPreview, setUnarchivingPreview] = useState(false);
+  const [deletingPreview, setDeletingPreview] = useState(false);
   const showSearchRef = useRef(showSearch);
   showSearchRef.current = showSearch;
   const activeRef = useRef(active);
@@ -85,15 +97,22 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
     conversationId && state.conversationHydration[conversationId]?.isHydrating,
   ));
   const hasMessages = useAppStore((state) => state.messages.length > 0);
+  const archivedPreview = useArchivedPreviewStore((state) => state.conversation);
+  const archivedPreviewLoading = useArchivedPreviewStore((state) => state.loading);
+  const archivedPreviewError = useArchivedPreviewStore((state) => state.error);
+  const hasCachedArchivedPreview = useAppStore((state) => Boolean(
+    archivedPreview && (state.conversationMessages[archivedPreview.id]?.length ?? 0) > 0,
+  ));
   const pendingDraftMessage = useAppStore(selectPendingDraftUserMessage);
   const hasCachedTarget = useAppStore(state => Boolean(state.pendingConversationSwitchId
     && state.conversationMessages[state.pendingConversationSwitchId]?.length));
-  const previewConversationId = !pendingDraftMessage && hasCachedTarget ? pendingConversationSwitchId ?? undefined : undefined;
+  const switchPreviewId = !archivedPreview && !pendingDraftMessage && hasCachedTarget ? pendingConversationSwitchId ?? undefined : undefined;
+  const previewConversationId = archivedPreview ? archivedPreview.id : switchPreviewId;
   useLayoutEffect(() => {
     const host = composerRegionEl?.closest<HTMLElement>(".workbench-stage")
       ?? (typeof document !== "undefined" ? document.documentElement : null);
     if (!host) return;
-    if (!floating || !composerRegionEl || previewConversationId) {
+    if (!floating || !composerRegionEl || switchPreviewId) {
       host.style.removeProperty("--right-panel-composer-overlay-height");
       return;
     }
@@ -110,9 +129,59 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
       window.removeEventListener("resize", syncHeight);
       host.style.removeProperty("--right-panel-composer-overlay-height");
     };
-  }, [floating, composerRegionEl, previewConversationId]);
-  const showLoading = !pendingDraftMessage && !previewConversationId && (Boolean(pendingConversationSwitchId) || (isHydrating && !hasMessages));
-  const switching = showLoading || Boolean(previewConversationId);
+  }, [floating, composerRegionEl, switchPreviewId]);
+  const showLoading = archivedPreview
+    ? (archivedPreviewLoading && !hasCachedArchivedPreview)
+    : (!pendingDraftMessage && !switchPreviewId && (Boolean(pendingConversationSwitchId) || (isHydrating && !hasMessages)));
+  const switching = showLoading || Boolean(switchPreviewId);
+
+  const handleUnarchivePreview = useCallback(async () => {
+    if (!archivedPreview || unarchivingPreview || deletingPreview) return;
+    setUnarchivingPreview(true);
+    try {
+      const result = await setConversationArchived(archivedPreview.id, false);
+      if (!commandResultSucceeded(result)) {
+        pushToast(tr("恢复任务失败：{v0}", { v0: result.message || tr("后端未返回具体原因") }), "error");
+        return;
+      }
+      closeArchivedConversationPreview();
+      useAppStore.getState().requestConversationSwitch(archivedPreview.id);
+      pushToast(tr("已恢复任务：{v0}", { v0: archivedPreview.title || tr("未命名任务") }), "success");
+    } catch (reason) {
+      pushToast(tr("恢复任务失败：{v0}", { v0: reason instanceof Error ? reason.message : String(reason) }), "error");
+    } finally {
+      setUnarchivingPreview(false);
+    }
+  }, [archivedPreview, unarchivingPreview, deletingPreview, tr]);
+
+  const handleDeletePreview = useCallback(async () => {
+    if (!archivedPreview || unarchivingPreview || deletingPreview) return;
+    const confirmed = await showConfirm({
+      title: tr("删除已归档聊天？"),
+      message: isEn
+        ? "This permanently deletes this archived chat and any attached side chats."
+        : `${tr("这会永久删除此已归档聊天。")} 同时会永久删除关联的${tr("侧边聊天")}。`,
+      confirmLabel: tr("删除"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setDeletingPreview(true);
+    try {
+      const deleted = await sendConversationDeleteCommand({
+        type: "conversation.delete",
+        conversation_id: archivedPreview.id,
+        cleanup_worktree: Boolean(archivedPreview.gitIsolated),
+        require_archived: true,
+      });
+      if (deleted) {
+        closeArchivedConversationPreview();
+      }
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : tr("删除失败"), "error");
+    } finally {
+      setDeletingPreview(false);
+    }
+  }, [archivedPreview, unarchivingPreview, deletingPreview, tr, isEn]);
 
   const handleCloseSearch = useCallback(() => {
     messageListRef.current?.captureSearchCloseAnchor();
@@ -263,22 +332,92 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               {tr("正在恢复会话上下文、运行状态和工具记录…")}</div>
           )}
           {!previewConversationId && <WorktreeRestoreBanner />}
+          {archivedPreview && archivedPreviewError && (
+            <div className="chat-archived-preview-error" role="alert" data-testid="archived-preview-error">
+              <span>{archivedPreviewError}</span>
+              <div className="chat-archived-preview-error-actions">
+                <button type="button" className="chat-archived-banner-btn" onClick={() => void retryArchivedConversationPreview()}>
+                  {tr("重试")}
+                </button>
+                <button type="button" className="chat-archived-banner-btn" onClick={closeArchivedConversationPreview}>
+                  {isEn ? "Close" : "返回"}
+                </button>
+              </div>
+            </div>
+          )}
           <div ref={messageContainerRef} className="chat-pane-message-transition" data-hydrating={isHydrating ? "true" : "false"}>
             <SafeBoundary fallback={<ChatErrorFallback />}>
               <TranscriptSearchContext.Provider value={showSearch}>
               <OrdinaryVisualizationSurface id="main-chat" threadId={previewConversationId ?? conversationId}
                 active={active && !switching && !floating}>
-                <MessageList ref={messageListRef} searchActive={showSearch} previewConversationId={previewConversationId} />
+                <MessageList
+                  ref={messageListRef}
+                  searchActive={showSearch}
+                  previewConversationId={previewConversationId}
+                  archivedReadOnly={Boolean(archivedPreview)}
+                />
               </OrdinaryVisualizationSurface>
               </TranscriptSearchContext.Provider>
             </SafeBoundary>
           </div>
-          <div className="chat-pane-composer-region" ref={node => { setComposerRegionEl(node); if (node) node.inert = Boolean(previewConversationId); }}
-            aria-hidden={Boolean(previewConversationId) || undefined} style={previewConversationId ? { visibility: "hidden" } : undefined}>
-            <TurnChangeSummary />
-            <SafeBoundary fallback={<ComposerErrorFallback />}>
-              <Composer />
-            </SafeBoundary>
+          <div className="chat-pane-composer-region" ref={node => { setComposerRegionEl(node); if (node) node.inert = Boolean(switchPreviewId); }}
+            aria-hidden={Boolean(switchPreviewId) || undefined} style={switchPreviewId ? { visibility: "hidden" } : undefined}>
+            {archivedPreview ? (
+              <div
+                className="chat-archived-readonly-banner"
+                role="region"
+                aria-label={isEn ? "Archived chat" : "已归档聊天"}
+                data-testid="archived-conversation-readonly-banner"
+              >
+                <div className="chat-archived-readonly-copy">
+                  <Archive size={16} aria-hidden="true" />
+                  <div className="chat-archived-readonly-text">
+                    <strong className="chat-archived-readonly-title">
+                      {archivedPreview.title || tr("未命名任务")}
+                    </strong>
+                    <span className="chat-archived-readonly-desc">
+                      {isEn
+                        ? "This chat is archived. Unarchive it to continue."
+                        : "此会话已归档。取消归档后可继续对话。"}
+                    </span>
+                  </div>
+                </div>
+                <div className="chat-archived-readonly-actions">
+                  <button
+                    type="button"
+                    className="chat-archived-banner-btn"
+                    disabled={unarchivingPreview || deletingPreview}
+                    onClick={closeArchivedConversationPreview}
+                  >
+                    {isEn ? "Close" : "返回"}
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-archived-banner-btn chat-archived-banner-btn-danger"
+                    disabled={unarchivingPreview || deletingPreview}
+                    onClick={() => void handleDeletePreview()}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>{deletingPreview ? (isEn ? "Deleting…" : "删除中…") : tr("删除")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-archived-banner-btn chat-archived-banner-btn-primary"
+                    disabled={unarchivingPreview || deletingPreview}
+                    onClick={() => void handleUnarchivePreview()}
+                  >
+                    <span>{unarchivingPreview ? tr("恢复中…") : tr("取消归档")}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <TurnChangeSummary />
+                <SafeBoundary fallback={<ComposerErrorFallback />}>
+                  <Composer />
+                </SafeBoundary>
+              </>
+            )}
           </div>
         </div>
         {pane && !previewConversationId && <ThreadSummary pane={pane} />}

@@ -29,6 +29,7 @@ import { visibleRetainedComposerInputs } from "../composer/retainedComposerInput
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import type { ChatMessage } from "../stores/types";
 import { findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { toggleThreadBookmark, useThreadBookmarkStore } from "./threadBookmarkStore";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 const ChatTurn = lazy(() => import("./components/ChatTurn").then(module => ({ default: module.ChatTurn })));
@@ -268,8 +269,8 @@ function observeMessageListOffset<T extends Element>(
   };
 }
 
-export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolean; previewConversationId?: string }>(
-  function MessageList({ searchActive = false, previewConversationId } = {}, forwardedRef) {
+export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolean; previewConversationId?: string; archivedReadOnly?: boolean }>(
+  function MessageList({ searchActive = false, previewConversationId, archivedReadOnly = false } = {}, forwardedRef) {
   const { t: tr } = useI18n();
   const messages = useAppStore((s) => previewConversationId ? s.conversationMessages[previewConversationId] ?? EMPTY_MESSAGES : s.messages);
   const retainedDraftInputs = useAppStore(useShallow(state => previewConversationId ? [] : visibleRetainedComposerInputs(state)));
@@ -286,7 +287,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const renderedConversationIdRef = useRef(conversationId);
   renderedConversationIdRef.current = conversationId;
   const readingState = useMemo(() => conversationId ? conversationReadingState(conversationId) : undefined, [conversationId]);
-  const historyPage = useAppStore((s) => !previewConversationId && conversationId ? s.conversationHistoryPages[conversationId] : undefined);
+  const historyPage = useAppStore((s) => (!previewConversationId || archivedReadOnly) && conversationId ? s.conversationHistoryPages[conversationId] : undefined);
   const revealTarget = useAppStore((s) => previewConversationId ? null : s.messageRevealTarget);
   const hydrating = useAppStore((s) => Boolean(!previewConversationId && conversationId && s.conversationHydration[conversationId]?.isHydrating));
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
@@ -411,6 +412,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   }, []);
 
   const shouldShowMessages = hasVisibleActiveConversationFlag
+    || Boolean(archivedReadOnly && previewConversationId)
     || retainedDraftInputs.length > 0
     || Boolean(pendingDraftMessage)
     || (isStreaming && messages.length > 0);
@@ -488,12 +490,23 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       }
     }
   }
-  const navigationItems = useMemo(
-    () => shouldShowMessages
-      ? threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current)
-      : [],
-    [navigationUserSignature, workingDirectory, shouldShowMessages],
-  );
+  const bookmarkedTurnIds = useThreadBookmarkStore((state) => (
+    conversationId ? state.byConversation[conversationId] : undefined
+  ));
+  const bookmarkedTurnKey = bookmarkedTurnIds?.join("\0") ?? "";
+  const navigationItems = useMemo(() => {
+    if (!shouldShowMessages) return [];
+    const baseItems = threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current);
+    if (!bookmarkedTurnKey) {
+      return baseItems.map((item) => ({ ...item, bookmarkId: item.id, isBookmarked: false }));
+    }
+    const bookmarkedSet = new Set(bookmarkedTurnKey.split("\0"));
+    return baseItems.map((item) => ({
+      ...item,
+      bookmarkId: item.id,
+      isBookmarked: bookmarkedSet.has(item.id),
+    }));
+  }, [navigationUserSignature, workingDirectory, shouldShowMessages, bookmarkedTurnKey]);
   const [retainedSelection, setRetainedSelection] = useState<{ conversationId: string | null; turnIds: string[] }>({
     conversationId,
     turnIds: [],
@@ -1408,10 +1421,12 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
 
   useEffect(() => () => cancelBottomScroll(), [cancelBottomScroll]);
 
+  const switchPendingPreview = Boolean(previewConversationId && !archivedReadOnly);
+
   return (
     <div
       data-testid="message-list-shell"
-      ref={node => { if (node) node.inert = Boolean(previewConversationId); }}
+      ref={node => { if (node) node.inert = switchPendingPreview; }}
       className="relative flex-1 min-h-0 h-full flex flex-col"
       style={{ position: "relative", flex: 1, minHeight: 0, height: "100%", display: "flex", flexDirection: "column" }}
     >
@@ -1489,7 +1504,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                     >
                       <SafeBoundary fallback={<TurnRenderFallback />}>
                         <Suspense fallback={null}>
-                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={previewConversationId ? undefined : captureHistoryScroll} />
+                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                         </Suspense>
                       </SafeBoundary>
                     </div>
@@ -1515,7 +1530,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                 <div ref={isTail ? tailContentRef : undefined}>
                 <SafeBoundary fallback={<TurnRenderFallback />}>
                   <Suspense fallback={null}>
-                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={previewConversationId ? undefined : captureHistoryScroll} />
+                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                   </Suspense>
                 </SafeBoundary>
                 </div>
@@ -1529,7 +1544,10 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       {!previewConversationId && !searchActive && navigationItems.length > 0 && (
         <Suspense fallback={null}>
           <ThreadNavigation key={conversationId ?? ""} getScrollElement={getScrollElement} items={navigationItems}
-            reducedMotion={reducedMotion} onRevealItem={revealNavigationItem} onBeforeScroll={() => {
+            reducedMotion={reducedMotion}
+            hasPartialCoverage={Boolean(historyPage?.hasMore)}
+            onBookmarkChange={conversationId ? (item, bookmarked) => { toggleThreadBookmark(conversationId, item.id, bookmarked); } : undefined}
+            onRevealItem={revealNavigationItem} onBeforeScroll={() => {
               cancelBottomScroll();
               navigationHoldRef.current = true;
               isNearBottom.current = false;
