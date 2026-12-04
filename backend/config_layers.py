@@ -421,7 +421,14 @@ def load_config_layers_state(
             raise ConfigLayerError("Enterprise config layers must use enterprise_managed sources")
         layers.append(layer)
 
-    user_config = _load_json_object(user_file, required=False)
+    user_toml_path = (root / "config.toml").resolve()
+    user_toml_config = _load_toml_object(user_toml_path, required=False) if user_toml_path.is_file() else {}
+    user_json_config = _load_json_object(user_file, required=False)
+    if user_toml_config:
+        user_config: dict[str, Any] = copy.deepcopy(user_toml_config)
+        _deep_merge(user_config, user_json_config)
+    else:
+        user_config = user_json_config
     layers.append(ConfigLayer(ConfigLayerSource("user", file=str(user_file)), user_config))
 
     if selected_profile:

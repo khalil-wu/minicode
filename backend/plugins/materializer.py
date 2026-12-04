@@ -81,6 +81,7 @@ class MarketplaceSource:
     subpath: str = ""
     sha: str = ""
     sparse_paths: tuple[str, ...] = ()
+    registry: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"source": self.kind}
@@ -90,6 +91,8 @@ class MarketplaceSource:
             payload["repo"] = self.locator
         elif self.kind == "npm":
             payload["package"] = self.locator
+            if self.registry:
+                payload["registry"] = self.registry
         else:
             payload["url"] = self.locator
         if self.ref:
@@ -193,7 +196,10 @@ def parse_marketplace_source(
             ref = str(source.get("version") or source.get("ref") or "").strip()
             if ref:
                 _validate_untrusted_component(ref, "npm version")
-            return MarketplaceSource("npm", package, ref=ref)
+            registry = str(source.get("registry") or "").strip()
+            if registry:
+                _validate_untrusted_component(registry, "npm registry")
+            return MarketplaceSource("npm", package, ref=ref, registry=registry)
         raise MaterializationError(f"unsupported marketplace source type: {kind or '<missing>'}")
 
     raw = str(source or "").strip()
@@ -247,6 +253,8 @@ def materialize_source(
     validate: Callable[[Path], None] | None = None,
     after_activate: Callable[[MaterializedSource], None] | None = None,
     activation_scope: Callable[[], ContextManager[None]] | None = None,
+    reference_git_dir: Path | None = None,
+    reference_revision: str = "",
 ) -> MaterializedSource:
     """Stage, validate, activate, and commit one source transactionally.
 
@@ -308,7 +316,14 @@ def materialize_source(
         if parsed.kind == "git":
             proxy_runner = _git_proxy_runner(parsed.locator) if command_runner is None else None
             _validate_git_locator(parsed.locator, resolve_host=command_runner is None, proxy_dns=proxy_runner is not None)
-            _clone_git(parsed, staged, command_runner=command_runner or proxy_runner, timeout_seconds=timeout_seconds)
+            _clone_git(
+                parsed,
+                staged,
+                command_runner=command_runner or proxy_runner,
+                timeout_seconds=timeout_seconds,
+                reference_git_dir=reference_git_dir,
+                reference_revision=reference_revision,
+            )
             root = staged
             if parsed.subpath:
                 normalized_subpath = parsed.subpath.replace("\\", "/")
@@ -332,7 +347,7 @@ def materialize_source(
             root = _normalize_extracted_root(staged / "extract")
         elif parsed.kind == "npm":
             _pack_npm(parsed, staged, command_runner=command_runner, timeout_seconds=timeout_seconds)
-            root = _normalize_extracted_root(staged / "extract")
+            root = staged / "extract" / "package"
         else:  # pragma: no cover - parser exhaustiveness guard
             raise MaterializationError(f"unsupported source kind: {parsed.kind}")
         root = _assert_materialized_root(root)
@@ -442,7 +457,91 @@ def _assert_materialized_root(root: Path) -> Path:
     return resolved
 
 
-def _clone_git(source: MarketplaceSource, destination: Path, *, command_runner: CommandRunner | None, timeout_seconds: float) -> None:
+def _parse_git_release(stdout: str) -> tuple[int, int, int] | None:
+    """Extract (major, minor, patch) from `git --version` (1:1 with marketplace_upgrade/git.rs:67-87)."""
+    text = str(stdout or "").strip()
+    if not text.startswith("git version "):
+        return None
+    token = text[len("git version "):].split()[0] if text[len("git version "):].split() else ""
+    parts = token.split(".", 2)
+    if len(parts) != 3:
+        return None
+    major_s, minor_s, patch_raw = parts
+    if ".windows." in patch_raw:
+        patch_s, build_s = patch_raw.split(".windows.", 1)
+        if not build_s.isdigit():
+            return None
+    else:
+        patch_s = patch_raw
+    if not (major_s.isdigit() and minor_s.isdigit() and patch_s.isdigit()):
+        return None
+    return (int(major_s), int(minor_s), int(patch_s))
+
+
+def git_supports_alternate_refs_command(
+    *,
+    command_runner: CommandRunner | None = None,
+    timeout_seconds: float = 30.0,
+) -> bool:
+    """Git < 2.20 silently ignores core.alternateRefsCommand."""
+    runner = command_runner or _default_command_runner
+    try:
+        proc = runner(_git_args("--version"), timeout=timeout_seconds)
+    except Exception:
+        return False
+    if getattr(proc, "returncode", 1) != 0:
+        return False
+    version = _parse_git_release(str(getattr(proc, "stdout", "") or ""))
+    return version is not None and version >= (2, 20, 0)
+
+
+def git_remote_revision(
+    source: MarketplaceSource,
+    *,
+    command_runner: CommandRunner | None = None,
+    timeout_seconds: float = 30.0,
+) -> str:
+    """Resolve the remote HEAD/ref SHA via `git ls-remote` (1:1 with marketplace_upgrade/git.rs:11-50)."""
+    _validate_untrusted_component(source.locator, "git locator")
+    if source.sha:
+        _validate_untrusted_component(source.sha, "git revision")
+        if _is_full_git_sha(source.sha):
+            return source.sha
+    if source.ref:
+        _validate_untrusted_component(source.ref, "git ref")
+        if _is_full_git_sha(source.ref):
+            return source.ref
+
+    proxy_runner = _git_proxy_runner(source.locator) if command_runner is None else None
+    _validate_git_locator(source.locator, resolve_host=command_runner is None, proxy_dns=proxy_runner is not None)
+    runner = command_runner or proxy_runner or _default_command_runner
+    ref_arg = source.ref or "HEAD"
+    result = _run_command(
+        runner,
+        _git_args("ls-remote", "--", source.locator, ref_arg),
+        timeout_seconds=timeout_seconds,
+    )
+    stdout = str(getattr(result, "stdout", "") or "")
+    first_line = next((line for line in stdout.splitlines() if line.strip()), "")
+    if not first_line:
+        raise MaterializationError("git ls-remote returned empty output for marketplace source")
+    if "\t" not in first_line:
+        raise MaterializationError(f"unexpected git ls-remote output for marketplace source: {first_line}")
+    revision = first_line.split("\t", 1)[0].strip()
+    if not revision:
+        raise MaterializationError("git ls-remote returned empty revision for marketplace source")
+    return revision
+
+
+def _clone_git(
+    source: MarketplaceSource,
+    destination: Path,
+    *,
+    command_runner: CommandRunner | None,
+    timeout_seconds: float,
+    reference_git_dir: Path | None = None,
+    reference_revision: str = "",
+) -> None:
     runner = command_runner or _default_command_runner
     _validate_untrusted_component(source.locator, "git locator")
     if source.ref:
@@ -457,19 +556,62 @@ def _clone_git(source: MarketplaceSource, destination: Path, *, command_runner: 
     pinned_sha = source.sha or (source.ref if ref_is_sha else "")
     branch_ref = "" if ref_is_sha else source.ref
     destination.parent.mkdir(parents=True, exist_ok=True)
-    clone_args = _git_args("clone", "--depth", "1", "--no-tags")
-    if source.sparse_paths:
-        clone_args.extend(["--filter=blob:none", "--no-checkout"])
-    if branch_ref:
-        # MiniCode asks clone to resolve the requested branch/tag directly,
-        # avoiding a default-branch clone followed by a second network fetch.
-        clone_args.extend(["--branch", branch_ref])
-    clone_args.extend(["--", source.locator, str(destination)])
-    _run_command(
-        runner,
-        clone_args,
-        timeout_seconds=timeout_seconds,
-    )
+
+    def _build_clone_args(*, use_reference: bool) -> list[str]:
+        if use_reference and reference_git_dir is not None:
+            args = _git_args(
+                "-c",
+                'core.alternateRefsCommand=echo "$CODEX_MARKETPLACE_HAVE" && :',
+                "clone",
+                "--reference",
+                str(reference_git_dir),
+                "--dissociate",
+                "--no-tags",
+            )
+        else:
+            args = _git_args("clone", "--depth", "1", "--no-tags")
+        if source.sparse_paths:
+            args.extend(["--filter=blob:none", "--no-checkout"])
+        if branch_ref:
+            # MiniCode asks clone to resolve the requested branch/tag directly,
+            # avoiding a default-branch clone followed by a second network fetch.
+            args.extend(["--branch", branch_ref])
+        args.extend(["--", source.locator, str(destination)])
+        return args
+
+    cloned_with_reference = False
+    if (
+        reference_git_dir is not None
+        and reference_revision
+        and Path(reference_git_dir).is_dir()
+        and git_supports_alternate_refs_command(command_runner=runner, timeout_seconds=timeout_seconds)
+    ):
+        prev_have = os.environ.get("CODEX_MARKETPLACE_HAVE")
+        os.environ["CODEX_MARKETPLACE_HAVE"] = reference_revision
+        try:
+            _run_command(
+                runner,
+                _build_clone_args(use_reference=True),
+                timeout_seconds=timeout_seconds,
+            )
+            cloned_with_reference = True
+        except MaterializationError:
+            # Fallback to plain clone if the reference store changed or was incompatible
+            # (1:1 with marketplace_upgrade/git.rs:122-128).
+            if destination.exists():
+                shutil.rmtree(destination, ignore_errors=True)
+        finally:
+            if prev_have is None:
+                os.environ.pop("CODEX_MARKETPLACE_HAVE", None)
+            else:
+                os.environ["CODEX_MARKETPLACE_HAVE"] = prev_have
+
+    if not cloned_with_reference:
+        _run_command(
+            runner,
+            _build_clone_args(use_reference=False),
+            timeout_seconds=timeout_seconds,
+        )
     if source.sparse_paths:
         _run_command(runner, _git_args("-C", str(destination), "sparse-checkout", "set", "--", *source.sparse_paths), timeout_seconds=timeout_seconds)
         _run_command(runner, _git_args("-C", str(destination), "checkout", branch_ref or "HEAD"), timeout_seconds=timeout_seconds)
@@ -502,30 +644,74 @@ def _clone_git(source: MarketplaceSource, destination: Path, *, command_runner: 
         raise MaterializationError(f"git revision mismatch: expected {pinned_sha}, got {actual or '<unknown>'}")
 
 
+def _validate_npm_package_metadata(plugin_root: Path, requested_package: str) -> None:
+    """Verify extracted npm `package/package.json` matches the requested package name."""
+    package_json_path = plugin_root / "package.json"
+    try:
+        raw = package_json_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise MaterializationError(
+            f"failed to read npm plugin package metadata {package_json_path}: {exc}"
+        ) from exc
+    try:
+        metadata = json.loads(raw)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise MaterializationError(
+            f"failed to parse npm plugin package metadata {package_json_path}: {exc}"
+        ) from exc
+    found_name = metadata.get("name") if isinstance(metadata, Mapping) else None
+    if not isinstance(found_name, str) or not found_name.strip():
+        raise MaterializationError(
+            f"npm plugin package metadata {package_json_path} is missing a valid package name"
+        )
+    if found_name != requested_package:
+        raise MaterializationError(
+            f"npm plugin package name '{found_name}' does not match requested package '{requested_package}'"
+        )
+
+
 def _pack_npm(source: MarketplaceSource, staged: Path, *, command_runner: CommandRunner | None, timeout_seconds: float) -> None:
     runner = command_runner or _default_command_runner
     package_dir = staged / "npm"
     package_dir.mkdir(parents=True, exist_ok=True)
     spec = source.locator + (f"@{source.ref}" if source.ref else "")
+    cmd = [
+        "npm",
+        "pack",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        str(package_dir),
+    ]
+    if source.registry:
+        _validate_untrusted_component(source.registry, "npm registry")
+        if command_runner is None:
+            _validate_remote_url(source.registry, resolve_host=True)
+        cmd.extend(["--registry", source.registry])
+    cmd.extend(["--", spec])
     _run_command(
         runner,
-        [
-            "npm",
-            "pack",
-            "--ignore-scripts",
-            "--json",
-            "--pack-destination",
-            str(package_dir),
-            "--",
-            spec,
-        ],
+        cmd,
         timeout_seconds=timeout_seconds,
     )
-    archives = sorted(package_dir.glob("*.tgz"))
-    if not archives:
-        raise MaterializationError("npm pack produced no archive")
-    _assert_archive_file_size(archives[-1])
-    _extract_archive(archives[-1], staged / "extract")
+    archives = sorted(
+        entry
+        for entry in package_dir.iterdir()
+        if entry.is_file() and entry.suffix == ".tgz"
+    )
+    if len(archives) != 1:
+        raise MaterializationError(
+            f"npm pack completed with {len(archives)} package archives; expected exactly one"
+        )
+    _assert_archive_file_size(archives[0])
+    extract_root = staged / "extract"
+    _extract_archive(archives[0], extract_root)
+    package_root = extract_root / "package"
+    if not package_root.is_dir():
+        raise MaterializationError(
+            f"npm pack completed without creating plugin package directory {package_root}"
+        )
+    _validate_npm_package_metadata(package_root, source.locator)
 
 
 def _download(url: str, destination: Path, *, urlopen: Callable[..., Any] | None, timeout_seconds: float) -> None:
@@ -920,7 +1106,7 @@ def _default_command_runner(args: list[str], **kwargs: Any) -> subprocess.Comple
     return subprocess.run(args, capture_output=True, text=True, check=False, env=env, **kwargs)
 
 
-def _run_command(runner: CommandRunner, args: list[str], *, timeout_seconds: float) -> None:
+def _run_command(runner: CommandRunner, args: list[str], *, timeout_seconds: float) -> Any:
     try:
         result = runner(args, timeout=timeout_seconds)
     except Exception as exc:
@@ -928,6 +1114,7 @@ def _run_command(runner: CommandRunner, args: list[str], *, timeout_seconds: flo
     if result.returncode != 0:
         stderr = str(getattr(result, "stderr", "") or "").strip()
         raise MaterializationError(f"{args[0]} failed: {stderr or result.returncode}")
+    return result
 
 
 def _stage_dir(parent: Path) -> Path:

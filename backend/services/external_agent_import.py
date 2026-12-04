@@ -21,8 +21,27 @@ from backend.async_cleanup import to_thread_cancel_safe
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import DATA_ROOT, SETTINGS_FILE, STATE_ROOT
 from backend.services.external_agent_import_sources import (
-    ExternalImportSourceError, ImportItem, ITEM_TYPES, PROVIDERS, mcp_server_value, migrated_agent, migrated_hooks, migrated_mcp,
-    migrated_settings, read_json, read_session, source_settings,
+    ExternalImportSourceError,
+    ImportItem,
+    ITEM_TYPES,
+    PROVIDERS,
+    aggregate_detected_connectors,
+    claude_connector_metadata_roots,
+    claude_marketplace_import_sources,
+    command_skill_slug,
+    convert_command_markdown_to_skill,
+    cursor_cached_marketplace_plugins,
+    detect_claude_session_connectors_by_source_path,
+    detect_cursor_session_connectors_by_source_path,
+    mcp_server_value,
+    migrated_agent,
+    migrated_hooks,
+    migrated_mcp,
+    migrated_settings,
+    read_json,
+    read_session,
+    rewrite_profile_for_provider,
+    source_settings,
 )
 
 IMPORTED_MEMORY_INSTRUCTIONS = """# Imported external-agent memory
@@ -315,9 +334,23 @@ class ExternalAgentImportService:
 
     def state(self) -> dict:
         ledger = self._ledger()
+        connector_records = ledger.get("detected_connector_records")
+        aggregated_connectors: list[dict[str, Any]] = []
+        if isinstance(connector_records, list):
+            by_path = {
+                str(rec.get("source_path") or ""): [
+                    {"name": name, "session_count": 1, "source": "imported_ledger"}
+                    for name in (rec.get("connector_names") or [])
+                    if isinstance(name, str) and name.strip()
+                ]
+                for rec in connector_records
+                if isinstance(rec, dict) and rec.get("source_path")
+            }
+            aggregated_connectors = aggregate_detected_connectors(by_path)
         return {"providers": [{"id": key, "name": value["name"]} for key, value in PROVIDERS.items()],
                 "history": ledger.get("history", []), "sync": ledger.get("sync", {"enabled": False, "item_types": list(ITEM_TYPES)}),
                 "connected_provider_ids": list(ledger.get("connections", {})), "item_types": self._visible_item_types(ledger),
+                "connectors": aggregated_connectors,
                 "running_import": self._import_progress if self._import_progress and self._import_progress["status"] == "running" else None,
                 "import_progress": self._import_progress}
 
@@ -342,6 +375,7 @@ class ExternalAgentImportService:
             raise ValueError("Workspace roots must be existing local folders.")
         items: list[ImportItem] = []
         issues: list[dict] = []
+        connectors_by_source_path: dict[str, list[dict[str, Any]]] = {}
         ledger_owned = self._ledger().get("owned", {})
         from backend.workspace.recent_projects import RecentProjectStore
         recent_projects = RecentProjectStore(self.state_dir / "recent_projects.json")
@@ -446,6 +480,27 @@ class ExternalAgentImportService:
                             display_tier="diagnostic",
                             project_name=path.relative_to(projects).parts[0],
                         ))
+                recent_paths = [item.source for item in recent]
+                if recent_paths:
+                    external_agent_dir = self.source_home / directory_name
+                    if provider == "claude":
+                        detected_map = detect_claude_session_connectors_by_source_path(
+                            recent_paths,
+                            claude_connector_metadata_roots(external_agent_dir),
+                        )
+                    else:
+                        detected_map = detect_cursor_session_connectors_by_source_path(
+                            recent_paths,
+                            external_agent_dir,
+                        )
+                    connectors_by_source_path.update(detected_map)
+                    for item in recent:
+                        canonical = str(item.source.resolve())
+                        session_connectors = [
+                            entry["name"] for entry in detected_map.get(canonical, ()) if entry.get("name")
+                        ]
+                        if isinstance(item.value, dict):
+                            item.value["connector_names"] = session_connectors
                 items += recent
                 project_roots.update(item.workspace_root for item in recent if not item.value["projectless"])
                 # Project selection remains available when its chats were already imported.
@@ -561,6 +616,7 @@ class ExternalAgentImportService:
             "detection_id": detection_id,
             "items": [item.public() for item in pending],
             "issues": issues,
+            "connectors": aggregate_detected_connectors(connectors_by_source_path),
             "unsupported_projects": list(grouped_unsupported.values()),
             "provider_ids": providers,
             "workspace_roots": roots,
@@ -597,14 +653,26 @@ class ExternalAgentImportService:
                 reason = ""
                 if category == "agents":
                     try:
-                        migrated_agent(source)
+                        migrated_agent(source, provider=provider)
                     except (ValueError, TypeError) as error:
                         reason = str(error)
-                result.append(ImportItem(provider, category, relative.as_posix(), source, target_dir / category / relative, workspace, supported=not reason, reason=reason))
+                    target_path = target_dir / category / relative
+                    item_val: Any = None
+                else:
+                    slug = command_skill_slug(relative)
+                    try:
+                        slug, _rendered = convert_command_markdown_to_skill(
+                            source, relative_path=relative, provider=provider
+                        )
+                    except (ValueError, TypeError) as error:
+                        reason = str(error)
+                    target_path = target_dir / "skills" / slug / "SKILL.md"
+                    item_val = {"relative_path": relative.as_posix(), "skill_slug": slug}
+                result.append(ImportItem(provider, category, relative.as_posix(), source, target_path, workspace, value=item_val, supported=not reason, reason=reason))
         for source, name, config in migrated_mcp(provider, directory, root, self.source_home, settings):
             target = target_dir / "mcp.json" if workspace else self.state_dir / ".mcp.json"
             result.append(ImportItem(provider, "mcp", name, source, target, workspace, name, config))
-        source, hooks, unsupported = migrated_hooks(provider, directory, settings)
+        source, hooks, unsupported = migrated_hooks(provider, directory, settings, target_config_dir=target_dir)
         if hooks:
             result.append(ImportItem(provider, "hooks", ", ".join(hooks), source, target_dir / "hooks.json" if workspace else self.settings_file,
                                      workspace, value={"hooks": hooks, "source_dir": str(directory), "target_dir": str(target_dir)}))
@@ -613,24 +681,71 @@ class ExternalAgentImportService:
                                      supported=False, reason="This hook event or non-command handler cannot be converted by the local runtime."))
         if home_scope:
             registry = read_json(directory / "plugins" / "installed_plugins.json") if provider == "claude" else {}
-            plugin_sources: dict[Path, str] = {}
+            claude_marketplaces = (
+                claude_marketplace_import_sources(settings, directory, root)
+                if provider == "claude"
+                else {}
+            )
+            plugin_entries: dict[Path, dict[str, Any]] = {}
             for name, entries in registry.get("plugins", {}).items():
                 if settings.get("enabledPlugins", {}).get(name) is not True:
                     continue
+                upstream_mkt = name.rsplit("@", 1)[1].strip() if "@" in name else ""
+                upstream_info = claude_marketplaces.get(upstream_mkt) if upstream_mkt else None
                 for entry in entries:
                     if entry.get("installPath"):
-                        plugin_sources[Path(entry["installPath"])] = name
-            for manifest in (directory / "plugins" / "cache").glob("*/*/*/.cursor-plugin/plugin.json") if provider == "cursor" else []:
-                plugin_sources[manifest.parent.parent] = manifest.parent.parent.name
-            for source, name in plugin_sources.items():
+                        plugin_entries[Path(entry["installPath"])] = {
+                            "title": name,
+                            "marketplace_name": upstream_mkt if upstream_info is not None else f"external-{provider}",
+                            "upstream_marketplace": upstream_info,
+                        }
+            if provider == "cursor":
+                for cached_mkt in cursor_cached_marketplace_plugins(directory):
+                    mkt_name = cached_mkt["name"]
+                    mkt_source_dir = cached_mkt["source_dir"]
+                    for plugin_name, plugin_path in cached_mkt["plugins"]:
+                        plugin_entries[plugin_path] = {
+                            "title": f"{plugin_name}@{mkt_name}",
+                            "marketplace_name": mkt_name,
+                            "upstream_marketplace": {
+                                "source": str(mkt_source_dir),
+                                "descriptor": {"source": "directory", "path": str(mkt_source_dir)},
+                                "ref_name": None,
+                            },
+                        }
+                for manifest in (directory / "plugins" / "cache").glob("*/*/*/.cursor-plugin/plugin.json"):
+                    plugin_root = manifest.parent.parent
+                    if plugin_root not in plugin_entries:
+                        plugin_entries[plugin_root] = {
+                            "title": plugin_root.name,
+                            "marketplace_name": f"external-{provider}",
+                            "upstream_marketplace": None,
+                        }
+            for source, meta in plugin_entries.items():
+                name = meta["title"]
                 manifest_path = source / (".claude-plugin" if provider == "claude" else ".cursor-plugin") / "plugin.json"
                 manifest = read_json(manifest_path)
-                supported_fields = {"name", "description", "version", "author", "homepage", "repository", "license", "keywords", "skills", "commands", "hooks", "mcpServers"}
-                unsupported_fields = sorted(set(manifest) - supported_fields)
-                compatible = bool(manifest.get("name")) and not unsupported_fields
-                target = self.state_dir.parent / "extensions" / "plugins" / "store" / f"external-{provider}" / str(manifest.get("name", name.split("@")[0])) / str(manifest.get("version") or "local")
-                result.append(ImportItem(provider, "plugins", name, source, target, workspace, value=manifest,
-                                         supported=compatible, reason=("Unsupported plugin components: " + ", ".join(unsupported_fields)) if unsupported_fields else "Source plugin manifest is missing." if not manifest else ""))
+                compatible = isinstance(manifest, dict) and bool(str(manifest.get("name") or "").strip())
+                marketplace_name = str(meta["marketplace_name"] or f"external-{provider}")
+                plugin_name = str(manifest.get("name") or name.split("@")[0])
+                version = str(manifest.get("version") or "local")
+                target = self.state_dir.parent / "extensions" / "plugins" / "store" / marketplace_name / plugin_name / version
+                item_payload = {
+                    **manifest,
+                    "_migration_marketplace": marketplace_name,
+                    "_migration_upstream_marketplace": meta["upstream_marketplace"],
+                }
+                result.append(ImportItem(
+                    provider,
+                    "plugins",
+                    name,
+                    source,
+                    target,
+                    workspace,
+                    value=item_payload,
+                    supported=compatible,
+                    reason="" if compatible else "Source plugin manifest is missing or lacks a name.",
+                ))
         return result
 
     def _cursor_workspace(self, path: Path, projects: Path, roots: list[str]) -> str:
@@ -662,6 +777,10 @@ class ExternalAgentImportService:
             try:
                 ledger = self._ledger()
                 owned = ledger.setdefault("owned", {})
+                detected_connector_records = ledger.setdefault("detected_connector_records", [])
+                if not isinstance(detected_connector_records, list):
+                    detected_connector_records = []
+                    ledger["detected_connector_records"] = detected_connector_records
                 results = progress["results"]
                 for key in item_ids:
                     item = plan[key]
@@ -687,6 +806,18 @@ class ExternalAgentImportService:
                             result.update(details)
                             owned[key] = {"source_digest": _source_digest(item), "source_modified_at": item.source.stat().st_mtime_ns,
                                           "target_path": str(item.target), "target_digest": "" if item.item_type == "sessions" else _digest(item.target), **details.get("ownership", {})}
+                            if item.item_type == "sessions":
+                                conn_names = list((details.get("ownership") or {}).get("connector_names") or ())
+                                if conn_names:
+                                    canonical_src = str(item.source.resolve())
+                                    detected_connector_records[:] = [
+                                        rec for rec in detected_connector_records
+                                        if not (isinstance(rec, dict) and rec.get("source_path") == canonical_src)
+                                    ]
+                                    detected_connector_records.append({
+                                        "source_path": canonical_src,
+                                        "connector_names": conn_names,
+                                    })
                         except ImportSkipped as error:
                             result.update(
                                 status="skipped",
@@ -830,8 +961,20 @@ class ExternalAgentImportService:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if item.item_type == "agents":
                     from backend.agents.loader import AgentDefinition, _render_agent_markdown
-                    agent = AgentDefinition(**migrated_agent(item.source))
+                    agent = AgentDefinition(**migrated_agent(item.source, provider=item.provider_id))
                     atomic_write_text(target, _render_agent_markdown(agent))
+                elif item.item_type == "commands":
+                    rel = Path((item.value or {}).get("relative_path") or item.title)
+                    _slug, skill_markdown = convert_command_markdown_to_skill(
+                        item.source,
+                        relative_path=rel,
+                        provider=item.provider_id,
+                    )
+                    atomic_write_text(target, skill_markdown)
+                elif item.item_type == "instructions":
+                    profile = rewrite_profile_for_provider(item.provider_id)
+                    rewritten = profile.rewrite(item.source.read_text(encoding="utf-8-sig"))
+                    atomic_write_text(target, rewritten)
                 else:
                     atomic_write_text(target, item.source.read_text(encoding="utf-8-sig"))
             if item.item_type == "memory":
@@ -949,16 +1092,34 @@ class ExternalAgentImportService:
         return {"message": "Imported disabled; review and trust hooks in Hooks settings before running them.", "ownership": {"hook_groups": group_ownership, "script_files": script_files}}
 
     def _import_plugin(self, item: ImportItem) -> dict:
+        from backend.plugins.manager import MarketplaceRegistry
         from backend.plugins.package import validate_plugin_directory
         from backend.plugins.store import PluginStore
         from backend.services.plugin_settings_service import _plugin_policy_from_stack
         policy = _plugin_policy_from_stack()
         name = item.value["name"]
-        marketplace = f"external-{item.provider_id}"
+        marketplace = str(item.value.get("_migration_marketplace") or f"external-{item.provider_id}")
+        upstream_info = item.value.get("_migration_upstream_marketplace")
         version = str(item.value.get("version") or "local")
         plugin_id = f"{name}@{marketplace}"
         descriptor = {"source": "directory", "path": str(item.source), "marketplace": marketplace}
-        policy.assert_source_allowed(descriptor)
+        if isinstance(upstream_info, dict) and isinstance(upstream_info.get("descriptor"), dict):
+            upstream_desc = dict(upstream_info["descriptor"])
+            policy.assert_source_allowed(upstream_desc)
+            registry = MarketplaceRegistry(
+                path=self.state_dir.parent / "extensions" / "plugins" / "marketplaces.json",
+                user_config_path=self.settings_file.parent / "config.toml",
+            )
+            if upstream_desc.get("source") == "directory" and Path(str(upstream_desc.get("path") or "")).is_dir():
+                try:
+                    registry.add_source(str(upstream_desc["path"]), policy=policy)
+                except ValueError:
+                    registry.add(marketplace, upstream_desc, policy=policy)
+            else:
+                registry.add(marketplace, upstream_desc, policy=policy)
+            descriptor = {**upstream_desc, "marketplace": marketplace}
+        else:
+            policy.assert_source_allowed(descriptor)
         policy.assert_plugin_installable(plugin_id, version=version)
         store = PluginStore(self.state_dir.parent / "extensions" / "plugins" / "store")
         if store.version_path(marketplace, name, version).exists():
@@ -968,14 +1129,18 @@ class ExternalAgentImportService:
         with tempfile.TemporaryDirectory(prefix="minicode-agent-import-") as temporary:
             staged = Path(temporary) / name
             shutil.copytree(item.source, staged)
-            manifest = {key: item.value[key] for key in ("name", "version", "description", "keywords", "skills", "commands", "hooks") if key in item.value}
+            manifest = {
+                key: item.value[key]
+                for key in ("name", "version", "description", "keywords", "skills", "commands", "hooks", "interface", "author", "homepage", "repository", "license")
+                if key in item.value
+            }
             declaration = item.value.get("mcpServers", ".mcp.json" if (staged / ".mcp.json").is_file() else None)
             if declaration is not None:
                 if isinstance(declaration, str):
                     document = read_json(staged / declaration)
-                    _write_json(staged / declaration, {"servers": {name: mcp_server_value(raw) for name, raw in document.get("mcpServers", document).items()}})
+                    _write_json(staged / declaration, {"servers": {srv_name: mcp_server_value(raw) for srv_name, raw in document.get("mcpServers", document).items()}})
                 elif isinstance(declaration, dict):
-                    declaration = {name: mcp_server_value(raw) for name, raw in declaration.get("mcpServers", declaration).items()}
+                    declaration = {srv_name: mcp_server_value(raw) for srv_name, raw in declaration.get("mcpServers", declaration).items()}
                 manifest["mcp_servers"] = declaration
             raw_hooks = manifest.get("hooks", "hooks/hooks.json")
             hooks = read_json(staged / raw_hooks).get("hooks", {}) if isinstance(raw_hooks, str) else raw_hooks.get("hooks", raw_hooks) if isinstance(raw_hooks, dict) else {}
@@ -1009,7 +1174,7 @@ class ExternalAgentImportService:
 
             stored = store.materialize(staged, name=name, marketplace=marketplace, version=version, source=descriptor, after_activate=save_plugin_state)
         item.target = stored.path
-        return {"target_path": str(stored.path), "plugin_id": plugin_id, "message": "Imported into the existing plugin store with the source plugin enabled."}
+        return {"target_path": str(stored.path), "plugin_id": plugin_id, "marketplace": marketplace, "message": "Imported into the existing plugin store with the source plugin enabled."}
 
     def _import_session(self, item: ImportItem, previous: dict | None) -> dict:
         from backend.conversations.import_export import import_conversation_tree
@@ -1033,8 +1198,19 @@ class ExternalAgentImportService:
             conversation_id = result["conversation_id"]
         conversation = repository.get_conversation(conversation_id)
         digest = hashlib.sha256(json.dumps(conversation.transcript, sort_keys=True).encode()).hexdigest()
-        return {"conversation_id": conversation_id, "message_count": len(conversation.transcript), "project_roots": [],
-                "ownership": {"conversation_id": conversation_id, "transcript_digest": digest, "imported_title": conversation.title}}
+        connector_names = list((item.value or {}).get("connector_names") or ()) if isinstance(item.value, dict) else []
+        return {
+            "conversation_id": conversation_id,
+            "message_count": len(conversation.transcript),
+            "project_roots": [],
+            "connector_names": connector_names,
+            "ownership": {
+                "conversation_id": conversation_id,
+                "transcript_digest": digest,
+                "imported_title": conversation.title,
+                "connector_names": connector_names,
+            },
+        }
 
     async def set_sync(self, *, enabled: bool, item_types: list[str], sync_all_categories: bool | None = None) -> dict:
         if any(kind not in ITEM_TYPES for kind in item_types):

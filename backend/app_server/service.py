@@ -9526,9 +9526,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         params: dict[str, Any],
         _session: JsonRpcSession,
     ) -> dict[str, Any]:
-        _, policy = await self._resolve_marketplace_scope(params)
+        target_cwd, policy = await self._resolve_marketplace_scope(params)
         raw_source = params.get("source")
-        registry = MarketplaceRegistry()
+        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
+        registry = MarketplaceRegistry(config_stack=stack, workspace_root=target_cwd, include_bundled=True)
 
         try:
             if isinstance(raw_source, str):

@@ -420,9 +420,14 @@ class _LeasedMCPClientProxy:
 
     def _with_lease_meta(self, request_meta: dict[str, Any] | None) -> dict[str, Any] | None:
         if not self._lease.server_tracks_leases:
-            return request_meta
+            if not request_meta or LEASE_META_KEY not in request_meta:
+                return request_meta
+            stripped = dict(request_meta)
+            stripped.pop(LEASE_META_KEY, None)
+            return stripped or None
         merged = dict(request_meta) if request_meta else {}
-        merged.setdefault(LEASE_META_KEY, self._lease.lease_id)
+        # Host-reserved key: always overwrite any caller-supplied lease ID.
+        merged[LEASE_META_KEY] = self._lease.lease_id
         return merged
 
     async def _run_scoped(self, awaitable: Awaitable[Any]) -> Any:
@@ -508,6 +513,7 @@ class _SharedPoolEntry:
         self.owners: int = 1
         self.sharing_declined = asyncio.Event()
         self.sharing_negotiated = False
+        self.private_owned_by_creator = False
         self.removed = False
         self.subscribers: set["_SharedMCPConnection"] = set()
         self._lock = threading.RLock()
@@ -592,14 +598,29 @@ class MCPServerLease:
             self.entry.remove_from_pool()
             raise
 
-    def drop_without_closing_shared(self) -> None:
+    async def detach_joiner(self) -> None:
         """Detach a joiner that fell back to a private connection after sharing_declined."""
         if self.released:
             return
         self.released = True
         if self._owner_held:
             self._owner_held = False
+            remaining = self.entry.release_owner()
+            if remaining == 0 and not self.entry.private_owned_by_creator:
+                self.entry.remove_from_pool()
+                await self.entry.connection.aclose()
+
+    async def release_private_creator(self) -> None:
+        """Close a creator's privately retained physical connection after sharing_declined."""
+        if self.released:
+            return
+        self.released = True
+        await self.cancel_inflight_requests()
+        if self._owner_held:
+            self._owner_held = False
             self.entry.release_owner()
+        self.entry.remove_from_pool()
+        await self.entry.connection.aclose()
 
     async def release(self) -> None:
         """Release this thread's lease, sending codex/connection/release or shutting down last owner."""
@@ -721,6 +742,7 @@ class _SharedMCPConnection(MCPConnection):
             # Server declined sharing (legacy protocol or elicited during startup):
             # wake any waiting joiners so they spawn private connections while
             # creator keeps this physical connection privately.
+            self.entry.private_owned_by_creator = True
             self.entry.sharing_declined.set()
             self.entry.remove_from_pool()
             self._private_owned = True
@@ -778,7 +800,7 @@ class _SharedMCPConnection(MCPConnection):
 
         # Legacy or failed creator: detach from shared entry and spawn a private connection.
         self.entry.subscribers.discard(self)
-        self.lease.drop_without_closing_shared()
+        await self.lease.detach_joiner()
         factory, close = self._fallback_capture()
         private_conn = MCPConnection(factory=factory, close=close, identity=self.identity)
         if self.catalog_cache is not None:
@@ -797,6 +819,9 @@ class _SharedMCPConnection(MCPConnection):
         self.entry.subscribers.discard(self)
         if self._private_fallback is not None:
             await self._private_fallback.aclose()
+            return
+        if self._private_owned:
+            await self.lease.release_private_creator()
             return
         await self.lease.release()
 
@@ -857,7 +882,8 @@ class SharedMCPConnectionPool:
                         await entry_holder[0].broadcast_tools_changed(server_name)
 
             shared_conn = _BroadcastingMCPConnection(factory=factory, close=close, identity=share_key)
-            shared_conn.attach_catalog(catalog_cache, catalog_identity)
+            if catalog_cache is not None:
+                shared_conn.attach_catalog(catalog_cache, catalog_identity)
             entry = _SharedPoolEntry(pool=self, pool_key=pool_key, connection=shared_conn)
             entry_holder.append(entry)
             self._entries[pool_key] = entry

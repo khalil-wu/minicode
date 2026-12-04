@@ -821,7 +821,7 @@ _COMMAND_FRONTMATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]
 
 
 def _file_command_dirs(workspace_root: Path | None) -> list[tuple[Path, str]]:
-    return [
+    command_dirs = [
         (scope.path, scope.source)
         for scope in get_markdown_directories(
             "commands",
@@ -830,6 +830,16 @@ def _file_command_dirs(workspace_root: Path | None) -> list[tuple[Path, str]]:
             session_project_root=get_explicit_active_workspace_root(),
         )
     ]
+    skill_dirs = [
+        (scope.path, scope.source)
+        for scope in get_markdown_directories(
+            "skills",
+            workspace_root,
+            managed_root=_get_managed_minicode_dir(),
+            session_project_root=get_explicit_active_workspace_root(),
+        )
+    ]
+    return [*command_dirs, *skill_dirs]
 def _parse_file_command(path: Path, source: str) -> dict[str, Any] | None:
     try:
         raw = path.read_text(encoding="utf-8")
