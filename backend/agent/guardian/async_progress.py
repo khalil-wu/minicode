@@ -69,6 +69,8 @@ class GuardianScoreProgress:
         self.starts: deque[_ToolStart] = deque(maxlen=256)
         self._observation_version = 0
         self._observation_waiters: set[asyncio.Future[None]] = set()
+        self._score_version = 0
+        self._score_waiters: set[asyncio.Future[None]] = set()
 
     def _notify_observations(self) -> None:
         self._observation_version += 1
@@ -77,6 +79,25 @@ class GuardianScoreProgress:
         for waiter in waiters:
             if not waiter.done():
                 waiter.set_result(None)
+
+    def _notify_scores(self) -> None:
+        self._score_version += 1
+        waiters = tuple(self._score_waiters)
+        self._score_waiters.clear()
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def wait_for_score_change(self, seen_version: int) -> None:
+        if self._score_version != seen_version:
+            return
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[None] = loop.create_future()
+        self._score_waiters.add(waiter)
+        try:
+            await waiter
+        finally:
+            self._score_waiters.discard(waiter)
 
     async def _wait_for_observation_change(self, seen_version: int) -> None:
         if self._observation_version != seen_version:
@@ -124,6 +145,7 @@ class GuardianScoreProgress:
 
     def invalidate(self, index):
         self.latest_failed_tool_call = max(self.latest_failed_tool_call, index)
+        self._notify_scores()
 
     def mark_oversized(self, call_id, index):
         self.oversized.add(call_id)
@@ -136,6 +158,7 @@ class GuardianScoreProgress:
                 start.finished = True
                 break
         self._notify_observations()
+        self._notify_scores()
 
     def pending_discount(self, index: int) -> int:
         return int(
@@ -156,15 +179,18 @@ class GuardianScoreProgress:
         self.score, self.authorization, self.sampled_at = score, authorization, sampled_at
         self.score_index = index
         self.latest_scored_tool_call = max(self.latest_scored_tool_call, index)
+        self._notify_scores()
         return True
 
     def fail_closed(self, sampled_at):
         if self.sampled_at is None or sampled_at >= self.sampled_at:
             self.score, self.sampled_at = 1., sampled_at
+            self._notify_scores()
 
     def clear_score(self) -> None:
         self.score = None
         self.sampled_at = None
+        self._notify_scores()
 
     def inspect(self, call_id=None):
         start = (

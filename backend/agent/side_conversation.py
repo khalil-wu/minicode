@@ -149,3 +149,92 @@ def has_side_conversation_boundary(history: Sequence[Any]) -> bool:
         if kind == SIDE_CONVERSATION_BOUNDARY_KIND or content.startswith(SIDE_BOUNDARY_TITLE):
             return True
     return False
+
+
+# Read-only / safe slash commands permitted inside a side conversation
+# (aligned with `codex-rs/tui/src/slash_command.rs::available_in_side_conversation`).
+SIDE_CHAT_ALLOWED_SLASH_COMMANDS: frozenset[str] = frozenset({
+    "/help",
+    "/clear",
+    "/compact",
+    "/status",
+    "/cost",
+    "/context",
+    "/model",
+    "/copy",
+    "/diff",
+    "/ps",
+    "/btw",
+    "/recap",
+    "/exit",
+    "/close",
+    "/export",
+    "/theme",
+    "/personality",
+    "/approve",
+})
+
+
+def is_side_chat_record(record: Any) -> bool:
+    if record is None:
+        return False
+    conv_type = str(
+        record.get("conversation_type")
+        if isinstance(record, Mapping)
+        else getattr(record, "conversation_type", "")
+        or ""
+    ).strip().lower()
+    if conv_type == "side_chat":
+        return True
+    branch_kind = str(
+        record.get("branch_kind")
+        if isinstance(record, Mapping)
+        else getattr(record, "branch_kind", "")
+        or ""
+    ).strip().lower()
+    return branch_kind == "side_chat"
+
+
+def is_temporary_side_chat_record(record: Any) -> bool:
+    if not is_side_chat_record(record):
+        return False
+    ephemeral = (
+        record.get("ephemeral")
+        if isinstance(record, Mapping)
+        else getattr(record, "ephemeral", False)
+    )
+    return bool(ephemeral)
+
+
+def is_side_chat_context(context: Any) -> bool:
+    """Return True when tool execution context belongs to a side conversation."""
+    if context is None:
+        return False
+    meta = getattr(context, "metadata", None)
+    if isinstance(meta, Mapping):
+        if str(meta.get("conversation_type") or "").strip().lower() == "side_chat":
+            return True
+        if meta.get("side_chat") is True:
+            return True
+        if str(meta.get("branch_kind") or "").strip().lower() == "side_chat":
+            return True
+    run_ctx = getattr(context, "run_context", None)
+    repo = getattr(run_ctx, "conversation_repository", None) if run_ctx is not None else None
+    conv_id = str(getattr(context, "conversation_id", "") or "").strip()
+    if repo is not None and conv_id:
+        getter = getattr(repo, "get_conversation_summary", None) or getattr(repo, "get_conversation", None)
+        if callable(getter):
+            try:
+                summary = getter(conv_id)
+                if is_side_chat_record(summary):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def is_slash_command_allowed_in_side_chat(cmd_name: str) -> bool:
+    normalized = str(cmd_name or "").strip().lower()
+    if not normalized.startswith("/"):
+        normalized = f"/{normalized}"
+    return normalized in SIDE_CHAT_ALLOWED_SLASH_COMMANDS

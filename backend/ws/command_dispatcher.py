@@ -2164,6 +2164,29 @@ class SessionCommandDispatcher:
                     builtin_review = entry is not None and cmd_name == "/review" and entry.get("source") == "builtin"
                     handler = build_slash_command_handler(entry) if entry is not None else None
                 if handler is not None:
+                    from backend.agent.side_conversation import (
+                        is_side_chat_record,
+                        is_slash_command_allowed_in_side_chat,
+                    )
+
+                    target_summary = (
+                        self._session.conversation_repo.get_conversation_summary(target_conversation_id)
+                        if target_conversation_id
+                        else None
+                    )
+                    if is_side_chat_record(target_summary) and not is_slash_command_allowed_in_side_chat(cmd_name):
+                        await self._session.emit_command_result(
+                            cmd_name.lstrip("/"),
+                            f"Command '{cmd_name}' is not available in a side conversation.",
+                            level="error",
+                            data={"conversation_id": target_conversation_id, "reason": "side_chat_restricted"},
+                        )
+                        await self._seal_unstarted_user_message(
+                            target_conversation_id,
+                            reason="side_chat_restricted",
+                            message_id=assistant_message_id,
+                        )
+                        return
                     with self._session.event_outbox.capture_command_results(include_data=builtin_review) as command_results:
                         handled, content_override = await self._session.command_registry.dispatch_slash(
                             self._session,

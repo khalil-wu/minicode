@@ -32,6 +32,10 @@ async def review_tool_request(request, context, registry):
         and settings.get("approvals_reviewer", "user") == "auto_review"
     ):
         return None
+    native_review = (
+        getattr(tool, "requires_native_guardian_review", False) is True
+        or getattr(request, "native_tool_review", False) is True
+    )
     mcp_metadata = None
     if isinstance(tool, MCPToolProxy):
         mcp_metadata = {"server": tool.server_name, "tool_name": tool._tool_def.name,
@@ -42,17 +46,28 @@ async def review_tool_request(request, context, registry):
                 "destructive_hint": tool._destructive_hint, "open_world_hint": tool._open_world_hint}}
     elif browser_strict:
         mcp_metadata = tool.browser_site_tool_approval()
-    elif request.tool_name not in {"run_command", "apply_patch"}:
+    elif request.tool_name not in {"run_command", "apply_patch", "write_file", "edit_file"} and not native_review:
         return None
+    if native_review:
+        permission = replace(permission, strict_auto_review=True)
     owned = replace(context, tool_call_id=request.tool_call_id, authorization_digest=request.digest,
         authorization_policy_identity=request.policy_identity,
         permission=permission)
-    action = GuardianAction.from_tool_request(request, owned, mcp_metadata=mcp_metadata)
+    if native_review and mcp_metadata is None and request.tool_name not in {"run_command", "apply_patch", "write_file", "edit_file"}:
+        action = GuardianAction.from_native_tool_call(request, owned)
+    else:
+        action = GuardianAction.from_tool_request(request, owned, mcp_metadata=mcp_metadata)
     if isinstance(tool, MCPToolProxy) or browser_strict:
         action = replace(
             action,
             tool_descriptions=mcp_metadata["tool_description"],
             computer_use=is_builtin_computer_use_tool(tool) if isinstance(tool, MCPToolProxy) else False,
         )
-    receipt = await service.decide(action, owned, strict_auto_review=owned.permission.strict_auto_review)
+    receipt = await service.decide(
+        action,
+        owned,
+        required=native_review,
+        strict_auto_review=owned.permission.strict_auto_review,
+        require_synchronous_review=native_review,
+    )
     return receipt.approval_response() if receipt is not None else None

@@ -163,7 +163,7 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
             resolved_attachment_store = None
     if resolved_artifact_store is None and use_default_stores:
         try:
-            from backend.tools.artifacts import ArtifactStore
+            from backend.artifact.store import ArtifactStore
 
             resolved_artifact_store = ArtifactStore()
         except Exception:

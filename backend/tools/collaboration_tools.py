@@ -133,6 +133,12 @@ class SpawnAgentTool(CollaborationTool):
             "required": ["task_name", "message"], "additionalProperties": False})
 
     async def execute(self, args, context=None):
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Sub-agents are not allowed in a side conversation. Ask the user to switch to the main thread."
+            )
         task_name = args["task_name"]
         try:
             AgentControlPlane._validate_agent_name(task_name)

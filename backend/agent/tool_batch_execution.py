@@ -1933,11 +1933,89 @@ async def execute_serial(
             if isinstance(captured_mcp_tool, BrowserControlTool) and captured_mcp_tool.requires_strict_approval:
                 approval_event.data["mcp_approval"] = captured_mcp_tool.browser_site_tool_approval()
                 approval_event.data["strict_auto_review"] = True
-            if (tool_ctx.permission.strict_auto_review or tool_ctx.permission_grants.strict_auto_review_enabled(tool_ctx.turn_id)) and tc.name in {"run_command", "apply_patch"}:
+            if (tool_ctx.permission.strict_auto_review or tool_ctx.permission_grants.strict_auto_review_enabled(tool_ctx.turn_id)) and tc.name in {"run_command", "apply_patch", "write_file", "edit_file"}:
                 approval_event.data["strict_auto_review"] = True
+            core_approval_keys: tuple[str, ...] = ()
+            core_approval_store = getattr(tool_ctx.permission_grants, "approval_store", None)
+            core_cache_eligible = (
+                core_approval_store is not None
+                and not approval_event.data.get("strict_auto_review")
+                and tc.name not in {"exit_plan_mode", "request_permissions"}
+                and not isinstance(captured_mcp_tool, MCPToolProxy)
+                and not (isinstance(captured_mcp_tool, BrowserControlTool) and captured_mcp_tool.requires_strict_approval)
+                and (
+                    approval_request.exec_policy is None
+                    or getattr(approval_request.exec_policy, "kind", "") != "needs_human_approval"
+                )
+            )
+            if core_cache_eligible:
+                from backend.permissions.approval_store import (
+                    build_command_approval_key,
+                    build_file_approval_keys,
+                    extract_file_change_target_paths,
+                )
+
+                policy_fp = ""
+                me = getattr(tool_ctx, "model_execution", None)
+                cfg_stack = getattr(getattr(me, "config", None), "config_layer_stack", None) if me is not None else None
+                if cfg_stack is not None:
+                    policy_fp = str(getattr(cfg_stack, "fingerprint", "") or "")
+                if tc.name == "run_command":
+                    req_args = approval_request.arguments or {}
+                    if approval_request.exec_policy is not None:
+                        native_cmd = approval_request.exec_policy.command
+                        cmd_argv = list(native_cmd.policy_argv)
+                        cmd_exe = cmd_argv[0] if cmd_argv else ""
+                        cmd_cwd = str(native_cmd.cwd)
+                        sb_perms = str(getattr(native_cmd, "sandbox_permissions", None) or req_args.get("sandbox_permissions") or "use_default")
+                    else:
+                        raw_cmd = req_args.get("command") or ""
+                        cmd_argv = list(raw_cmd) if isinstance(raw_cmd, (list, tuple)) else str(raw_cmd)
+                        cmd_exe = cmd_argv[0] if isinstance(cmd_argv, list) and cmd_argv else ""
+                        cmd_cwd = str(req_args.get("cwd") or tool_ctx.workspace_root or "")
+                        sb_perms = str(req_args.get("sandbox_permissions") or "use_default")
+                    core_approval_keys = (
+                        build_command_approval_key(
+                            environment_id=tool_ctx.environment_id,
+                            executable=cmd_exe,
+                            command=cmd_argv,
+                            cwd=cmd_cwd,
+                            tty=bool(req_args.get("tty", False)),
+                            sandbox_permissions=sb_perms,
+                            additional_permissions=req_args.get("additional_permissions"),
+                            policy_fingerprint=policy_fp,
+                        ),
+                    )
+                elif tc.name in {"apply_patch", "write_file", "edit_file"}:
+                    target_paths = extract_file_change_target_paths(
+                        tc.name,
+                        approval_request.arguments or {},
+                        diff=diff if isinstance(diff, dict) else None,
+                    )
+                    if target_paths:
+                        core_approval_keys = build_file_approval_keys(
+                            target_paths,
+                            environment_id=tool_ctx.environment_id,
+                            workspace_root=tool_ctx.workspace_root,
+                        )
             from backend.agent.guardian.tool_approval import review_tool_request
             approval = await review_tool_request(approval_request, tool_ctx, tool_registry)
             guardian_owned_approval = approval is not None
+            core_store_hit = False
+            if (
+                approval is None
+                and core_cache_eligible
+                and core_approval_keys
+                and core_approval_store is not None
+                and core_approval_store.is_approved(core_approval_keys)
+            ):
+                core_store_hit = True
+                approval = {
+                    "action": "approve",
+                    "decision": "approved",
+                    "session_approved": True,
+                    "request_digest": _final_tool_request_digest(tc),
+                }
             if approval is None:
                 await _emit_tool_runtime_span(tc, tool_ctx, event="approval.waiting",
                     iteration_id=iteration_id, phase="approval", status="running",
@@ -2318,6 +2396,20 @@ async def execute_serial(
                                 "conversation_id": tool_ctx.conversation_id, "tool_call_id": tc.id,
                                 "request_digest": approval_request.digest})
                     await tool_ctx.run_context.exec_policy_owner.apply_approved_amendment(native, amendment_warning)
+                if (
+                    not core_store_hit
+                    and not guardian_owned_approval
+                    and core_cache_eligible
+                    and core_approval_keys
+                    and core_approval_store is not None
+                    and action == "approve"
+                    and (
+                        approval.get("persist") is True
+                        or approval.get("remember_for_session") is True
+                        or approval.get("decision") == "approved_for_session"
+                    )
+                ):
+                    core_approval_store.approve_for_session(core_approval_keys)
 
                 # Only the final, fully approved request owns approval evidence.
                 # Atomic rejection and edited-input validation above must finish

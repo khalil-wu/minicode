@@ -2906,6 +2906,8 @@ async def run_thread_turn(
             metadata={
                 "conversation_id": thread_id,
                 "conversation_store_id": store_id,
+                "conversation_type": str(getattr(record, "conversation_type", "main") or "main"),
+                "ephemeral": bool(getattr(record, "ephemeral", False)),
                 "run_id": turn_id,
                 "turn_id": turn_id,
                 "assistant_message_id": assistant_msg_id,

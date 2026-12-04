@@ -1549,9 +1549,23 @@ async def handle_conversation_list(session: "WebSocketSession", data: dict[str, 
 
 
 async def handle_conversation_rename(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    from backend.agent.side_conversation import is_temporary_side_chat_record
     from backend.services.conversation_payload_service import parse_conversation_rename_request
 
     request = parse_conversation_rename_request(data)
+    existing = await to_thread_cancel_safe(
+        session.conversation_repo.get_conversation_summary, request.conversation_id
+    )
+    if is_temporary_side_chat_record(existing):
+        from backend.ws.command_results import emit_command_error
+
+        await emit_command_error(
+            session,
+            "conversation.rename",
+            "Temporary side conversations cannot be renamed.",
+            data={"conversation_id": request.conversation_id, "reason": "temporary_side_chat"},
+        )
+        return True
     try:
         updated = await to_thread_cancel_safe(
             session.conversation_repo.rename_conversation, request.conversation_id, request.title,
@@ -3571,6 +3585,16 @@ async def handle_conversation_truncate(session: "WebSocketSession", data: dict[s
     target = session.conversation_repo.get_conversation(request.conversation_id)
     if target is None:
         await emit_conversation_not_found(session, request.conversation_id)
+        return True
+    from backend.agent.side_conversation import is_temporary_side_chat_record
+
+    if is_temporary_side_chat_record(target):
+        await session.emit_command_result(
+            "conversation.truncate",
+            "Temporary side conversations cannot rewind or edit inherited history.",
+            level="error",
+            data={"conversation_id": request.conversation_id, "reason": "temporary_side_chat"},
+        )
         return True
     mutation_claim = _try_claim_conversation_mutation(
         session,

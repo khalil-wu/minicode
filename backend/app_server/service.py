@@ -3847,6 +3847,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         token = str(getattr(raw_event, "value", raw_event) or "").strip()
         if not token:
             return ""
+        if "_" not in token and "-" not in token:
+            return token[:1].lower() + token[1:]
         parts = [p for p in token.replace("-", "_").split("_") if p]
         if not parts:
             return token
@@ -6451,8 +6453,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
 
     async def handle_thread_name_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        from backend.agent.side_conversation import is_temporary_side_chat_record
+
         tid = str(params.get("threadId") or "").strip()
         name = str(params.get("name") or "").strip()
+        existing = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid) if tid else None
+        if is_temporary_side_chat_record(existing):
+            raise JsonRpcError(INVALID_REQUEST, f"Cannot rename a temporary side conversation: {tid}")
         updated = await to_thread_cancel_safe(self.repository.rename_conversation, tid, name)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -9746,49 +9753,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             exec_env=exec_env,
             process_id=process_id,
         )
-        if network_lease is not None:
-            exec_env = self._merge_process_env(None, base_env=network_lease.env)
-            sandbox_policy = replace(
-                sandbox_policy,
-                captured_env=exec_env,
-                enforce_managed_network=True,
-                managed_network=network_lease.sandbox_context,
-                network_proxy_restricting_sid=network_lease.restricting_sid,
-            )
-        else:
-            sandbox_policy = replace(sandbox_policy, captured_env=exec_env)
-
-        runner = SandboxRunner(sandbox_policy)
-        host_cmd = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
-        try:
-            wrapped, _capability = await to_thread_cancel_safe(
-                runner.prepare_command,
-                host_cmd,
-                cwd=run_cwd,
-                host_command=host_cmd,
-                argv=command,
-                tty=tty,
-            )
-        except SandboxUnavailableError as exc:
-            if network_lease is not None:
-                await network_lease.aclose()
-            if owned_network_runtime is not None:
-                await owned_network_runtime.aclose()
-            raise JsonRpcError(INTERNAL_ERROR, f"sandbox unavailable for command/exec: {exc}") from exc
-
-        if isinstance(wrapped, list):
-            launch_argv = list(wrapped)
-        elif os.name == "nt":
-            launch_argv = ["cmd.exe", "/c", str(wrapped)]
-        else:
-            launch_argv = ["sh", "-c", str(wrapped)]
-        launch_env = runner._build_env()
-        pass_fds = (
-            tuple(runner._bubblewrap_mount_targets.preserved_fds)
-            if getattr(runner, "_bubblewrap_mount_targets", None) is not None
-            else ()
-        )
-
+        runner: Any | None = None
         entry: dict[str, Any] = {
             "process_id": process_id,
             "session_key": id(session),
@@ -9804,9 +9769,50 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "slave_fd": None,
             "loop": asyncio.get_running_loop(),
         }
-        self._exec_processes[proc_key] = entry
+        registered_entry = False
 
         try:
+            if network_lease is not None:
+                exec_env = self._merge_process_env(None, base_env=network_lease.env)
+                sandbox_policy = replace(
+                    sandbox_policy,
+                    captured_env=exec_env,
+                    enforce_managed_network=True,
+                    managed_network=network_lease.sandbox_context,
+                    network_proxy_restricting_sid=network_lease.restricting_sid,
+                )
+            else:
+                sandbox_policy = replace(sandbox_policy, captured_env=exec_env)
+
+            runner = SandboxRunner(sandbox_policy)
+            host_cmd = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+            try:
+                wrapped, _capability = await to_thread_cancel_safe(
+                    runner.prepare_command,
+                    host_cmd,
+                    cwd=run_cwd,
+                    host_command=host_cmd,
+                    argv=command,
+                    tty=tty,
+                )
+            except SandboxUnavailableError as exc:
+                raise JsonRpcError(INTERNAL_ERROR, f"sandbox unavailable for command/exec: {exc}") from exc
+
+            if isinstance(wrapped, list):
+                launch_argv = list(wrapped)
+            elif os.name == "nt":
+                launch_argv = ["cmd.exe", "/c", str(wrapped)]
+            else:
+                launch_argv = ["sh", "-c", str(wrapped)]
+            launch_env = runner._build_env()
+            pass_fds = (
+                tuple(runner._bubblewrap_mount_targets.preserved_fds)
+                if getattr(runner, "_bubblewrap_mount_targets", None) is not None
+                else ()
+            )
+
+            self._exec_processes[proc_key] = entry
+            registered_entry = True
             pty_queue = await self._start_managed_process(
                 entry,
                 command=launch_argv,
@@ -9848,12 +9854,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     except Exception:
                         pass
             self._close_exec_entry_fds(entry)
-            if self._exec_processes.get(proc_key) is entry:
+            if registered_entry and self._exec_processes.get(proc_key) is entry:
                 self._exec_processes.pop(proc_key, None)
-            try:
-                await runner.cleanup()
-            except Exception:
-                pass
+            if runner is not None:
+                try:
+                    await runner.cleanup()
+                except Exception:
+                    pass
             if network_lease is not None:
                 try:
                     await network_lease.aclose()

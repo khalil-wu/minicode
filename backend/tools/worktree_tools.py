@@ -363,6 +363,12 @@ class CreateWorktreeTool(BaseTool):
     async def execute(
         self, args: dict[str, Any], context: ToolExecutionContext | None = None
     ) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Creating a worktree is not allowed in a side conversation. Direct worktree requests to the main thread."
+            )
         path_str = args.get("path", "")
         branch = args.get("branch")
         new_branch = args.get("new_branch", False)
@@ -498,6 +504,12 @@ class RemoveWorktreeTool(BaseTool):
     async def execute(
         self, args: dict[str, Any], context: ToolExecutionContext | None = None
     ) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Removing a worktree is not allowed in a side conversation. Direct worktree requests to the main thread."
+            )
         path_str = args.get("path", "")
         force = args.get("force", False)
 

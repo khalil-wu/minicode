@@ -49,6 +49,8 @@ class GuardianAction:
             return {"type": kind, **{key: payload[key] for key in ("target", "host", "protocol", "port")}}
         if kind == "mcp_tool_call":
             return {"type": kind, "server": payload["server"], "tool_name": payload["tool_name"], **{key: payload.get(key) for key in ("connector_id", "connector_name", "tool_title")}}
+        if kind == "native_tool_call":
+            return {"type": kind, "name": payload["name"], "arguments": payload.get("arguments")}
         raise ValueError(f"Unknown Source Guardian assessment action: {kind}")
 
     @classmethod
@@ -99,6 +101,46 @@ class GuardianAction:
                 payload["justification"] = args["justification"]
         elif name == "apply_patch":
             payload = {"tool": "apply_patch", "cwd": str(cwd), "files": [str(Path(path) if Path(path).is_absolute() else cwd / path) for path in patch_target_paths(args["patch"])], "patch": args["patch"]}
+        elif name in {"write_file", "edit_file"}:
+            import difflib
+
+            raw_target = str(args.get("file_path") or args.get("path") or "").strip()
+            target_path = Path(raw_target).expanduser() if raw_target else cwd
+            resolved_target = str(target_path if target_path.is_absolute() else cwd / target_path)
+            if name == "write_file":
+                new_content = str(args.get("content") or "")
+                old_lines: list[str] = []
+                try:
+                    p_obj = Path(resolved_target)
+                    if p_obj.is_file():
+                        old_lines = p_obj.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                except OSError:
+                    old_lines = []
+                diff_text = "".join(
+                    difflib.unified_diff(
+                        old_lines,
+                        new_content.splitlines(keepends=True),
+                        fromfile=f"a/{raw_target or target_path.name}",
+                        tofile=f"b/{raw_target or target_path.name}",
+                    )
+                ) or f"*** Write File: {raw_target}\n{new_content}"
+            else:
+                old_str = str(args.get("old_string") or "")
+                new_str = str(args.get("new_string") or "")
+                diff_text = "".join(
+                    difflib.unified_diff(
+                        old_str.splitlines(keepends=True),
+                        new_str.splitlines(keepends=True),
+                        fromfile=f"a/{raw_target or target_path.name}",
+                        tofile=f"b/{raw_target or target_path.name}",
+                    )
+                ) or f"*** Edit File: {raw_target}\n-{old_str}\n+{new_str}"
+            payload = {
+                "tool": "apply_patch",
+                "cwd": str(cwd),
+                "files": [resolved_target],
+                "patch": diff_text,
+            }
         elif name == "request_permissions":
             payload = {"tool": "request_permissions", "turn_id": context.turn_id, "permissions": args["permissions"]}
             if args.get("reason") is not None:
@@ -119,6 +161,25 @@ class GuardianAction:
             request_digest=request.digest, policy_identity=request.policy_identity,
             environment_id=None if mcp_metadata is not None else context.environment_id,
             computer_use=computer_use)
+
+    @classmethod
+    def from_native_tool_call(cls, request, context) -> GuardianAction:
+        """Build a GuardianApprovalRequest::NativeToolCall matching `native_tool_review.rs`."""
+        args = _canonical_json_value(request.arguments)
+        payload: dict[str, Any] = {
+            "tool": "native_tool_call",
+            "name": str(request.tool_name),
+            "arguments": args,
+        }
+        return cls.freeze(
+            payload,
+            call_id=request.tool_call_id,
+            turn_id=context.turn_id,
+            request_digest=request.digest,
+            policy_identity=request.policy_identity,
+            environment_id=context.environment_id,
+            computer_use=False,
+        )
 
     @classmethod
     def from_terminal_input(cls, terminal_action, context):
