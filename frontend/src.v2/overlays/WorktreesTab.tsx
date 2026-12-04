@@ -3,6 +3,8 @@ import { ChevronDown, ChevronRight, Info, Pin, SquarePen, Trash2 } from "../lib/
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
 import { showConfirm } from "./DialogService";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { ContextMenu } from "../components/ContextMenu";
@@ -65,6 +67,9 @@ function collectNeighborRowPaths(trigger: HTMLElement | null): string[] {
 
 export function WorktreesTab({ active = true }: { active?: boolean }) {
   const { t, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
   const conversations = useAppStore(state => active ? state.conversations : EMPTY_CONVERSATIONS);
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [repositories, setRepositories] = useState<RepositoryPreference[]>([]);
@@ -106,7 +111,11 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     }
   }, [chatMenu, trees]);
   useEffect(() => {
-    if (!active) return;
+    if (!active || hostMismatch) {
+      readOperation.current?.abort();
+      setLoading(false);
+      return;
+    }
     const controller = readOperation.current = new AbortController(); setError("");
     setLoading(true);
     const reads = ["/api/settings/worktrees", "/api/settings/worktrees/managed", "/api/settings/worktrees/repositories"].map(async path => {
@@ -121,7 +130,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
       if (readOperation.current === controller) readOperation.current = undefined;
     });
     return () => controller.abort();
-  }, [active, revision]);
+  }, [active, revision, hostMismatch]);
   useEffect(() => {
     const pending = pendingFocusRef.current;
     if (!pending || removing) return;
@@ -145,6 +154,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     target?.focus({ preventScroll: true });
   }, [loading, removing, trees]);
   const write = async (path: string, patch: unknown, receive: (value: unknown) => void, errorMessage: string) => {
+    if (hostMismatch) return;
     // A read that started before this write could land after it and revert the
     // saved value; cancel it and reload once the write has settled.
     const interrupted = readOperation.current && !readOperation.current.signal.aborted;
@@ -384,7 +394,37 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     state.toggleSettings();
   };
 
+  if (hostMismatch) {
+    return (
+      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-host-mismatch-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Worktrees for ${selectedHost.displayName} can only be managed from a window connected to that host.`
+              : `${selectedHost.displayName} 的工作树需要在连接到该主机的窗口中管理。`}
+          </span>
+        </span>
+        <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+          {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+        </button>
+      </div>
+    );
+  }
+
   return <>
+    {selectedHost.kind !== "local" && (
+      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-remote-host-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Managing worktrees on remote host: ${selectedHost.displayName}`
+              : `正在管理远程主机工作树：${selectedHost.displayName}`}
+          </span>
+        </span>
+      </div>
+    )}
     {error && <p className="settings-worktrees-error" role="alert">{error}</p>}
     <div className="settings-worktrees-content">
       <section className="settings-group"><h3 className="settings-group-title">{t("创建与清理")}</h3><div className="settings-card">

@@ -1,9 +1,23 @@
 import type { AppStore } from "../stores/types";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
+import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
 import { shortcutChords } from "./keyboard-shortcuts";
 
 const EDITABLE_SHORTCUT_TARGET = "input,textarea,select,[contenteditable='true'],[data-composer-input],.composer-container,[data-codex-composer],.xterm,[data-codex-terminal]";
 const TERMINAL_SHORTCUT_TARGET = ".xterm,[data-codex-terminal]";
+const OPEN_MODAL_DIALOG_SELECTOR =
+  "[role='dialog'][aria-modal='true'], [role='alertdialog'][aria-modal='true'], .modal-backdrop, .overlay-backdrop";
+
+export const hasOpenModalDialogInDom = (): boolean => {
+  if (typeof document === "undefined") return false;
+  const dialogs = document.querySelectorAll<HTMLElement>(OPEN_MODAL_DIALOG_SELECTOR);
+  for (const dialog of dialogs) {
+    if (dialog.hasAttribute("hidden") || dialog.getAttribute("aria-hidden") === "true") continue;
+    if (dialog.closest("[hidden], [inert], [aria-hidden='true']")) continue;
+    return true;
+  }
+  return false;
+};
 
 export const isEditorTextFocused = (): boolean =>
   Boolean(document.activeElement?.closest(".monaco-editor, .live-markdown-editor .cm-content"));
@@ -24,12 +38,16 @@ export const shortcutBindingAllowedInContext = (event: KeyboardEvent, binding: s
 
 export const isModalTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement
-  && Boolean(target.closest("[role='dialog'], .modal-content, .overlay-backdrop, .settings-workspace"));
+  && Boolean(target.closest("[role='dialog'], [role='alertdialog'], .modal-content, .modal-backdrop, .overlay-backdrop, .settings-workspace"));
 
 export const isTopLevelModalOpen = (state: AppStore): boolean =>
   state.commandPaletteOpen || state.quickOpenVisible || state.settingsOpen || state.modelsOpen
   || state.shortcutsHelpOpen || state.liveArtifactsOpen
-  || (state.agentEditorOpen && capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true));
+  || state.taskRunnerOpen || state.testExplorerOpen || state.pullRequestsOpen
+  || state.projectsOpen || state.skillsMarketplaceOpen || Boolean(state.projectEditTarget)
+  || (state.agentEditorOpen && capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true))
+  || hasActiveFocusTrap()
+  || hasOpenModalDialogInDom();
 
 export const isMacShortcutPlatform = (): boolean => {
   const runtimePlatform = typeof window !== "undefined"

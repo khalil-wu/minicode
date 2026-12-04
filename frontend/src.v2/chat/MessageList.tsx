@@ -268,8 +268,8 @@ function observeMessageListOffset<T extends Element>(
   };
 }
 
-export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolean; previewConversationId?: string }>(
-  function MessageList({ searchActive = false, previewConversationId } = {}, forwardedRef) {
+export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolean; previewConversationId?: string; archivedReadOnly?: boolean }>(
+  function MessageList({ searchActive = false, previewConversationId, archivedReadOnly = false } = {}, forwardedRef) {
   const { t: tr } = useI18n();
   const messages = useAppStore((s) => previewConversationId ? s.conversationMessages[previewConversationId] ?? EMPTY_MESSAGES : s.messages);
   const retainedDraftInputs = useAppStore(useShallow(state => previewConversationId ? [] : visibleRetainedComposerInputs(state)));
@@ -286,7 +286,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const renderedConversationIdRef = useRef(conversationId);
   renderedConversationIdRef.current = conversationId;
   const readingState = useMemo(() => conversationId ? conversationReadingState(conversationId) : undefined, [conversationId]);
-  const historyPage = useAppStore((s) => !previewConversationId && conversationId ? s.conversationHistoryPages[conversationId] : undefined);
+  const historyPage = useAppStore((s) => (!previewConversationId || archivedReadOnly) && conversationId ? s.conversationHistoryPages[conversationId] : undefined);
   const revealTarget = useAppStore((s) => previewConversationId ? null : s.messageRevealTarget);
   const hydrating = useAppStore((s) => Boolean(!previewConversationId && conversationId && s.conversationHydration[conversationId]?.isHydrating));
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
@@ -411,6 +411,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   }, []);
 
   const shouldShowMessages = hasVisibleActiveConversationFlag
+    || Boolean(archivedReadOnly && previewConversationId)
     || retainedDraftInputs.length > 0
     || Boolean(pendingDraftMessage)
     || (isStreaming && messages.length > 0);

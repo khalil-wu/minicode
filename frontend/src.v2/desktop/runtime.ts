@@ -8,6 +8,7 @@ export interface FsEntry {
   name: string;
   path: string;
   isDirectory: boolean;
+  hasChildren?: boolean;
   sizeBytes?: number;
   modifiedAt?: string;
 }
@@ -1159,6 +1160,9 @@ const normalizeFsEntry = (entry: unknown): FsEntry | null => {
     name,
     path,
     isDirectory: Boolean(value.isDirectory ?? value.is_dir),
+    ...(typeof (value.hasChildren ?? value.has_children) === "boolean"
+      ? { hasChildren: Boolean(value.hasChildren ?? value.has_children) }
+      : {}),
     sizeBytes: typeof value.sizeBytes === "number"
       ? value.sizeBytes
       : typeof value.size_bytes === "number"
@@ -1201,6 +1205,24 @@ const normalizeFsListTreeResult = (path: string, payload: unknown): FsListTreeRe
   };
 };
 
+const joinWorkspaceEntryPath = (root: string, relativePath: string, pathUri?: string): string => {
+  if (root.startsWith("file:")) {
+    if (pathUri && pathUri.startsWith("file:")) return pathUri;
+    const base = /^file:\/\/\/?$/.test(root) ? "file:///" : root.replace(/\/+$/, "");
+    const sep = base.endsWith("/") ? "" : "/";
+    const encodedRelative = relativePath
+      .replaceAll("\\", "/")
+      .replace(/^\/+/, "")
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    return encodedRelative ? `${base}${sep}${encodedRelative}` : base;
+  }
+  const cleanRel = relativePath.replace(/^[/\\]+/, "");
+  return cleanRel ? `${root.replace(/[/\\]+$/, "")}/${cleanRel}` : root;
+};
+
 export const fsListTreeResult = async (path: string): Promise<FsListTreeResult> => {
   // A filesystem permission/missing-root failure must reach FileTree's error
   // state. Returning an empty tree turns "access denied" into a false empty
@@ -1210,8 +1232,10 @@ export const fsListTreeResult = async (path: string): Promise<FsListTreeResult> 
     const { listWorkspaceTree } = await import("../protocol/workspace");
     const tree = await listWorkspaceTree(root, workspaceRequestPath(path, root), owner);
     return { workspaceRoot: root, requestedPath: path, entries: (tree?.children ?? []).map(entry => ({
-      name: entry.name, path: root.replace(/[/\\]+$/, "") + "/" + entry.path,
-      isDirectory: entry.is_dir, sizeBytes: entry.size_bytes ?? undefined, modifiedAt: entry.modified_at,
+      name: entry.name, path: joinWorkspaceEntryPath(root, entry.path, entry.path_uri),
+      isDirectory: entry.is_dir,
+      ...(typeof entry.has_children === "boolean" ? { hasChildren: entry.has_children } : {}),
+      sizeBytes: entry.size_bytes ?? undefined, modifiedAt: entry.modified_at,
     })) };
   }
   return normalizeFsListTreeResult(path, await desktop()?.fs.listTree(path));

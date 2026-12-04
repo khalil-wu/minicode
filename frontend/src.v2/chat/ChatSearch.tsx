@@ -152,7 +152,11 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   const isShown = visible && panelVisible;
   const conversationId = useAppStore((state) => state.conversationId);
   const historyPage = useAppStore((state) => conversationId ? state.conversationHistoryPages[conversationId] : undefined);
-  const unloadedToolMessageId = useAppStore((state) => state.messages.find((message) => (message.toolPage?.remaining ?? 0) > 0)?.id);
+  const unloadedToolMessageId = useAppStore((state) => (
+    isShown
+      ? state.messages.find((message) => (message.toolPage?.remaining ?? 0) > 0)?.id
+      : undefined
+  ));
   const [loadingTools, setLoadingTools] = useState(false);
   const [query, setQuery] = useState(() => initialQuery ?? "");
   const [matchCount, setMatchCount] = useState(0);

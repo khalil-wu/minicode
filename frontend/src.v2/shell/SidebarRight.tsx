@@ -239,16 +239,15 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const sideChats = useAppStore((s) => s.sideChats);
   const activeSideChatId = useAppStore((s) => s.activeSideChatId);
-  const chatMessages = useAppStore((s) => s.messages);
-  const inspectorEntries = useAppStore((s) => s.inspectorEntries);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const inspectorFocus = useAppStore((s) => s.inspectorFocus);
   const goalsEnabled = capabilityFeatureEnabled(runtimeCapabilities, "goals");
   const debugAllowed = allowDebugMenu();
-  const focusedRecordAvailable = useMemo(
-    () => hasFocusedInspectorRecord(inspectorFocus, inspectorEntries, chatMessages, conversationId),
-    [inspectorFocus, inspectorEntries, chatMessages, conversationId],
-  );
+  const focusedRecordAvailable = useAppStore((s) => (
+    s.inspectorFocus
+      ? hasFocusedInspectorRecord(s.inspectorFocus, s.inspectorEntries, s.messages, s.conversationId)
+      : false
+  ));
   const workspaceFileTabs = useAppStore(s => s.workspaceFileTabs);
   const fileScope = useAppStore(s => fileWorkspaceScope(s));
   const pendingFileTabId = useAppStore(s => s.pendingWorkspaceFileTabId);
@@ -1006,11 +1005,30 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   ];
   const isConnected = useAppStore((s) => s.isConnected);
   const wsSessionId = getWebSocket()?.sessionId;
+  // Narrow artifact signature selector: streaming text/tool deltas leave this
+  // string unchanged so SidebarRight avoids re-rendering on every stream token.
+  const artifactDigest = useAppStore((s) => {
+    if (!visible) return "";
+    let digest = "";
+    const seen = new Set<string>();
+    for (let i = s.messages.length - 1; i >= 0 && seen.size < 6; i -= 1) {
+      const list = s.messages[i].artifacts;
+      if (!list?.length) continue;
+      for (let j = list.length - 1; j >= 0 && seen.size < 6; j -= 1) {
+        const artifact = list[j];
+        if ((artifact.kind !== "image" && artifact.kind !== "file") || seen.has(artifact.artifactId)) continue;
+        seen.add(artifact.artifactId);
+        digest += `${artifact.artifactId}\0${artifact.summary ?? ""}\0${artifact.url ?? ""}\0${artifact.source ?? ""}\0${artifact.mediaType ?? ""}\n`;
+      }
+    }
+    return digest;
+  });
   // Codex "在聊天中创建": files and images produced in this chat, newest first.
   const newTabArtifacts = useMemo<NewTabArtifact[]>(() => {
+    if (!visible || !artifactDigest) return [];
     const activeOwner = !pendingConversationSwitchId ? (conversationId || undefined) : undefined;
     const seen = new Set<string>();
-    return chatMessages.flatMap(message => message.artifacts ?? []).reverse()
+    return useAppStore.getState().messages.flatMap(message => message.artifacts ?? []).reverse()
       .filter(artifact => (artifact.kind === "image" || artifact.kind === "file") && !seen.has(artifact.artifactId) && Boolean(seen.add(artifact.artifactId)))
       .slice(0, 6).map(artifact => {
         const resolvedUrl = artifact.kind === "image"
@@ -1032,7 +1050,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           generated: artifact.source === "image_generation",
         };
       });
-  }, [chatMessages, conversationId, isConnected, pendingConversationSwitchId, wsSessionId]);
+  }, [artifactDigest, visible, conversationId, isConnected, pendingConversationSwitchId, wsSessionId]);
   const openNewTabArtifact = (artifact: NewTabArtifact) => {
     if (!openArtifactPreview({ artifactId: artifact.artifactId, name: artifact.title, kind: artifact.kind, mediaType: artifact.mediaType,
       conversationId: conversationId || undefined })) return;

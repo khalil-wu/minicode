@@ -240,29 +240,44 @@ export const useDesktopEvents = () => {
         useAppStore.setState({ modelsOpen: false, skillsMarketplaceOpen: false, projectEditTarget: "create" });
       },
       "open-browser-tab": openNewBrowserTab,
-      "focus-browser-address-bar": focusBrowserAddressBar,
+      "focus-browser-address-bar": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        focusBrowserAddressBar();
+      },
       "toggle-terminal": () => {
-        useAppStore.getState().toggleTerminal();
+        const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
+        store.toggleTerminal();
       },
       "toggle-bottom-panel": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         if (!store.dockCollapsed) store.closeBottomDock();
         else store.openBottomTab(store.appMode === "code" ? store.activeBottomTab : "terminal");
       },
       "toggle-file-tree": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         if (store.appMode === "code") store.setEditorExplorerOpen(!store.editorExplorerOpen);
         else if (store.rightPanelOpen && store.rightStackTab === "files") store.toggleRightPanel();
         else store.setRightStackTab("files");
       },
-      "toggle-pinned-summary": toggleSummary,
-      "toggle-side-panel": toggleChangesPanel,
+      "toggle-pinned-summary": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        toggleSummary();
+      },
+      "toggle-side-panel": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        toggleChangesPanel();
+      },
       "toggle-sidebar": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         store.toggleLeftSidebar();
       },
       "toggle-context": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         if (store.rightPanelOpen && store.rightStackTab === "tasks") store.toggleRightPanel();
         else store.setRightStackTab("tasks");
       },
@@ -306,7 +321,7 @@ export const useDesktopEvents = () => {
     const updateMenuState = () => {
       if (!desktopRuntime) return;
       const state = useAppStore.getState();
-      const workspaceVisible = !state.settingsOpen && !state.modelsOpen && !state.skillsMarketplaceOpen && !state.projectsOpen;
+      const workspaceVisible = !isTopLevelModalOpen(state);
       const menuState = {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
         bottomPanelToggleEnabled: workspaceVisible,
@@ -334,7 +349,12 @@ export const useDesktopEvents = () => {
         || state.conversationId !== previous.conversationId || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId
         || state.workingDirectory !== previous.workingDirectory
         || state.settingsOpen !== previous.settingsOpen || state.modelsOpen !== previous.modelsOpen || state.skillsMarketplaceOpen !== previous.skillsMarketplaceOpen
-        || state.projectsOpen !== previous.projectsOpen || state.shortcutBindings !== previous.shortcutBindings
+        || state.projectsOpen !== previous.projectsOpen || state.commandPaletteOpen !== previous.commandPaletteOpen
+        || state.quickOpenVisible !== previous.quickOpenVisible || state.shortcutsHelpOpen !== previous.shortcutsHelpOpen
+        || state.liveArtifactsOpen !== previous.liveArtifactsOpen || state.taskRunnerOpen !== previous.taskRunnerOpen
+        || state.testExplorerOpen !== previous.testExplorerOpen || state.pullRequestsOpen !== previous.pullRequestsOpen
+        || state.projectEditTarget !== previous.projectEditTarget || state.agentEditorOpen !== previous.agentEditorOpen
+        || state.shortcutBindings !== previous.shortcutBindings
         || state.shortcutKeymap !== previous.shortcutKeymap) updateMenuState();
     });
     const observeShortcutRecording = new MutationObserver(updateMenuState);

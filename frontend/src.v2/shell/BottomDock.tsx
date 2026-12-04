@@ -416,7 +416,7 @@ const cacheStatsStyle: React.CSSProperties = {
 
 const DebugLog = () => {
   const { t: tr } = useI18n();
-  const messages = useAppStore((s) => s.messages);
+  const messageCount = useAppStore((s) => s.messages.length);
   const toolCallCount = useAppStore((s) => s.toolCallCount);
   const isStreaming = useAppStore((s) => s.isStreaming);
   const isConnected = useAppStore((s) => s.isConnected);
@@ -424,7 +424,7 @@ const DebugLog = () => {
     <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
       <div>{tr("连接：")}{String(isConnected)}</div>
       <div>{tr("流式输出：")}{String(isStreaming)}</div>
-      <div>{tr("消息：")}{messages.length}</div>
+      <div>{tr("消息：")}{messageCount}</div>
       <div>{tr("工具调用：")}{toolCallCount}</div>
     </div>
   );

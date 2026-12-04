@@ -79,7 +79,9 @@ export const useKeyboardShortcuts = () => {
       const threadAction = THREAD_ACTION_IDS.find(match);
       const nativeAction = NATIVE_MENU_SHORTCUT_ACTIONS.find(match);
       if (window.__MINICODE_RUNTIME__?.desktop?.menu && nativeAction) {
-        if (threadAction && (modalOpen || isModalTarget(e.target))) return;
+        if ((modalOpen || isModalTarget(e.target)) && !MODAL_SHORTCUT_ACTIONS.has(nativeAction)) {
+          return;
+        }
         e.preventDefault();
         void window.__MINICODE_RUNTIME__.desktop.menu.execute(nativeAction);
         return;

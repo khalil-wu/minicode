@@ -7,6 +7,7 @@ import type { ConversationMeta } from "../stores/types";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { commandResultSucceeded, sendConversationDeleteCommand } from "../protocol/ws-outbox";
 import { setConversationArchived } from "../chat/archiveConversation";
+import { closeArchivedConversationPreview, openArchivedConversationPreview, useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { pushToast } from "./ToastContainer";
 import { showConfirm } from "./DialogService";
@@ -172,7 +173,12 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
           cleanup_worktree: Boolean(conversation.gitIsolated),
           require_archived: true,
         });
-        if (deleted) bodySearch.removeConversationIds([conversation.id]);
+        if (deleted) {
+          bodySearch.removeConversationIds([conversation.id]);
+          if (useArchivedPreviewStore.getState().conversation?.id === conversation.id) {
+            closeArchivedConversationPreview();
+          }
+        }
         if (!deleted || isStale()) return;
       }
     } catch (reason) {
@@ -206,7 +212,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
     <div className="settings-archive-groups">{[...groups].map(([root, entries]) => <section className="settings-group" aria-label={projectName(root)} key={root}>
       {project === null && <div className="settings-group-title settings-archive-project-heading"><Folder size={16} aria-hidden="true" /><h3 title={root}>{projectName(root)}</h3><span>{t("{count} 个聊天", { count: entries.length })}</span>{root && <button type="button" className="settings-icon-button settings-archive-icon-action" aria-label={t("归档项目操作 {project}", { project: projectName(root) })} aria-haspopup="menu" aria-expanded={menu?.kind === "project" && menu.project === root} disabled={busy} onClick={event => setMenu({ kind: "project", project: root, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>}</div>}
       <div className="settings-card settings-archive-project-chats">{entries.map(conversation => <div className="settings-row" key={conversation.id}>
-        <div className="settings-row-copy"><span className="settings-row-title settings-archive-title">{conversation.title || t("未命名任务")}</span><time className="settings-row-description settings-archive-date" dateTime={conversation.updatedAt}>{t("{date}，{time}", { date: new Date(conversation.updatedAt).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }), time: new Date(conversation.updatedAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })}{project !== null && root ? ` • ${projectName(root)}` : ""}</time></div>
+        <div className="settings-row-copy"><button type="button" className="settings-archive-open-button" aria-label={locale === "en-US" ? `Preview archived chat: ${conversation.title || t("未命名任务")}` : `预览已归档聊天：${conversation.title || t("未命名任务")}`} onClick={() => void openArchivedConversationPreview(conversation)}><span className="settings-row-title settings-archive-title">{conversation.title || t("未命名任务")}</span></button><time className="settings-row-description settings-archive-date" dateTime={conversation.updatedAt}>{t("{date}，{time}", { date: new Date(conversation.updatedAt).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }), time: new Date(conversation.updatedAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })}{project !== null && root ? ` • ${projectName(root)}` : ""}</time></div>
         <div className="settings-row-control"><button type="button" className="settings-icon-button settings-archive-icon-action" aria-label={t("删除 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void deleteConversations([conversation], "single")}><Trash2 size={16} /></button><button type="button" className="settings-action-button" aria-label={t("恢复 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void restoreConversation(conversation)}>{restoringIds[conversation.id] ? t("恢复中…") : t("取消归档")}</button></div>
       </div>)}</div>
     </section>)}</div>

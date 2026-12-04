@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
 import { commandResultSucceeded, sendClientCommandAwaitResult, LONG_COMMAND_RESULT_TIMEOUT_MS } from "../protocol/ws-outbox";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { SelectMenu } from "../components/SelectMenu";
@@ -60,6 +62,9 @@ async function measureCleanupBytes(
 
 export function StorageTab({ active = true }: { active?: boolean }) {
   const { t, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
   const connected = useAppStore(state => state.isConnected);
   const sessionId = connected ? getWebSocket()?.sessionId : undefined;
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -98,7 +103,11 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       .sort((left, right) => categoryOrder.indexOf(left.name) - categoryOrder.indexOf(right.name)),
   ];
   useEffect(() => {
-    if (!active) return;
+    if (!active || hostMismatch) {
+      usageRequest.current?.abort();
+      setMeasuring(false);
+      return;
+    }
     const controller = usageRequest.current = new AbortController();
     setError("");
     setMeasuring(true);
@@ -107,7 +116,7 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       return response.json() as Promise<Usage>;
     }).then(next => { if (!controller.signal.aborted) setUsage(next); }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); }).finally(() => { if (!controller.signal.aborted) setMeasuring(false); });
     return () => controller.abort();
-  }, [active, revision]);
+  }, [active, revision, hostMismatch]);
   useEffect(() => {
     setReviewOpen(false); setConfirming(false); setReview(null); setReviewLoading(false); setReviewError("");
     return () => reviewRequest.current?.abort();
@@ -187,9 +196,38 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     if (busy) return;
     if (confirming) setConfirming(false); else setReviewOpen(false);
   };
+  if (hostMismatch) {
+    return (
+      <div className="settings-host-scope-banner" role="status" data-testid="storage-host-mismatch-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Device storage for ${selectedHost.displayName} can only be managed from a window connected to that host.`
+              : `${selectedHost.displayName} 的设备存储需要在连接到该主机的窗口中管理。`}
+          </span>
+        </span>
+        <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+          {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+        </button>
+      </div>
+    );
+  }
   return <>
     <div className="settings-storage-page">
-    <section className="settings-group settings-storage-overview"><div className="settings-section-heading"><h3 className="settings-group-title">{t("这台电脑")}</h3><p className="settings-section-description">{t("管理保存在这台电脑上的聊天和工作树。")}</p></div>
+    {selectedHost.kind !== "local" && (
+      <div className="settings-host-scope-banner" role="status" data-testid="storage-remote-host-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Viewing storage on remote host: ${selectedHost.displayName}`
+              : `正在查看远程主机存储空间：${selectedHost.displayName}`}
+          </span>
+        </span>
+      </div>
+    )}
+    <section className="settings-group settings-storage-overview"><div className="settings-section-heading"><h3 className="settings-group-title">{selectedHost.kind === "local" ? t("这台电脑") : selectedHost.displayName}</h3><p className="settings-section-description">{selectedHost.kind === "local" ? t("管理保存在这台电脑上的聊天和工作树。") : (locale === "en-US" ? `Manage chats and worktrees stored on ${selectedHost.displayName}.` : `管理保存在 ${selectedHost.displayName} 上的聊天和工作树。`)}</p></div>
       <div className="settings-storage-breakdown">
         <div className="settings-storage-summary"><p id={totalLabelId} className="settings-storage-total">{usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}</p><button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button></div>
         {!usage && measuring && <div className="settings-storage-chart settings-storage-chart-loading" role="progressbar" aria-label={t("正在计算存储空间…")} />}

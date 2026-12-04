@@ -178,20 +178,22 @@ export { EnableRichView } from "./file-viewer-source-icons";
 export { DisableRichView } from "./file-viewer-source-icons";
 export { OpenFile } from "./file-source-icons";
 
-import { createElement } from "react";
-// @ts-expect-error Monaco's internal registered icons have no public declarations.
-import { Codicon } from "../../node_modules/monaco-editor/esm/vs/base/common/codicons.js";
-// @ts-expect-error Reuse the same untyped icon registry consumed by iconsStyleSheet.
-import { getIconRegistry, IconContribution } from "../../node_modules/monaco-editor/esm/vs/platform/theme/common/iconRegistry.js";
-// @ts-expect-error Use Monaco's own CSS quoting for its escaped font character.
-import { stringValue } from "../../node_modules/monaco-editor/esm/vs/base/browser/cssValue.js";
+import { createElement, type CSSProperties } from "react";
 
-const iconRegistry = getIconRegistry();
-const preserveCaseGlyph: string = IconContribution.getDefinition(iconRegistry.getIcon(Codicon.preserveCase.id), iconRegistry).fontCharacter;
+// Codicon.preserveCase font character (\eb2e) from VS Code's codicon font.
+// Kept inline so shared icon imports never pull Monaco internals into the initial bundle.
+const PRESERVE_CASE_GLYPH_CSS = "'\\eb2e'";
 
 /** The same registered Codicon used by Monaco's replacement input. */
 export function PreserveCase({ size = 16 }: { size?: number }) {
-  return createElement("span", { className: "codicon codicon-preserve-case", "aria-hidden": true,
-    style: { width: size, height: size, fontSize: size,
-      "--vscode-icon-preserve-case-content": stringValue(preserveCaseGlyph) } });
+  return createElement("span", {
+    className: "codicon codicon-preserve-case",
+    "aria-hidden": true,
+    style: {
+      width: size,
+      height: size,
+      fontSize: size,
+      "--vscode-icon-preserve-case-content": PRESERVE_CASE_GLYPH_CSS,
+    } as CSSProperties,
+  });
 }

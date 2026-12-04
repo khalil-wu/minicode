@@ -38,15 +38,230 @@ import { notifyCompletedTurn } from "./completionNotifications";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
 import { isUserTurnBoundary } from "../lib/user-turn-boundary";
 
+export interface ToolOutputStreamChunk {
+  kind: "tool_output_delta" | "command_output_chunk";
+  conversationId?: string;
+  messageId?: string;
+  toolCallId: string;
+  explicitId: boolean;
+  output: string;
+  stream?: string;
+  scope?: { turnId?: string; iterationId?: string; stepId?: string };
+  seq?: number;
+  rawEvent: ToolOutputDeltaEvent | CommandOutputChunkEvent;
+}
+
+export interface ToolOutputStreamBuffer {
+  push: (chunk: ToolOutputStreamChunk) => void;
+  flush: () => void;
+  destroy: () => void;
+}
+
 interface ChatStreamHandlers {
   textStreamBuffer: StreamBuffer;
   thinkingStreamBuffer?: StreamBuffer;
+  toolOutputBuffer?: ToolOutputStreamBuffer;
 }
 
-const flushLiveBuffers = ({ textStreamBuffer, thinkingStreamBuffer }: ChatStreamHandlers) => {
+const flushLiveBuffers = ({ textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }: ChatStreamHandlers) => {
+  toolOutputBuffer?.flush();
   thinkingStreamBuffer?.flush();
   textStreamBuffer.flush();
 };
+
+const applyBatchedToolOutputChunk = (batch: ToolOutputStreamChunk) => {
+  const s = useAppStore.getState();
+  const { conversationId, messageId, scope, seq } = batch;
+  if (batch.kind === "tool_output_delta") {
+    const delta = batch.rawEvent as ToolOutputDeltaEvent;
+    const resolution = resolveToolCall(
+      batch.toolCallId,
+      conversationId,
+      scope,
+      messageId,
+      seq,
+    );
+    const existing = resolution.record;
+    if (existing) {
+      const patch: Partial<ToolCallRecord> = {
+        ...outputPreviewUpdates(existing, batch.output, batch.stream),
+        ...(resolution.migrated
+          ? {
+              ...(delta.turn_id ? { turnId: delta.turn_id } : {}),
+              ...(delta.iteration_id ? { iterationId: delta.iteration_id } : {}),
+              ...(delta.step_id ? { stepId: delta.step_id } : {}),
+              scopeMigrationCount: (existing.scopeMigrationCount ?? 0) + 1,
+            }
+          : {}),
+        ...(seq !== undefined ? { seq } : {}),
+      };
+      s.updateToolCall(batch.toolCallId, patch, conversationId, resolution.matchScope, messageId);
+    } else {
+      recordToolProjectionRejection(batch.toolCallId, delta, resolution);
+    }
+    addInspectorPayload("tool_call", batch.toolCallId, {
+      event: "tool_output_delta",
+      stream: batch.stream ?? "stdout",
+      output: batch.output,
+      turn_id: delta.turn_id,
+      iteration_id: delta.iteration_id,
+      step_id: delta.step_id,
+      seq,
+      projected: Boolean(existing),
+      ...(resolution.reason ? { projection_reason: resolution.reason } : {}),
+    });
+    return;
+  }
+
+  const ev = batch.rawEvent as CommandOutputChunkEvent;
+  const toolCallId = batch.explicitId ? batch.toolCallId : "";
+  const commandResolution = toolCallId
+    ? resolveToolCall(toolCallId, conversationId, scope, messageId, seq)
+    : undefined;
+  const commandTool = toolCallId
+    ? commandResolution?.record
+    : latestRunningCommandTool(conversationId, messageId);
+  if (commandTool && batch.output) {
+    s.updateToolCall(
+      commandTool.id,
+      {
+        ...outputPreviewUpdates(commandTool, batch.output, batch.stream),
+        ...(seq !== undefined ? { seq } : {}),
+        ...(commandResolution?.migrated ? {
+          ...scope,
+          scopeMigrationCount: (commandTool.scopeMigrationCount ?? 0) + 1,
+        } : {}),
+      },
+      conversationId,
+      toolCallId ? commandResolution?.matchScope : undefined,
+      messageId,
+    );
+  }
+  if (toolCallId && commandResolution && !commandResolution.record) {
+    recordToolProjectionRejection(toolCallId, ev, commandResolution);
+  }
+  addInspectorPayload(
+    toolCallId || commandTool ? "tool_call" : "message",
+    toolCallId || commandTool?.id || messageId || "command-output",
+    {
+      event: ev.type,
+      conversation_id: conversationId,
+      message_id: ev.message_id,
+      turn_id: ev.turn_id,
+      id: ev.id,
+      tool_call_id: ev.tool_call_id,
+      stream: batch.stream,
+      output: batch.output,
+      projected: Boolean(commandTool),
+      ...(commandResolution?.reason ? { projection_reason: commandResolution.reason } : {}),
+    },
+  );
+};
+
+export function createToolOutputStreamBuffer(
+  onFlush: (batch: ToolOutputStreamChunk) => void = applyBatchedToolOutputChunk,
+): ToolOutputStreamBuffer {
+  let pending: ToolOutputStreamChunk | null = null;
+  let pendingKey = "";
+  let activeStreamKey = "";
+  let projectedFirstChunk = false;
+  let rafId: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let generation = 0;
+
+  const chunkKey = (chunk: ToolOutputStreamChunk): string => JSON.stringify([
+    chunk.kind,
+    chunk.conversationId ?? "",
+    chunk.messageId ?? "",
+    chunk.toolCallId,
+    chunk.explicitId,
+    chunk.stream ?? "",
+    chunk.scope?.turnId ?? "",
+    chunk.scope?.iterationId ?? "",
+    chunk.scope?.stepId ?? "",
+  ]);
+
+  const flushNow = () => {
+    if (!pending) return;
+    const batch = pending;
+    pending = null;
+    pendingKey = "";
+    onFlush(batch);
+  };
+
+  const flush = () => {
+    generation += 1;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    flushNow();
+  };
+
+  const scheduleFlush = () => {
+    if (rafId !== null) return;
+    const scheduledGeneration = generation;
+    rafId = requestAnimationFrame(() => {
+      if (scheduledGeneration !== generation) return;
+      rafId = null;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      flushNow();
+    });
+    timeoutId = setTimeout(() => {
+      if (scheduledGeneration !== generation) return;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      timeoutId = null;
+      flushNow();
+    }, 50);
+  };
+
+  return {
+    push(chunk) {
+      const nextKey = chunkKey(chunk);
+      if (pending && pendingKey !== nextKey) {
+        flush();
+      }
+      if (pending && pendingKey === nextKey) {
+        if (chunk.seq !== undefined && pending.seq !== undefined && chunk.seq <= pending.seq) {
+          return;
+        }
+        pending.output = appendBoundedOutput(pending.output, chunk.output);
+        if (chunk.seq !== undefined) pending.seq = chunk.seq;
+        pending.rawEvent = chunk.rawEvent;
+        scheduleFlush();
+        return;
+      }
+      if (activeStreamKey !== nextKey) {
+        activeStreamKey = nextKey;
+        projectedFirstChunk = false;
+      }
+      if (!projectedFirstChunk) {
+        projectedFirstChunk = true;
+        onFlush(chunk);
+        return;
+      }
+      pending = { ...chunk };
+      pendingKey = nextKey;
+      scheduleFlush();
+    },
+    flush,
+    destroy() {
+      flush();
+      activeStreamKey = "";
+      projectedFirstChunk = false;
+    },
+  };
+}
 
 const clearMissingWorkspaceBinding = (conversationId?: string) => {
   const owner = conversationId?.trim();
@@ -808,7 +1023,7 @@ const applyChatStreamEvent = (
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       if (ev.lifecycle === "start") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.settleThinking(conversationId, messageId);
       }
       if (!isHiddenReasoningEvent(e) && ev.content) {
@@ -836,7 +1051,7 @@ const applyChatStreamEvent = (
         }
       }
       if (ev.lifecycle === "end") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         useAppStore.getState().settleThinking(conversationId, messageId);
       }
       return true;
@@ -853,7 +1068,7 @@ const applyChatStreamEvent = (
       }
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       if (ev.item?.type === "user_message") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         const item = ev.item as unknown as UserMessageItem;
         s.recordTurnUserInput(hydrateMessages([item.message as BackendTranscriptMessage])[0], conversationId!, messageId!);
         captureCommittedUserMessage(conversationId!, item.id);
@@ -861,7 +1076,7 @@ const applyChatStreamEvent = (
         // An item start is an ordered content boundary. Settle reasoning first
         // so a pending final reasoning delta cannot land behind the empty text
         // block created below and split one reasoning item into two cells.
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.startAgentMessage(
           ev.item.id || "agent-message",
           conversationId,
@@ -869,7 +1084,7 @@ const applyChatStreamEvent = (
           ev.item.source,
         );
       } else if (ev.item?.type === "context_compaction") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.appendProcessItem({ id: ev.item.id!, itemKind: "context_compaction", content: "", source: ev.item.source,
           status: "running", startedAt: ev.item.started_at, timestamp: ev.item.started_at }, conversationId, messageId);
       }
@@ -905,7 +1120,7 @@ const applyChatStreamEvent = (
         return true;
       }
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       if (ev.item?.type === "user_message") {
         const item = ev.item as unknown as UserMessageItem;
         s.recordTurnUserInput(hydrateMessages([item.message as BackendTranscriptMessage])[0], conversationId!, messageId!);
@@ -968,7 +1183,7 @@ const applyChatStreamEvent = (
       }
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       if (!("image_data" in ev) || typeof ev.image_data !== "string") return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       s.settleThinking(conversationId, messageId);
       const imageData = ev.image_data;
       const imageFormat = ev.media_type.replace(/^image\//, "").toUpperCase();
@@ -1002,7 +1217,7 @@ const applyChatStreamEvent = (
     case "tool_call": {
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, e)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const scope = toolCallScopeFromEvent(e);
       const resolution = resolveToolCall(
         e.id,
@@ -1053,45 +1268,26 @@ const applyChatStreamEvent = (
       const delta = e as ToolOutputDeltaEvent;
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, delta)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      // Do not flush text/thinking stream buffers here: tool output streams on an
+      // independent channel and flushing on every chunk shatters text rAF coalescing.
       if (delta.id && delta.output) {
-        const scope = toolCallScopeFromEvent(delta);
-        const resolution = resolveToolCall(
-          delta.id,
+        const batch: ToolOutputStreamChunk = {
+          kind: "tool_output_delta",
           conversationId,
-          scope,
           messageId,
-          finiteEventSeq(delta),
-        );
-        const existing = resolution.record;
-        if (existing) {
-          const patch: Partial<ToolCallRecord> = {
-            ...outputPreviewUpdates(existing, delta.output, delta.stream),
-            ...(resolution.migrated
-              ? {
-                  ...(delta.turn_id ? { turnId: delta.turn_id } : {}),
-                  ...(delta.iteration_id ? { iterationId: delta.iteration_id } : {}),
-                  ...(delta.step_id ? { stepId: delta.step_id } : {}),
-                  scopeMigrationCount: (existing.scopeMigrationCount ?? 0) + 1,
-                }
-              : {}),
-            ...(finiteEventSeq(delta) !== undefined ? { seq: finiteEventSeq(delta) } : {}),
-          };
-          s.updateToolCall(delta.id, patch, conversationId, resolution.matchScope, messageId);
-        } else {
-          recordToolProjectionRejection(delta.id, delta, resolution);
-        }
-        addInspectorPayload("tool_call", delta.id, {
-          event: "tool_output_delta",
-          stream: delta.stream ?? "stdout",
+          toolCallId: delta.id,
+          explicitId: true,
           output: delta.output,
-          turn_id: delta.turn_id,
-          iteration_id: delta.iteration_id,
-          step_id: delta.step_id,
+          stream: delta.stream,
+          scope: toolCallScopeFromEvent(delta),
           seq: finiteEventSeq(delta),
-          projected: Boolean(existing),
-          ...(resolution.reason ? { projection_reason: resolution.reason } : {}),
-        });
+          rawEvent: delta,
+        };
+        if (handlers.toolOutputBuffer) {
+          handlers.toolOutputBuffer.push(batch);
+        } else {
+          applyBatchedToolOutputChunk(batch);
+        }
       }
       return true;
     }
@@ -1099,62 +1295,32 @@ const applyChatStreamEvent = (
       const ev = e as CommandOutputChunkEvent;
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, ev)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      // Coalesce high-frequency command chunks per animation frame without
+      // breaking text/thinking rAF batching.
       const toolCallId = String(ev.tool_call_id || ev.id || "").trim();
-      const scope = toolCallScopeFromEvent(ev);
-      const commandResolution = toolCallId
-        ? resolveToolCall(toolCallId, conversationId, scope, messageId, finiteEventSeq(ev))
-        : undefined;
-      const commandTool = toolCallId
-        ? commandResolution?.record
-        : latestRunningCommandTool(conversationId, messageId);
-      if (commandTool && ev.content) {
-        const seq = finiteEventSeq(ev);
-        s.updateToolCall(
-          commandTool.id,
-          {
-            ...outputPreviewUpdates(commandTool, ev.content, ev.stream),
-            ...(seq !== undefined ? { seq } : {}),
-            ...(commandResolution?.migrated ? {
-              ...scope,
-              scopeMigrationCount: (commandTool.scopeMigrationCount ?? 0) + 1,
-            } : {}),
-          },
-          conversationId,
-          // With no tool_call_id the selected latest running command is the
-          // compatibility identity.  Its persisted record may predate the
-          // turn/iteration scope fields, so applying the event's scope here
-          // would reject an otherwise unambiguous legacy output chunk.  An
-          // explicit id still uses the resolved scope and remains strict.
-          toolCallId ? commandResolution?.matchScope : undefined,
-          messageId,
-        );
+      const batch: ToolOutputStreamChunk = {
+        kind: "command_output_chunk",
+        conversationId,
+        messageId,
+        toolCallId,
+        explicitId: Boolean(toolCallId),
+        output: ev.content || "",
+        stream: ev.stream,
+        scope: toolCallScopeFromEvent(ev),
+        seq: finiteEventSeq(ev),
+        rawEvent: ev,
+      };
+      if (handlers.toolOutputBuffer && batch.output) {
+        handlers.toolOutputBuffer.push(batch);
+      } else {
+        applyBatchedToolOutputChunk(batch);
       }
-      if (toolCallId && commandResolution && !commandResolution.record) {
-        recordToolProjectionRejection(toolCallId, ev, commandResolution);
-      }
-      addInspectorPayload(
-        toolCallId || commandTool ? "tool_call" : "message",
-        toolCallId || commandTool?.id || messageId || "command-output",
-        {
-          event: ev.type,
-          conversation_id: conversationId,
-          message_id: ev.message_id,
-          turn_id: ev.turn_id,
-          id: ev.id,
-          tool_call_id: ev.tool_call_id,
-          stream: ev.stream,
-          output: ev.content,
-          projected: Boolean(commandTool),
-          ...(commandResolution?.reason ? { projection_reason: commandResolution.reason } : {}),
-        },
-      );
       return true;
     }
     case "tool_result": {
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, e)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const scope = toolCallScopeFromEvent(e);
       const resolution = resolveToolCall(
         e.id,
@@ -1251,7 +1417,7 @@ const applyChatStreamEvent = (
       };
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const decision = ev.decision || "ask";
       const toolName = ev.tool_name || "工具";
       const ruleLabel = ev.matched_rule?.rule || ev.source || "策略";
@@ -1351,7 +1517,7 @@ const applyChatStreamEvent = (
         itemId
         && (ev.status === "retracted" || ev.visibility === "debug")
       ) {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         addInspectorPayload("message", itemId, {
           event: "agent.item",
           conversation_id: conversationId,
@@ -1373,7 +1539,7 @@ const applyChatStreamEvent = (
         return true;
       }
       if (itemId && content.trim() && ev.visibility !== "debug") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.appendProcessItem({
           id: itemId,
           itemKind: ev.kind || "process_text",
@@ -1417,7 +1583,7 @@ const applyChatStreamEvent = (
       const terminalMessageId = terminalMessageIdForEvent(conversationId, target.messageId);
       const previousMessage = messagesForConversation(conversationId, terminalMessageId).find((item) => item.role === "assistant");
       const metadataOnly = Boolean(previousMessage?.terminalStatus && !isInFlightProjection(previousMessage));
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const usage = usageFromDoneEvent(e);
       const replayed = isReplayedChatEvent(e);
       const cleanup = e as DoneEvent;
@@ -1625,7 +1791,7 @@ const applyChatStreamEvent = (
       const target = resolveTerminalEventTarget(conversationId, messageId, turnId);
       if (target.stale) return true;
       const terminalMessageId = terminalMessageIdForEvent(conversationId, target.messageId);
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const err = e as unknown as { conversation_id?: string; message_id?: string; message?: string; tool_call_id?: string; request_id?: string; error_type?: string; error_code?: string; provider_error_type?: string; recoverable?: boolean };
       const rawMessage = err.message ?? "发生了错误。";
       if (isStaleApprovalResponseError(rawMessage)) {

@@ -23,7 +23,7 @@ import {
 } from "../protocol/ws-outbox";
 export { commandWithClientCommandId } from "../protocol/ws-outbox";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
-import { handleChatStreamEvent, resetStreamResumePages } from "../chat/chatStreamEvents";
+import { createToolOutputStreamBuffer, handleChatStreamEvent, resetStreamResumePages } from "../chat/chatStreamEvents";
 import { normalizeAgentErrorMessage } from "../chat/errorMessages";
 import { updateMessagesForConversation } from "../stores/shared-helpers";
 import { handleGuardianEvent } from "../chat/guardianEvents";
@@ -700,7 +700,7 @@ export const useWebSocketConnection = () => {
       // one place that knows reconnection is over. Losing the transport does
       // not establish the backend turn's outcome; a later restore can still
       // supply its authoritative result.
-      clearStreamingState({ textStreamBuffer, thinkingStreamBuffer }, {
+      clearStreamingState({ textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }, {
         clearAllConversations: true,
         terminalStatus: "partial",
         failureMessage: message,
@@ -913,6 +913,7 @@ export const useWebSocketConnection = () => {
         recoverySwitchWillRefreshCatalog = false;
         bufferedRecoveryEvents = [];
         rendererObserver.start();
+        toolOutputBuffer.destroy();
         textStreamBuffer.destroy();
         thinkingStreamBuffer.destroy();
         sendOrCoalesceCommand({
@@ -1195,7 +1196,7 @@ export const useWebSocketConnection = () => {
           // Recovery has stopped, so this renderer cannot confirm more live
           // progress. Preserve the partial evidence without deciding the
           // backend outcome; a later authoritative restore can replace it.
-          clearStreamingState({ textStreamBuffer, thinkingStreamBuffer }, {
+          clearStreamingState({ textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }, {
             clearAllConversations: true,
             terminalStatus: "partial",
             failureMessage: message,
@@ -1376,6 +1377,8 @@ const thinkingStreamBuffer = createStreamBuffer((buffered, conversationId, _sour
   useAppStore.getState().appendThinkingChunk(buffered, conversationId, metadata, messageId);
 });
 
+const toolOutputBuffer = createToolOutputStreamBuffer();
+
 const conversationIdFor = (e: ServerEvent): string | undefined => {
   const cid = (e as unknown as { conversation_id?: string }).conversation_id;
   if (typeof cid !== "string" || !cid) return undefined;
@@ -1463,11 +1466,11 @@ const EVENT_DISPATCHERS: ReadonlyArray<{
   dispatch: ServerEventDispatcher;
 }> = [
   { types: new Set(REALTIME_EVENT_TYPES), dispatch: (e) => handleRealtimeEvent(e) },
-  { types: CHAT_STREAM_EVENT_TYPES, dispatch: (e, cid) => handleChatStreamEvent(e, cid, { textStreamBuffer, thinkingStreamBuffer }) },
+  { types: CHAT_STREAM_EVENT_TYPES, dispatch: (e, cid) => handleChatStreamEvent(e, cid, { textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }) },
   { types: GUARDIAN_EVENT_TYPES, dispatch: e => handleGuardianEvent(e as import("../protocol/guardian-types").GuardianAssessmentEvent | import("../protocol/guardian-types").GuardianWarningEvent) },
   { types: RUNTIME_EVENT_TYPES, dispatch: (e, cid) => handleRuntimeEvent(e, cid) },
   { types: CONTROL_EVENT_TYPES, dispatch: (e) => handleControlEvent(e) },
-  { types: SESSION_EVENT_TYPES, dispatch: (e, _cid) => handleSessionEvent(e, { textStreamBuffer, thinkingStreamBuffer }) },
+  { types: SESSION_EVENT_TYPES, dispatch: (e, _cid) => handleSessionEvent(e, { textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }) },
   { types: ARTIFACT_EVENT_TYPES, dispatch: (e, cid) => handleArtifactEvent(e, cid) },
   { types: COMMAND_CATALOG_EVENT_TYPES, dispatch: (e) => handleCommandCatalogEvent(e) },
   { types: PERIPHERAL_EVENT_TYPES, dispatch: (e) => handlePeripheralEvent(e) },

@@ -421,10 +421,12 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const navigationTabs = availableTabs.filter(tab => !["skills", "connectors", "marketplace", "provider", "features", "scheduler"].includes(tab.id));
   const visibleTabs = normalizedSettingsQuery ? [] : navigationTabs;
 
+  const availableTabIds = useMemo(() => new Set(availableTabs.map((tab) => tab.id)), [availableTabs]);
   const currentPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
   const bottomPanelVisible = desktopPreferences?.showBottomPanel;
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
+      if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
       if (option.featureFlag && !capabilityFeatureEnabled(runtimeCapabilities, option.featureFlag, true)) return false;
       if (option.platforms && currentPlatform && !option.platforms.includes(currentPlatform as "darwin" | "win32" | "linux")) return false;
@@ -437,8 +439,10 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       title: translateSettingsOptionTitle(option, tr, locale),
       description: translateSettingsOptionDescription(option, tr, locale),
     })),
-    ...SHORTCUT_DEFINITIONS.filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id)).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` })),
-  ], [tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
+    ...(availableTabIds.has("shortcuts")
+      ? SHORTCUT_DEFINITIONS.filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id)).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
+      : []),
+  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
   const matchingOptions = rankSettingsSearchResults(availableTabs
     .map(tab => ({ tab: tab.id, label: tab.label, terms: tab.keywords.split(/\s+/) })), searchableOptions, settingsQuery);
   const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.label, option.target?.sourceTitle])).join("\0");
@@ -612,7 +616,31 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       <section className="settings-center-main" data-settings-panel={activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
-              <h1 id="settings-page-title">{activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
+              <div className="settings-page-heading-title-row">
+                <h1 id="settings-page-title">{activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
+                {showGlobalHostSelector && selectedHost && (
+                  <span
+                    className="settings-active-host-badge"
+                    data-remote={isRemoteSettingsHost ? "true" : "false"}
+                    data-testid="settings-active-host-indicator"
+                    title={isRemoteSettingsHost
+                      ? (locale === "en-US" ? `Editing remote host: ${selectedHost.displayName}` : `当前正在编辑远程主机：${selectedHost.displayName}`)
+                      : (locale === "en-US" ? "Editing local host settings" : "当前正在编辑本地主机设置")}
+                  >
+                    <SettingsHostIcon host={selectedHost} />
+                    <span>{selectedHost.kind === "local" ? (locale === "en-US" ? "Local" : "本地") : selectedHost.displayName}</span>
+                    {isRemoteSettingsHost && (
+                      <button
+                        type="button"
+                        className="settings-active-host-switch-local"
+                        onClick={() => selectSettingsHost("local")}
+                      >
+                        {locale === "en-US" ? "Local" : "切回本地"}
+                      </button>
+                    )}
+                  </span>
+                )}
+              </div>
               {activeTab === "general" && <p>{activeTabMeta.description}</p>}
               {activeTab === "import" && <p>{activeTabMeta.description}</p>}
               {activeTab === "appearance" && <p>{activeTabMeta.description}</p>}

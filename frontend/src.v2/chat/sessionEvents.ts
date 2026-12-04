@@ -1375,7 +1375,7 @@ export const applyRuntimeSessionSnapshot = (session: RuntimeSessionSnapshot | un
 
 export const handleSessionEvent = (
   e: ServerEvent,
-  buffers: { textStreamBuffer: StreamBuffer; thinkingStreamBuffer: StreamBuffer },
+  buffers: { textStreamBuffer: StreamBuffer; thinkingStreamBuffer: StreamBuffer; toolOutputBuffer?: { destroy: () => void } },
 ): boolean => {
   const s = useAppStore.getState();
   switch (e.type) {
@@ -1592,6 +1592,7 @@ export const handleSessionEvent = (
       // Flush pending text before projecting ownership. An idle session is not
       // a turn outcome: only the durable transcript or a terminal event can
       // seal its tools and reject late same-turn evidence.
+      buffers.toolOutputBuffer?.destroy();
       buffers.textStreamBuffer.destroy();
       buffers.thinkingStreamBuffer.destroy();
 
