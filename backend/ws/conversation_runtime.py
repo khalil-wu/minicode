@@ -501,6 +501,19 @@ class ConversationRuntime:
         snapshot["turn_admissions"] = retained_admissions
         snapshot.pop("context_ledger", None)
         snapshot.pop("context_sampling_usage", None)
+        existing_ui_state = snapshot.get("ui_agent_state")
+        if isinstance(existing_ui_state, dict):
+            preserved_subagents = (
+                deepcopy(existing_ui_state.get("subagents"))
+                if isinstance(existing_ui_state.get("subagents"), list)
+                else []
+            )
+            snapshot["ui_agent_state"] = {
+                "plan": None,
+                "todos": [],
+                "subagents": preserved_subagents,
+                "agentProgress": [],
+            }
         from backend.agent.plans import ensure_plan_file_for_resume
         from backend.memory.settings import memory_settings_for_workspace
         memory_settings = memory_settings_for_workspace(getattr(conversation, "worktree_path", "") or getattr(conversation, "workspace_root", ""))

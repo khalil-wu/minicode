@@ -666,6 +666,24 @@ class SessionApprovalRuntimeMixin:
                         )
                     elif tool_name and cacheable:
                         self._mark_session_approved(tool_name, args, payload=payload)
+            # Codex multi-window parity (WSSTREAM-01): notify all observing windows that this
+            # control_request has been resolved so no window retains a zombie prompt card.
+            resolved_conversation_id = str(payload.get("conversation_id") or "").strip()
+            manager = getattr(self, "ws_manager", None)
+            if (
+                resolved_conversation_id
+                and manager is not None
+                and any(
+                    obs is not self and resolved_conversation_id in subs
+                    for obs, subs in tuple(getattr(manager, "_conversation_observers", {}).items())
+                )
+            ):
+                await self.emit_approval_cancelled_once(
+                    [tool_call_id],
+                    reason="resolved",
+                    conversation_id=resolved_conversation_id,
+                    notification_claims={tool_call_id: notification_claim},
+                )
             return result
         except asyncio.TimeoutError:
             if not future.done():
@@ -841,13 +859,22 @@ class SessionApprovalRuntimeMixin:
     async def reemit_pending_state(
         self,
         conversation_id: str | None = None,
+        *,
+        observe: bool = True,
+        send_observed_snapshot: bool = True,
     ) -> None:
+        from contextlib import nullcontext
+
         target_conversation_id = str(conversation_id or "").strip()
         manager = getattr(self, "ws_manager", None)
-        if manager is not None:
+        if observe and manager is not None:
             observed = target_conversation_id or self.active_conversation_id
             if observed:
-                await manager.observe_conversation_stream(self, observed)
+                await manager.observe_conversation_stream(
+                    self,
+                    observed,
+                    send_snapshot=send_observed_snapshot,
+                )
         for payload in list(self.turn_wait_state.pending_approval_payloads.values()):
             if target_conversation_id:
                 payload_conversation_id = str(payload.get("conversation_id") or "").strip()
@@ -864,37 +891,56 @@ class SessionApprovalRuntimeMixin:
                 continue
             if target_conversation_id and stream_conversation_id != target_conversation_id:
                 continue
-            stream_state = stream_states.get(stream_conversation_id)
-            # The stream slot is owned by the current turn. An older replayed
-            # done for this conversation cannot decide whether that turn is
-            # still running; only the slot's own terminal fence can.
-            if not stream_state or stream_state.get("terminal_fenced"):
-                continue
-            tool_calls = stream_state.get("tool_calls")
-            all_tool_states = list(tool_calls.values()) if isinstance(tool_calls, dict) else []
-            pending_tool_calls = [
-                item
-                for item in all_tool_states
-                if str(item.get("status") or "running").lower()
-                not in {"success", "completed", "failed", "error", "blocked", "cancelled", "timeout"}
-            ]
-            snapshot = self._clone_json_dict({
-                "message_id": stream_state.get("message_id") or None,
-                "tool_calls_pending": pending_tool_calls,
-                "tool_states": all_tool_states,
-                "content_blocks": get_stream_content_blocks(stream_state),
-                "turn_id": str(stream_state.get("turn_id") or ""),
-                "phase": str(stream_state.get("phase") or ""),
-                "stream_status": str(stream_state.get("status") or "running"),
-                "event_seq": int(stream_state.get("event_seq") or 0),
-                "started_at": stream_state.get("started_at"),
-                "last_event_type": str(stream_state.get("last_event_type") or ""),
-            })
-            # Freeze before yielding; pending delivery of older live events is
-            # identified by source_event_seq, while later events follow page 0
-            # in the existing FIFO outbox and are replayed after reassembly.
-            for page in stream_resume_pages(stream_conversation_id, snapshot):
-                await self.send_event(page)
+            boundary = (
+                manager.conversation_stream_lock(stream_conversation_id)
+                if manager is not None
+                else nullcontext()
+            )
+            async with boundary:
+                stream_state = stream_states.get(stream_conversation_id)
+                # The stream slot is owned by the current turn. An older replayed
+                # done for this conversation cannot decide whether that turn is
+                # still running; only the slot's own terminal fence can.
+                if not stream_state or stream_state.get("terminal_fenced"):
+                    continue
+                tool_calls = stream_state.get("tool_calls")
+                all_tool_states = list(tool_calls.values()) if isinstance(tool_calls, dict) else []
+                pending_tool_calls = [
+                    item
+                    for item in all_tool_states
+                    if str(item.get("status") or "running").lower()
+                    not in {
+                        "success",
+                        "completed",
+                        "failed",
+                        "error",
+                        "blocked",
+                        "cancelled",
+                        "timeout",
+                        "timed_out",
+                        "partial",
+                    }
+                ]
+                snapshot = self._clone_json_dict({
+                    "message_id": stream_state.get("message_id") or None,
+                    "tool_calls_pending": pending_tool_calls,
+                    "tool_states": all_tool_states,
+                    "content_blocks": get_stream_content_blocks(stream_state),
+                    "turn_id": str(stream_state.get("turn_id") or ""),
+                    "phase": str(stream_state.get("phase") or ""),
+                    "stream_status": str(stream_state.get("status") or "running"),
+                    "event_seq": int(stream_state.get("event_seq") or 0),
+                    "started_at": stream_state.get("started_at"),
+                    "last_event_type": str(stream_state.get("last_event_type") or ""),
+                })
+                # Freeze and enqueue all pages under conversation_stream_lock so newer live
+                # deltas cannot interleave ahead of this snapshot in the FIFO outbox.
+                for page in stream_resume_pages(stream_conversation_id, snapshot):
+                    await self.send_payload(
+                        page.to_ws_message(),
+                        log_context="reemit:stream_resume",
+                        wait_for_delivery=False,
+                    )
         # Legacy fallback removed: only per-conversation stream state is authoritative
 
     def _clone_json_dict(self, payload: dict[str, Any]) -> dict[str, Any]:

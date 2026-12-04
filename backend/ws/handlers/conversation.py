@@ -83,8 +83,9 @@ async def _broadcast_conversation_lists(
 
     errors: list[str] = []
     for owner_session in _all_live_sessions(session):
-        if not owner_session.is_connected:
+        if not getattr(owner_session, "is_connected", True):
             continue
+        owner_session_id = str(getattr(owner_session, "session_id", "") or "unknown")
         try:
             list_arguments = {}
             if owner_session is session and archive_navigation is not None:
@@ -92,16 +93,16 @@ async def _broadcast_conversation_lists(
             sent = await await_with_deadline(
                 owner_session.send_conversation_list(**list_arguments),
                 timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
-                label=f"conversation inventory for session {owner_session.session_id}",
+                label=f"conversation inventory for session {owner_session_id}",
             )
-            if not sent:
-                errors.append(str(owner_session.session_id))
+            if sent is False:
+                errors.append(owner_session_id)
         except Exception:
             logger.exception(
                 "Failed to broadcast conversation inventory to session %s",
-                owner_session.session_id,
+                owner_session_id,
             )
-            errors.append(str(owner_session.session_id))
+            errors.append(owner_session_id)
     return errors
 
 
@@ -938,8 +939,11 @@ async def handle_conversation_create(
         else:
             session.session_lifecycle.clear_workspace_runtime()
         activate = activate and session.session_lifecycle.foreground_navigation_is_current()
+        previous_active_id = str(session.active_conversation_id or "").strip()
         if activate:
             session.active_conversation_id = created.id
+            if session.ws_manager is not None and previous_active_id and previous_active_id != created.id:
+                session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
     is_hydrating = False
     if activate:
         is_hydrating = bool(
@@ -1070,6 +1074,10 @@ async def handle_conversation_clone(session: "WebSocketSession", data: dict[str,
         previous_active_id = session.active_conversation_id
         session.active_conversation_id = clone.id
         if await session.switch_workspace_for_conversation(clone, announce=False):
+            if session.ws_manager is not None:
+                if previous_active_id and previous_active_id != clone.id:
+                    session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
+                await session.ws_manager.observe_conversation_stream(session, clone.id)
             is_hydrating = session.load_active_conversation_snapshot(
                 clone.id, clone.context_snapshot, snapshot_revision=clone.revision, notify=True, defer_start=True,
             )
@@ -1160,28 +1168,30 @@ async def handle_conversation_merge(session: "WebSocketSession", data: dict[str,
         "conversation_not_found": "Merge stopped: a session no longer exists.",
     }
     level = "success" if status in {"merged", "already_up_to_date"} and not attachment_merge_error else "warning"
-    active_target_merged = status == "merged" and updated_target is not None and session.active_conversation_id == updated_target.id
-    if active_target_merged and updated_target is not None:
+    if status == "merged" and updated_target is not None:
         from backend.services.conversation_payload_service import build_conversation_switched_payload
 
-        is_hydrating = session.load_active_conversation_snapshot(
-            updated_target.id,
-            updated_target.context_snapshot,
-            snapshot_revision=updated_target.revision,
-            notify=True,
-            defer_start=True,
-        )
-        await session.send_payload(
-            await asyncio.to_thread(build_conversation_switched_payload,
-                updated_target,
-                is_hydrating=is_hydrating,
-                runtime_snapshot=session.runtime_snapshot(),
-                artifact_store=session.artifact_store,
-            ),
-            log_context="conversation.switched",
-        )
-        if is_hydrating:
-            session.start_active_conversation_hydration(updated_target.id)
+        for live_session in _all_live_sessions(session):
+            if live_session.active_conversation_id != updated_target.id:
+                continue
+            is_hydrating = live_session.load_active_conversation_snapshot(
+                updated_target.id,
+                updated_target.context_snapshot,
+                snapshot_revision=updated_target.revision,
+                notify=True,
+                defer_start=True,
+            )
+            await live_session.send_payload(
+                await asyncio.to_thread(build_conversation_switched_payload,
+                    updated_target,
+                    is_hydrating=is_hydrating,
+                    runtime_snapshot=live_session.runtime_snapshot(),
+                    artifact_store=live_session.artifact_store,
+                ),
+                log_context="conversation.switched",
+            )
+            if is_hydrating:
+                live_session.start_active_conversation_hydration(updated_target.id)
     projection_errors: list[str] = []
     if status in {"merged", "already_up_to_date"}:
         projection_errors = await _broadcast_conversation_lists(session)
@@ -1317,12 +1327,16 @@ async def _publish_conversation_switch(
         await session.emit_command_result("conversation.switch", "A newer selection replaced this request.", level="warning",
                                           data={"conversation_id": target.id, "activated": False, "superseded": True})
         return
+    previous_active_id = str(session.active_conversation_id or "").strip()
     session.active_conversation_id = target.id
+    if session.ws_manager is not None and previous_active_id and previous_active_id != target.id:
+        session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
     session.permission_context = session.permission_context_for_conversation(target, source="conversation.switch")
     if not await refresh_selection(target.id):
         return
     initial_view_delivered = False
     initial_connection_generation = session.connection_generation
+    stream_observed = False
 
     async def restored(owner: str) -> None:
         if owner != session.active_conversation_id or not session.session_lifecycle.foreground_navigation_is_current():
@@ -1367,7 +1381,10 @@ async def _publish_conversation_switch(
                 and session.session_lifecycle.foreground_navigation_is_current()):
             session.session_lifecycle.schedule_runtime_capabilities(source="workspace.activate.conversation.switch")
         if data.get("_reemit_pending", True):
-            await session.reemit_pending_state(conversation_id=owner)
+            await session.reemit_pending_state(
+                conversation_id=owner,
+                observe=not stream_observed,
+            )
 
     # Empty transcripts are common for the first message of a new draft. Load
     # their actual checkpoint once under the same projection boundary used by
@@ -1388,6 +1405,7 @@ async def _publish_conversation_switch(
             if not pending_hydration:
                 if session.ws_manager is not None:
                     await session.ws_manager.observe_conversation_stream(session, target.id)
+                    stream_observed = True
                 await restored(target.id)
                 return
     else:
@@ -1402,6 +1420,7 @@ async def _publish_conversation_switch(
     if session.session_lifecycle.foreground_navigation_is_current() and session.active_conversation_id == target.id:
         if session.ws_manager is not None:
             await session.ws_manager.observe_conversation_stream(session, target.id)
+            stream_observed = True
         session.start_active_conversation_hydration(target.id)
 
 
@@ -2174,14 +2193,17 @@ async def _handle_conversation_delete_after_run_fence(
             )
             return True
     if request.client_resource_cleanup:
-        response = await _request_conversation_resource_cleanup(session, target)
-        if response.get("action") != "approve":
-            await session.emit_command_result(
-                "conversation.delete", response.get("guidance") or "Local resources could not be closed; the conversation was kept.",
-                level="error", data={"conversation_id": request.conversation_id,
-                                     "reason": response.get("reason") or "client_resource_active", "retryable": True},
-            )
-            return True
+        for owner in owner_sessions:
+            if not owner.is_connected:
+                continue
+            response = await _request_conversation_resource_cleanup(owner, target)
+            if response.get("action") != "approve":
+                await session.emit_command_result(
+                    "conversation.delete", response.get("guidance") or "Local resources could not be closed; the conversation was kept.",
+                    level="error", data={"conversation_id": request.conversation_id,
+                                         "reason": response.get("reason") or "client_resource_active", "retryable": True},
+                )
+                return True
     if not await _close_conversation_mcp_apps(session, request.conversation_id):
         await session.emit_command_result(
             "conversation.delete",
@@ -3440,6 +3462,11 @@ async def handle_conversation_clear(session: "WebSocketSession", data: dict[str,
                     request.conversation_id,
                     owner_session.session_id,
                 )
+        _replay_counts, replay_errors = await _purge_conversation_replay_state(
+            session,
+            request.conversation_id,
+        )
+        cleanup_errors.extend(replay_errors)
         cleanup_errors.extend(
             f"{session_id}:conversation_list"
             for session_id in await _broadcast_conversation_lists(session)
@@ -3524,6 +3551,21 @@ async def _handle_conversation_truncate_claimed(
         build_conversation_truncated_outcome,
     )
 
+    from backend.ws.conversation_activity import live_subagent_count
+
+    if live_subagent_count(request.conversation_id):
+        await session.emit_command_result(
+            "conversation.truncate",
+            "Stop the conversation's live subagents before rewinding this conversation.",
+            level="error",
+            data={
+                "conversation_id": request.conversation_id,
+                "reason": "subagent_active",
+                "retryable": True,
+            },
+        )
+        return True
+
     updated = session.conversation_runtime.rewind_to_user_turn(
         conversation=target,
         retry_from_message_id=request.message_id,
@@ -3542,10 +3584,29 @@ async def _handle_conversation_truncate_claimed(
         return True
 
     for owner_session in _all_resource_sessions(session):
+        queued_snapshot = list(owner_session.run_manager.queued_user_message_snapshot(request.conversation_id))
+        owner_session.run_manager.clear_user_message_queue(request.conversation_id)
+        for queued_item in queued_snapshot:
+            await owner_session.send_event(
+                AgentEvent.user_message_queue_updated(
+                    status="cancelled",
+                    conversation_id=request.conversation_id,
+                    message_id=str(queued_item.get("message_id") or ""),
+                    user_message_id=str(queued_item.get("user_message_id") or ""),
+                    reason="conversation_truncated",
+                )
+            )
         guardian = owner_session.__dict__.get("_conversation_guardian_hosts", {}).pop(request.conversation_id, None)
         if guardian is not None:
             with suppress(Exception):
                 await guardian.aclose()
+
+    if session.ws_manager is not None:
+        exec_ctx = session.ws_manager.execution_contexts.context_for(request.conversation_id)
+        if exec_ctx is not None and getattr(exec_ctx, "thread_runtime", None) is not None:
+            exec_ctx.thread_runtime.last_injected_passive_context_key = ""
+
+    await _purge_conversation_replay_state(session, request.conversation_id)
 
     for owner_session in _all_live_sessions(session):
         if request.conversation_id != owner_session.active_conversation_id:
@@ -5476,6 +5537,10 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                             raise RuntimeError("branch workspace activation did not complete")
                         else:
                             session.active_conversation_id = branch.id
+                            if session.ws_manager is not None:
+                                if previous_active_id and previous_active_id != branch.id:
+                                    session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
+                                await session.ws_manager.observe_conversation_stream(session, branch.id)
                             is_hydrating = bool(session.load_active_conversation_snapshot(
                                 branch.id, branch.context_snapshot, snapshot_revision=branch.revision, notify=True, defer_start=True,
                             ))
@@ -5512,7 +5577,9 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                         logger.exception("Failed to restore active conversation after fork activation", exc_info=rollback_exc)
                         fork_data["activation_recovery_required"] = True
             try:
-                await session.send_conversation_list()
+                list_errors = await _broadcast_conversation_lists(session)
+                if list_errors:
+                    fork_data["inventory_warning"] = "; ".join(list_errors)
             except Exception as exc:
                 logger.exception("Failed to publish conversation list after fork %s", branch.id)
                 fork_data["inventory_warning"] = str(exc)

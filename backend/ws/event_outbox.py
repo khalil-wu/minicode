@@ -289,6 +289,7 @@ class EventOutbox:
         log_context: str,
         envelope: bool = True,
         wait_for_delivery: bool = True,
+        sync_cursor_to_current: bool = False,
     ) -> bool:
         generation = (
             self._resolved_generation()
@@ -341,6 +342,9 @@ class EventOutbox:
             )
             return False
         async with self._send_lock:
+            if sync_cursor_to_current:
+                payload["last_seq"] = self._replay_cursor
+                payload["current_seq"] = self._replay_cursor
             enveloped = self._envelope(payload) if envelope else dict(payload)
             if envelope and self._is_replayable(enveloped):
                 replay_payload, rewrite_events = self._stage(enveloped)

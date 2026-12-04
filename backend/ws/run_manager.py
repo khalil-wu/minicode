@@ -728,24 +728,30 @@ class SessionRunManager:
             snapshots.append({"conversation_id": current_id, **snapshot})
         return snapshots
 
-    def _seal_turn_input_queue(self, conversation_id: str) -> None:
+    def _seal_turn_input_queue(self, conversation_id: str, *, discard_unconsumed: bool = False) -> None:
         queue = self._turn_input_queues.get(conversation_id)
         unconsumed = [item.original_command for item in queue.snapshot()] if queue is not None else []
         durable_pending = self._durable_turn_inputs.get(conversation_id, [])
-        restored = list(durable_pending)
-        restored.extend(
-            command
-            for command in unconsumed
-            if not any(command is pending for pending in durable_pending)
-        )
-        if restored and not getattr(self, "_durable_queue_closed", False):
-            existing = self.queued_user_messages(conversation_id)
-            turn_inputs = dict(self._durable_turn_inputs)
-            turn_inputs.pop(conversation_id, None)
-            self._persist_user_queues(
-                queues={**self._user_message_queues, conversation_id: deque([*restored, *existing])},
-                turn_inputs=turn_inputs,
+        if discard_unconsumed:
+            if conversation_id in self._durable_turn_inputs and not getattr(self, "_durable_queue_closed", False):
+                turn_inputs = dict(self._durable_turn_inputs)
+                turn_inputs.pop(conversation_id, None)
+                self._persist_user_queues(queues=dict(self._user_message_queues), turn_inputs=turn_inputs)
+        else:
+            restored = list(durable_pending)
+            restored.extend(
+                command
+                for command in unconsumed
+                if not any(command is pending for pending in durable_pending)
             )
+            if restored and not getattr(self, "_durable_queue_closed", False):
+                existing = self.queued_user_messages(conversation_id)
+                turn_inputs = dict(self._durable_turn_inputs)
+                turn_inputs.pop(conversation_id, None)
+                self._persist_user_queues(
+                    queues={**self._user_message_queues, conversation_id: deque([*restored, *existing])},
+                    turn_inputs=turn_inputs,
+                )
         self._turn_input_queues.pop(conversation_id, None)
         if queue is not None:
             queue.seal_and_drain_commands()
@@ -1423,6 +1429,8 @@ class SessionRunManager:
             )
         registered_task = self.run_tasks.get(conversation_id) if conversation_id else None
         newer_run_registered = registered_task is not None and registered_task is not task
+        finished_run_context = self._run_contexts.get(conversation_id) if conversation_id else None
+        discard_unconsumed = str(getattr(finished_run_context, "cancel_reason", "") or "") == "user_regenerated"
         self._delivery_complete.discard((conversation_id, task_id))
         if conversation_id and registered_task is task:
             self.run_tasks.pop(conversation_id, None)
@@ -1438,7 +1446,7 @@ class SessionRunManager:
         if self._active_run_cancel_event is cancel_event:
             self._active_run_cancel_event = None
         if not newer_run_registered:
-            self._seal_turn_input_queue(conversation_id)
+            self._seal_turn_input_queue(conversation_id, discard_unconsumed=discard_unconsumed)
             self._terminal_statuses.pop(conversation_id, "")
         # The canonical agent.run.completed event is emitted by the agent loop.
         # Cleanup only releases manager bookkeeping; recording another terminal

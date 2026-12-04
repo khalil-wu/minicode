@@ -440,7 +440,7 @@ async def handle_session_sync(session: "WebSocketSession", data: dict[str, Any])
     # A stream or approval can change without changing transcript length.  The
     # replay log is the source of truth for those mutations; this snapshot is
     # only the authoritative fallback when the bounded log has a gap.
-    await session.reemit_pending_state()
+    await session.reemit_pending_state(send_observed_snapshot=False)
     active_conversation_id = str(session.active_conversation_id or "").strip()
     if active_conversation_id:
         session.schedule_next_queued_user_message(active_conversation_id)
