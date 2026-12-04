@@ -1721,7 +1721,7 @@ ipcHandlers.init({
   traceController,
   dockIcon,
   taskPresence,
-  onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); },
+  onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); petManager?.syncLocale?.(); },
   popoutWindow,
   browserHistory,
   browserBookmarks,

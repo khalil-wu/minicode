@@ -18,9 +18,14 @@ function appshotDestination(route, destination, lastFocusedAt, now = Date.now())
 
 function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWindow,
   readRequirements, handleQuickChatAppshotShortcut = null, getQuickChatEnabled = () => false, getPreferences, onError, logger, platform = process.platform,
-  spawnNative = spawn, helperPath }) {
+  spawnNative = spawn, helperPath, restartDelayMs = 1_000, maxRestartAttempts = 5 }) {
   let worker = null;
   let workerReady = null;
+  let disposed = false;
+  let initializedOnce = false;
+  let restartAttempts = 0;
+  let restartTimer = null;
+  let restarting = null;
   let preferencesFile = "";
   let saved = { configuredHotkey: platform === "darwin" ? "DoubleCommand" : null, hasAcceptedIntro: false };
   let snapshot = { supported: false, configuredHotkey: saved.configuredHotkey, isActive: false, hasAcceptedIntro: false,
@@ -42,6 +47,19 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
     atomicWriteTextSync(preferencesFile, `${JSON.stringify(next, null, 2)}\n`);
     saved = next;
   };
+  const clearRestartTimer = () => {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
+  const writeToChild = (child, payload) => new Promise((resolve, reject) => {
+    if (!child || child.killed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
+      reject(new Error("The Appshot native helper stdin is closed."));
+      return;
+    }
+    child.stdin.write(`${JSON.stringify(payload)}\n`, error => (error ? reject(error) : resolve()));
+  });
   const request = (method, payload = {}, id = randomUUID()) => new Promise((resolve, reject) => {
     if (!worker || !workerReady) { reject(new Error(snapshot.error || "The Appshot native helper is unavailable.")); return; }
     const child = worker;
@@ -50,14 +68,60 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       pending.delete(id);
       const error = new Error(method === "capture" ? "Appshot capture timed out." : "The frontmost application window did not respond.");
       captures.get(id)?.send({ id, phase: "failed", error: error.message });
-      if (method === "capture") child.stdin.write(`${JSON.stringify({ id, method: "cancelCapture" })}\n`, failure => { if (failure) nativeFailure(failure, child); });
+      if (method === "capture" && child && !child.killed && child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+        child.stdin.write(`${JSON.stringify({ id, method: "cancelCapture" })}\n`, failure => { if (failure) nativeFailure(failure, child); });
+      }
       reject(error);
     }, timeout);
+    timer?.unref?.();
     pending.set(id, { resolve, reject, timer });
+    if (!child || child.killed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(new Error(snapshot.error || "The Appshot native helper is unavailable."));
+      return;
+    }
     child.stdin.write(`${JSON.stringify({ id, method, ...payload })}\n`, error => {
       if (error) nativeFailure(error, child);
     });
   });
+  const recoverWorker = async () => {
+    if (disposed || platform !== "darwin") return false;
+    if (worker && workerReady) return true;
+    if (restarting) return restarting;
+    restarting = (async () => {
+      clearRestartTimer();
+      try {
+        await startWorker();
+        const native = await request("configure", { hotkey: saved.configuredHotkey });
+        restartAttempts = 0;
+        publish({ supported: true, isActive: native.isActive, error: "" });
+        logger("[appshots] Native helper recovered automatically.");
+        return true;
+      } catch (error) {
+        logger(`[appshots] Native helper recovery failed: ${error?.message || error}`);
+        return false;
+      } finally {
+        restarting = null;
+      }
+    })();
+    return restarting;
+  };
+  const scheduleRestart = () => {
+    if (disposed || platform !== "darwin" || !initializedOnce || restartTimer) return;
+    if (restartAttempts >= maxRestartAttempts) {
+      logger(`[appshots] Exhausted ${maxRestartAttempts} automatic restart attempts.`);
+      return;
+    }
+    const attempt = restartAttempts++;
+    const delay = Math.min(30_000, Math.max(10, restartDelayMs) * (2 ** attempt));
+    logger(`[appshots] Scheduling native helper restart attempt ${attempt + 1}/${maxRestartAttempts} in ${delay}ms.`);
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      void recoverWorker();
+    }, delay);
+    restartTimer.unref?.();
+  };
   const nativeFailure = (error, child) => {
     if (worker !== child) return;
     logger(`[appshots] ${error.message}`);
@@ -67,6 +131,7 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
     captures.clear();
     worker = null; workerReady = null;
     publish({ supported: false, isActive: false, error: error.message });
+    scheduleRestart();
   };
   const startWorker = async () => {
     const executable = helperPath ?? (app.isPackaged
@@ -174,7 +239,9 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
         }
         publish({});
         if (platform !== "darwin") return snapshot;
+        initializedOnce = true;
         if (!worker) await startWorker();
+        restartAttempts = 0;
         try {
           const native = await request("configure", { hotkey: saved.configuredHotkey });
           publish({ isActive: native.isActive, error: "" });
@@ -186,6 +253,7 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       if (hotkey !== null && !HOTKEYS.includes(hotkey)) throw new Error("Unsupported Appshot shortcut.");
       const previous = saved.configuredHotkey;
       try {
+        if (!worker && platform === "darwin" && !disposed) await recoverWorker();
         const native = await request("configure", { hotkey });
         try { persist({ ...saved, configuredHotkey: hotkey }); }
         catch (error) {
@@ -214,7 +282,10 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       service.releaseRoute(senderId); lastActiveAt.delete(senderId);
       if (lastActiveSenderId === senderId) lastActiveSenderId = null;
     },
-    frontmostWindow: () => request("frontmostWindow"),
+    async frontmostWindow() {
+      if (!worker && platform === "darwin" && !disposed) await recoverWorker();
+      return request("frontmostWindow");
+    },
     async capture(window, { id, target, workspaceRoot }) {
       const controller = new AbortController();
       const capture = { senderId: window.webContents.id, controller, started: false,
@@ -224,6 +295,7 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
         const requirements = await readRequirements(window, workspaceRoot, controller.signal);
         controller.signal.throwIfAborted();
         if (requirements.allow_appshots === false) throw new Error("Appshots are disabled by administrator requirements.");
+        if (!worker && platform === "darwin" && !disposed) await recoverWorker();
         capture.started = true;
         return await request("capture", { target, soundEnabled: getPreferences().appshotSoundEnabled }, id);
       }
@@ -235,9 +307,12 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       capture.controller.abort();
       if (!capture.started) return;
       const child = worker;
-      await new Promise((resolve, reject) => child.stdin.write(`${JSON.stringify({ id, method: "cancelCapture" })}\n`, error => error ? reject(error) : resolve()));
+      if (!child || child.killed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) return;
+      await writeToChild(child, { id, method: "cancelCapture" });
     },
     async dispose() {
+      disposed = true;
+      clearRestartTimer();
       routes.clear(); lastActiveAt.clear(); lastActiveSenderId = null;
       for (const capture of captures.values()) capture.controller.abort();
       if (!worker) return;

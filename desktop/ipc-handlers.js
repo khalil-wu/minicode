@@ -1082,6 +1082,18 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:visualization:getDiagnostics", withMainSender("minicode:visualization:getDiagnostics", (event, id) => {
     return ctx.getVisualizationSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
   }));
+  ipcMain.handle("minicode:visualization:setNetworkPolicy", withMainSender("minicode:visualization:setNetworkPolicy", (event, id, policy) => {
+    return ctx.getVisualizationSandbox().setNetworkPolicy?.(event.sender.id, id, policy) ?? false;
+  }));
+  ipcMain.handle("minicode:visualization:setLifecycle", withMainSender("minicode:visualization:setLifecycle", (event, id, state) => {
+    return ctx.getVisualizationSandbox().setGuestLifecycle?.(event.sender.id, id, state) ?? { ok: false, reason: "unsupported" };
+  }));
+  ipcMain.handle("minicode:visualization:find", withMainSender("minicode:visualization:find", (event, id, text, options) => {
+    return ctx.getVisualizationSandbox().findInPage?.(event.sender.id, id, text, options) ?? { ok: false, requestId: null };
+  }));
+  ipcMain.handle("minicode:visualization:stopFind", withMainSender("minicode:visualization:stopFind", (event, id, action) => {
+    return ctx.getVisualizationSandbox().stopFindInPage?.(event.sender.id, id, action) ?? false;
+  }));
   ipcMain.handle("minicode:embeddedBrowser:getBrowsingDataSummary", withMainSender("minicode:embeddedBrowser:getBrowsingDataSummary", (_event, timeRange) => ctx.embeddedBrowserManager.getBrowsingDataSummary(timeRange)));
   ipcMain.handle("minicode:embeddedBrowser:clearBrowsingData", withMainSender("minicode:embeddedBrowser:clearBrowsingData", (_event, request) => ctx.embeddedBrowserManager.clearBrowsingData(request)));
   ipcMain.handle("minicode:embeddedBrowser:capture", withMainSender("minicode:embeddedBrowser:capture", (event, payload) => ctx.embeddedBrowserManager.capture(browserPayload(event, payload))));

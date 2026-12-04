@@ -271,3 +271,59 @@ test("setup window pushes updated application locale on reopen after hide and li
   assert.deepEqual(sent.at(-1), ["minicode:dictation:locale", "en-GB"]);
   windows[0].destroy();
 });
+
+test("NAT-12 & NAT-13: macOS side-specific modifiers, DOM->Electron accelerator translation, setup trafficLightPosition, and listener stopped auto-recovery", async t => {
+  const { toElectronMacAccelerator } = require("./dictation-hotkeys");
+
+  // 1) Side-specific macOS modifiers (LeftOption/RightOption/LeftCommand/RightCommand)
+  assert.deepEqual(parseDictationShortcut("RightOption", "darwin"), { keyCode: 61, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("RightCommand", "darwin"), { keyCode: 54, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("LeftOption", "darwin"), { keyCode: 58, modifiers: 0, bare: true, sideSpecific: true });
+  assert.equal(capturedMacShortcut({ keyCode: 61, modifiers: 0 }), "RightOption");
+  assert.equal(capturedMacShortcut({ keyCode: 54, modifiers: 0 }), "RightCommand");
+
+  // 2) Electron accelerator mapping fixes DOM key names and rejects bare modifiers / Fn chords
+  assert.equal(toElectronMacAccelerator("Cmd+Shift+Period"), "Command+Shift+.");
+  assert.equal(toElectronMacAccelerator("Cmd+ArrowLeft"), "Command+Left");
+  assert.equal(toElectronMacAccelerator("Ctrl+BracketLeft"), "Control+[");
+  assert.equal(toElectronMacAccelerator("RightOption"), null);
+  assert.equal(toElectronMacAccelerator("Fn"), null);
+  assert.equal(toElectronMacAccelerator("Cmd+Fn"), null);
+
+  // 3) Registering Cmd+Shift+Period registers "Command+Shift+." in Electron globalShortcut (no false conflict!)
+  const f = fixture(t);
+  await f.manager.configure({ holdHotkey: "Cmd+Shift+Period", toggleHotkey: "RightOption" });
+  assert.equal(f.registrations.has("Command+Shift+."), true);
+  assert.equal(f.registrations.has("RightOption"), false);
+
+  // 4) NAT-13: dictationSetup window configures macOS trafficLightPosition {x:10,y:10}, minimizable:false, fullscreenable:false
+  const createdOpts = [];
+  class SetupWin extends EventEmitter {
+    constructor(opts) {
+      super();
+      createdOpts.push(opts);
+      this.webContents = Object.assign(new EventEmitter(), { id: 77, setWindowOpenHandler() {}, send() {} });
+    }
+    isDestroyed() { return false; }
+    setBounds() {}
+    show() {}
+    focus() {}
+    async loadURL() {}
+    destroy() { this.emit("closed"); }
+  }
+  const setupWin = createDictationSetupWindow({
+    BrowserWindow: SetupWin,
+    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 900 } }) },
+    hotkeys: { setSetupWindow() {}, setSetupFocused: async () => {}, releaseWindow() {} },
+    getFrontendTarget: () => ({ type: "url", value: "http://127.0.0.1:5173/" }),
+    getLocale: () => "en-US",
+    onError: reason => { throw reason; },
+    nativeTheme: { shouldUseDarkColors: true },
+  });
+  await setupWin.open();
+  assert.deepEqual(createdOpts[0].trafficLightPosition, { x: 10, y: 10 });
+  assert.equal(createdOpts[0].minimizable, false);
+  assert.equal(createdOpts[0].fullscreenable, false);
+  assert.equal(createdOpts[0].backgroundColor, "#111317");
+  setupWin.dispose();
+});

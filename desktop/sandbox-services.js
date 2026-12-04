@@ -32,6 +32,11 @@ const VISUALIZATION_PARENT_CSP = ["default-src 'none'", "base-uri 'none'", "obje
   `style-src 'unsafe-inline' ${VISUALIZATION_RESOURCES}`, `img-src ${VISUALIZATION_RESOURCES}`,
   `font-src ${VISUALIZATION_RESOURCES}`, `media-src ${VISUALIZATION_RESOURCES}`,
   "frame-src about: blob:", "connect-src blob: data:", "worker-src blob:"].join("; ");
+const VISUALIZATION_OFFLINE_PARENT_CSP = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "form-action 'none'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:",
+  "style-src 'unsafe-inline' blob: data:", "img-src blob: data:",
+  "font-src blob: data:", "media-src blob: data:",
+  "frame-src about: blob:", "connect-src blob: data:", "worker-src blob:"].join("; ");
 
 function registerSandboxSchemes(protocol) {
   protocol.registerSchemesAsPrivileged([MCP_APP_SCHEME, VISUALIZATION_SCHEME].map(scheme => ({
@@ -364,6 +369,15 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
         return;
       }
       if (["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+        if (surface?.disableNetwork === true) {
+          recordDiagnostic(surface.id, {
+            type: "network-blocked",
+            reason: "visualization-network-disabled",
+            url: request.url.slice(0, 300),
+          });
+          callback({ cancel: true });
+          return;
+        }
         if (isLoopbackHost(url.hostname) || isPrivateNetworkHost(url.hostname)) {
           if (surface?.id) {
             recordDiagnostic(surface.id, {
@@ -372,6 +386,16 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
               url: request.url.slice(0, 300),
             });
           }
+          callback({ cancel: true });
+          return;
+        }
+        if (surface?.allowedOrigins !== null && Array.isArray(surface?.allowedOrigins)
+          && !isOriginAllowedByList(url, surface.allowedOrigins)) {
+          recordDiagnostic(surface.id, {
+            type: "network-blocked",
+            reason: "visualization-origin-not-allowed",
+            url: request.url.slice(0, 300),
+          });
           callback({ cancel: true });
           return;
         }
@@ -391,8 +415,8 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       return new Response(content, { headers: {
         "Content-Type": filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
         // srcdoc inherits this policy. The authored document adds the narrower
-        // native ordinary CSP; a self-only parent would block every inline script.
-        "Content-Security-Policy": VISUALIZATION_PARENT_CSP,
+        // native ordinary CSP; offline mode locks the HTTP header too.
+        "Content-Security-Policy": surface.disableNetwork ? VISUALIZATION_OFFLINE_PARENT_CSP : VISUALIZATION_PARENT_CSP,
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Permissions-Policy": "camera=(), microphone=(), geolocation=(), clipboard-write=()",
       } });
@@ -489,7 +513,16 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
     return (surfaceDiagnostics.get(id) || []).slice();
   }
 
-  function prepareVisualization(ownerId, { sandboxId, initId, scopeId, locale }) {
+  function prepareVisualization(ownerId, {
+    sandboxId,
+    initId,
+    scopeId,
+    locale,
+    disableNetwork = false,
+    disableNetworkRequests = false,
+    allowedDomains = null,
+    csp = null,
+  }) {
     if (![sandboxId, initId].every(value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value))) {
       throw new TypeError("Invalid visualization sandbox identity");
     }
@@ -499,10 +532,80 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
     url.search = new URLSearchParams({ app: "skybridge", locale, deviceType: "desktop", backgroundMode: "transparent" }).toString();
     url.hash = new URLSearchParams({ initId, sandboxId }).toString();
     const partition = `minicode-visualization-sandbox:${sandboxId}`;
+    const networkDisabled = Boolean(
+      disableNetwork || disableNetworkRequests || csp?.disableNetwork || csp?.disableNetworkRequests,
+    );
+    const allowedOrigins = normalizeAllowedOrigins(allowedDomains);
     const surface = { kind: "visualization", id, ownerId, sandboxId, initId, src: url.href,
-      origin: originOf(url), partition, session: visualizationSession(partition) };
+      origin: originOf(url), partition, session: visualizationSession(partition),
+      disableNetwork: networkDisabled, allowedOrigins, lifecycleState: "active" };
     surfaces.set(id, surface);
-    return { id, sandboxId, initId, src: surface.src, origin: surface.origin, partition };
+    return { id, sandboxId, initId, src: surface.src, origin: surface.origin, partition, disableNetwork: networkDisabled };
+  }
+
+  function setVisualizationNetworkPolicy(ownerId, id, { disableNetwork, disableNetworkRequests, allowedDomains } = {}) {
+    const surface = surfaces.get(id);
+    if (!surface || surface.kind !== "visualization" || surface.ownerId !== ownerId) return false;
+    if (disableNetwork !== undefined || disableNetworkRequests !== undefined) {
+      surface.disableNetwork = Boolean(disableNetwork || disableNetworkRequests);
+    }
+    if (allowedDomains !== undefined) {
+      surface.allowedOrigins = allowedDomains === null ? null : normalizeAllowedOrigins(allowedDomains);
+    }
+    return true;
+  }
+
+  async function setVisualizationGuestLifecycle(ownerId, id, state) {
+    const normalized = state === "frozen" ? "frozen" : state === "active" ? "active" : null;
+    if (!normalized) throw new TypeError("Visualization lifecycle state must be 'frozen' or 'active'.");
+    const surface = surfaces.get(id);
+    if (!surface || surface.kind !== "visualization" || surface.ownerId !== ownerId) return { ok: false, reason: "not_found" };
+    surface.lifecycleState = normalized;
+    const bound = [...guests.values()].find(entry => entry.surface === surface);
+    if (!bound || bound.guest.isDestroyed?.()) return { ok: false, reason: "guest_unavailable", state: normalized };
+    const dbg = bound.guest.debugger;
+    if (!dbg || typeof dbg.sendCommand !== "function") return { ok: false, reason: "debugger_unavailable", state: normalized };
+    try {
+      if (!dbg.isAttached?.() && typeof dbg.attach === "function") {
+        dbg.attach("1.3");
+        bound.lifecycleDebuggerAttached = true;
+      }
+      await dbg.sendCommand("Page.setWebLifecycleState", { state: normalized });
+      return { ok: true, state: normalized };
+    } catch (error) {
+      recordDiagnostic(surface.id, { type: "lifecycle-error", state: normalized, message: error?.message || String(error) });
+      return { ok: false, reason: "cdp_error", state: normalized, error: error?.message || String(error) };
+    }
+  }
+
+  function findInVisualization(ownerId, id, text, options = {}) {
+    const surface = surfaces.get(id);
+    if (!surface || surface.kind !== "visualization" || surface.ownerId !== ownerId) return { ok: false, requestId: null };
+    const bound = [...guests.values()].find(entry => entry.surface === surface);
+    if (!bound || bound.guest.isDestroyed?.() || typeof bound.guest.findInPage !== "function") {
+      return { ok: false, requestId: null };
+    }
+    const query = typeof text === "string" ? text : "";
+    if (!query) {
+      try { bound.guest.stopFindInPage?.("clearSelection"); } catch {}
+      return { ok: true, requestId: null };
+    }
+    const requestId = bound.guest.findInPage(query, {
+      forward: options.forward !== false,
+      findNext: Boolean(options.findNext),
+      matchCase: Boolean(options.matchCase),
+    });
+    return { ok: true, requestId };
+  }
+
+  function stopFindInVisualization(ownerId, id, action = "clearSelection") {
+    const surface = surfaces.get(id);
+    if (!surface || surface.kind !== "visualization" || surface.ownerId !== ownerId) return false;
+    const bound = [...guests.values()].find(entry => entry.surface === surface);
+    if (!bound || bound.guest.isDestroyed?.() || typeof bound.guest.stopFindInPage !== "function") return false;
+    const safeAction = ["clearSelection", "keepSelection", "activateSelection"].includes(action) ? action : "clearSelection";
+    bound.guest.stopFindInPage(safeAction);
+    return true;
   }
 
   const removePending = (sessionObj, target) => {
@@ -886,7 +989,7 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       guest.once("destroyed", () => {
         isolatedContextIds.clear();
         isolatedContextByFrame.clear();
-        if (debuggerAttached) {
+        if (debuggerAttached || bound.lifecycleDebuggerAttached) {
           try {
             if (!guest.isDestroyed?.() && guest.debugger?.isAttached?.()) {
               guest.debugger.detach();
@@ -951,6 +1054,10 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       prepare: prepareVisualization,
       release,
       consumeUserGesture,
+      setNetworkPolicy: setVisualizationNetworkPolicy,
+      setGuestLifecycle: setVisualizationGuestLifecycle,
+      findInPage: findInVisualization,
+      stopFindInPage: stopFindInVisualization,
       getDiagnostics: getSurfaceDiagnostics,
       getActiveSessionCount: () => visualizationSessions.size,
       registration: () => ({ messagePorts: true, ordinaryVisualization: true }),

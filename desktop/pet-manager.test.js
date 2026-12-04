@@ -330,3 +330,123 @@ test("FE-PETS-FAILED-SIZE-PREFERENCE-LEAKS: failed atomic size write does not le
   assert.equal(persisted.selectedPetId, "dewey");
   assert.equal(persisted.size, 112);
 });
+
+test("NAT-13, SKL-08 & DTX-09: macOS panel/all-workspaces, Win32 borderless options, display hotplug reclamping + cleanup, corrupt config recovery, and syncLocale", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-pets-w4-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // 1) Corrupt pets-settings.json recovers cleanly instead of paralyzing minicode:pets:* IPCs
+  const prefFile = path.join(root, "pets-settings.json");
+  fs.writeFileSync(prefFile, "{broken-json", "utf8");
+
+  let workArea = { x: 0, y: 0, width: 1920, height: 1080 };
+  const screenEmitter = new EventEmitter();
+  const screenMock = Object.assign(screenEmitter, {
+    getPrimaryDisplay: () => ({ workArea }),
+    getDisplayMatching: () => ({ workArea }),
+    getDisplayNearestPoint: () => ({ workArea }),
+  });
+
+  const runForPlatform = async (platform) => {
+    const windows = [];
+    const handles = new Map();
+    const stateEvents = [];
+    let currentLocale = "en-US";
+    class Win extends EventEmitter {
+      constructor(opts) {
+        super();
+        this.opts = opts;
+        this.visible = false;
+        this.destroyed = false;
+        this.bounds = { x: 0, y: 0, width: opts.width, height: opts.height };
+        this.alwaysOnTopArgs = null;
+        this.workspacesArgs = null;
+        this.webContents = Object.assign(new EventEmitter(), {
+          sent: [],
+          send: (...args) => this.webContents.sent.push(args),
+          setWindowOpenHandler() {},
+        });
+        windows.push(this);
+      }
+      isDestroyed() { return this.destroyed; }
+      isVisible() { return this.visible; }
+      setMenuBarVisibility() {}
+      setAlwaysOnTop(...args) { this.alwaysOnTopArgs = args; }
+      setVisibleOnAllWorkspaces(...args) { this.workspacesArgs = args; }
+      setIgnoreMouseEvents() {}
+      setFocusable() {}
+      setBounds(b) { this.bounds = b; }
+      getBounds() { return this.bounds; }
+      setPosition(x, y) { this.bounds = { ...this.bounds, x, y }; }
+      async loadFile() {}
+      showInactive() { this.visible = true; }
+      hide() { this.visible = false; }
+      destroy() { this.destroyed = true; this.visible = false; this.emit("closed"); }
+    }
+    const modBox = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "pet-manager.js"), "utf8"), {
+      module: modBox, __dirname, Buffer, Date, setTimeout, clearTimeout,
+      require: name => name === "electron"
+        ? {
+          BrowserWindow: Win, app: { getLocale: () => currentLocale },
+          ipcMain: { handle: (n, fn) => handles.set(n, fn), removeHandler: n => handles.delete(n) },
+          screen: screenMock,
+          shell: { openPath: async () => "" },
+          Menu: { buildFromTemplate: () => ({ popup() {} }) },
+        }
+        : name === "./utils"
+          ? { atomicWriteTextSync(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, v); } }
+          : require(name),
+    });
+    const mgr = modBox.exports.createPetManager({
+      configRoot: root, builtinAssetRoot: assetRoot,
+      getMainWindow: () => ({ getBounds: () => ({ x: 100, y: 100, width: 1000, height: 700 }) }),
+      onOpenSettings() {}, onOpenMain() {}, onOpenTask() {}, onTaskAction() {}, onTaskFollowup() {},
+      onStateChanged: s => stateEvents.push(s),
+      getLocale: () => currentLocale,
+      platform,
+    });
+    await mgr.initialize();
+    await mgr.toggleMini();
+    return { mgr, win: windows[0], stateEvents, setLocale: l => { currentLocale = l; } };
+  };
+
+  // macOS checks
+  const mac = await runForPlatform("darwin");
+  assert.equal(mac.win.opts.type, "panel");
+  assert.equal(mac.win.opts.enableLargerThanScreen, true);
+  assert.equal(mac.win.opts.visualEffectState, "active");
+  assert.deepEqual(JSON.parse(JSON.stringify(mac.win.alwaysOnTopArgs)), [true, "floating"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(mac.win.workspacesArgs)), [true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
+  assert.equal(screenEmitter.listenerCount("display-added"), 1);
+  assert.equal(screenEmitter.listenerCount("display-removed"), 1);
+  assert.equal(screenEmitter.listenerCount("display-metrics-changed"), 1);
+
+  // Shrink display workArea -> display-removed re-clamps window inside visible workArea
+  workArea = { x: 0, y: 0, width: 800, height: 600 };
+  screenEmitter.emit("display-removed");
+  assert.ok(mac.win.bounds.x + mac.win.bounds.width <= 800, "window must be re-clamped inside new display width");
+  assert.ok(mac.win.bounds.y + mac.win.bounds.height <= 600, "window must be re-clamped inside new display height");
+
+  // syncLocale refreshes localized pet metadata and broadcasts to Mini window
+  mac.setLocale("zh-CN");
+  const zhState = mac.mgr.syncLocale();
+  assert.equal(zhState.pets[0].description, "经典的 Mini 智能伙伴。");
+  assert.equal(mac.win.webContents.sent.at(-1)[1].locale, "zh-CN");
+
+  // dispose unregisters all 3 screen listeners
+  mac.mgr.dispose();
+  assert.equal(screenEmitter.listenerCount("display-added"), 0);
+  assert.equal(screenEmitter.listenerCount("display-removed"), 0);
+  assert.equal(screenEmitter.listenerCount("display-metrics-changed"), 0);
+
+  // Windows checks
+  workArea = { x: 0, y: 0, width: 1920, height: 1080 };
+  const win32 = await runForPlatform("win32");
+  assert.equal(win32.win.opts.accentColor, false);
+  assert.equal(win32.win.opts.roundedCorners, false);
+  assert.equal(win32.win.opts.thickFrame, false);
+  assert.deepEqual(win32.win.workspacesArgs, [true]);
+  win32.mgr.dispose();
+  assert.equal(screenEmitter.listenerCount("display-metrics-changed"), 0);
+});

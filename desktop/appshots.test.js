@@ -208,3 +208,29 @@ test("helper error and later exit preserve one real failure for each pending cap
   assert.equal(f.service.get().isActive, false);
   assert.equal(f.sent.filter(event => event.channel === "minicode:appshots:captureEvent" && event.payload.phase === "failed").length, 1);
 });
+
+test("NAT-10: helper crash self-heals with backoff and cancelCapture after crash never throws null stdin TypeError", async t => {
+  const f = await fixture(t, { restartDelayMs: 25 });
+  assert.equal(f.children.length, 1);
+  f.control.holdCapture = true;
+  const capture = f.service.capture(f.window, { id: "crash-cap", target: context, workspaceRoot: "/owned" });
+  const rejected = assert.rejects(capture, /crashed/);
+  await tick();
+  const crashedChild = f.children[0];
+  crashedChild.emit("error", new Error("Helper process crashed"));
+  crashedChild.emit("exit", 139, null);
+  await rejected;
+  // Cancelling right after worker crashed to null must never throw TypeError on null stdin
+  await assert.doesNotReject(() => f.service.cancelCapture(f.window.webContents.id, "crash-cap"));
+
+  // Wait for automatic backoff restart
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(f.children.length, 2, "appshots helper must auto-restart after crash");
+  assert.equal(f.service.get().supported, true);
+  assert.equal(f.service.get().isActive, true);
+
+  // Subsequent capture succeeds on the recovered helper
+  f.control.holdCapture = false;
+  const result = await f.service.capture(f.window, { id: "after-heal", target: context, workspaceRoot: "/owned" });
+  assert.deepEqual(result, context);
+});

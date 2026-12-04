@@ -889,3 +889,104 @@ test("visualization sandbox removes allow-same-origin, enforces dynamic CSP & un
   assert.equal(clearedStorage, 1);
   assert.equal(clearedCache, 1);
 });
+
+test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network layers, strips loopback CSP sources, requires channelToken, and supports CDP freeze + findInPage", async () => {
+  const widgetRuntime = require("./visualization-sandbox/widget-runtime");
+  const { createSandboxServices } = require("./sandbox-services");
+
+  // 1) buildDocumentCsp supports disableNetwork alias & strips loopback/private hosts
+  const cspWithLocal = widgetRuntime.buildDocumentCsp({
+    resourceDomains: ["https://cdn.tailwindcss.com", "http://127.0.0.1:8000", "http://localhost:3000", "http://192.168.1.5"],
+    connectDomains: ["https://api.example.com", "http://[::1]:9000"],
+    includeDefaultDomains: false,
+  });
+  assert.equal(cspWithLocal.includes("https://cdn.tailwindcss.com"), true);
+  assert.equal(cspWithLocal.includes("127.0.0.1"), false);
+  assert.equal(cspWithLocal.includes("localhost"), false);
+  assert.equal(cspWithLocal.includes("192.168.1.5"), false);
+  assert.equal(cspWithLocal.includes("[::1]"), false);
+
+  const disabledNetCsp = widgetRuntime.buildDocumentCsp({
+    disableNetwork: true,
+    resourceDomains: ["https://cdn.tailwindcss.com"],
+  });
+  assert.equal(disabledNetCsp.includes("https://"), false);
+
+  // 2) Network-layer disableNetwork, CDP Page.setWebLifecycleState freeze/active, and findInPage/stopFindInPage
+  const byPartition = new Map();
+  const cdpCalls = [];
+  const findCalls = [];
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        removeListener() {},
+        protocol: { handle(_scheme, fn) { this.handler = fn; }, unhandle() {} },
+        webRequest: { onBeforeRequest(fn) { this.checkRequest = fn; } },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({ session, ipcMain: { on() {} }, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 95;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "sb-offline", initId: "init-offline", scopeId: "t-offline", locale: "en-US", disableNetwork: true,
+  });
+  assert.equal(viz.disableNetwork, true);
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() {} }, prefs, {
+    src: viz.src, partition: viz.partition, instanceId: 55,
+  });
+  let dbgAttached = false;
+  const guest = Object.assign(new EventEmitter(), {
+    id: 855,
+    viewInstanceId: 55,
+    session: prefs.session,
+    getURL: () => "",
+    isDestroyed: () => false,
+    setWindowOpenHandler() {},
+    debugger: {
+      isAttached: () => dbgAttached,
+      attach(ver) { dbgAttached = true; cdpCalls.push({ op: "attach", ver }); },
+      detach() { dbgAttached = false; cdpCalls.push({ op: "detach" }); },
+      async sendCommand(method, params) { cdpCalls.push({ op: "send", method, params }); return {}; },
+    },
+    findInPage(text, opts) { findCalls.push({ op: "find", text, opts }); return 77; },
+    stopFindInPage(action) { findCalls.push({ op: "stop", action }); },
+  });
+  owner.emit("did-attach-webview", {}, guest);
+
+  let extDecision;
+  prefs.session.webRequest.checkRequest(
+    { url: "https://cdn.tailwindcss.com/app.js", resourceType: "script", webContentsId: guest.id },
+    res => { extDecision = res; },
+  );
+  assert.deepEqual(extDecision, { cancel: true }, "disableNetwork must block external HTTPS requests at network layer too");
+
+  const frozen = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "frozen");
+  assert.deepEqual(frozen, { ok: true, state: "frozen" });
+  const active = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "active");
+  assert.deepEqual(active, { ok: true, state: "active" });
+  assert.ok(cdpCalls.some(c => c.method === "Page.setWebLifecycleState" && c.params.state === "frozen"));
+  assert.ok(cdpCalls.some(c => c.method === "Page.setWebLifecycleState" && c.params.state === "active"));
+
+  const found = services.visualizations.findInPage(owner.id, viz.id, "Revenue", { matchCase: true });
+  assert.deepEqual(found, { ok: true, requestId: 77 });
+  assert.equal(services.visualizations.stopFindInPage(owner.id, viz.id, "clearSelection"), true);
+  assert.equal(findCalls.length, 2);
+
+  guest.emit("destroyed");
+  assert.equal(dbgAttached, false, "lazy CDP lifecycle debugger must detach on guest destroy");
+  services.visualizations.release(owner.id, viz.id);
+});

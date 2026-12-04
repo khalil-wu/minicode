@@ -235,6 +235,10 @@ const runtimeConfig = {
       release: id => ipcRenderer.invoke("minicode:visualization:release", id),
       consumeUserGesture: request => ipcRenderer.invoke("minicode:visualization:consume-user-gesture", request),
       getDiagnostics: id => ipcRenderer.invoke("minicode:visualization:getDiagnostics", id),
+      setNetworkPolicy: (id, policy) => ipcRenderer.invoke("minicode:visualization:setNetworkPolicy", id, policy),
+      setLifecycle: (id, state) => ipcRenderer.invoke("minicode:visualization:setLifecycle", id, state),
+      find: (id, text, options) => ipcRenderer.invoke("minicode:visualization:find", id, text, options),
+      stopFind: (id, action) => ipcRenderer.invoke("minicode:visualization:stopFind", id, action),
     },
     browserPersonalData: {
       listPasswords: () => ipcRenderer.invoke("minicode:browserPersonalData:listPasswords"),
