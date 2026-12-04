@@ -1947,7 +1947,7 @@ class MCPClient:
 
     async def _page(
         self, method: str, result_key: str, cursor: str | None = None,
-    ) -> tuple[list[dict[str, Any]], str | None, int]:
+    ) -> tuple[list[dict[str, Any]], str | None, int, dict[str, Any] | None]:
         if cursor and len(cursor.encode("utf-8")) > _MAX_PAGINATION_CURSOR_BYTES:
             raise ValueError(f"MCP pagination cursor exceeds {_MAX_PAGINATION_CURSOR_BYTES} bytes")
         result = await self._request(method, {"cursor": cursor} if cursor else None)
@@ -1963,15 +1963,26 @@ class MCPClient:
                 f"MCP server '{self.server_name}' returned a pagination cursor "
                 f"exceeding {_MAX_PAGINATION_CURSOR_BYTES} bytes"
             )
-        return items, next_cursor, _payload_size_bytes(result)
+        raw_meta = result.get("_meta")
+        page_meta = copy.deepcopy(raw_meta) if isinstance(raw_meta, dict) else None
+        return items, next_cursor, _payload_size_bytes(result), page_meta
 
-    async def _paged(self, method: str, result_key: str) -> list[dict[str, Any]]:
+    async def _paged(
+        self,
+        method: str,
+        result_key: str,
+        *,
+        capture_first_meta: bool = False,
+    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[str, Any] | None]:
         items: list[dict[str, Any]] = []
         cursor: str | None = None
         seen: set[str] = set()
         total_bytes = 0
-        for _ in range(_MAX_PAGES):
-            page_items, next_cursor, page_bytes = await self._page(method, result_key, cursor)
+        first_meta: dict[str, Any] | None = None
+        for page_index in range(_MAX_PAGES):
+            page_items, next_cursor, page_bytes, page_meta = await self._page(method, result_key, cursor)
+            if page_index == 0:
+                first_meta = page_meta
             total_bytes += page_bytes
             if total_bytes > _MAX_MCP_RESPONSE_BYTES:
                 raise ConnectionError(
@@ -1985,6 +1996,8 @@ class MCPClient:
                 )
             items.extend(page_items)
             if next_cursor is None:
+                if capture_first_meta:
+                    return items, first_meta
                 return items
             if next_cursor in seen:
                 raise ConnectionError(f"MCP server '{self.server_name}' repeated pagination cursor")
@@ -1992,13 +2005,21 @@ class MCPClient:
             cursor = next_cursor
         raise ConnectionError(f"MCP server '{self.server_name}' exceeded pagination limit")
 
+    @property
+    def tool_list_meta(self) -> dict[str, Any] | None:
+        raw = getattr(self, "_tool_list_meta", None)
+        return copy.deepcopy(raw) if isinstance(raw, dict) else None
+
     async def list_tools(self, *, publish: bool = True) -> list[MCPToolDef]:
         await self._wait_for_http_recovery()
         if not self._connected:
             raise ConnectionError(f"MCP server '{self.server_name}' is not connected")
         if not self._server_capabilities.tools:
+            self._tool_list_meta = None
             return []
-        raw_tools = await self._paged("tools/list", "tools")
+        paged_result = await self._paged("tools/list", "tools", capture_first_meta=True)
+        raw_tools, first_page_meta = paged_result
+        self._tool_list_meta = first_page_meta
         tools: list[MCPToolDef] = []
         for item in raw_tools:
             name = str(item.get("name") or "")

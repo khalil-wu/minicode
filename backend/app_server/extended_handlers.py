@@ -9,11 +9,45 @@ import subprocess
 from typing import Any
 import uuid
 
-from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError, JsonRpcSession
+from backend.app_server.protocol import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    JsonRpcError,
+    JsonRpcSession,
+)
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.config import get_active_provider_id, load_config
 from backend.conversations.read_state import ReadStateConflict, initial_read_state
 from backend.ids import new_uuid7
+
+
+def _normalize_guardian_action_to_core(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize camelCase v2 GuardianApprovalReviewAction fields to core snake_case."""
+    out = copy.deepcopy(dict(raw))
+    action_type = str(out.get("type") or "").strip()
+    type_map = {
+        "writeStdin": "write_stdin",
+        "applyPatch": "apply_patch",
+        "networkAccess": "network_access",
+        "mcpToolCall": "mcp_tool_call",
+        "requestPermissions": "request_permissions",
+    }
+    if action_type in type_map:
+        out["type"] = type_map[action_type]
+    if out.get("source") == "unifiedExec":
+        out["source"] = "unified_exec"
+    for camel, snake in (
+        ("approvalId", "approval_id"),
+        ("processId", "process_id"),
+        ("toolName", "tool_name"),
+        ("connectorId", "connector_id"),
+        ("connectorName", "connector_name"),
+        ("toolTitle", "tool_title"),
+    ):
+        if camel in out and snake not in out:
+            out[snake] = out.pop(camel)
+    return out
 
 
 def _non_empty_str(value: Any, field: str) -> str:
@@ -456,9 +490,7 @@ class AppServerExtendedHandlersMixin:
         tmp.replace(path)
 
     async def _notify_queue_changed(self, session: JsonRpcSession, tid: str) -> None:
-        snapshot = copy.deepcopy(self._queued_messages.get(tid, []))
         await session.notify("thread/queue/changed", {"threadId": tid})
-        await session.notify("thread/queue/updated", {"threadId": tid, "items": snapshot})
 
     async def handle_thread_queue_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Add a queued follow-up submission matching common.rs thread/queue/add."""
@@ -1961,30 +1993,102 @@ class AppServerExtendedHandlersMixin:
         return {"callId": "", "assessment": None}
 
     async def handle_thread_approve_guardian_denied_action(
-        self, params: dict[str, Any], session: JsonRpcSession
+        self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Record explicit user override approval for a guardian-denied action."""
-        import time
+        """Record explicit user override approval for an owned guardian-denied action."""
+        from backend.agent.context import ContextBuilder, clone_context_builder
+        from backend.agent.guardian.manual_approval import (
+            ManualApprovalReceipt,
+            parse_manual_approval_command,
+            require_owned_denial,
+        )
+        from backend.conversations.repository import ConversationWriteConflict
 
         tid = await self._require_existing_thread(params)
         raw_event = params.get("event")
         if not isinstance(raw_event, Mapping) or not raw_event:
             raise JsonRpcError(INVALID_PARAMS, "event must be a non-empty object")
-        approval_entry = {
-            "event": copy.deepcopy(dict(raw_event)),
-            "approvedAtMs": int(time.time() * 1000),
-        }
+        normalized_event = dict(raw_event)
+        for camel, snake in (
+            ("reviewId", "id"),
+            ("turnId", "turn_id"),
+            ("targetItemId", "target_item_id"),
+            ("startedAtMs", "started_at_ms"),
+            ("completedAtMs", "completed_at_ms"),
+            ("decisionSource", "decision_source"),
+            ("riskLevel", "risk_level"),
+            ("userAuthorization", "user_authorization"),
+        ):
+            if camel in normalized_event and snake not in normalized_event:
+                normalized_event[snake] = normalized_event[camel]
+        if isinstance(normalized_event.get("review"), Mapping):
+            rev = normalized_event["review"]
+            if "status" not in normalized_event and rev.get("status") is not None:
+                normalized_event["status"] = str(rev["status"]).strip().lower()
+        if isinstance(normalized_event.get("action"), Mapping):
+            normalized_event["action"] = _normalize_guardian_action_to_core(normalized_event["action"])
+        try:
+            _, event = parse_manual_approval_command({"threadId": tid, "event": normalized_event})
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
-        def _save() -> None:
-            rec = self.repository.get_conversation(tid)
-            snap = getattr(rec, "context_snapshot", None) if rec is not None else None
-            existing = list(snap.get("guardian_approved_actions") or []) if isinstance(snap, Mapping) else []
-            existing.append(approval_entry)
-            self.repository.patch_context_snapshot(tid, {"guardian_approved_actions": existing})
+        def _commit_manual_approval() -> ManualApprovalReceipt:
+            current = self.repository.get_conversation(tid)
+            if current is None:
+                raise LookupError(f"Thread not found: {tid}")
+            persisted_builder = ContextBuilder(
+                conversation_id=tid,
+                workspace_root=current.execution_cwd or current.worktree_path or current.workspace_root or None,
+            )
+            persisted_builder.load_snapshot(dict(current.context_snapshot or {}))
+            persisted_evidence = persisted_builder.guardian_evidence
+            review_id = str(event.get("id") or "")
+            if review_id not in persisted_evidence.review_ledger:
+                raise LookupError(f"Guardian denial not found in review ledger: {review_id}")
+            record = persisted_evidence.review_ledger[review_id]
+            require_owned_denial(event, record, tid)
+            if record["assessment"]["status"] != "denied":
+                raise ValueError("Only a denied automatic review can be manually approved")
+            if record["history_reset_version"] != persisted_evidence.history_reset_version:
+                raise ValueError("This declined action belongs to history that has been replaced")
+            receipt = ManualApprovalReceipt.from_denial(record)
+            if not record.get("manually_approved", False):
+                candidate = clone_context_builder(persisted_builder)
+                candidate.append_guardian_approval(receipt)
+                candidate.guardian_evidence.review_ledger[receipt.review_id]["manually_approved"] = True
+                saved_snapshot = candidate.export_snapshot()
+                existing_snap = current.context_snapshot if isinstance(current.context_snapshot, Mapping) else {}
+                for k, v in existing_snap.items():
+                    if str(k).startswith("app_server_") and k not in saved_snapshot:
+                        saved_snapshot[k] = copy.deepcopy(v)
+                committed = self.repository.commit_turn_projection(
+                    tid,
+                    assistant_message=None,
+                    context_snapshot=saved_snapshot,
+                    expected_revision=current.revision,
+                )
+                if committed is None:
+                    raise LookupError(f"Thread disappeared before approval was saved: {tid}")
+            return receipt
 
-        await to_thread_cancel_safe(_save)
-        await session.notify("thread/guardianActionApproved", {"threadId": tid, "event": approval_entry["event"]})
-        return {"threadId": tid}
+        try:
+            receipt = await to_thread_cancel_safe(_commit_manual_approval)
+        except (KeyError, ValueError, LookupError) as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except ConversationWriteConflict as exc:
+            raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+
+        rt = self._thread_runtimes.get((self._store_id(), tid))
+        warm_host = getattr(rt, "guardian_host", None) if rt is not None else None
+        if warm_host is not None and receipt.review_id in warm_host.evidence.review_ledger:
+            try:
+                if getattr(warm_host, "builder", None) is not None:
+                    warm_host.commit_manual_approval(receipt)
+                else:
+                    warm_host.evidence.review_ledger[receipt.review_id]["manually_approved"] = True
+            except Exception:
+                pass
+        return {}
 
     async def handle_mcp_server_event_stream_start(
         self, params: dict[str, Any], session: JsonRpcSession

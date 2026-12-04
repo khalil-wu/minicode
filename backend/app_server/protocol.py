@@ -9,6 +9,7 @@ import json
 import logging
 import sys
 import threading
+import time
 from typing import Any, Awaitable, BinaryIO, Callable, Protocol
 
 logger = logging.getLogger(__name__)
@@ -236,7 +237,12 @@ class JsonRpcSession:
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         if self._closed:
             return
-        payload = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+        payload = {
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params or {},
+            "emittedAtMs": int(time.time() * 1000),
+        }
         await self._transport.write_message(json.dumps(payload, ensure_ascii=False))
 
     def next_request_id(self) -> str:

@@ -2319,6 +2319,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._spawned_tasks: set[asyncio.Task[Any]] = set()
         self._sessions: set[JsonRpcSession] = set()
         self._thread_subscribers: dict[str, set[JsonRpcSession]] = {}
+        self._thread_status_cache: dict[str, dict[str, Any]] = {}
         self._queued_messages: dict[str, list[dict[str, Any]]] = self._load_persisted_queues()
         self._elicitation_counts: dict[str, int] = {}
         self._realtime_sessions: dict[str, dict[str, Any]] = {}
@@ -2759,6 +2760,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             except Exception:
                 logger.debug("Failed to persist terminal commandExecution for %s", cid, exc_info=True)
 
+            started_at_ms = tracked.get("started_at_ms")
+            if started_at_ms is None and isinstance(call_record, Mapping):
+                started_at_ms = call_record.get("startedAtMs")
+            duration_ms = (
+                max(0, completed_at_ms - int(started_at_ms))
+                if isinstance(started_at_ms, (int, float))
+                else None
+            )
             completed_item = build_v2_tool_item(
                 item_id,
                 tracked["tool_name"],
@@ -2768,13 +2777,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 is_error=is_failed,
                 exit_code=exit_code,
                 process_id=cid,
+                duration_ms=duration_ms,
             )
+            completed_item["startedAtMs"] = int(started_at_ms) if isinstance(started_at_ms, (int, float)) else None
+            completed_item["completedAtMs"] = completed_at_ms
             await self._notify_thread_subscribers(
                 thread_id,
                 "item/completed",
                 {
                     "threadId": thread_id,
                     "turnId": turn_id,
+                    "completedAtMs": completed_at_ms,
                     "item": completed_item,
                 },
                 trigger_session=sess,
@@ -2973,7 +2986,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "git/diff": self.handle_git_diff,
             "thread/realtime/listVoices": self.handle_thread_realtime_list_voices,
             "thread/realtime/start": self.handle_thread_realtime_start,
+            "thread/realtime/appendAudio": self.handle_thread_realtime_append_audio,
             "thread/realtime/appendText": self.handle_thread_realtime_append_text,
+            "thread/realtime/appendSpeech": self.handle_thread_realtime_append_speech,
             "thread/realtime/stop": self.handle_thread_realtime_stop,
             "thread/realtime/status": self.handle_thread_realtime_status,
             "fs/readFile": self.handle_fs_read_file,
@@ -3116,6 +3131,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
+    async def _notify_thread_status_changed(
+        self,
+        tid: str,
+        status: dict[str, Any],
+        *,
+        trigger_session: JsonRpcSession | None = None,
+        force: bool = False,
+    ) -> None:
+        if not tid:
+            return
+        normalized = copy.deepcopy(status)
+        if not force and self._thread_status_cache.get(tid) == normalized:
+            return
+        if normalized.get("type") == "notLoaded":
+            self._thread_status_cache.pop(tid, None)
+        else:
+            self._thread_status_cache[tid] = normalized
+        await self._notify_thread_subscribers(
+            tid,
+            "thread/status/changed",
+            {"threadId": tid, "status": normalized},
+            trigger_session=trigger_session,
+        )
+
     async def _broadcast_notification(
         self,
         method: str,
@@ -3171,6 +3210,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._command_executions.clear()
         self._command_finalize_locks.clear()
         for rt in list(self._thread_runtimes.values()):
+            realtime_rt = getattr(rt, "realtime_runtime", None)
+            if realtime_rt is not None:
+                try:
+                    await realtime_rt.aclose()
+                except Exception:
+                    pass
+                rt.realtime_runtime = None
             thread_envs = getattr(rt, "thread_environments", None)
             if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
                 try:
@@ -5125,6 +5171,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
                 if popped_rt is not None:
+                    realtime_rt = getattr(popped_rt, "realtime_runtime", None)
+                    if realtime_rt is not None:
+                        try:
+                            await realtime_rt.aclose()
+                        except Exception:
+                            logger.debug("Ignoring error closing realtime runtime on archive", exc_info=True)
+                        popped_rt.realtime_runtime = None
                     thread_envs = getattr(popped_rt, "thread_environments", None)
                     if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
                         try:
@@ -5146,6 +5199,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
                 if popped_rt is not None:
+                    realtime_rt = getattr(popped_rt, "realtime_runtime", None)
+                    if realtime_rt is not None:
+                        try:
+                            await realtime_rt.aclose()
+                        except Exception:
+                            logger.debug("Ignoring error closing realtime runtime on archive", exc_info=True)
+                        popped_rt.realtime_runtime = None
                     thread_envs = getattr(popped_rt, "thread_environments", None)
                     if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
                         try:
@@ -5190,8 +5250,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_unsubscribe(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        subscribers = self._thread_subscribers.get(tid)
+        will_unload = not subscribers or subscribers == {session}
+        if will_unload:
+            rt = self._thread_runtimes.get((self._store_id(), tid))
+            realtime_rt = getattr(rt, "realtime_runtime", None) if rt is not None else None
+            if realtime_rt is not None:
+                try:
+                    await realtime_rt.aclose()
+                except Exception:
+                    pass
+                rt.realtime_runtime = None
+            await self._notify_thread_status_changed(
+                tid,
+                {"type": "notLoaded"},
+                trigger_session=session,
+                force=True,
+            )
+            await self._notify_thread_subscribers(
+                tid,
+                "thread/closed",
+                {"threadId": tid},
+                trigger_session=session,
+            )
+            self._loaded_threads.discard(tid)
         self._unsubscribe_thread(tid, session)
-        self._loaded_threads.discard(tid)
         return {"status": "unsubscribed"}
 
     async def handle_thread_loaded_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -5286,19 +5369,154 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
             pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
             focus = str(params.get("focus") or "").strip()
+            compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
+            started_ms = int(time.time() * 1000)
+            started_sec = started_ms // 1000
+
+            from backend.agent.run_context import RunContext
+            from backend.app_server.turn_bridge import build_thread_permission_context
+            from backend.hooks.manager import load_hook_manager_for_workspace
+            from backend.permissions.checker import PermissionChecker
+            from backend.permissions.context import ToolExecutionContext
+
+            async def _emit_compact_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
+                if event_type in {"hook.started", "hook.completed"} and isinstance(event_data.get("run"), Mapping):
+                    wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
+                    await session.notify(wire_method, {
+                        "threadId": tid,
+                        "turnId": compact_turn_id,
+                        "run": copy.deepcopy(dict(event_data["run"])),
+                    })
+
+            hook_manager = load_hook_manager_for_workspace(
+                cwd,
+                config_layer_stack=config.config_layer_stack,
+                session_id=tid,
+                owner_session_id=tid,
+            )
+            perm_checker = PermissionChecker(config.permissions, cwd)
+            perm_ctx = build_thread_permission_context(
+                record,
+                params,
+                permission_checker=perm_checker,
+                cwd=cwd,
+                thread_id=tid,
+            )
+            hook_context = ToolExecutionContext(
+                permission=perm_ctx,
+                session_id=tid,
+                conversation_id=tid,
+                workspace_root=cwd,
+                turn_id=compact_turn_id,
+                llm=llm_adapter,
+                emit_event=_emit_compact_hook_event,
+                run_context=RunContext(context_builder=context_builder, hook_manager=hook_manager),
+                metadata={
+                    "hook_session_id": tid,
+                    "conversation_id": tid,
+                    "turn_id": compact_turn_id,
+                    "run_id": compact_turn_id,
+                    "model": config.llm.model,
+                    "emit_hook_lifecycle_events": True,
+                },
+            )
+            hook_manager.bind_runtime(llm=llm_adapter, tool_registry=None, tool_context=hook_context)
+            context_builder.bind_hook_manager(hook_manager)
+
+            turn_started_emitted = False
+            await self._notify_thread_status_changed(
+                tid,
+                {"type": "active", "activeFlags": []},
+                trigger_session=session,
+            )
+            await session.notify("turn/started", {
+                "threadId": tid,
+                "turn": {
+                    "id": compact_turn_id,
+                    "rootTurnId": compact_turn_id,
+                    "items": [],
+                    "itemsView": "full",
+                    "status": "inProgress",
+                    "error": None,
+                    "startedAt": started_sec,
+                    "completedAt": None,
+                    "durationMs": None,
+                },
+            })
+            turn_started_emitted = True
+            await session.notify("item/started", {
+                "threadId": tid,
+                "turnId": compact_turn_id,
+                "startedAtMs": started_ms,
+                "item": {
+                    "id": compact_turn_id,
+                    "type": "contextCompaction",
+                    "startedAtMs": started_ms,
+                    "completedAtMs": None,
+                },
+            })
             try:
                 summary = await context_builder.compact(focus=focus, manual=True)
             except CompactionNoopError as exc:
+                fail_ms = int(time.time() * 1000)
+                await session.notify("turn/completed", {
+                    "threadId": tid,
+                    "turn": {
+                        "id": compact_turn_id,
+                        "rootTurnId": compact_turn_id,
+                        "items": [],
+                        "itemsView": "full",
+                        "status": "failed",
+                        "error": {"message": str(exc) or "Nothing to compact"},
+                        "startedAt": started_sec,
+                        "completedAt": fail_ms // 1000,
+                        "durationMs": max(0, fail_ms - started_ms),
+                    },
+                })
+                await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
                 raise JsonRpcError(INVALID_PARAMS, str(exc) or "Nothing to compact") from exc
-            except JsonRpcError:
+            except JsonRpcError as exc:
+                if turn_started_emitted:
+                    fail_ms = int(time.time() * 1000)
+                    await session.notify("turn/completed", {
+                        "threadId": tid,
+                        "turn": {
+                            "id": compact_turn_id,
+                            "rootTurnId": compact_turn_id,
+                            "items": [],
+                            "itemsView": "full",
+                            "status": "failed",
+                            "error": {"message": exc.message},
+                            "startedAt": started_sec,
+                            "completedAt": fail_ms // 1000,
+                            "durationMs": max(0, fail_ms - started_ms),
+                        },
+                    })
+                    await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                 raise
             except Exception as exc:
+                if turn_started_emitted:
+                    fail_ms = int(time.time() * 1000)
+                    await session.notify("turn/completed", {
+                        "threadId": tid,
+                        "turn": {
+                            "id": compact_turn_id,
+                            "rootTurnId": compact_turn_id,
+                            "items": [],
+                            "itemsView": "full",
+                            "status": "failed",
+                            "error": {"message": f"Context compaction failed: {exc}"},
+                            "startedAt": started_sec,
+                            "completedAt": fail_ms // 1000,
+                            "durationMs": max(0, fail_ms - started_ms),
+                        },
+                    })
+                    await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                 raise JsonRpcError(INTERNAL_ERROR, f"Context compaction failed: {exc}") from exc
 
             saved_snapshot = context_builder.export_snapshot()
             _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
             summary_text = str(summary or "").strip()
-            compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
             _append_compaction_checkpoint(
                 saved_snapshot,
                 compaction_id=compact_turn_id,
@@ -5310,7 +5528,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "id": compact_turn_id,
                 "source": "manual",
                 "status": "completed",
-                "started_at": now_ms,
+                "started_at": started_ms,
                 "finished_at": now_ms,
             }
             committed = await to_thread_cancel_safe(
@@ -5325,7 +5543,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
             if committed is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
+            completed_v2_item = {
+                "id": compact_turn_id,
+                "type": "contextCompaction",
+                "startedAtMs": started_ms,
+                "completedAtMs": now_ms,
+            }
+            await session.notify("item/completed", {
+                "threadId": tid,
+                "turnId": compact_turn_id,
+                "completedAtMs": now_ms,
+                "item": completed_v2_item,
+            })
             await session.notify("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
+            await session.notify("turn/completed", {
+                "threadId": tid,
+                "turn": {
+                    "id": compact_turn_id,
+                    "rootTurnId": compact_turn_id,
+                    "items": [completed_v2_item],
+                    "itemsView": "full",
+                    "status": "completed",
+                    "error": None,
+                    "startedAt": started_sec,
+                    "completedAt": now_ms // 1000,
+                    "durationMs": max(0, now_ms - started_ms),
+                },
+            })
+            await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
             return {"turnId": compact_turn_id, "summary": summary_text}
         finally:
             guards.end(claim)
@@ -5803,7 +6048,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         ]
         if self.runtime_skill_roots is None:
             self.runtime_skill_roots = RuntimeSkillRoots(
-                lambda: session.notify("skills/changed", {"roots": list(self._extra_skill_roots)})
+                lambda: session.notify("skills/changed", {})
             )
             self._owns_skill_roots = True
 
@@ -5818,7 +6063,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._extra_skill_roots = previous_roots
             raise
         if not self._owns_skill_roots:
-            await session.notify("skills/changed", {"roots": list(self._extra_skill_roots)})
+            await session.notify("skills/changed", {})
         self._invalidate_skills_cache()
         return {}
 
@@ -5922,6 +6167,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         resource_templates_payload = []
                         resource_templates_error = str(exc) or type(exc).__name__
 
+            raw_tool_list_meta = getattr(client, "tool_list_meta", None) if client is not None else None
+            tool_list_meta = copy.deepcopy(dict(raw_tool_list_meta)) if isinstance(raw_tool_list_meta, Mapping) else None
             data.append({
                 "name": name,
                 "runtimeStatus": _map_mcp_runtime_status(entry),
@@ -5929,13 +6176,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "httpOrigin": _mcp_http_origin(config),
                 "serverInfo": server_info,
                 "serverCapabilities": _serialize_mcp_capabilities(client, entry),
-                "toolListMeta": None,
+                "toolListMeta": tool_list_meta,
                 "tools": serialized_tools,
                 "toolsError": tools_error,
                 "resources": resources_payload,
-                "resourcesError": resources_error,
                 "resourceTemplates": resource_templates_payload,
-                "resourceTemplatesError": resource_templates_error,
                 "authStatus": _map_mcp_auth_status(entry.get("auth_status"), config),
             })
 
@@ -6801,20 +7046,41 @@ class AppServerService(AppServerExtendedHandlersMixin):
         user_item_id = f"user-{uuid.uuid4().hex[:12]}"
         cmd_item_id = f"cmd-{uuid.uuid4().hex[:12]}"
         started_ms = int(time.time() * 1000)
+        started_sec = started_ms // 1000
 
+        await self._notify_thread_status_changed(
+            tid,
+            {"type": "active", "activeFlags": []},
+            trigger_session=session,
+        )
         await session.notify("turn/started", {
             "threadId": tid,
-            "turn": {"id": turn_id, "status": "inProgress", "items": []},
+            "turn": {
+                "id": turn_id,
+                "rootTurnId": turn_id,
+                "items": [],
+                "itemsView": "full",
+                "status": "inProgress",
+                "error": None,
+                "startedAt": started_sec,
+                "completedAt": None,
+                "durationMs": None,
+            },
         })
+        started_cmd_item = build_v2_tool_item(
+            cmd_item_id,
+            "run_command",
+            {"command": command, "cwd": str(run_cwd)},
+            status="inProgress",
+            command_source="userShell",
+        )
+        started_cmd_item["startedAtMs"] = started_ms
+        started_cmd_item["completedAtMs"] = None
         await session.notify("item/started", {
             "threadId": tid,
             "turnId": turn_id,
-            "item": build_v2_tool_item(
-                cmd_item_id,
-                "run_command",
-                {"command": command, "cwd": str(run_cwd)},
-                status="inProgress",
-            ),
+            "startedAtMs": started_ms,
+            "item": started_cmd_item,
         })
 
         max_output_bytes = 256 * 1024
@@ -6871,7 +7137,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             output=aggregated_output,
             is_error=is_error,
             exit_code=exit_code,
+            command_source="userShell",
+            duration_ms=duration_ms,
         )
+        completed_item["startedAtMs"] = started_ms
+        completed_item["completedAtMs"] = completed_ms
 
         latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if latest is not None:
@@ -6912,12 +7182,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
         await session.notify("item/completed", {
             "threadId": tid,
             "turnId": turn_id,
+            "completedAtMs": completed_ms,
             "item": completed_item,
         })
         await session.notify("turn/completed", {
             "threadId": tid,
-            "turn": {"id": turn_id, "status": "completed"},
+            "turn": {
+                "id": turn_id,
+                "rootTurnId": turn_id,
+                "items": [completed_item],
+                "itemsView": "full",
+                "status": "completed",
+                "error": None,
+                "startedAt": started_sec,
+                "completedAt": completed_ms // 1000,
+                "durationMs": duration_ms,
+            },
         })
+        await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
 
         return {
             "threadId": tid,
@@ -8010,64 +8292,247 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         return voices()
 
+    def _build_realtime_config_for_thread(self, record: Any) -> Any:
+        from backend.realtime.session import _realtime_config
+
+        cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        config = load_config(cwd=cwd)
+        llm = config.llm
+        selection = dict(getattr(record, "model_selection", None) or {})
+        provider = str(selection.get("provider") or llm.provider).strip() or llm.provider
+        model = str(selection.get("model") or llm.model).strip() or llm.model
+        configured_provider = bool(llm.api_key or llm.default_headers)
+        if provider != llm.provider or model != llm.model:
+            llm = replace(llm, provider=provider, model=model)
+        return _realtime_config(config, llm, configured_provider=configured_provider)
+
     async def handle_thread_realtime_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = await self._require_existing_thread(params)
-        voice = str(params.get("voice") or "alloy").strip()
-        if not voice:
-            raise JsonRpcError(INVALID_PARAMS, "voice must be a non-empty string")
-        version = str(params.get("version") or "v2").strip()
-        if version not in {"v1", "v2", "v3"}:
-            raise JsonRpcError(INVALID_PARAMS, "version must be v1, v2, or v3")
-        raw_instructions = params.get("instructions")
-        instructions = raw_instructions.strip() if isinstance(raw_instructions, str) else ""
-        entry = {
-            "sessionId": f"rt_{uuid.uuid4().hex[:12]}",
-            "threadId": tid,
-            "voice": voice,
-            "version": version,
-            "instructions": instructions,
-            "active": True,
-            "startedAtMs": int(time.time() * 1000),
-            "items": [],
-        }
-        self._realtime_sessions[tid] = entry
-        snapshot = copy.deepcopy(entry)
-        await session.notify("thread/realtime/started", {"threadId": tid, "session": snapshot})
-        return {"threadId": tid, "session": copy.deepcopy(snapshot)}
+        from datetime import datetime, timezone
+        from pydantic import ValidationError
+        from backend.agent.context import ContextBuilder
+        from backend.realtime.protocol import Start, handoff_delegation_fragment
+        from backend.realtime.runtime import RealtimeRuntime
+        from backend.realtime.session import startup_context
 
-    async def handle_thread_realtime_append_text(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
-        entry = self._realtime_sessions.get(tid)
-        if entry is None:
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None or getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_PARAMS, f"Thread does not exist or is archived: {tid}")
+        try:
+            start_params = Start.model_validate(dict(params))
+        except ValidationError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+        rt_config = await to_thread_cancel_safe(self._build_realtime_config_for_thread, record)
+        if not rt_config.configured:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "The selected provider has no configured realtime endpoint/authentication",
+            )
+
+        owner = self.thread_runtime(self._store_id(), tid)
+        self._subscribe_thread(tid, session)
+        self._loaded_threads.add(tid)
+        self._realtime_sessions.pop(tid, None)
+
+        async def _emit(payload: dict[str, Any]) -> None:
+            method = str(payload.get("type") or "").strip()
+            if not method:
+                return
+            wire_params = {
+                k: copy.deepcopy(v)
+                for k, v in payload.items()
+                if k not in {"type", "conversation_id", "timestamp"}
+            }
+            wire_params.setdefault("threadId", tid)
+            await self._notify_thread_subscribers(tid, method, wire_params, trigger_session=session)
+
+        async def _commit(item: dict[str, Any]) -> None:
+            kind = str(item.get("type") or "")
+            message = {
+                "id": str(item.get("id") or f"rti_{uuid.uuid4().hex[:12]}"),
+                "role": item["role"] if kind == "transcriptSegment" and "role" in item else "assistant",
+                "content": item["text"] if kind == "transcriptSegment" and "text" in item else "",
+                "blocks": [{"type": "realtime", "item": copy.deepcopy(item)}],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            saved = await to_thread_cancel_safe(self.repository.upsert_transcript_message, tid, message)
+            if saved is None:
+                raise ValueError("The realtime thread disappeared before its timeline item was saved")
+
+        async def _delegate(prompt_text: str, delegation: Any) -> bool:
+            wrapped = handoff_delegation_fragment(prompt_text, getattr(delegation, "transcript_delta", ""))
+            active_ids = self._active_turn_ids_for(tid)
+            if active_ids:
+                target_turn_id = active_ids[-1]
+                delegation.turn_id = target_turn_id
+                await self.handle_turn_steer(
+                    {
+                        "threadId": tid,
+                        "expectedTurnId": target_turn_id,
+                        "input": [{"type": "text", "text": wrapped}],
+                    },
+                    session,
+                )
+                return True
+            started = await self.handle_turn_start(
+                {
+                    "threadId": tid,
+                    "input": [{"type": "text", "text": wrapped}],
+                },
+                session,
+            )
+            turn_obj = started.get("turn") if isinstance(started, Mapping) else None
+            if isinstance(turn_obj, Mapping) and turn_obj.get("id"):
+                delegation.turn_id = str(turn_obj["id"])
+            return False
+
+        async def _record_tail(text: str, identity: str) -> None:
+            current = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if current is None:
+                raise ValueError("The realtime thread disappeared before its transcript context was saved")
+            builder = ContextBuilder(
+                conversation_id=tid,
+                workspace_root=current.execution_cwd or current.workspace_root or self.default_workspace,
+            )
+            builder.load_snapshot(dict(current.context_snapshot or {}))
+            builder.append_realtime_transcript_tail(text, identity)
+            exported = builder.export_snapshot()
+            _carry_app_server_snapshot_keys(getattr(current, "context_snapshot", None), exported)
+            committed = await to_thread_cancel_safe(
+                self.repository.commit_turn_projection,
+                tid,
+                assistant_message=None,
+                context_snapshot=exported,
+                expected_revision=current.revision,
+            )
+            if committed is None:
+                raise ValueError("The realtime thread disappeared before its transcript context was saved")
+
+        def _track_admission(_task: asyncio.Task[Any]) -> None:
+            return None
+
+        def _active_changed() -> None:
+            return None
+
+        try:
+            runtime = RealtimeRuntime(
+                rt_config,
+                start_params,
+                emit=_emit,
+                commit=_commit,
+                delegate=_delegate,
+                record_tail=_record_tail,
+                track_admission=_track_admission,
+                startup_context=(
+                    rt_config.startup_context
+                    if rt_config.startup_context is not None
+                    else startup_context(record)
+                ),
+                active_changed=_active_changed,
+            )
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+        while (previous := getattr(owner, "realtime_runtime", None)) is not None:
+            await previous.aclose()
+            if getattr(owner, "realtime_runtime", None) is previous:
+                owner.realtime_runtime = None
+        owner.realtime_runtime = runtime
+        runtime.launch()
+        return {}
+
+    async def handle_thread_realtime_append_audio(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from backend.realtime.protocol import AppendAudio
+
+        tid = await self._require_existing_thread(params)
+        try:
+            parsed = AppendAudio.model_validate(dict(params))
+        except ValidationError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        runtime = getattr(owner, "realtime_runtime", None) if owner is not None else None
+        if runtime is None or not getattr(runtime, "active", False):
             raise JsonRpcError(INVALID_PARAMS, f"No active realtime session for thread: {tid}")
-        text = params.get("text")
-        if not isinstance(text, str) or not text.strip():
-            raise JsonRpcError(INVALID_PARAMS, "text must be a non-empty string")
-        role = str(params.get("role") or "user").strip()
-        if role not in {"user", "assistant", "developer"}:
-            raise JsonRpcError(INVALID_PARAMS, "role must be user, assistant, or developer")
-        item = {
-            "id": f"rti_{uuid.uuid4().hex[:12]}",
-            "role": role,
-            "text": text,
-            "createdAtMs": int(time.time() * 1000),
-        }
-        entry["items"].append(item)
-        item_copy = copy.deepcopy(item)
-        await session.notify("thread/realtime/itemAdded", {"threadId": tid, "item": item_copy})
-        return {"threadId": tid, "item": copy.deepcopy(item_copy)}
+        try:
+            await runtime.append_audio(parsed.audio)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        return {}
 
-    async def handle_thread_realtime_stop(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_thread_realtime_append_text(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from backend.realtime.protocol import AppendText
+
         tid = await self._require_existing_thread(params)
-        entry = self._realtime_sessions.pop(tid, None)
-        if entry is not None:
-            await session.notify("thread/realtime/stopped", {"threadId": tid, "sessionId": entry["sessionId"]})
-        return {"threadId": tid, "stopped": entry is not None}
+        try:
+            parsed = AppendText.model_validate(dict(params))
+        except ValidationError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        runtime = getattr(owner, "realtime_runtime", None) if owner is not None else None
+        if runtime is None or not getattr(runtime, "active", False):
+            raise JsonRpcError(INVALID_PARAMS, f"No active realtime session for thread: {tid}")
+        try:
+            await runtime.append_text(parsed.text, parsed.role)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        return {}
+
+    async def handle_thread_realtime_append_speech(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from backend.realtime.protocol import AppendSpeech
+
+        tid = await self._require_existing_thread(params)
+        try:
+            parsed = AppendSpeech.model_validate(dict(params))
+        except ValidationError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        runtime = getattr(owner, "realtime_runtime", None) if owner is not None else None
+        if runtime is None or not getattr(runtime, "active", False):
+            raise JsonRpcError(INVALID_PARAMS, f"No active realtime session for thread: {tid}")
+        try:
+            await runtime.append_speech(parsed.text)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        return {}
+
+    async def handle_thread_realtime_stop(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from backend.realtime.protocol import Thread
+
+        tid = await self._require_existing_thread(params)
+        try:
+            Thread.model_validate(dict(params))
+        except ValidationError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        runtime = getattr(owner, "realtime_runtime", None) if owner is not None else None
+        if runtime is not None:
+            await runtime.aclose()
+            if getattr(owner, "realtime_runtime", None) is runtime:
+                owner.realtime_runtime = None
+        self._realtime_sessions.pop(tid, None)
+        return {}
 
     async def handle_thread_realtime_status(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
-        entry = self._realtime_sessions.get(tid)
-        return {"threadId": tid, "active": entry is not None, "session": copy.deepcopy(entry)}
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        runtime = getattr(owner, "realtime_runtime", None) if owner is not None else None
+        is_active = bool(runtime is not None and getattr(runtime, "active", False))
+        session_info = (
+            {
+                "realtimeSessionId": runtime.connection.session_id,
+                "version": runtime.connection.version,
+                "active": is_active,
+                "started": bool(getattr(runtime, "started", False)),
+            }
+            if runtime is not None and is_active
+            else None
+        )
+        return {"threadId": tid, "active": is_active, "session": session_info}
 
     def _find_live_session_entry(self, params: Mapping[str, Any]) -> tuple[str, dict[str, Any], str]:
         sid = str(params.get("sessionId") or "").strip()

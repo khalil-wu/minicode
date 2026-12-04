@@ -458,7 +458,7 @@ def test_mcp_deferral_rejects_fenced_bom_extra_keys_and_app_ui() -> None:
     plain = _item([{"type": "text", "text": "hello world"}])
     assert _defer_item_output(plain, {"mcpToolCall": True}) is True
     assert plain["result"]["content"] == []
-    assert plain["aggregatedOutput"] is None
+    assert "aggregatedOutput" not in plain or plain["aggregatedOutput"] is None
 
     # JSON / BOM+JSON / fenced code / extra keys / _meta / mcpAppResourceUri / codex_app -> NOT deferred
     meta_item = build_v2_tool_item(
