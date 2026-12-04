@@ -222,6 +222,15 @@ def _assert_real_local_directory(directory: Path) -> None:
         raise PermissionError("generated image directory is not a real directory")
 
 
+def _ensure_real_local_directory(directory: Path) -> None:
+    """Create `directory` without ever creating subdirectories through a symlinked parent."""
+    if os.path.lexists(directory):
+        _assert_real_local_directory(directory)
+        return
+    directory.mkdir(parents=False, exist_ok=True)
+    _assert_real_local_directory(directory)
+
+
 def _write_local_no_overwrite(path: Path, raw: bytes) -> None:
     if os.path.lexists(path):
         raise FileExistsError("generated image destination already exists")
@@ -261,12 +270,13 @@ async def save_default_generated_image(
             raw = base64.b64decode(cleaned, validate=True)
             if len(raw) > MAX_EXECUTOR_GENERATED_IMAGE_BYTES:
                 raise ValueError("generated image exceeds the executor file size limit")
-            target = image_generation_artifact_path(Path(save_root), session_id, call_id, ext)
+            base_root = Path(save_root)
+            target = image_generation_artifact_path(base_root, session_id, call_id, ext)
             output_dir = target.parent
-            root_dir = Path(save_root) / GENERATED_IMAGE_ARTIFACTS_DIR
-            await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(_assert_real_local_directory, root_dir)
-            await asyncio.to_thread(_assert_real_local_directory, output_dir)
+            root_dir = base_root / GENERATED_IMAGE_ARTIFACTS_DIR
+            await asyncio.to_thread(base_root.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(_ensure_real_local_directory, root_dir)
+            await asyncio.to_thread(_ensure_real_local_directory, output_dir)
             await asyncio.to_thread(_write_local_no_overwrite, target, raw)
             return str(output_dir), str(target)
 
@@ -286,12 +296,17 @@ async def save_default_generated_image(
                 target_path = service.resolve(f"{GENERATED_IMAGE_ARTIFACTS_DIR}/{filename}")
                 if not service.scope.resolve_access(target_path.uri).can_write:
                     raise PermissionError("generated image directory is not writable in executor scope")
-                await service.filesystem.create_directory(
-                    output_dir_path.uri,
-                    sandbox=service.sandbox,
-                    recursive=True,
-                    follow_symlinks=True,
-                )
+                existing_meta = await service.metadata(output_dir_path)
+                if existing_meta is not None:
+                    if existing_meta.get("isSymlink") or not existing_meta.get("isDirectory"):
+                        raise PermissionError("generated image directory is not a real directory")
+                else:
+                    await service.filesystem.create_directory(
+                        output_dir_path.uri,
+                        sandbox=service.sandbox,
+                        recursive=False,
+                        follow_symlinks=False,
+                    )
                 parent_meta = await service.filesystem.get_metadata(
                     output_dir_path.uri,
                     sandbox=service.sandbox,
@@ -309,9 +324,8 @@ async def save_default_generated_image(
             return None
         workspace = Path(context.workspace_root).expanduser().resolve()
         output_dir = workspace / GENERATED_IMAGE_ARTIFACTS_DIR
+        await asyncio.to_thread(_ensure_real_local_directory, output_dir)
         target = local_image_path(str(output_dir / filename), context, write=True)
-        await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(_assert_real_local_directory, output_dir)
         await asyncio.to_thread(_write_local_no_overwrite, target, raw)
         return str(output_dir), str(target)
     except Exception as exc:

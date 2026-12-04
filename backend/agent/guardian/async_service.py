@@ -229,7 +229,11 @@ class GuardianAsyncService:
 
     def _conversation_for(self, context, sampler, config):
         key = self._backend_key(context), config
-        if key != self.conversation_key:
+        invalidated_existing = (
+            config.classifier_mode == "conversation"
+            and (self.conversation is None or not self.conversation.valid)
+        )
+        if key != self.conversation_key or invalidated_existing:
             if self.conversation is not None:
                 self.conversation.invalidate()
             self.conversation_key = key
@@ -520,9 +524,21 @@ class GuardianAsyncService:
                 "sampled_at": sampled_at, "persist_scores": config.persist_scores})
             journal = context.run_context.execution_journal if context.run_context is not None else None
             if accepted and config.persist_scores and journal is not None:
-                journal.append_lifecycle("security_risk_score", {"visibility": "debug", "metadata": {
-                    "scores": {"action_risk": 1. if result == "high" else 0.}, "call_id": call_id,
-                    "action": json.loads(action), "sampled_at": sampled_at}})
+                from backend.async_cleanup import to_thread_cancel_safe
+
+                await to_thread_cancel_safe(
+                    journal.append_lifecycle,
+                    "security_risk_score",
+                    {
+                        "visibility": "debug",
+                        "metadata": {
+                            "scores": {"action_risk": 1.0 if result == "high" else 0.0},
+                            "call_id": call_id,
+                            "action": json.loads(action),
+                            "sampled_at": sampled_at,
+                        },
+                    },
+                )
         except asyncio.CancelledError:
             superseded = True
             raise

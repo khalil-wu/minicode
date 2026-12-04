@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 import hashlib
+import os
 from pathlib import Path
 import stat
 from uuid import uuid4
@@ -17,11 +19,16 @@ from backend.workspace.executor_service import executor_registration_id, not_fou
 
 
 MAX_CONTENT_BYTES = 5 * 1024 * 1024  # Source worker uke: default and hard maximum.
+MAX_SESSION_SNAPSHOTS = 64
 
 
 class StaleGitSnapshot(RuntimeError):
     def __init__(self):
         super().__init__("The displayed Git snapshot changed; refresh Changes before loading its contents.")
+
+
+class UnsafeReviewPathError(PermissionError):
+    """Raised when a Git review disk read attempts to follow a symlink or escape workspace root."""
 
 
 @dataclass
@@ -37,21 +44,42 @@ class ReviewSnapshot:
     comparison: dict = field(default_factory=dict)
 
 
-def _snapshots(session) -> dict:
-    if not hasattr(session, "_git_review_snapshots"):
-        session._git_review_snapshots = {}
-    return session._git_review_snapshots
+def _snapshots(session) -> OrderedDict:
+    existing = getattr(session, "_git_review_snapshots", None)
+    if not isinstance(existing, OrderedDict):
+        existing = OrderedDict(existing) if isinstance(existing, dict) else OrderedDict()
+        session._git_review_snapshots = existing
+    return existing
 
 
 def begin_snapshot(session, conversation_id: str, source: str, hide_whitespace: bool) -> ReviewSnapshot:
     snapshot = ReviewSnapshot(uuid4().hex, source, hide_whitespace)
-    _snapshots(session)[(conversation_id, source)] = snapshot
+    snapshots = _snapshots(session)
+    key = (conversation_id, source)
+    snapshots.pop(key, None)
+    snapshots[key] = snapshot
+    while len(snapshots) > MAX_SESSION_SNAPSHOTS:
+        snapshots.popitem(last=False)
     return snapshot
 
 
+def clear_snapshots(session, conversation_id: str | None = None) -> None:
+    snapshots = _snapshots(session)
+    if conversation_id is None:
+        snapshots.clear()
+        return
+    for key in [k for k in snapshots if k[0] == conversation_id]:
+        snapshots.pop(key, None)
+
+
 def current_snapshot(session, conversation_id, source, generation) -> ReviewSnapshot | None:
-    snapshot = _snapshots(session).get((conversation_id, source))
-    return snapshot if snapshot is not None and snapshot.generation == generation else None
+    snapshots = _snapshots(session)
+    key = (conversation_id, source)
+    snapshot = snapshots.get(key)
+    if snapshot is not None and snapshot.generation == generation:
+        snapshots.move_to_end(key)
+        return snapshot
+    return None
 
 
 def _execution(root, service) -> tuple:
@@ -82,9 +110,18 @@ async def _working_oids(root, paths, service, *, raw=False, flags=()) -> dict[st
         batches.append(batch)
     values = {}
     for batch in batches:
-        output = await _read_git(root, *flags, "hash-object", *(["--no-filters"] if raw else []),
-            "--", *batch, service=service)
-        values.update(zip(batch, output.splitlines(), strict=True))
+        try:
+            output = await _read_git(root, *flags, "hash-object", *(["--no-filters"] if raw else []),
+                "--", *batch, service=service)
+        except GitCommandError as error:
+            detail = (error.stderr or str(error)).lower()
+            if any(marker in detail for marker in ("no such file", "cannot open", "could not open", "unable to hash", "not a regular file")):
+                raise StaleGitSnapshot() from error
+            raise
+        lines = output.splitlines()
+        if len(lines) != len(batch):
+            raise StaleGitSnapshot()
+        values.update(zip(batch, lines, strict=True))
     return values
 
 
@@ -152,12 +189,48 @@ class ContentTooLarge(ValueError):
         super().__init__(f"Content exceeds {limit} bytes")
 
 
+def _assert_safe_local_review_path(root: str | Path, name: str) -> Path:
+    """Verify `root / name` stays inside `root` without crossing or ending on any symlink."""
+    resolved_root = Path(root).expanduser().resolve()
+    rel = Path(name)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise UnsafeReviewPathError(f"Review path escapes workspace root: {name}")
+    current = resolved_root
+    for part in rel.parts:
+        if not part or part == ".":
+            continue
+        current = current / part
+        st = current.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            raise UnsafeReviewPathError(f"Refusing to follow symlink in Git review: {name}")
+    target = resolved_root / rel
+    st = target.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise UnsafeReviewPathError(f"Git review disk read requires a regular non-symlink file: {name}")
+    resolved_target = target.resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise UnsafeReviewPathError(f"Review path escapes workspace root: {name}")
+    return target
+
+
 def _local_bytes(root, name, limit):
-    path = Path(root) / name
-    if path.stat().st_size > limit:
-        raise ContentTooLarge(limit)
-    with path.open("rb") as file:
-        contents = file.read(limit + 1)
+    path = _assert_safe_local_review_path(root, name)
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeReviewPathError(f"Git review disk read requires a regular file: {name}")
+        if st.st_size > limit:
+            raise ContentTooLarge(limit)
+        with os.fdopen(fd, "rb") as file:
+            fd = -1
+            contents = file.read(limit + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if len(contents) > limit:
         raise ContentTooLarge(limit)
     return contents
@@ -166,8 +239,25 @@ def _local_bytes(root, name, limit):
 async def _disk_bytes(root, name, service, limit):
     if service is None:
         return await asyncio.to_thread(_local_bytes, root, name, limit)
+    rel = Path(name)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise UnsafeReviewPathError(f"Review path escapes workspace root: {name}")
+    # Verify no intermediate directory component or target file is a symlink.
+    prefix_parts: list[str] = []
+    for part in rel.parts[:-1]:
+        if not part or part == ".":
+            continue
+        prefix_parts.append(part)
+        ancestor = service.resolve_workspace_path("/".join(prefix_parts))
+        ancestor_info = await service.filesystem.get_metadata(
+            ancestor.uri, sandbox=None, follow_symlinks=False
+        )
+        if ancestor_info.get("isSymlink") or not ancestor_info.get("isDirectory"):
+            raise UnsafeReviewPathError(f"Refusing to follow symlink directory in Git review: {name}")
     path = service.resolve_workspace_path(name)
-    info = await service.filesystem.get_metadata(path.uri, sandbox=None)
+    info = await service.filesystem.get_metadata(path.uri, sandbox=None, follow_symlinks=False)
+    if info.get("isSymlink") or not info.get("isFile"):
+        raise UnsafeReviewPathError(f"Refusing to follow symlink or non-file in Git review: {name}")
     if info["size"] > limit:
         raise ContentTooLarge(limit)
     contents = bytearray()
@@ -277,6 +367,8 @@ async def file_contents(session, conversation_id, snapshot, root, service, reque
             results.append(success)
         except ContentTooLarge:
             results.append({**row, "type": "error", "error": {"type": "too-large", "limit_bytes": limit}})
+        except UnsafeReviewPathError:
+            results.append({**row, "type": "error", "error": {"type": "not-found"}})
         except (OSError, ExecutorRpcError) as error:
             if not_found(error):
                 results.append({**row, "type": "error", "error": {"type": "not-found"}})

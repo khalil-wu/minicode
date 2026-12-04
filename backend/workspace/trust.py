@@ -6,7 +6,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from backend.config import DATA_ROOT
+from backend.config import DATA_ROOT, STATE_ROOT
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 
 
@@ -14,7 +14,12 @@ TRUSTED_WORKSPACES_FILE = Path(DATA_ROOT) / "trusted_workspaces.json"
 
 
 def _user_config_toml_path(state_root: Path | None = None) -> Path:
-    base = Path(state_root).expanduser() if state_root is not None else Path(DATA_ROOT)
+    if state_root is not None:
+        base = Path(state_root).expanduser()
+    else:
+        import backend.config as _config_mod
+
+        base = Path(_config_mod.STATE_ROOT)
     return base / "config.toml"
 
 

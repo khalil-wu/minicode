@@ -5,7 +5,6 @@ import ipaddress
 import os
 import re
 import socket
-import ssl
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -14,8 +13,22 @@ from urllib.parse import urlsplit
 import httpcore
 import httpx
 
+from backend.application_network import (
+    ApplicationNetworkDenied,
+    application_http_ssl_context,
+    application_network_policy,
+)
 
 _ENV_REFERENCE_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}|\$([A-Z_][A-Z0-9_]*)")
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "metadata.aws.internal",
+    "instance-data",
+})
+MAX_HTTP_HOOK_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -27,9 +40,77 @@ class HttpHookResponse:
     aborted: bool = False
 
 
+def _wildcard_regex(pattern: str, *, star_pattern: str) -> re.Pattern[str]:
+    return re.compile("^" + re.escape(pattern).replace(r"\*", star_pattern) + "$")
+
+
+def _split_pattern_authority(authority: str) -> tuple[str, str | None]:
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end >= 0:
+            host = authority[: end + 1]
+            rest = authority[end + 1 :]
+            if rest.startswith(":"):
+                return host.lower(), rest[1:]
+            return host.lower(), None
+    if ":" in authority:
+        host, port = authority.rsplit(":", 1)
+        return host.lower(), port
+    return authority.lower(), None
+
+
 def url_matches_pattern(url: str, pattern: str) -> bool:
-    expression = re.escape(pattern).replace(r"\*", ".*")
-    return re.fullmatch(expression, url) is not None
+    """Match a hook URL against an allowlist pattern without letting `*` cross authority boundaries."""
+    raw_url = str(url or "").strip()
+    raw_pattern = str(pattern or "").strip()
+    if not raw_url or not raw_pattern:
+        return False
+    parsed_url = urlsplit(raw_url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+        return False
+    # Never allow URL userinfo (user:pass@host) to match any allowlist pattern.
+    if parsed_url.username is not None or parsed_url.password is not None:
+        return False
+    if "://" not in raw_pattern:
+        return False
+    pat_scheme, pat_rest = raw_pattern.split("://", 1)
+    if "/" in pat_rest:
+        pat_authority, pat_tail = pat_rest.split("/", 1)
+        pat_path = "/" + pat_tail
+    else:
+        pat_authority, pat_path = pat_rest, ""
+    if "@" in pat_authority:
+        return False
+    if _wildcard_regex(pat_scheme.lower(), star_pattern=r"[a-z0-9+.-]*").fullmatch(parsed_url.scheme) is None:
+        return False
+
+    pat_host, pat_port = _split_pattern_authority(pat_authority)
+    url_host = (
+        f"[{parsed_url.hostname.lower()}]"
+        if ":" in parsed_url.hostname and not parsed_url.hostname.startswith("[")
+        else parsed_url.hostname.lower()
+    )
+    # `*` in host cannot match `/`, `@`, `:`, `?`, or `#`.
+    if _wildcard_regex(pat_host, star_pattern=r"[^/@:?#]*").fullmatch(url_host) is None:
+        return False
+
+    url_port = parsed_url.port
+    default_port = 443 if parsed_url.scheme == "https" else 80
+    if pat_port is not None:
+        effective_port = str(url_port if url_port is not None else default_port)
+        if _wildcard_regex(pat_port, star_pattern=r"[0-9]*").fullmatch(effective_port) is None:
+            return False
+    elif url_port is not None and url_port != default_port:
+        return False
+
+    url_path = parsed_url.path or ""
+    if parsed_url.query:
+        url_path += "?" + parsed_url.query
+    if parsed_url.fragment:
+        url_path += "#" + parsed_url.fragment
+    if not pat_path:
+        return url_path in {"", "/"}
+    return _wildcard_regex(pat_path, star_pattern=r".*").fullmatch(url_path) is not None
 
 
 def interpolate_header_value(
@@ -44,6 +125,22 @@ def interpolate_header_value(
     return _ENV_REFERENCE_RE.sub(replace, value).replace("\r", "").replace("\n", "").replace("\x00", "")
 
 
+def _check_literal_or_metadata_target(hostname: str) -> str | None:
+    """Block literal private/CGNAT/link-local/metadata IPs and cloud metadata hostnames even in proxy mode."""
+    cleaned = hostname.strip("[]").rstrip(".").lower()
+    if not cleaned:
+        return "HTTP hook target hostname is empty"
+    if cleaned in _BLOCKED_METADATA_HOSTS:
+        return f"HTTP hook target resolves to a blocked metadata host: {cleaned}"
+    try:
+        literal = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+    if _forbidden_target(literal):
+        return f"HTTP hook target resolves to a blocked address: {literal}"
+    return None
+
+
 async def execute_http_hook(
     *,
     url: str,
@@ -54,6 +151,7 @@ async def execute_http_hook(
     policy_allowed_env_vars: tuple[str, ...] | None,
     timeout: float,
     sandbox_policy: Any | None = None,
+    max_response_bytes: int = MAX_HTTP_HOOK_RESPONSE_BYTES,
 ) -> HttpHookResponse:
     if sandbox_policy is not None and not bool(
         getattr(sandbox_policy, "allow_network", False)
@@ -66,6 +164,11 @@ async def execute_http_hook(
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return HttpHookResponse(False, error=f"HTTP hook URL must use http or https: {url}")
+    if parsed.username is not None or parsed.password is not None:
+        return HttpHookResponse(
+            False,
+            error="HTTP hook URL must not contain userinfo credentials",
+        )
     if policy_allowed_urls is not None and not any(
         url_matches_pattern(url, pattern) for pattern in policy_allowed_urls
     ):
@@ -75,6 +178,20 @@ async def execute_http_hook(
                 f"HTTP hook blocked: {url} does not match any pattern in "
                 "allowed_http_hook_urls"
             ),
+        )
+
+    blocked_target = _check_literal_or_metadata_target(parsed.hostname)
+    if blocked_target is not None:
+        return HttpHookResponse(False, error=blocked_target)
+
+    network_policy = application_network_policy()
+    try:
+        permit = network_policy.acquire(url)
+    except ApplicationNetworkDenied as exc:
+        return HttpHookResponse(
+            False,
+            status_code=126,
+            error=f"HTTP hook blocked by application network policy: {exc}",
         )
 
     effective_env = set(hook_allowed_env_vars)
@@ -87,52 +204,83 @@ async def execute_http_hook(
             allowed_env_vars=effective_env,
         )
 
+    ssl_context = application_http_ssl_context()
     proxy_url = _proxy_for_url(url)
     transport: httpx.AsyncBaseTransport
     if proxy_url:
-        # The proxy owns target DNS in this path. The
-        # target-IP guard therefore does not accidentally reject an internal
-        # corporate proxy address.
-        transport = httpx.AsyncHTTPTransport(proxy=proxy_url, trust_env=False)
+        # Target literal IP / metadata host checks already ran above. Use the
+        # application's enterprise CA SSL context on proxied requests too.
+        transport = httpx.AsyncHTTPTransport(
+            proxy=proxy_url,
+            verify=ssl_context,
+            trust_env=False,
+        )
     else:
-        transport = _GuardedAsyncHTTPTransport()
+        transport = _GuardedAsyncHTTPTransport(ssl_context=ssl_context)
 
-    try:
+    response_cap = max(1, int(max_response_bytes))
+
+    async def _send_bounded() -> HttpHookResponse:
         async with httpx.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(timeout),
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            response = await client.post(
+            async with client.stream(
+                "POST",
                 url,
                 content=json_input.encode("utf-8"),
                 headers=request_headers,
-            )
+            ) as response:
+                chunks = bytearray()
+                async for chunk in response.aiter_bytes():
+                    permit.check()
+                    if len(chunks) + len(chunk) > response_cap:
+                        return HttpHookResponse(
+                            False,
+                            status_code=response.status_code,
+                            error=(
+                                f"HTTP hook response exceeded maximum allowed size "
+                                f"({response_cap} bytes)"
+                            ),
+                        )
+                    chunks.extend(chunk)
+                encoding = response.encoding or "utf-8"
+                body = bytes(chunks).decode(encoding, errors="replace")
+                status_code = response.status_code
+                return HttpHookResponse(
+                    200 <= status_code < 300,
+                    body=body,
+                    status_code=status_code,
+                    error=(
+                        ""
+                        if 200 <= status_code < 300
+                        else f"HTTP {status_code} from {url}"
+                    ),
+                )
+
+    try:
+        return await permit.run(_send_bounded)
     except asyncio.CancelledError:
         raise
+    except ApplicationNetworkDenied as exc:
+        return HttpHookResponse(
+            False,
+            status_code=126,
+            error=f"HTTP hook blocked by application network policy: {exc}",
+        )
     except (httpx.TimeoutException, TimeoutError):
         return HttpHookResponse(False, error=f"HTTP hook timed out after {timeout}s", aborted=True)
     except Exception as exc:
         return HttpHookResponse(False, error=f"HTTP hook request failed: {exc}")
 
-    return HttpHookResponse(
-        200 <= response.status_code < 300,
-        body=response.text,
-        status_code=response.status_code,
-        error=(
-            ""
-            if 200 <= response.status_code < 300
-            else f"HTTP {response.status_code} from {url}"
-        ),
-    )
-
 
 class _GuardedAsyncHTTPTransport(httpx.AsyncHTTPTransport):
-    def __init__(self) -> None:
+    def __init__(self, *, ssl_context: Any | None = None) -> None:
         super().__init__(trust_env=False, http1=True, http2=False, retries=0)
         self._pool = httpcore.AsyncConnectionPool(
-            ssl_context=ssl.create_default_context(),
+            ssl_context=ssl_context if ssl_context is not None else application_http_ssl_context(),
             max_connections=20,
             max_keepalive_connections=0,
             http1=True,
@@ -183,8 +331,11 @@ class _SSRFGuardedNetworkBackend(httpcore.AsyncNetworkBackend):
 
 
 async def _resolve_safe_addresses(host: str, port: int) -> tuple[str, ...]:
+    cleaned = host.strip("[]").rstrip(".").lower()
+    if cleaned in _BLOCKED_METADATA_HOSTS:
+        raise httpcore.ConnectError(f"HTTP hook target resolves to a blocked metadata host: {cleaned}")
     try:
-        literal = ipaddress.ip_address(host.strip("[]"))
+        literal = ipaddress.ip_address(cleaned)
         addresses = [literal]
     except ValueError:
         records = await asyncio.to_thread(
@@ -212,6 +363,8 @@ def _forbidden_target(address: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
         address = address.ipv4_mapped
     if address.is_loopback:
         return False
+    if isinstance(address, ipaddress.IPv4Address) and address in _CGNAT_NETWORK:
+        return True
     return any(
         (
             address.is_private,

@@ -58,7 +58,8 @@ def _read_receipts(root: Path, directory: Path) -> dict[str, dict[str, Any]]:
         paths = sorted(_contained(root, Path(entry.path)) for entry in entries if entry.name.endswith(".json"))
     for path in paths:
         record = json.loads(path.read_text(encoding="utf-8"))
-        data = record.get("command", {}).get("data", {}) if isinstance(record, dict) else {}
+        command_obj = record.get("command") if isinstance(record, dict) else None
+        data = command_obj.get("data") if isinstance(command_obj, dict) else None
         command_id = _clean_command_id(data.get("client_command_id")) if isinstance(data, dict) else ""
         expected_name = hashlib.sha256(command_id.encode("utf-8")).hexdigest() + ".json"
         if not command_id or path.name != expected_name or not DurableUserMessageQueue._valid_cancelled_receipt(command_id, record):
@@ -127,10 +128,24 @@ def _claim_closed_owners(root: Path, stores: list[Path], stack: ExitStack, claim
                 claimed.add(key)
 
 
-def _submitted_input(command: Any) -> str:
+_UNSUPPORTED_R6_COMMAND_KEYS = ("host_scheduled_input", "host_realtime_delegation")
+
+
+def _as_user_command(command: Any) -> UserCommand:
     if not isinstance(command, dict) or not isinstance(command.get("data"), dict):
         raise RollbackPreparationError("A queued client input is malformed")
-    return DurableUserMessageQueue.cancellation_input_identity(UserCommand(**command))
+    if any(key in command for key in _UNSUPPORTED_R6_COMMAND_KEYS):
+        raise RollbackPreparationError(
+            "Queued scheduled or realtime host commands cannot be downgraded to R6 rollback format"
+        )
+    try:
+        return UserCommand(**command)
+    except TypeError as exc:
+        raise RollbackPreparationError("A queued client input is malformed") from exc
+
+
+def _submitted_input(command: Any) -> str:
+    return DurableUserMessageQueue.cancellation_input_identity(_as_user_command(command))
 
 
 def _read_queue(queue: Path) -> dict[str, Any]:
@@ -141,7 +156,7 @@ def _read_queue(queue: Path) -> dict[str, Any]:
     else:
         payload = {"version": 6, "queues": {}, "inflight": {}, "turn_inputs": {}, "client_pending": [], "client_inflight": {}, "ownership": {}}
     version = payload.get("version", 1)
-    if not isinstance(version, int) or isinstance(version, bool) or version > 8:
+    if not isinstance(version, int) or isinstance(version, bool) or version <= 0 or version > 8:
         raise RollbackPreparationError("This queue format has no supported R6 rollback projection")
     return payload
 
@@ -212,7 +227,7 @@ def _queue_inputs(payload: dict[str, Any]):
 
 
 def _legacy_candidates(base: Path, payloads: dict[Path, dict[str, Any]], receipts: dict[ReceiptKey, dict[str, Any]]) -> list[tuple[str, UserCommand]]:
-    candidates = [(origin, UserCommand(**receipt["command"])) for (origin, _cid), receipt in receipts.items()]
+    candidates = [(origin, _as_user_command(receipt["command"])) for (origin, _cid), receipt in receipts.items()]
     for queue, payload in payloads.items():
         for owner, item in _queue_inputs(payload):
             if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
@@ -286,7 +301,7 @@ def _project(
             if legacy_signature(command, conversation_id) in ambiguous:
                 raise RollbackPreparationError("Repeated legacy shared inputs have no proven individual producer; originals were retained")
             possible_origins = DurableUserMessageQueue.legacy_input_origins(
-                UserCommand(**command), conversation_id=conversation_id, candidates=candidates)
+                _as_user_command(command), conversation_id=conversation_id, candidates=candidates)
             if not possible_origins:
                 return False
             if len(possible_origins) != 1:
@@ -338,6 +353,13 @@ def _project(
     ownership["inflight"] = {owner: value for owner, value in owners.items() if owner not in removed}
     payload["ownership"] = ownership
     payload["client_cancelled"] = inline
+    # Fail closed before downgrading to v6 if any surviving queued command holds
+    # v7/v8 host-scheduled or realtime-delegation metadata that R6 would lose.
+    for _owner, item in _queue_inputs(payload):
+        if isinstance(item, dict) and any(key in item for key in _UNSUPPORTED_R6_COMMAND_KEYS):
+            raise RollbackPreparationError(
+                "Queued scheduled or realtime host commands cannot be downgraded to R6 rollback format"
+            )
     if payload.get("version") in (7, 8) or inline:
         payload["version"] = 6
     changed = not queue.exists() or json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False) != original

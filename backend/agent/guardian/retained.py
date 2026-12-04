@@ -63,6 +63,24 @@ class RetainedMessage:
     phase: str | None = None
 
 
+def _parse_source_order(label: str | None) -> tuple[int, int] | None:
+    """Parse `OrderedEvidence.label` into its structured `(inherited_rank, order)` key."""
+    if label is None:
+        return None
+    text = str(label).strip()
+    if not text:
+        return None
+    if text.startswith("inherited "):
+        try:
+            return (0, int(text[len("inherited ") :].strip()))
+        except ValueError:
+            return None
+    try:
+        return (1, int(text))
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class OrderedEvidence:
     order: int
@@ -451,11 +469,22 @@ class GuardianEvidenceOwner:
     def record_transcript(self, entry: GuardianTranscriptEntry) -> None:
         if entry.kind in {"reasoning", "compaction.summary"}:
             return
+        # Manual developer approval records are host-owned authorization evidence
+        # and must not be pooled with evictable non-user tool bursts.
+        if entry.kind == "developer":
+            size = _json_bytes(asdict(entry))
+            if size <= 4 * 1024 * 1024:
+                self.transcript.append(entry)
+            return
         is_user = entry.kind == "user"
         size = _json_bytes(asdict(entry))
         if size > 4 * 1024 * 1024:
             return
-        family = [item for item in self.transcript if (item.kind == "user") == is_user]
+        family = [
+            item
+            for item in self.transcript
+            if item.kind != "developer" and (item.kind == "user") == is_user
+        ]
         count = len(family)
         byte_count = sum(_json_bytes(asdict(item)) for item in family) + size
         if count + 1 > 128 or byte_count > 4 * 1024 * 1024:
@@ -464,7 +493,11 @@ class GuardianEvidenceOwner:
             checkpoint_cut = self.checkpoint_transcript_start
             removed_before_checkpoint = 0
             for index, item in enumerate(self.transcript):
-                if (item.kind == "user") == is_user and (count > retained_count or byte_count > 4 * 1024 * 1024):
+                if (
+                    item.kind != "developer"
+                    and (item.kind == "user") == is_user
+                    and (count > retained_count or byte_count > 4 * 1024 * 1024)
+                ):
                     count -= 1
                     byte_count -= _json_bytes(asdict(item))
                     if index < checkpoint_cut:
@@ -472,7 +505,7 @@ class GuardianEvidenceOwner:
                 else:
                     kept.append(item)
             self.transcript = kept
-            self.checkpoint_transcript_start -= removed_before_checkpoint
+            self.checkpoint_transcript_start = max(0, min(self.checkpoint_transcript_start - removed_before_checkpoint, len(self.transcript)))
             self.history_version += 1
         self.transcript.append(entry)
 
@@ -593,20 +626,46 @@ class GuardianEvidenceOwner:
         self.history_reset_version += 1
 
     def rollback_before(self, message_id: str, *, removed_turns: set[str]) -> None:
+        old_checkpoint_start = self.checkpoint_transcript_start
+        old_transcript = list(self.transcript)
         first = next((record for record in self.retained.user_messages if record.value.message_id == message_id), None)
+
+        def _keep_entry(entry: GuardianTranscriptEntry) -> bool:
+            if first is not None:
+                parsed = _parse_source_order(entry.source_order)
+                if parsed is not None:
+                    return parsed < first.key
+                return entry.turn_id not in removed_turns
+            return entry.turn_id not in removed_turns
+
         if first is not None:
             boundary = first.key
             for family_name in ("user_messages", "assistant_messages", "verified_answers"):
                 family = getattr(self.retained, family_name)
                 family[:] = [record for record in family if record.key < boundary]
-            self.transcript[:] = [entry for entry in self.transcript
-                if entry.source_order is not None and int(entry.source_order) < first.order
-                or entry.source_order is None and entry.turn_id not in removed_turns]
         else:
             for family_name in ("user_messages", "assistant_messages", "verified_answers"):
                 family = getattr(self.retained, family_name)
                 family[:] = [record for record in family if record.value.turn_id not in removed_turns]
-            self.transcript[:] = [entry for entry in self.transcript if entry.turn_id not in removed_turns]
+            # Target message_id was evicted from the 8-record retained window; mark
+            # retained user messages incomplete (matching Codex retained_context.rs:638).
+            self.retained.user_messages_incomplete = True
+
+        kept: list[GuardianTranscriptEntry] = []
+        removed_before_checkpoint = 0
+        for index, entry in enumerate(old_transcript):
+            if _keep_entry(entry):
+                kept.append(entry)
+            elif index < old_checkpoint_start:
+                removed_before_checkpoint += 1
+        self.transcript[:] = kept
+
+        if removed_before_checkpoint > 0 or len(self.transcript) < old_checkpoint_start:
+            self.parent_compaction = None
+            self.checkpoint_transcript_start = 0
+        else:
+            self.checkpoint_transcript_start = min(self.checkpoint_transcript_start, len(self.transcript))
+
         self.review_ledger = {review_id: record for review_id, record in self.review_ledger.items()
             if record["turn_id"] not in removed_turns}
         self.reset_history(self.checkpoint())

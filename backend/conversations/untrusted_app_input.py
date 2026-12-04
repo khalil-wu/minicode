@@ -279,25 +279,44 @@ def _app_input_label(sender: _MessageSender | None, source: str | None = None) -
         f"<body>{escape(text)}</body>\n</codex_multi_user_message>")
 
 
-def replay_untrusted_app_turn_input(saved_input: dict[str, Any]) -> dict[str, Any] | None:
-    """Native vF recognition; retry reuses input, not a fresh untrusted output pair."""
-    if saved_input["type"] != "text" or not saved_input["text_elements"]:
+def _parse_untrusted_app_input_payload(saved_input: dict[str, Any]) -> _AppInputPayload | None:
+    if saved_input.get("type") != "text" or not saved_input.get("text_elements"):
         return None
     element = saved_input["text_elements"][0]
-    byte_range, placeholder = element["byteRange"], element.get("placeholder")
+    if not isinstance(element, dict):
+        return None
+    byte_range = element.get("byteRange")
+    placeholder = element.get("placeholder")
     prefix = "codex-untrusted-app-input:"
-    if (isinstance(byte_range["start"], bool) or byte_range["start"] != 0
-            or byte_range["end"] != len(saved_input["text"].encode("utf-8", errors="surrogatepass"))
-            or placeholder is None or not placeholder.startswith(prefix)):
+    if (
+        not isinstance(byte_range, dict)
+        or isinstance(byte_range.get("start"), bool)
+        or byte_range.get("start") != 0
+        or byte_range.get("end") != len(str(saved_input.get("text") or "").encode("utf-8", errors="surrogatepass"))
+        or not isinstance(placeholder, str)
+        or not placeholder.startswith(prefix)
+    ):
         return None
     try:
         def reject_constant(value):
             raise ValueError(f"Invalid JSON constant: {value}")
-        payload = _AppInputPayload.model_validate(json.loads(placeholder[len(prefix):], parse_constant=reject_constant))
+        payload = _AppInputPayload.model_validate(
+            json.loads(placeholder[len(prefix):], parse_constant=reject_constant)
+        )
     except ValueError:
         return None
     if payload.message is not None and saved_input["text"] not in (
-            _app_input_label(payload.sender, payload.message.source), _app_input_label(payload.sender)):
+        _app_input_label(payload.sender, payload.message.source),
+        _app_input_label(payload.sender),
+    ):
+        return None
+    return payload
+
+
+def replay_untrusted_app_turn_input(saved_input: dict[str, Any]) -> dict[str, Any] | None:
+    """Native vF recognition; retry reuses input, not a fresh untrusted output pair."""
+    payload = _parse_untrusted_app_input_payload(saved_input)
+    if payload is None:
         return None
     return {"input": deepcopy(saved_input), "responseItems": [],
         "images": [image for attachment in payload.reviewedMessageAttachments or []
@@ -305,25 +324,53 @@ def replay_untrusted_app_turn_input(saved_input: dict[str, Any]) -> dict[str, An
 
 
 def restore_retry_app_turn_input(conversation, message_id: str, *, submitted_content: str) -> dict[str, Any] | None:
-    """Replay admitted InputItems; an edit only replaces the first text item."""
-    original = next(message for message in conversation.transcript if message["id"] == message_id)
+    """Replay admitted InputItems matching Codex Desktop IhIa.aU semantics."""
+    original = next((message for message in conversation.transcript if message.get("id") == message_id), None)
+    if original is None:
+        return None
     snapshot = conversation.context_snapshot
-    boundary = snapshot["turn_admissions"][message_id]
-    source = next((item for item in snapshot["history"][boundary["history_start"]:boundary["history_end"]]
-        if item.get("accepted_input", {}).get("message_id") == message_id), None)
+    if not isinstance(snapshot, dict):
+        return None
+    boundary = (snapshot.get("turn_admissions") or {}).get(message_id)
+    if not isinstance(boundary, dict):
+        return None
+    history = snapshot.get("history")
+    if not isinstance(history, list):
+        return None
+    source = next((item for item in history[boundary["history_start"]:boundary["history_end"]]
+        if isinstance(item, dict) and item.get("accepted_input", {}).get("message_id") == message_id), None)
     saved_items = source.get("content_metadata", {}).get("turn_input_items") if source is not None else None
-    if saved_items is None:
+    if not isinstance(saved_items, list):
         return None
     items = deepcopy(saved_items)
-    text_item = next(item for item in items if item["type"] == "text")
-    original_content = original.get("submitted_content", original["content"])
+    text_item = next((item for item in items if isinstance(item, dict) and item.get("type") == "text"), None)
+    if text_item is None:
+        return None
+    original_content = original.get("submitted_content", original.get("content", ""))
     if submitted_content != original_content:
-        # Ordinary app inputs append the complete submitted prompt after any
-        # reviewed context. App-initiated messages start from a native label.
+        parsed_payload = _parse_untrusted_app_input_payload(text_item)
+        # Codex Desktop IhIa.aU: App-initiated messages (`payload.message != null`)
+        # cannot be edited and replayed as App-initiated input.
+        if parsed_payload is not None and parsed_payload.message is not None:
+            return None
         original_suffix = f"{original_content}\n"
-        text = text_item["text"]
-        text_item["text"] = (f"{text[:-len(original_suffix)]}{submitted_content}\n"
-            if text.endswith(original_suffix) else submitted_content)
-        text_item["text_elements"] = []
+        text = str(text_item.get("text") or "")
+        updated_text = (
+            f"{text[:-len(original_suffix)]}{submitted_content}\n"
+            if text.endswith(original_suffix)
+            else submitted_content
+        )
+        text_item["text"] = updated_text
+        if parsed_payload is not None and text_item.get("text_elements"):
+            # Preserve `text_elements[0]` (`codex-untrusted-app-input:...`) and update
+            # its byteRange to cover the edited text (matching Codex Desktop IhIa.aU).
+            primary_element = deepcopy(text_item["text_elements"][0])
+            primary_element["byteRange"] = {
+                "start": 0,
+                "end": len(updated_text.encode("utf-8", errors="surrogatepass")),
+            }
+            text_item["text_elements"] = [primary_element]
+        else:
+            text_item["text_elements"] = []
     return {"input": deepcopy(text_item), "inputItems": items, "responseItems": [],
-        "images": [item["url"] for item in items if item["type"] == "image"]}
+        "images": [item["url"] for item in items if isinstance(item, dict) and item.get("type") == "image"]}

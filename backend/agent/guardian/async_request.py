@@ -73,16 +73,18 @@ class CollectedAsyncEvidence:
                 or cursor.transcript_entry_count > next_cursor.transcript_entry_count):
             raise GuardianSamplingError("retained_cursor", "retained transcript cursor no longer addresses the captured history")
         offset = cursor.transcript_entry_count if cursor is not None else 0
+        is_delta = cursor is not None
         result = []
-        if cursor is not None:
+        if is_delta:
             result.append(text_item(DELTA_INTRO))
-        if evidence.root_messages:
-            result.append(text_item(">>> ROOT CONVERSATION START\n" + "".join(
-                text if role in {"notice", "user_input"} else role_lines(role, text)
-                for role, text in evidence.root_messages) + ">>> ROOT CONVERSATION END\n"))
-        answers, _ = evidence.retained.render_verified_answers()
-        if answers:
-            result.append(text_item(">>> TRUSTED USER ANSWERS START\n" + "".join(answers) + ">>> TRUSTED USER ANSWERS END\n"))
+        else:
+            if evidence.root_messages:
+                result.append(text_item(">>> ROOT CONVERSATION START\n" + "".join(
+                    text if role in {"notice", "user_input"} else role_lines(role, text)
+                    for role, text in evidence.root_messages) + ">>> ROOT CONVERSATION END\n"))
+            answers, _ = evidence.retained.render_verified_answers()
+            if answers:
+                result.append(text_item(">>> TRUSTED USER ANSWERS START\n" + "".join(answers) + ">>> TRUSTED USER ANSWERS END\n"))
         rows = []
         for number, entry in enumerate(entries[offset:], offset + 1):
             tool = entry.kind.startswith("tool ")
@@ -121,11 +123,12 @@ class CollectedAsyncEvidence:
                     tool_tokens += cost
                 else:
                     message_tokens += cost
-        marker = "TRANSCRIPT DELTA" if cursor is not None else "TRANSCRIPT"
+        marker = "TRANSCRIPT DELTA" if is_delta else "TRANSCRIPT"
         result.append(text_item(f">>> {marker} START\n"))
         result.extend(rows[index][0] for index in sorted(keep))
         result.append(text_item(f">>> {marker} END\n" + ("Some conversation entries were omitted.\n" if len(keep) != len(rows) else "")))
-        result.append(text_item("\n".join(self.permissions.render())))
+        if not is_delta:
+            result.append(text_item("\n".join(self.permissions.render())))
         delivered_reviews = {identity for item in history for identity in item.review_ids}
         reviews = [review for review in self.reviews if review["authorization_version"] == evidence.authorization_version
             and review["review_context_revision"] == evidence.review_context_revision and review["root_versions"] == evidence.root_versions
@@ -142,7 +145,7 @@ class CollectedAsyncEvidence:
             result.append(AnnotatedItem({"type": "message", "role": "developer", "content": [
                 {"type": "input_text", "text": part} for part in parts]}, review_ids=tuple(review["delivery_id"] for review in reviews)))
         result.extend(self._retained_instructions(history, result))
-        if evidence.trusted_skill_paths:
+        if not is_delta and evidence.trusted_skill_paths:
             result.append(text_item(render_trusted_skills(evidence.trusted_skill_paths), role="developer"))
         result.append(text_item(">>> APPROVAL REQUEST START\nPlanned action JSON:\n" + self.action + "\n>>> APPROVAL REQUEST END\n"))
         existing_images = {image_identity(part) for item in [*history, *result] if item.item.get("type") == "message"

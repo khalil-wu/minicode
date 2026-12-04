@@ -21,11 +21,19 @@ _WRITE_PATH_ARGUMENTS: dict[str, tuple[str, ...]] = {
 _NON_FILE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "nul", "NUL"})
 
 
-def normalized_denied_path(raw: Any, base: Path | None) -> str:
+def normalized_denied_path(raw: Any, base: Any) -> str:
     """Absolute, case-normalized form used as the memory key; empty when unresolvable."""
     text = str(raw or "").strip().strip("'\"")
     if not text:
         return ""
+    # Support remote ExecutorPath / URI-backed cwds without touching the local host FS.
+    if base is not None and not isinstance(base, (Path, str)) and hasattr(base, "native"):
+        native_base = str(getattr(base, "native", "") or "")
+        if text.startswith("/") or (len(text) > 2 and text[1] == ":" and text[0].isalpha()):
+            return os.path.normcase(text.replace("\\", "/"))
+        if native_base:
+            joined = native_base.rstrip("/\\") + "/" + text.lstrip("/\\")
+            return os.path.normcase(joined.replace("\\", "/"))
     path = Path(text).expanduser()
     if not path.is_absolute():
         if base is None:
@@ -127,11 +135,23 @@ def discard_denied_write_targets(
     return targets
 
 
-def denied_shell_write_target(permission: Any, command: str, cwd: Path) -> str:
+def denied_shell_write_target(permission: Any, command: str, cwd: Any) -> str:
     """The first shell write target that the user declined earlier, as written in the command."""
     if not permission.denied_write_paths:
         return ""
+    scope = getattr(permission, "environment_scope", None)
     for raw in shell_write_targets(command):
         if normalized_denied_path(raw, cwd) in permission.denied_write_paths:
             return raw
+        if scope is not None:
+            try:
+                resolved = scope.resolve_path(raw)
+                for candidate in (
+                    os.path.normcase(resolved.native),
+                    os.path.normcase(resolved.uri),
+                ):
+                    if candidate in permission.denied_write_paths:
+                        return raw
+            except Exception:
+                pass
     return ""
