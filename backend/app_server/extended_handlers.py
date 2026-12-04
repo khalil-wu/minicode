@@ -456,14 +456,35 @@ class AppServerExtendedHandlersMixin:
     def _queue_state_path(self) -> Path:
         return self._app_server_state_dir() / "thread_queues.json"
 
+    def _shared_ws_queue_root(self) -> Path | None:
+        base_dir = getattr(self.repository, "_base_dir", None)
+        if base_dir is None:
+            return None
+        return Path(base_dir).parent / "user-message-queue" / "conversations"
+
+    def _open_shared_ws_queue(self) -> Any | None:
+        root = self._shared_ws_queue_root()
+        if root is None:
+            return None
+        try:
+            from backend.ws.durable_user_queue import DurableUserMessageQueue
+
+            return DurableUserMessageQueue(session_id="shared", root_dir=root, shared_inputs=True)
+        except Exception:
+            return None
+
     def _load_persisted_queues(self) -> dict[str, list[dict[str, Any]]]:
         import json
+        from backend.atomic_io import file_mutation_locks
 
         path = self._queue_state_path()
         if not path.is_file():
             return {}
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            with file_mutation_locks([path]):
+                if not path.is_file():
+                    return {}
+                raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         if not isinstance(raw, Mapping):
@@ -478,6 +499,7 @@ class AppServerExtendedHandlersMixin:
 
     def _save_persisted_queues(self) -> None:
         import json
+        from backend.atomic_io import atomic_write_text, file_mutation_locks
 
         path = self._queue_state_path()
         payload = {
@@ -485,16 +507,144 @@ class AppServerExtendedHandlersMixin:
             for tid, items in self._queued_messages.items()
             if isinstance(tid, str) and tid.strip() and items
         }
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        with file_mutation_locks([path]):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
 
-    async def _notify_queue_changed(self, session: JsonRpcSession, tid: str) -> None:
-        await session.notify("thread/queue/changed", {"threadId": tid})
+    def _sync_thread_queue_to_shared_durable(self, tid: str) -> None:
+        """Mirror AppServer queue items for `tid` into the WS shared DurableUserMessageQueue."""
+        dq = self._open_shared_ws_queue()
+        if dq is None:
+            return
+        try:
+            from backend.agent.message import UserCommand
+
+            app_items = list(self._queued_messages.get(tid, ()))
+            desired_commands: list[UserCommand] = []
+            for item in app_items:
+                qid = str(item.get("id") or "")
+                client_msg_id = str(item.get("clientUserMessageId") or "").strip() or qid
+                text_val = str(item.get("text") or "").strip()
+                if not text_val and isinstance(item.get("input"), list):
+                    text_val = " ".join(
+                        str(p.get("text") or "").strip()
+                        for p in item["input"]
+                        if isinstance(p, Mapping) and isinstance(p.get("text"), str)
+                    ).strip()
+                cmd_data: dict[str, Any] = {
+                    "conversation_id": tid,
+                    "content": text_val,
+                    "user_message_id": client_msg_id,
+                    "assistant_message_id": str(item.get("wsAssistantMessageId") or f"ast_{qid}"),
+                    "app_server_queue_id": qid,
+                    "app_server_input": copy.deepcopy(item.get("input") or [{"type": "text", "text": text_val}]),
+                    "delivery_mode": str(item.get("deliveryMode") or "queueOnly"),
+                    "created_at_ms": int(item.get("createdAtMs") or 0),
+                }
+                if item.get("responsesapiClientMetadata") is not None:
+                    cmd_data["responsesapi_client_metadata"] = copy.deepcopy(item["responsesapiClientMetadata"])
+                desired_commands.append(UserCommand(type="user_message", data=cmd_data))
+
+            loaded_queues, _loaded_inflight = dq.load()
+            updated_queues: dict[str, list[UserCommand]] = {
+                cid: list(cmds) for cid, cmds in loaded_queues.items() if cid != tid
+            }
+            if desired_commands:
+                updated_queues[tid] = desired_commands
+            dq.save(updated_queues, {})
+        except Exception:
+            pass
+        finally:
+            try:
+                dq.close()
+            except Exception:
+                pass
+
+    def _merge_shared_durable_queue_for_thread(self, tid: str) -> list[dict[str, Any]]:
+        """Pull any WS-enqueued user messages for `tid` into `_queued_messages` without duplicates."""
+        dq = self._open_shared_ws_queue()
+        if dq is None:
+            return self._queued_messages.get(tid, [])
+        try:
+            ws_pending = dq.pending_user_messages(tid)
+        except Exception:
+            ws_pending = []
+        finally:
+            try:
+                dq.close()
+            except Exception:
+                pass
+        if not ws_pending:
+            return self._queued_messages.get(tid, [])
+
+        queue = self._queued_messages.setdefault(tid, [])
+        existing_ids = {str(item.get("id") or "") for item in queue}
+        existing_client_ids = {str(item.get("clientUserMessageId") or "") for item in queue if item.get("clientUserMessageId")}
+        changed = False
+        for cmd in ws_pending:
+            data = getattr(cmd, "data", None) or {}
+            if not isinstance(data, Mapping):
+                continue
+            app_qid = str(data.get("app_server_queue_id") or "").strip()
+            user_msg_id = str(data.get("user_message_id") or "").strip()
+            if (app_qid and app_qid in existing_ids) or (user_msg_id and user_msg_id in existing_client_ids):
+                continue
+            content = str(data.get("content") or "").strip()
+            raw_input = data.get("app_server_input")
+            parts = (
+                copy.deepcopy(raw_input)
+                if isinstance(raw_input, list) and raw_input
+                else ([{"type": "text", "text": content}] if content else [])
+            )
+            if not parts:
+                continue
+            qid = app_qid or f"q_{uuid.uuid4().hex[:12]}"
+            client_id = user_msg_id or f"msg_{uuid.uuid4().hex[:12]}"
+            raw_meta = data.get("responsesapi_client_metadata")
+            entry = {
+                "id": qid,
+                "threadId": tid,
+                "clientUserMessageId": client_id,
+                "text": content,
+                "input": parts,
+                "responsesapiClientMetadata": (
+                    {str(k): str(v) for k, v in raw_meta.items()}
+                    if isinstance(raw_meta, Mapping) and raw_meta
+                    else None
+                ),
+                "deliveryMode": str(data.get("delivery_mode") or "triggerTurn"),
+                "createdAtMs": int(data.get("created_at_ms") or int(__import__("time").time() * 1000)),
+                "wsAssistantMessageId": str(data.get("assistant_message_id") or ""),
+            }
+            queue.append(entry)
+            existing_ids.add(qid)
+            existing_client_ids.add(client_id)
+            changed = True
+        if changed:
+            self._save_persisted_queues()
+        return queue
+
+    @staticmethod
+    def _build_turn_start_params_from_queue_entry(tid: str, entry: Mapping[str, Any]) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "threadId": tid,
+            "input": copy.deepcopy(entry["input"]),
+        }
+        client_msg_id = str(entry.get("clientUserMessageId") or "").strip()
+        if client_msg_id:
+            params["clientUserMessageId"] = client_msg_id
+        metadata = entry.get("responsesapiClientMetadata")
+        if isinstance(metadata, Mapping) and len(metadata) > 0:
+            params["responsesapiClientMetadata"] = {str(k): str(v) for k, v in metadata.items()}
+        return params
+
+    async def _notify_queue_changed(self, session: JsonRpcSession | None, tid: str) -> None:
+        await self._broadcast_notification("thread/queue/changed", {"threadId": tid}, trigger_session=session)
 
     async def handle_thread_queue_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Add a queued follow-up submission matching common.rs thread/queue/add."""
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         parts, text_val = self._normalize_queue_input(params)
         client_msg_id = str(params.get("clientUserMessageId") or "").strip() or f"msg_{uuid.uuid4().hex[:12]}"
         metadata = params.get("responsesapiClientMetadata")
@@ -519,12 +669,14 @@ class AppServerExtendedHandlersMixin:
         queue = self._queued_messages.setdefault(tid, [])
         queue.append(entry)
         self._save_persisted_queues()
+        self._sync_thread_queue_to_shared_durable(tid)
         await self._notify_queue_changed(session, tid)
         return {"queuedSubmission": copy.deepcopy(entry)}
 
     async def handle_thread_queue_update(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing queued submission in place, preserving metadata when omitted or empty."""
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         qid = _non_empty_str(params.get("queuedSubmissionId"), "queuedSubmissionId")
         parts, text_val = self._normalize_queue_input(params)
         metadata = params.get("responsesapiClientMetadata")
@@ -540,12 +692,14 @@ class AppServerExtendedHandlersMixin:
         if isinstance(metadata, Mapping) and len(metadata) > 0:
             target["responsesapiClientMetadata"] = {str(k): str(v) for k, v in metadata.items()}
         self._save_persisted_queues()
+        self._sync_thread_queue_to_shared_durable(tid)
         await self._notify_queue_changed(session, tid)
         return {"queuedSubmission": copy.deepcopy(target)}
 
     async def handle_thread_queue_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Delete a queued submission by queuedSubmissionId."""
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         qid = _non_empty_str(params.get("queuedSubmissionId"), "queuedSubmissionId")
         queue = self._queued_messages.get(tid, [])
         kept = [item for item in queue if item.get("id") != qid]
@@ -556,12 +710,14 @@ class AppServerExtendedHandlersMixin:
             else:
                 self._queued_messages.pop(tid, None)
             self._save_persisted_queues()
+            self._sync_thread_queue_to_shared_durable(tid)
             await self._notify_queue_changed(session, tid)
         return {"deleted": deleted}
 
     async def handle_thread_queue_reorder(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Reorder queued submissions strictly matching existing queued IDs."""
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         raw_ids = params.get("queuedSubmissionIds")
         if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
             raise JsonRpcError(INVALID_PARAMS, "queuedSubmissionIds must be an array of strings")
@@ -573,12 +729,14 @@ class AppServerExtendedHandlersMixin:
         reordered = [by_id[qid] for qid in requested_ids]
         self._queued_messages[tid] = reordered
         self._save_persisted_queues()
+        self._sync_thread_queue_to_shared_durable(tid)
         await self._notify_queue_changed(session, tid)
         return {"threadId": tid, "queuedSubmissionId": reordered[0]["id"] if reordered else None}
 
     async def handle_thread_queue_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Pop the specified (or head) queued submission and start a turn immediately."""
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         queue = self._queued_messages.get(tid, [])
         if not queue:
             raise JsonRpcError(INVALID_PARAMS, "Queue is empty")
@@ -594,15 +752,14 @@ class AppServerExtendedHandlersMixin:
         if not queue:
             self._queued_messages.pop(tid, None)
         try:
-            turn_result = await self.handle_turn_start(
-                {"threadId": tid, "input": copy.deepcopy(removed["input"])},
-                session,
-            )
+            turn_params = self._build_turn_start_params_from_queue_entry(tid, removed)
+            turn_result = await self.handle_turn_start(turn_params, session)
         except Exception:
             restored = self._queued_messages.setdefault(tid, [])
             restored.insert(min(idx, len(restored)), removed)
             raise
         self._save_persisted_queues()
+        self._sync_thread_queue_to_shared_durable(tid)
         await self._notify_queue_changed(session, tid)
         return {"turn": turn_result.get("turn", turn_result)}
 

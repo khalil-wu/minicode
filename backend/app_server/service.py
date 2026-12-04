@@ -2500,6 +2500,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._thread_subscribers: dict[str, set[JsonRpcSession]] = {}
         self._thread_status_cache: dict[str, dict[str, Any]] = {}
         self._queued_messages: dict[str, list[dict[str, Any]]] = self._load_persisted_queues()
+        self._post_turn_dispatch_tasks: dict[str, asyncio.Task[Any]] = {}
         self._elicitation_counts: dict[str, int] = {}
         self._realtime_sessions: dict[str, dict[str, Any]] = {}
         self._environments: dict[str, dict[str, Any]] = {}
@@ -5301,6 +5302,105 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         return {"goal": self._serialize_thread_goal(getattr(record, "goal", None), thread_id=tid)}
 
+    def _active_turn_for_thread(self, tid: str) -> ActiveTurn | None:
+        for (k_tid, _k_turn), active in self._active_turns.items():
+            if k_tid == tid:
+                return active
+        turns = _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid)
+        return turns[0] if turns else None
+
+    def _cancel_post_turn_dispatch(self, tid: str) -> None:
+        task = self._post_turn_dispatch_tasks.pop(tid, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_post_turn_dispatch(
+        self,
+        tid: str,
+        *,
+        session: JsonRpcSession | None,
+    ) -> None:
+        """Schedule post-turn queued follow-up dequeue or active goal auto-continuation."""
+        existing = self._post_turn_dispatch_tasks.get(tid)
+        if existing is not None and not existing.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _dispatch() -> None:
+            try:
+                # Yield once so immediate caller requests / shutdown fences settle before background dispatch.
+                await asyncio.sleep(0)
+                store_id = self._store_id()
+                if _THREAD_COORDINATOR.closing_operation(store_id, tid) is not None:
+                    return
+                if self._active_turn_for_thread(tid) is not None:
+                    return
+                guards = conversation_query_guards()
+                if guards.active_claim(tid) is not None or guards.has_transition(tid):
+                    return
+                if session is None or (self._sessions and session not in self._sessions):
+                    return
+
+                # 1. User-queued follow-up messages take precedence over automatic goal continuation.
+                self._merge_shared_durable_queue_for_thread(tid)
+                queue = self._queued_messages.get(tid, [])
+                if queue:
+                    removed = queue.pop(0)
+                    if not queue:
+                        self._queued_messages.pop(tid, None)
+                    try:
+                        turn_params = self._build_turn_start_params_from_queue_entry(tid, removed)
+                        await self.handle_turn_start(turn_params, session)
+                    except Exception:
+                        restored = self._queued_messages.setdefault(tid, [])
+                        restored.insert(0, removed)
+                        self._save_persisted_queues()
+                        self._sync_thread_queue_to_shared_durable(tid)
+                        return
+                    self._save_persisted_queues()
+                    self._sync_thread_queue_to_shared_durable(tid)
+                    await self._notify_queue_changed(session, tid)
+                    return
+
+                # 2. Automatic goal continuation when an active goal still has `_continuation_pending`.
+                record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                if record is None or getattr(record, "archived", False):
+                    return
+                goal = dict(getattr(record, "goal", None) or {})
+                if goal.get("status") != "active" or not goal.get("_continuation_pending"):
+                    return
+                ws = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+                cfg = await to_thread_cancel_safe(load_config, cwd=ws, resolve_credentials=False)
+                if not cfg.feature_flags.enabled("goals"):
+                    return
+                # Re-verify no new user turn or queued message arrived during async config load.
+                if self._active_turn_for_thread(tid) is not None or self._queued_messages.get(tid):
+                    return
+                from backend.services.goal_runtime import continuation_prompt
+
+                prompt_text = continuation_prompt(goal)
+                await self.handle_turn_start(
+                    {
+                        "threadId": tid,
+                        "input": [{"type": "text", "text": prompt_text}],
+                        "_goal_continuation": str(goal.get("id") or ""),
+                    },
+                    session,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug("AppServer post-turn dispatch failed for thread %s", tid, exc_info=True)
+            finally:
+                current_task = asyncio.current_task()
+                if self._post_turn_dispatch_tasks.get(tid) is current_task:
+                    self._post_turn_dispatch_tasks.pop(tid, None)
+
+        self._post_turn_dispatch_tasks[tid] = loop.create_task(_dispatch())
+
     async def handle_thread_goal_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
         if not tid:
@@ -5308,48 +5408,128 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if getattr(record, "archived", False):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "Archived conversations cannot update or resume goals; unarchive the conversation first.",
+            )
 
-        from backend.conversations.models import utc_now_iso
-        from backend.services.goal_runtime import new_goal
+        workspace = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        cfg = await to_thread_cancel_safe(load_config, cwd=workspace, resolve_credentials=False)
+        if not cfg.feature_flags.enabled("goals"):
+            raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
+        effective_cfg = (
+            cfg.config_layer_stack.effective_config()
+            if cfg.config_layer_stack is not None
+            else {}
+        )
+        max_budget = (
+            effective_cfg.get("goals", {}).get("max_goal_token_budget")
+            if isinstance(effective_cfg.get("goals"), Mapping)
+            else None
+        )
 
-        current = dict(getattr(record, "goal", None) or {})
+        from backend.services.conversation_goal_service import (
+            GoalRequestError,
+            normalize_goal_request,
+            prepare_goal_action,
+        )
+
         raw_objective = params.get("objective")
         raw_status = params.get("status")
         has_budget = "tokenBudget" in params
         raw_budget = params.get("tokenBudget")
 
-        if raw_objective is not None and (not isinstance(raw_objective, str) or not raw_objective.strip()):
-            raise JsonRpcError(INVALID_PARAMS, "objective must be a non-empty string")
+        normalized_status: str | None = None
         if raw_status is not None:
             if not isinstance(raw_status, str) or raw_status.strip() not in self._GOAL_STATUS_WIRE_TO_INTERNAL:
                 raise JsonRpcError(INVALID_PARAMS, f"Invalid goal status: {raw_status}")
             normalized_status = self._GOAL_STATUS_WIRE_TO_INTERNAL[raw_status.strip()]
-        else:
-            normalized_status = None
-        if has_budget and raw_budget is not None and (
-            isinstance(raw_budget, bool) or not isinstance(raw_budget, int) or raw_budget <= 0
-        ):
-            raise JsonRpcError(INVALID_PARAMS, "tokenBudget must be a positive integer or null")
 
-        if not current:
-            objective = raw_objective.strip() if isinstance(raw_objective, str) else ""
-            if not objective:
-                raise JsonRpcError(INVALID_PARAMS, "objective is required when setting a new goal")
-            next_goal = new_goal(objective, token_budget=raw_budget if has_budget else None, source="app_server")
-            if normalized_status is not None:
-                next_goal["status"] = normalized_status
-        else:
-            next_goal = dict(current)
-            if isinstance(raw_objective, str):
-                next_goal["text"] = raw_objective.strip()
-            if normalized_status is not None:
-                next_goal["status"] = normalized_status
-            if has_budget:
-                next_goal["token_budget"] = raw_budget
-            next_goal["updated_at"] = utc_now_iso()
+        req_data: dict[str, Any] = {"action": "set"}
+        if raw_objective is not None:
+            req_data["text"] = raw_objective
+        if normalized_status is not None:
+            req_data["status"] = normalized_status
+        if has_budget:
+            req_data["token_budget"] = raw_budget
 
-        await to_thread_cancel_safe(self.repository.update_goal, tid, next_goal)
-        self._sync_thread_goal_wall_clock(tid, next_goal)
+        try:
+            goal_req = normalize_goal_request(req_data, max_token_budget=max_budget)
+        except GoalRequestError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+        active_turn = self._active_turn_for_thread(tid)
+        active_rc = getattr(active_turn, "run_context", None) if active_turn is not None else None
+        accounting = getattr(active_rc, "goal_accounting", None) if active_rc is not None else None
+        if accounting is not None:
+            await to_thread_cancel_safe(accounting.prepare_external_update)
+
+        refreshed = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if refreshed is None:
+            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if getattr(refreshed, "archived", False):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "Archived conversations cannot update or resume goals; unarchive the conversation first.",
+            )
+        current_goal = dict(getattr(refreshed, "goal", None) or {})
+        execution_failure_goal_id = accounting.execution_failure_goal_id if accounting is not None else ""
+        preview_action = prepare_goal_action(
+            goal_req,
+            conversation_id=tid,
+            current_goal=current_goal,
+            source="app_server",
+            execution_failure_goal_id=execution_failure_goal_id,
+        )
+        if not preview_action.should_update:
+            raise JsonRpcError(INVALID_PARAMS, preview_action.outcome.message or "objective is required when setting a new goal")
+
+        if accounting is not None and (goal_req.objective is not None or goal_req.status is not None):
+            try:
+                _recorded, instruction = await to_thread_cancel_safe(
+                    lambda: self.repository.append_user_goal_update(
+                        tid,
+                        objective=goal_req.objective,
+                        status=goal_req.status,
+                        clear=False,
+                    )
+                )
+                if instruction is not None:
+                    accounting.pending_user_updates.append(instruction)
+            except Exception:
+                pass
+
+        previous_goal = current_goal
+
+        def _mutate_goal(live_current: dict[str, Any]) -> dict[str, Any]:
+            nonlocal previous_goal
+            previous_goal = dict(live_current)
+            live_action = prepare_goal_action(
+                goal_req,
+                conversation_id=tid,
+                current_goal=live_current,
+                source="app_server",
+                execution_failure_goal_id=execution_failure_goal_id,
+            )
+            return live_action.next_goal
+
+        updated_record = await to_thread_cancel_safe(
+            lambda: self.repository.mutate_goal(
+                tid,
+                _mutate_goal,
+                expected_goal_id=current_goal.get("id"),
+            )
+        )
+        if updated_record is None:
+            raise JsonRpcError(INVALID_PARAMS, f"Thread not found or goal changed concurrently: {tid}")
+        next_goal = dict(getattr(updated_record, "goal", None) or {})
+        if accounting is not None:
+            accounting.apply_external_update(next_goal, previous_goal)
+        else:
+            self._sync_thread_goal_wall_clock(tid, next_goal)
+        if next_goal.get("status") != "active":
+            self._cancel_post_turn_dispatch(tid)
         serialized = self._serialize_thread_goal(next_goal, thread_id=tid)
         await self._broadcast_notification(
             "thread/goal/updated",
@@ -5365,11 +5545,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        had_goal = self._serialize_thread_goal(getattr(record, "goal", None), thread_id=tid) is not None
+        if getattr(record, "archived", False):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "Archived conversations cannot update or resume goals; unarchive the conversation first.",
+            )
+        previous_goal = dict(getattr(record, "goal", None) or {})
+        had_goal = self._serialize_thread_goal(previous_goal, thread_id=tid) is not None
         if not had_goal:
             return {"cleared": False}
+        self._cancel_post_turn_dispatch(tid)
+        active_turn = self._active_turn_for_thread(tid)
+        active_rc = getattr(active_turn, "run_context", None) if active_turn is not None else None
+        accounting = getattr(active_rc, "goal_accounting", None) if active_rc is not None else None
+        if accounting is not None:
+            await to_thread_cancel_safe(accounting.prepare_external_update)
         await to_thread_cancel_safe(self.repository.update_goal, tid, {})
-        self._sync_thread_goal_wall_clock(tid, None)
+        if accounting is not None:
+            accounting.apply_external_update({}, previous_goal)
+        else:
+            self._sync_thread_goal_wall_clock(tid, None)
+        try:
+            from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
+
+            ws = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+            await to_thread_cancel_safe(
+                cleanup_goal_attachments_for_conversation,
+                conversation_id=tid,
+                workspace_root=ws,
+                goal=previous_goal,
+            )
+        except Exception:
+            logger.debug("AppServer failed to clean goal attachments on clear for %s", tid, exc_info=True)
         await self._broadcast_notification("thread/goal/cleared", {"threadId": tid}, trigger_session=session)
         return {"cleared": True}
 
@@ -5930,9 +6137,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await session.notify("thread/archived", {"threadId": tid})
                 return {}
             else:
+                self._cancel_post_turn_dispatch(tid)
+                prior_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
                 deleted = await to_thread_cancel_safe(self.repository.delete_conversation, tid)
                 if not deleted:
                     raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+                try:
+                    from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
+
+                    prior_ws = (
+                        getattr(prior_record, "execution_cwd", None)
+                        or getattr(prior_record, "workspace_root", None)
+                        or self.default_workspace
+                        if prior_record is not None
+                        else None
+                    )
+                    prior_goal = getattr(prior_record, "goal", None) if prior_record is not None else None
+                    await to_thread_cancel_safe(
+                        cleanup_goal_attachments_for_conversation,
+                        conversation_id=tid,
+                        workspace_root=prior_ws,
+                        goal=prior_goal if isinstance(prior_goal, dict) else None,
+                    )
+                except Exception:
+                    logger.debug("AppServer failed to clean goal attachments on delete for %s", tid, exc_info=True)
                 self._loaded_threads.discard(tid)
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
@@ -5953,6 +6181,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         popped_rt.thread_environments = None
                 if self._queued_messages.pop(tid, None) is not None:
                     self._save_persisted_queues()
+                self._sync_thread_queue_to_shared_durable(tid)
                 self._elicitation_counts.pop(tid, None)
                 self._realtime_sessions.pop(tid, None)
                 for sid in [k for k, v in self._mcp_event_streams.items() if v.get("threadId") == tid]:
@@ -5972,6 +6201,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_archive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        self._cancel_post_turn_dispatch(tid)
         return await self._fence_and_drain_for_lifecycle(tid, operation="archive", session=session)
 
     async def handle_thread_unarchive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -6506,6 +6736,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             finally:
                 self._active_turns.pop(key, None)
                 _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                if (
+                    active.termination_reason not in {"deleted", "archived", "cancelled"}
+                    and not active.cancel_event.is_set()
+                    and _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
+                ):
+                    self._schedule_post_turn_dispatch(tid, session=session)
 
         active.task = asyncio.create_task(_runner())
         return {"turn": {"id": turn_id, "status": "inProgress", "items": []}}
@@ -6552,6 +6788,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_turn_interrupt(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
         turn_id = str(params.get("turnId") or "").strip()
+        if tid:
+            self._cancel_post_turn_dispatch(tid)
         by_id: dict[str, ActiveTurn] = {}
         for (k_tid, k_turn), active in list(self._active_turns.items()):
             if k_tid == tid and (not turn_id or k_turn == turn_id):
@@ -8949,6 +9187,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit
 
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         start = _parse_offset_cursor(params.get("cursor"))
         limit = _parse_ext_limit(params.get("limit"), default=50, maximum=200)
         all_items = copy.deepcopy(self._queued_messages.get(tid, []))
@@ -8962,6 +9201,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_queue_enqueue(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         raw_text = params.get("text")
         raw_input = params.get("input")
         if isinstance(raw_input, list) and len(raw_input) > 0:
@@ -8999,11 +9239,47 @@ class AppServerService(AppServerExtendedHandlersMixin):
         queue = self._queued_messages.setdefault(tid, [])
         queue.append(entry)
         self._save_persisted_queues()
+        self._sync_thread_queue_to_shared_durable(tid)
         await self._notify_queue_changed(session, tid)
-        return {"threadId": tid, "item": copy.deepcopy(entry), "items": copy.deepcopy(queue)}
+
+        # When deliveryMode == "triggerTurn" and the thread is idle, pop and start a turn immediately.
+        triggered_turn: dict[str, Any] | None = None
+        if (
+            delivery_mode == "triggerTurn"
+            and len(queue) == 1
+            and self._active_turn_for_thread(tid) is None
+            and _THREAD_COORDINATOR.closing_operation(self._store_id(), tid) is None
+            and conversation_query_guards().active_claim(tid) is None
+        ):
+            removed = queue.pop(0)
+            if not queue:
+                self._queued_messages.pop(tid, None)
+            try:
+                turn_params = self._build_turn_start_params_from_queue_entry(tid, removed)
+                turn_result = await self.handle_turn_start(turn_params, session)
+                triggered_turn = turn_result.get("turn", turn_result)
+                self._save_persisted_queues()
+                self._sync_thread_queue_to_shared_durable(tid)
+                await self._notify_queue_changed(session, tid)
+            except Exception:
+                restored = self._queued_messages.setdefault(tid, [])
+                restored.insert(0, removed)
+                self._save_persisted_queues()
+                self._sync_thread_queue_to_shared_durable(tid)
+
+        response: dict[str, Any] = {
+            "threadId": tid,
+            "item": copy.deepcopy(entry),
+            "items": copy.deepcopy(self._queued_messages.get(tid, [])),
+        }
+        if triggered_turn is not None:
+            response["triggered"] = True
+            response["turn"] = triggered_turn
+        return response
 
     async def handle_thread_queue_cancel(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         item_id = str(params.get("itemId") or params.get("messageId") or "").strip()
         if not item_id:
             raise JsonRpcError(INVALID_PARAMS, "itemId is required")
@@ -9016,14 +9292,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             else:
                 self._queued_messages.pop(tid, None)
             self._save_persisted_queues()
+            self._sync_thread_queue_to_shared_durable(tid)
             await self._notify_queue_changed(session, tid)
         return {"threadId": tid, "cancelled": cancelled, "items": copy.deepcopy(self._queued_messages.get(tid, []))}
 
     async def handle_thread_queue_clear(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
+        self._merge_shared_durable_queue_for_thread(tid)
         cleared = len(self._queued_messages.pop(tid, []))
         if cleared:
             self._save_persisted_queues()
+            self._sync_thread_queue_to_shared_durable(tid)
         await self._notify_queue_changed(session, tid)
         return {"threadId": tid, "cleared": cleared}
 

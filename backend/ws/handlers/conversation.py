@@ -529,6 +529,19 @@ async def _purge_conversation_runtime_state(
         logger.warning("Failed to purge diagnostics for %s: %s", owner, exc)
         errors.append("diagnostics")
 
+    try:
+        from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
+
+        counts["goal_attachments"] = int(
+            await to_thread_cancel_safe(
+                cleanup_goal_attachments_for_conversation,
+                conversation_id=owner,
+            )
+        )
+    except Exception as exc:
+        logger.warning("Failed to purge goal attachments for %s: %s", owner, exc)
+        errors.append("goal_attachments")
+
     if runtime is not None:
         try:
             if preserve_message_board:
@@ -4132,6 +4145,19 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
                     accounting.apply_external_update(updated.goal, previous_goal)
                 else:
                     wall_clock.restore(updated.goal)
+                if request.action == "clear":
+                    try:
+                        from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
+
+                        ws_root = session.session_lifecycle.workspace_root_for_conversation(target)
+                        await to_thread_cancel_safe(
+                            cleanup_goal_attachments_for_conversation,
+                            conversation_id=conversation_id,
+                            workspace_root=ws_root,
+                            goal=previous_goal,
+                        )
+                    except Exception:
+                        logger.debug("Failed to clean goal attachment directory on WS clear", exc_info=True)
 
     projection_errors: list[str] = []
     if action.should_update and not getattr(updated, "archived", False):

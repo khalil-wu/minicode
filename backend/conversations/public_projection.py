@@ -983,6 +983,14 @@ def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = Fal
         projected["user_message_format"] = source["user_message_format"]
     if role == "user" and isinstance(source.get("submitted_content"), str):
         projected["submitted_content"] = public_text(source["submitted_content"], max_chars=4_194_304)
+    if role == "user" and isinstance(source.get("responsesapi_client_metadata"), Mapping):
+        clean_meta: dict[str, str] = {}
+        for k, v in list(source["responsesapi_client_metadata"].items())[:64]:
+            ck = public_text(k, max_chars=256, single_line=True)
+            if ck:
+                clean_meta[ck] = public_text(v, max_chars=4_096)
+        if clean_meta:
+            projected["responsesapi_client_metadata"] = clean_meta
     if isinstance(timestamp, str):
         projected["timestamp"] = public_text(timestamp, max_chars=128, single_line=True)
     else:

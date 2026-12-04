@@ -87,6 +87,7 @@ class ActiveTurn:
     session: JsonRpcSession | None = None
     interrupt_dispatched: bool = False
     finalizing: bool = False
+    run_context: Any | None = None
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -2499,21 +2500,36 @@ async def run_thread_turn(
             status = "interrupted"
             return
 
-        user_transcript_entry: dict[str, Any] = {
-            "id": f"usr_{uuid.uuid4().hex}",
-            "role": "user",
-            "content": prompt,
-            "attachments": attachments,
-            "turn_id": turn_id,
-            "turn_status": "in_progress",
-        }
-        if selected_skills:
-            user_transcript_entry["skills"] = [dict(item) for item in selected_skills]
-        await to_thread_cancel_safe(
-            repo.append_transcript_message,
-            thread_id,
-            user_transcript_entry,
+        goal_continuation_id = str(params.get("_goal_continuation") or "").strip()
+        is_goal_continuation = bool(goal_continuation_id)
+        raw_client_msg_id = str(params.get("clientUserMessageId") or "").strip()
+        raw_responses_meta = params.get("responsesapiClientMetadata")
+        clean_responses_meta = (
+            {str(k): str(v) for k, v in raw_responses_meta.items()}
+            if isinstance(raw_responses_meta, Mapping) and len(raw_responses_meta) > 0
+            else None
         )
+
+        if not is_goal_continuation:
+            user_transcript_entry: dict[str, Any] = {
+                "id": raw_client_msg_id or f"usr_{uuid.uuid4().hex}",
+                "role": "user",
+                "content": prompt,
+                "attachments": attachments,
+                "turn_id": turn_id,
+                "turn_status": "in_progress",
+            }
+            if raw_client_msg_id:
+                user_transcript_entry["client_user_message_id"] = raw_client_msg_id
+            if clean_responses_meta:
+                user_transcript_entry["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
+            if selected_skills:
+                user_transcript_entry["skills"] = [dict(item) for item in selected_skills]
+            await to_thread_cancel_safe(
+                repo.append_transcript_message,
+                thread_id,
+                user_transcript_entry,
+            )
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -2634,6 +2650,21 @@ async def run_thread_turn(
                 "emit_hook_lifecycle_events": True,
                 "memory_settings": run_memory_policy,
                 **(
+                    {"_goal_continuation": goal_continuation_id}
+                    if is_goal_continuation
+                    else {}
+                ),
+                **(
+                    {"client_user_message_id": raw_client_msg_id}
+                    if raw_client_msg_id
+                    else {}
+                ),
+                **(
+                    {"responsesapi_client_metadata": copy.deepcopy(clean_responses_meta)}
+                    if clean_responses_meta
+                    else {}
+                ),
+                **(
                     {"collaboration_mode_developer_instructions": collab_dev_inst}
                     if collab_dev_inst is not None
                     else {}
@@ -2691,6 +2722,7 @@ async def run_thread_turn(
                     repo,
                     thread_id,
                     wall_clock=thread_runtime.goal_wall_clock,
+                    automatic=is_goal_continuation,
                 )
             )
         else:
@@ -2833,6 +2865,7 @@ async def run_thread_turn(
             skill_manager=turn_skill_manager,
             on_external_context_pollution=_persist_memory_pollution,
         )
+        active_turn.run_context = run_context
 
         async def _persist_compaction_item(cid: str, source_label: str = "automatic") -> None:
             if record is None or active_turn.termination_reason == "deleted":
@@ -3227,6 +3260,13 @@ async def run_thread_turn(
         current_prompt = prompt
         current_attachments = attachments
         current_selected_skills = list(selected_skills)
+        turn_base_metadata: dict[str, Any] = {}
+        if is_goal_continuation:
+            turn_base_metadata["_goal_continuation"] = goal_continuation_id
+        if raw_client_msg_id:
+            turn_base_metadata["client_user_message_id"] = raw_client_msg_id
+        if clean_responses_meta:
+            turn_base_metadata["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
         while True:
             query_kwargs: dict[str, Any] = {
                 "run_context": run_context,
@@ -3234,11 +3274,21 @@ async def run_thread_turn(
             }
             if current_attachments:
                 query_kwargs["attachments"] = current_attachments
+            iter_metadata = dict(turn_base_metadata)
             if current_selected_skills:
-                query_kwargs["metadata"] = {"selected_skills": current_selected_skills}
+                iter_metadata["selected_skills"] = current_selected_skills
+            if iter_metadata:
+                query_kwargs["metadata"] = iter_metadata
             async for event in sdk_session.query(current_prompt, **query_kwargs):
                 etype = event.type
                 data = event.data or {}
+                if run_context is not None and run_context.goal_accounting is not None:
+                    if etype == "item.completed" and isinstance(data.get("item"), Mapping):
+                        run_context.goal_accounting.record_item(data["item"])
+                    elif etype in {"agent_message.delta", "text_chunk"} and str(data.get("delta") or data.get("content") or "").strip():
+                        run_context.goal_accounting.record_activity()
+                    elif etype == "tool_call":
+                        run_context.goal_accounting.record_activity()
                 item_id = str(data.get("item_id") or data.get("tool_call_id") or data.get("id") or f"msg_{turn_id}")
                 live_rt = getattr(thread_runtime, "realtime_runtime", None)
                 if live_rt is not None and getattr(live_rt, "active", False) and etype in {"agent_message.delta", "agent.progress", "item.completed", "done"}:
