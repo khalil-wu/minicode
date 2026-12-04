@@ -188,6 +188,7 @@ class ConversationSummary:
     permission_previous_mode: ConversationPermissionMode | str = ""
     permission_deny_rules: list[str] = field(default_factory=list)
     permission_overrides: dict[str, ConversationPermissionRuleLevel] = field(default_factory=dict)
+    app_server_policy: dict[str, Any] = field(default_factory=dict)
     summary: str = ""
     compaction_state: ConversationCompactionState = "clean"
     message_count: int = 0
@@ -231,6 +232,10 @@ class ConversationSummary:
             or payload.get("memory_pollution_sources")
             or payload.get("memory_generation_mode") == "polluted"
         )
+        raw_app_policy = payload.get("app_server_policy")
+        if not isinstance(raw_app_policy, dict):
+            raw_snapshot = payload.get("context_snapshot")
+            raw_app_policy = raw_snapshot.get("app_server_policy") if isinstance(raw_snapshot, dict) else None
         return cls(
             id=str(payload["id"]),
             title=str(payload.get("title") or "New chat"),
@@ -261,6 +266,7 @@ class ConversationSummary:
             permission_previous_mode=_normalize_previous_permission_mode(payload.get("permission_previous_mode")),
             permission_deny_rules=normalize_permission_deny_rules(payload.get("permission_deny_rules", [])),
             permission_overrides=normalize_permission_overrides(payload.get("permission_overrides", {})),
+            app_server_policy=deepcopy(raw_app_policy) if isinstance(raw_app_policy, dict) else {},
             summary=str(payload.get("summary") or ""),
             compaction_state=payload.get("compaction_state", "clean"),
             message_count=int(payload.get("message_count") or 0),
@@ -384,6 +390,11 @@ class ConversationRecord:
             permission_previous_mode=self.permission_previous_mode,
             permission_deny_rules=list(self.permission_deny_rules),
             permission_overrides=dict(self.permission_overrides),
+            app_server_policy=(
+                deepcopy(self.context_snapshot["app_server_policy"])
+                if isinstance(self.context_snapshot, dict) and isinstance(self.context_snapshot.get("app_server_policy"), dict)
+                else {}
+            ),
             summary=self.summary,
             compaction_state=self.compaction_state,
             message_count=self.message_count or len(self.transcript),
@@ -424,6 +435,13 @@ class ConversationRecord:
             if item.name not in {"transcript", "context_snapshot", "read_state", "last_published_turn"}
         }
         payload["message_count"] = self.message_count or len(self.transcript)
+        raw_app_policy = (
+            self.context_snapshot.get("app_server_policy")
+            if isinstance(self.context_snapshot, dict)
+            else None
+        )
+        if isinstance(raw_app_policy, dict) and raw_app_policy:
+            payload["app_server_policy"] = deepcopy(raw_app_policy)
         payload["encoding_version"] = "utf-8-v1"  # Mark all new writes as UTF-8
         return payload
 
