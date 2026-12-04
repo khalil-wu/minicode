@@ -309,7 +309,10 @@ const runtimeConfig = {
       searchFilesByKind: (rootPath, query, limit, kind) => ipcRenderer.invoke("minicode:fs:searchFiles", rootPath, query, limit, kind),
       readFile: (path) => ipcRenderer.invoke("minicode:fs:readFile", path),
       deletePath: (path, recursive, confirm) => ipcRenderer.invoke("minicode:fs:deletePath", path, recursive, confirm),
-      startDrag: (filePath) => ipcRenderer.send("minicode:fs:startDrag", { path: filePath }),
+      prepareDrag: (filePath) => ipcRenderer.invoke("minicode:fs:prepareDrag", { path: filePath }),
+      startDrag: (filePath) => Boolean(ipcRenderer.sendSync("minicode:fs:startDrag", { path: filePath })),
+      startLinkDrag: (payload) => Boolean(ipcRenderer.sendSync("minicode:fs:startLinkDrag", payload)),
+      readDraggedImage: (url) => ipcRenderer.sendSync("minicode:fs:readDraggedImage", url),
     },
     pty: {
       spawn: (cwd, conversationId) => ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId),

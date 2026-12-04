@@ -788,7 +788,10 @@ export interface MiniCodeDesktop {
     searchFilesByKind?(rootPath: string, query: string, limit?: number, kind?: "file" | "folder" | "all"): Promise<FsSearchResult[]>;
     readFile(path: string): Promise<FsFileResponse>;
     deletePath(path: string, recursive?: boolean, confirm?: boolean): Promise<FsDeletePathResult>;
-    startDrag?(filePath: string): void;
+    prepareDrag?(filePath: string): Promise<boolean>;
+    startDrag?(filePath: string): boolean;
+    startLinkDrag?(payload: { url: string; title?: string; html?: string }): boolean;
+    readDraggedImage?(url: string): { type: string; bytes: Uint8Array } | null;
   };
   pty: {
     spawn(cwd: string | undefined, conversationId?: string): Promise<{ sessionId?: string; session_id?: string; conversationId?: string; conversation_id?: string; pid?: number; shell?: string; cwd?: string }>;
@@ -1105,7 +1108,11 @@ const normalizeFsSearchResult = (payload: unknown): FsSearchResult[] => {
   return normalized;
 };
 
-export const fsStartDrag = (filePath: string) => desktop()?.fs?.startDrag?.(filePath);
+export const fsPrepareDrag = (filePath: string) => desktop()?.fs?.prepareDrag?.(filePath) ?? Promise.resolve(false);
+export const fsStartDrag = (filePath: string) => Boolean(desktop()?.fs?.startDrag?.(filePath));
+export const fsStartLinkDrag = (payload: { url: string; title?: string; html?: string }) =>
+  Boolean(desktop()?.fs?.startLinkDrag?.(payload));
+export const fsReadDraggedImage = (url: string) => desktop()?.fs?.readDraggedImage?.(url) ?? null;
 
 // --- PTY ---
 

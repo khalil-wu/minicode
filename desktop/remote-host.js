@@ -12,8 +12,16 @@ const { atomicWriteTextSync } = require("./utils");
 
 const MAX_FRAME_BYTES = 1024 * 1024;
 const CHUNK_BYTES = 64 * 1024;
+const GRACEFUL_CLOSE_TIMEOUT_MS = 5_000;
+const FORCE_KILL_TIMEOUT_MS = 2_000;
+const SSH_AUTH_ERROR_PATTERN = /permission denied|authentication failed|host key verification failed|too many authentication failures|no supported authentication methods|publickey/i;
 const exec = promisify(execFile);
 const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
+
+function isSshAuthenticationError(errorOrText) {
+  const message = errorOrText instanceof Error ? errorOrText.message : String(errorOrText || "");
+  return SSH_AUTH_ERROR_PATTERN.test(message);
+}
 
 function sshConfigValue(raw, multiple = false) {
   const values = [];
@@ -124,21 +132,28 @@ function transportCommand(connection, desktopId, marker) {
 }
 
 class RemoteHost extends EventEmitter {
-  constructor(connection, desktopId, { spawnTransport = spawn, bridgeEndpoint } = {}) {
+  constructor(connection, desktopId, { spawnTransport = spawn, bridgeEndpoint, gracefulCloseTimeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS } = {}) {
     super();
     this.connection = connection;
     this.desktopId = desktopId;
     this.spawnTransport = spawnTransport;
     this.bridgeEndpoint = bridgeEndpoint;
+    this.gracefulCloseTimeoutMs = gracefulCloseTimeoutMs;
     this.streams = new Map();
     this.servers = new Map();
     this.nativeRequests = new Set();
     this.nextId = 1;
     this.closed = false;
     this.status = "disconnected";
+    this.sshAuthPaused = false;
+    this.systemSuspended = false;
     this.queue = Promise.resolve();
     this.inputQueue = Promise.resolve();
     this.buffer = Buffer.alloc(0);
+  }
+
+  setSystemSuspended(suspended) {
+    this.systemSuspended = Boolean(suspended);
   }
 
   async connect() {
@@ -214,15 +229,20 @@ class RemoteHost extends EventEmitter {
     this.process = child;
     return new Promise((resolve, reject) => {
       let stdout = "", stderr = "";
+      const clearCurrent = () => {
+        if (this.process === child) this.process = null;
+      };
       const timeout = setTimeout(() => {
         child.kill();
+        clearCurrent();
         reject(new Error(`SSH ${operation} timed out after 60 seconds: ${stderr.trim()}`));
       }, 60_000);
       child.stdout.on("data", chunk => { stdout = (stdout + chunk.toString("utf8")).slice(-16_384); });
       child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
-      child.once("error", error => { clearTimeout(timeout); reject(error); });
+      child.once("error", error => { clearTimeout(timeout); clearCurrent(); reject(error); });
       child.once("close", (code, signal) => {
         clearTimeout(timeout);
+        clearCurrent();
         if (this.closed) reject(new Error(`SSH ${operation} was disconnected`));
         else resolve({ code, signal, stdout: stdout.trim(), stderr: stderr.trim() });
       });
@@ -397,27 +417,50 @@ class RemoteHost extends EventEmitter {
     const graceful = this.status === "connected" && !error;
     this.closed = true;
     this.status = "disconnected";
+    if (error && this.connection?.kind === "ssh" && isSshAuthenticationError(error)) {
+      this.sshAuthPaused = true;
+    }
     for (const stream of this.streams.values()) stream.socket.destroy();
     this.streams.clear();
     const closing = [...this.servers.values()].map((server) => new Promise((resolve) => server.close(resolve)));
     this.servers.clear();
+    const proc = this.process;
     let transportClosed;
-    if (this.process) {
-      if (this.process.pid && this.process.exitCode === null && this.process.signalCode === null) {
-        transportClosed = once(this.process, "close");
+    if (proc) {
+      if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+        transportClosed = once(proc, "close");
       }
-      this.process.stdin.end(); // EOF detaches; it does not stop the persistent MiniCode host.
-      if (transportClosed && !graceful) this.process.kill();
+      try { proc.stdin?.end(); } catch {} // EOF detaches; it does not stop the persistent MiniCode host.
+      if (transportClosed && !graceful) {
+        try { proc.kill(); } catch {}
+      }
     }
     await Promise.all(closing);
     if (transportClosed) {
-      const [code, signal] = await transportClosed;
-      if (graceful && code !== 0) {
+      let exitResult = null;
+      const waitClosed = (ms) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), ms);
+        timer.unref?.();
+        transportClosed.then((res) => { clearTimeout(timer); resolve(res); }, () => { clearTimeout(timer); resolve([1, null]); });
+      });
+      exitResult = await waitClosed(this.gracefulCloseTimeoutMs);
+      if (exitResult === null && proc && proc.exitCode === null && proc.signalCode === null) {
+        // Bound graceful shutdown so a wedged SSH/network pipe never hangs app.quit().
+        try { proc.kill("SIGTERM"); } catch {}
+        exitResult = await waitClosed(FORCE_KILL_TIMEOUT_MS);
+        if (exitResult === null && proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill("SIGKILL"); } catch {}
+          exitResult = await waitClosed(1000);
+        }
+      }
+      if (graceful && exitResult && exitResult[0] !== 0) {
+        const [code, signal] = exitResult;
         const failure = new Error(`Remote MiniCode transport exited (${signal || code}): ${this.stderr.trim()}`);
         this.emit("status", this.status, failure);
         throw failure;
       }
     }
+    if (this.process === proc) this.process = null;
     this.emit("status", this.status, error);
   }
 }
@@ -544,4 +587,4 @@ class RemoteHosts {
   }
 }
 
-module.exports = { RemoteHost, RemoteHosts, transportCommand };
+module.exports = { RemoteHost, RemoteHosts, transportCommand, isSshAuthenticationError };

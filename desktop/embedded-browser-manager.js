@@ -11,7 +11,11 @@ const { atomicWriteTextSync } = require("./utils");
 const { attachGuestAutofill } = require("./browser-autofill");
 const { permissionDocument, browserUseDecision, browserUseState, updateBrowserUsePermissions } = require("./browser-use-permissions");
 const { rawCdpSubjectUrls } = require("./browser-cdp-policy");
-const { webMcpExpression } = require("./browser-webmcp");
+const {
+  webMcpExpression,
+  DEFAULT_WEBMCP_MAX_TOOLS,
+  DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
+} = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
 
 const DEFAULT_PARTITION = "persist:minicode-browser";
@@ -40,6 +44,8 @@ const activeViewIds = new Map();
 const pendingNavigations = new Map();
 const configuredSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
+const activeDraggedImagesByOwnerWebContentsId = new Map();
+const MAX_DRAGGED_IMAGE_BYTES = 5 * 1024 * 1024;
 const SITE_PERMISSIONS = new Set(["clipboard-read", "geolocation", "media", "notifications"]);
 const SITE_CATEGORIES = [
   { id: "camera", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
@@ -614,6 +620,130 @@ function handleLinkClick(event, payload) {
   if (!matches) return false;
   emit(entry, "external-link-request", { requestedUrl: payload.url });
   return true;
+}
+
+function ownerWebContentsIdForEntry(entry) {
+  const win = getWindowByInstanceId(entry?.windowInstanceId);
+  return win && !win.isDestroyed() ? win.webContents?.id ?? null : null;
+}
+
+function navigateGuestDirection(entry, direction) {
+  const wc = entry?.view?.webContents;
+  if (!wc || wc.isDestroyed()) return false;
+  const history = wc.navigationHistory;
+  if (direction === "back") {
+    if (history && typeof history.canGoBack === "function" ? history.canGoBack() : wc.canGoBack?.()) {
+      if (history && typeof history.goBack === "function") history.goBack();
+      else wc.goBack?.();
+      return true;
+    }
+    return false;
+  }
+  if (direction === "forward") {
+    if (history && typeof history.canGoForward === "function" ? history.canGoForward() : wc.canGoForward?.()) {
+      if (history && typeof history.goForward === "function") history.goForward();
+      else wc.goForward?.();
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function handleMouseNavigation(event, payload) {
+  const entry = entriesByWebContentsId.get(event.sender.id);
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const direction = payload?.direction === "forward" ? "forward" : payload?.direction === "back" ? "back" : "";
+  if (!direction) return false;
+  return navigateGuestDirection(entry, direction);
+}
+
+function decodeDataUrlImage(rawUrl) {
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(rawUrl || ""));
+  if (!match) return null;
+  const bytes = Buffer.from(match[2], "base64");
+  if (bytes.length === 0 || bytes.length > MAX_DRAGGED_IMAGE_BYTES) return null;
+  return { type: match[1], bytes: new Uint8Array(bytes) };
+}
+
+function handleImageDragStarted(event, payload) {
+  const entry = entriesByWebContentsId.get(event.sender.id);
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const url = typeof payload?.url === "string" ? payload.url.trim() : "";
+  if (!url || !/^(?:https?|data|blob):/i.test(url)) return false;
+  const ownerId = ownerWebContentsIdForEntry(entry);
+  if (ownerId == null) return false;
+  const record = {
+    url,
+    alt: typeof payload?.alt === "string" ? payload.alt : "",
+    documentUrl: typeof payload?.documentUrl === "string" ? payload.documentUrl : "",
+    startedAt: Date.now(),
+    cached: decodeDataUrlImage(url),
+    entry,
+  };
+  activeDraggedImagesByOwnerWebContentsId.set(ownerId, record);
+  if (!record.cached && /^https?:/i.test(url) && typeof entry.view?.webContents?.session?.fetch === "function") {
+    void entry.view.webContents.session.fetch(url).then(async (resp) => {
+      if (!resp.ok) return;
+      const contentType = String(resp.headers.get("content-type") || "image/png").split(";")[0].trim();
+      if (!contentType.startsWith("image/")) return;
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+        record.cached = { type: contentType, bytes: new Uint8Array(buf) };
+      }
+    }).catch(() => {});
+  }
+  const win = getWindowByInstanceId(entry.windowInstanceId);
+  if (win && !win.isDestroyed()) {
+    win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: true, url, alt: record.alt });
+  }
+  return true;
+}
+
+function handleImageDragEnded(event) {
+  const entry = entriesByWebContentsId.get(event.sender.id);
+  if (!entry) return false;
+  const ownerId = ownerWebContentsIdForEntry(entry);
+  if (ownerId != null) {
+    activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+    const win = getWindowByInstanceId(entry.windowInstanceId);
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: false, url: null, alt: "" });
+    }
+  }
+  return true;
+}
+
+function readDraggedImageForOwner(ownerWebContentsId, rawUrl) {
+  const record = activeDraggedImagesByOwnerWebContentsId.get(ownerWebContentsId);
+  if (!record) return null;
+  if (rawUrl && record.url !== rawUrl) return null;
+  return record.cached ?? decodeDataUrlImage(record.url);
+}
+
+function getAnnotationPolicy(_event, _payload) {
+  return {
+    enabled: true,
+    allowSiteApi: true,
+    canUseAnnotationMultiSelect: true,
+  };
+}
+
+function handleAnnotationEvent(event, payload) {
+  const entry = entriesByWebContentsId.get(event.sender.id);
+  if (!entry || views.get(entry.key) !== entry || !payload || typeof payload !== "object") return false;
+  emit(entry, "annotation-runtime", { annotationEvent: payload });
+  return true;
+}
+
+function getWebMcpPolicy(_event, _payload) {
+  return {
+    enabled: true,
+    limits: {
+      maxTools: DEFAULT_WEBMCP_MAX_TOOLS,
+      maxTotalDescriptorBytes: DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
+    },
+  };
 }
 
 function listSitePermissions() {
@@ -1728,8 +1858,18 @@ function attachViewEvents(entry) {
     emit(entry, "error", { error: decision.reason || "已阻止不安全的重定向。" });
   });
   webContents.on("did-start-loading", () => emit(entry, "loading"));
-  webContents.on("before-mouse-event", (_event, mouse) => {
+  webContents.on("before-mouse-event", (event, mouse) => {
     if (mouse?.type === "mouseDown") {
+      if (mouse.button === "back" || mouse.button === 3) {
+        event.preventDefault();
+        navigateGuestDirection(entry, "back");
+        return;
+      }
+      if (mouse.button === "forward" || mouse.button === 4) {
+        event.preventDefault();
+        navigateGuestDirection(entry, "forward");
+        return;
+      }
       noteUserActivation(entry);
       if (entry.presented) emit(entry, "pointer-down");
     }
@@ -2573,7 +2713,13 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     for (const frame of webContents.mainFrame.framesInSubtree) {
       if (browserUseDecision(permissionDocument(browserSettings), frame.url, "webMcp") === "deny") continue;
       const frameUrl = frame.url;
-      const tools = await frame.executeJavaScript(webMcpExpression({ action: "list", frameUrl, pageUrl, generation }));
+      const tools = await frame.executeJavaScript(webMcpExpression({
+        action: "list",
+        frameUrl,
+        pageUrl,
+        generation,
+        policy: getWebMcpPolicy(),
+      }));
       control.assertOriginalDocument?.();
       if (frame.isDestroyed() || frame.detached || frame.url !== frameUrl || entry.webMcpGeneration !== generation) {
         throw new Error("The original WebMCP frame changed. Call webmcp_list_tools again.");
@@ -2955,6 +3101,45 @@ async function runPageCommand(payload = {}) {
       return { resetCount: nodes.length };
     })()`);
   }
+  if (payload.action === "annotation-set-state") {
+    contents.send("minicode:browserAnnotation:command", {
+      type: "set-state",
+      ...(payload.mode !== undefined ? { mode: payload.mode } : {}),
+      ...(payload.markersVisible !== undefined ? { markersVisible: Boolean(payload.markersVisible) } : {}),
+      ...(Array.isArray(payload.markers) ? { markers: payload.markers } : {}),
+    });
+    return { ok: true };
+  }
+  if (payload.action === "annotation-prepare-screenshot") {
+    contents.send("minicode:browserAnnotation:command", {
+      type: "prepare-comment-screenshot",
+      requestId: payload.requestId || null,
+    });
+    return { ok: true };
+  }
+  if (payload.action === "annotation-clear-screenshot") {
+    contents.send("minicode:browserAnnotation:command", { type: "clear-comment-screenshot" });
+    return { ok: true };
+  }
+  if (payload.action === "annotation-capture-selection") {
+    contents.send("minicode:browserAnnotation:command", {
+      type: "capture-text-selection",
+      requestId: payload.requestId || null,
+    });
+    return { ok: true };
+  }
+  if (payload.action === "annotation-start-design-scrub") {
+    contents.send("minicode:browserAnnotation:command", {
+      type: "start-design-scrub",
+      selector: payload.selector,
+      property: payload.property,
+      startX: payload.startX,
+      baseNumber: payload.baseNumber,
+      unit: payload.unit,
+      step: payload.step,
+    });
+    return { ok: true };
+  }
   throw new Error(`Unsupported browser page command: ${payload.action}`);
 }
 
@@ -3103,6 +3288,13 @@ module.exports = {
   removeSiteDevice,
   handlePasswordSubmission,
   handleLinkClick,
+  handleMouseNavigation,
+  handleImageDragStarted,
+  handleImageDragEnded,
+  readDraggedImageForOwner,
+  getAnnotationPolicy,
+  handleAnnotationEvent,
+  getWebMcpPolicy,
   listSitePermissions,
   removeSitePermissions,
   makeNetworkLogEntry,

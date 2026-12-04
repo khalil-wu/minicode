@@ -827,6 +827,12 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:removeSiteDevice", withMainSender("minicode:embeddedBrowser:removeSiteDevice", (_event, request) => ctx.embeddedBrowserManager.removeSiteDevice(request)));
   ipcMain.on("minicode:browserPassword:submitted", (event, request) => { void ctx.embeddedBrowserManager.handlePasswordSubmission(event, request); });
   ipcMain.on("minicode:browserLink:click", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.handleLinkClick(event, request); });
+  ipcMain.on("minicode:browserNav:mouseNavigation", (event, request) => { ctx.embeddedBrowserManager.handleMouseNavigation?.(event, request); });
+  ipcMain.on("minicode:browserImageDrag:started", (event, request) => { ctx.embeddedBrowserManager.handleImageDragStarted?.(event, request); });
+  ipcMain.on("minicode:browserImageDrag:ended", (event, request) => { ctx.embeddedBrowserManager.handleImageDragEnded?.(event, request); });
+  ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.getAnnotationPolicy?.(event, request) ?? { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true }; });
+  ipcMain.on("minicode:browserAnnotation:event", (event, request) => { ctx.embeddedBrowserManager.handleAnnotationEvent?.(event, request); });
+  ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.getWebMcpPolicy?.(event, request) ?? { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } }; });
   ipcMain.handle("minicode:embeddedBrowser:removeSitePermissions", withMainSender("minicode:embeddedBrowser:removeSitePermissions", (_event, request) => ctx.embeddedBrowserManager.removeSitePermissions(request)));
   ipcMain.handle("minicode:mcpApp:prepare", withMainSender("minicode:mcpApp:prepare", (event, frameUrl) => {
     return ctx.getMcpAppSandbox().prepare(event.sender.id, frameUrl, ctx.getRuntimeConfig(getWin(event)).apiBaseUrl);
@@ -1303,16 +1309,107 @@ function registerIpcHandlers() {
   }));
 
   const DRAG_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const dragIconCache = new Map();
+  const MAX_DRAG_ICON_CACHE = 64;
+
+  function cacheDragIcon(resolvedPath, icon) {
+    if (!icon || (typeof icon.isEmpty === "function" && icon.isEmpty())) return;
+    if (dragIconCache.has(resolvedPath)) dragIconCache.delete(resolvedPath);
+    dragIconCache.set(resolvedPath, icon);
+    if (dragIconCache.size > MAX_DRAG_ICON_CACHE) {
+      const oldestKey = dragIconCache.keys().next().value;
+      if (oldestKey !== undefined) dragIconCache.delete(oldestKey);
+    }
+  }
+
+  async function warmDragIcon(resolvedPath) {
+    if (typeof app.getFileIcon !== "function") return null;
+    try {
+      const icon = await app.getFileIcon(resolvedPath, { size: "normal" });
+      cacheDragIcon(resolvedPath, icon);
+      return icon;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveLocalDraggableFile(event, payload) {
+    const record = ctx.windowManager?.getWindowRecordByContents?.(event.sender);
+    if (record?.remoteHostId) return null;
+    const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
+    if (!rawPath || !path.isAbsolute(rawPath)) return null;
+    const resolvedPath = assertReadablePath(rawPath, "File");
+    const stat = fs.statSync(resolvedPath, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile()) return null;
+    return resolvedPath;
+  }
+
+  ipcMain.handle("minicode:fs:prepareDrag", withMainSender("minicode:fs:prepareDrag", async (event, payload) => {
+    try {
+      const resolvedPath = resolveLocalDraggableFile(event, payload);
+      if (!resolvedPath) return false;
+      const icon = await warmDragIcon(resolvedPath);
+      return Boolean(icon);
+    } catch {
+      return false;
+    }
+  }));
+
   ipcMain.on("minicode:fs:startDrag", withMainSender("minicode:fs:startDrag", (event, payload) => {
     try {
-      const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
-      if (!rawPath || !path.isAbsolute(rawPath)) return;
-      const resolvedPath = path.resolve(rawPath);
-      if (!fs.existsSync(resolvedPath) || fs.statSync(resolvedPath).isDirectory()) return;
-      const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+      const resolvedPath = resolveLocalDraggableFile(event, payload);
+      if (!resolvedPath) {
+        event.returnValue = false;
+        return;
+      }
+      let icon = dragIconCache.get(resolvedPath);
+      if (!icon) {
+        void warmDragIcon(resolvedPath);
+        icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+      }
       event.sender.startDrag({ file: resolvedPath, icon });
+      event.returnValue = true;
     } catch (error) {
       ctx.appendDesktopLog?.(`[desktop] fs:startDrag failed: ${error?.message || error}`);
+      event.returnValue = false;
+    }
+  }));
+
+  ipcMain.on("minicode:fs:startLinkDrag", withMainSender("minicode:fs:startLinkDrag", (event, payload) => {
+    try {
+      const rawUrl = typeof payload?.url === "string" ? payload.url.trim() : "";
+      if (!rawUrl) {
+        event.returnValue = false;
+        return;
+      }
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        event.returnValue = false;
+        return;
+      }
+      const title = typeof payload?.title === "string" ? payload.title.trim() : parsed.href;
+      const html = typeof payload?.html === "string" ? payload.html : "";
+      const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+      const dragOptions = { file: "", icon, url: parsed.href, title };
+      if (html) dragOptions.html = html;
+      event.sender.startDrag(dragOptions);
+      event.returnValue = true;
+    } catch (error) {
+      ctx.appendDesktopLog?.(`[desktop] fs:startLinkDrag failed: ${error?.message || error}`);
+      event.returnValue = false;
+    }
+  }));
+
+  ipcMain.on("minicode:fs:readDraggedImage", withMainSender("minicode:fs:readDraggedImage", (event, rawUrl) => {
+    try {
+      if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+        event.returnValue = null;
+        return;
+      }
+      const image = ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
+      event.returnValue = image;
+    } catch {
+      event.returnValue = null;
     }
   }));
 

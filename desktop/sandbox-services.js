@@ -3,6 +3,11 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
+const {
+  MCP_ANNOTATION_BINDING_NAME,
+  SITE_AUTH_WINDOW_MS,
+  buildMcpAnnotationRuntimeScript,
+} = require("./mcp-annotation-runtime");
 
 const MCP_APP_SCHEME = "minicode-mcp-host";
 const MCP_APP_PARTITION = "persist:minicode-mcp-apps";
@@ -291,7 +296,47 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
           : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
         if (!allowed) event.preventDefault();
       });
-      guest.once("destroyed", () => { guests.delete(guest.id); userActivations.delete(guest); });
+      let debuggerAttached = false;
+      const attachMcpAnnotationRuntime = () => {
+        if (surface.kind !== "mcp" || !guest.debugger || typeof guest.debugger.attach !== "function") return;
+        try {
+          if (!guest.debugger.isAttached?.()) guest.debugger.attach("1.3");
+          debuggerAttached = true;
+          const scriptSource = buildMcpAnnotationRuntimeScript();
+          void Promise.resolve()
+            .then(() => guest.debugger.sendCommand("Runtime.enable"))
+            .then(() => guest.debugger.sendCommand("Runtime.addBinding", { name: MCP_ANNOTATION_BINDING_NAME }))
+            .then(() => guest.debugger.sendCommand("Page.enable"))
+            .then(() => guest.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: scriptSource }))
+            .then(() => guest.debugger.sendCommand("Runtime.evaluate", { expression: scriptSource, includeCommandLineAPI: false }))
+            .catch(() => {});
+          guest.debugger.on("message", (_dbgEvent, method, params) => {
+            if (method !== "Runtime.bindingCalled" || params?.name !== MCP_ANNOTATION_BINDING_NAME) return;
+            let parsed;
+            try { parsed = JSON.parse(String(params.payload || "{}")); } catch { return; }
+            if (!parsed || typeof parsed !== "object") return;
+            const activation = userActivations.get(guest);
+            const hostAuthorized = activation !== undefined && clock() - activation.at <= SITE_AUTH_WINDOW_MS;
+            if (!owner.isDestroyed?.()) {
+              owner.send("minicode:mcpApp:annotationEvent", {
+                surfaceId: surface.id,
+                hostAuthorized,
+                ...parsed,
+              });
+            }
+          });
+        } catch {
+          debuggerAttached = false;
+        }
+      };
+      attachMcpAnnotationRuntime();
+      guest.once("destroyed", () => {
+        if (debuggerAttached && guest.debugger?.isAttached?.()) {
+          try { guest.debugger.detach(); } catch {}
+        }
+        guests.delete(guest.id);
+        userActivations.delete(guest);
+      });
     };
     owner.on("will-attach-webview", onWillAttachWebview);
     owner.on("did-attach-webview", onDidAttachWebview);

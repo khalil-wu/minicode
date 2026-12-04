@@ -1,6 +1,6 @@
 "use strict";
 
-const { spawn } = require("node:child_process");
+const { spawn, execFile } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const path = require("node:path");
 
@@ -22,6 +22,8 @@ let getAppRoot = () => process.cwd();
 let sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let spawnProcess = spawn;
 let restartBackend = null;
+let killProcess = null;
+let listDescendants = null;
 
 // Configuration injected via init()
 let config = {};
@@ -35,8 +37,10 @@ function init(deps) {
   if (typeof deps.writeStderr === "function") writeStderr = deps.writeStderr;
   if (typeof deps.getAppRoot === "function") getAppRoot = deps.getAppRoot;
   if (typeof deps.sleep === "function") sleep = deps.sleep;
-  if (typeof deps.spawnProcess === "function") spawnProcess = deps.spawnProcess;
+  spawnProcess = typeof deps.spawnProcess === "function" ? deps.spawnProcess : spawn;
   if (typeof deps.restartBackend === "function") restartBackend = deps.restartBackend;
+  killProcess = typeof deps.killProcess === "function" ? deps.killProcess : null;
+  listDescendants = typeof deps.listDescendants === "function" ? deps.listDescendants : null;
   config = deps.config || {};
 }
 
@@ -219,9 +223,58 @@ function waitForChildExit(child, timeoutMs) {
   });
 }
 
-async function terminateProcessTree(child) {
-  if (childHasExited(child)) return;
+function listUnixDescendantPids(rootPid) {
+  if (process.platform === "win32" || !Number.isInteger(rootPid) || rootPid <= 0) {
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve) => {
+    execFile("/bin/ps", ["-eo", "pid=,ppid=,pgid="], { timeout: 1500, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve([]);
+        return;
+      }
+      const childrenByParent = new Map();
+      const groupMembers = new Set();
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const parts = rawLine.trim().split(/\s+/);
+        if (parts.length < 3) continue;
+        const pid = Number.parseInt(parts[0], 10);
+        const ppid = Number.parseInt(parts[1], 10);
+        const pgid = Number.parseInt(parts[2], 10);
+        if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+        if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+        childrenByParent.get(ppid).push(pid);
+        if (pgid === rootPid && pid !== rootPid) groupMembers.add(pid);
+      }
+      // BFS from rootPid to record tree depth, then sort leaf-to-root (deepest first).
+      const depthByPid = new Map();
+      const queue = [{ pid: rootPid, depth: 0 }];
+      const visited = new Set([rootPid]);
+      while (queue.length > 0) {
+        const { pid, depth } = queue.shift();
+        for (const childPid of childrenByParent.get(pid) || []) {
+          if (visited.has(childPid)) continue;
+          visited.add(childPid);
+          depthByPid.set(childPid, depth + 1);
+          queue.push({ pid: childPid, depth: depth + 1 });
+        }
+      }
+      for (const memberPid of groupMembers) {
+        if (!depthByPid.has(memberPid)) depthByPid.set(memberPid, 1);
+      }
+      const ordered = [...depthByPid.entries()]
+        .sort((a, b) => b[1] - a[1] || b[0] - a[0])
+        .map(([pid]) => pid);
+      resolve(ordered);
+    });
+  });
+}
+
+async function terminateProcessTree(child, signal = "SIGTERM") {
+  if (!child) return;
+  const exited = childHasExited(child);
   if (process.platform === "win32") {
+    if (exited) return;
     await new Promise((resolve) => {
       spawnProcess("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true })
         .once("exit", resolve)
@@ -229,15 +282,67 @@ async function terminateProcessTree(child) {
     });
     return;
   }
-  child.kill("SIGTERM");
+  const hasRealSpawn = spawnProcess === spawn;
+  const effectiveKill = killProcess || (hasRealSpawn ? process.kill.bind(process) : null);
+  const effectiveList = listDescendants || (hasRealSpawn ? listUnixDescendantPids : null);
+  const pid = child.pid;
+  // Codex parity (app-server-host.js / process-telemetry-worker.js):
+  // Collect descendants BEFORE signaling the parent so reparented MCP/LSP/shell
+  // subprocesses cannot escape, then signal leaf-to-root and the detached PGID.
+  if (effectiveKill && Number.isInteger(pid) && pid > 0) {
+    let descendants = [];
+    if (effectiveList) {
+      try {
+        descendants = await effectiveList(pid);
+      } catch {
+        descendants = [];
+      }
+    }
+    for (const descendantPid of descendants) {
+      if (!Number.isInteger(descendantPid) || descendantPid <= 0 || descendantPid === process.pid || descendantPid === pid) {
+        continue;
+      }
+      try {
+        effectiveKill(descendantPid, signal);
+      } catch (error) {
+        if (error?.code !== "ESRCH" && error?.code !== "EPERM") {
+          writeStderr(`[backend] failed to signal descendant ${descendantPid} (${signal}): ${error.message}\n`);
+        }
+      }
+    }
+    let groupSignaled = false;
+    try {
+      effectiveKill(-pid, signal);
+      groupSignaled = true;
+    } catch (error) {
+      if (error?.code !== "ESRCH" && error?.code !== "EPERM") {
+        writeStderr(`[backend] failed to signal process group -${pid} (${signal}): ${error.message}\n`);
+      }
+    }
+    if (!groupSignaled && !exited) {
+      try {
+        child.kill(signal);
+      } catch {
+        // Already exited.
+      }
+    }
+    return;
+  }
+  if (!exited) {
+    try {
+      child.kill(signal);
+    } catch {
+      // Already exited.
+    }
+  }
 }
 
 async function retireBackendSidecar(child, reason = "readiness failure") {
   if (backendProcess !== child || !backendManagedByApp) return false;
   writeStderr(`[backend] retiring unready process (${reason})\n`);
-  await terminateProcessTree(child);
+  await terminateProcessTree(child, "SIGTERM");
   if (!await waitForChildExit(child, 3000) && !childHasExited(child)) {
-    child.kill("SIGKILL");
+    await terminateProcessTree(child, "SIGKILL");
     await waitForChildExit(child, 1000);
   }
   if (backendProcess === child) {
@@ -262,14 +367,14 @@ async function stopBackendSidecar() {
       });
     }
     if (!await waitForChildExit(child, 5000)) {
-      await terminateProcessTree(child);
+      await terminateProcessTree(child, "SIGTERM");
     }
   } catch (error) {
     writeStderr(`[backend] failed to stop: ${error.message}\n`);
-    await terminateProcessTree(child);
+    await terminateProcessTree(child, "SIGTERM");
   }
-  if (!await waitForChildExit(child, 3000) && !childHasExited(child)) {
-    child.kill("SIGKILL");
+  if (!await waitForChildExit(child, 3000)) {
+    await terminateProcessTree(child, "SIGKILL");
     await waitForChildExit(child, 1000);
   }
 }
@@ -404,6 +509,8 @@ module.exports = {
   startBackendSidecar,
   retireBackendSidecar,
   stopBackendSidecar,
+  terminateProcessTree,
+  listUnixDescendantPids,
   requestBackendStop,
   waitForBackendReady,
   launchBackendSidecar,

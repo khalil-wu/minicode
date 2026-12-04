@@ -1,7 +1,11 @@
 "use strict";
 
-const { RemoteHosts } = require("./remote-host");
+const { RemoteHosts, isSshAuthenticationError } = require("./remote-host");
 const { releaseEditorWindow } = require("./window-lifecycle");
+
+const RECONNECT_INITIAL_DELAY_MS = 1_000;
+const RECONNECT_MAX_DELAY_MS = 30_000;
+const RECONNECT_MAX_ATTEMPTS = 10;
 
 const NATIVE_CHANNELS = new Set([
   "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:openPreferredPath", "minicode:openPath", "minicode:revealPath",
@@ -13,17 +17,102 @@ const NATIVE_CHANNELS = new Set([
 ]);
 
 class RemoteDesktop {
-  constructor({ userData, bridgeEndpoint, windowManager, browserBridge, log, spawnTransport }) {
+  constructor({ userData, bridgeEndpoint, windowManager, browserBridge, log, spawnTransport,
+    reconnectInitialDelayMs = RECONNECT_INITIAL_DELAY_MS, reconnectMaxDelayMs = RECONNECT_MAX_DELAY_MS,
+    maxReconnectAttempts = RECONNECT_MAX_ATTEMPTS }) {
     this.windows = windowManager;
     this.bridge = browserBridge;
-    this.log = log;
+    this.log = log ?? (() => {});
     this.hosts = new RemoteHosts(userData, { bridgeEndpoint, spawnTransport, log });
     this.windowReleases = new WeakMap();
+    this.reconnectInitialDelayMs = reconnectInitialDelayMs;
+    this.reconnectMaxDelayMs = reconnectMaxDelayMs;
+    this.maxReconnectAttempts = maxReconnectAttempts;
+    this.reconnectStates = new Map();
+    this.manualDisconnects = new Set();
+    this.sshAuthPausedIds = new Set();
+    this.systemSuspended = false;
+    this.closingAll = false;
   }
 
   broadcast() {
-    const connections = this.hosts.list();
+    const connections = this.hosts.list().map(item => (
+      this.sshAuthPausedIds.has(item.id) && item.status === "disconnected"
+        ? { ...item, status: "ssh_authentication_paused" }
+        : item
+    ));
     for (const window of this.windows.getMainWindows()) window.webContents.send("minicode:connections:changed", connections);
+  }
+
+  clearReconnect(id) {
+    const state = this.reconnectStates.get(id);
+    if (state?.timer) clearTimeout(state.timer);
+    this.reconnectStates.delete(id);
+  }
+
+  scheduleReconnect(id, { immediate = false } = {}) {
+    if (this.closingAll || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return false;
+    if (!this.hosts.catalog.some(item => item.id === id)) return false;
+    const current = this.hosts.hosts.get(id);
+    if (current && !current.closed && (current.status === "connecting" || current.status === "connected")) return false;
+    const prev = this.reconnectStates.get(id) || { attempts: 0, timer: null };
+    if (prev.timer) clearTimeout(prev.timer);
+    if (!immediate && prev.attempts >= this.maxReconnectAttempts) {
+      this.reconnectStates.delete(id);
+      return false;
+    }
+    const attempts = immediate ? 0 : prev.attempts + 1;
+    const delay = immediate
+      ? 0
+      : Math.min(this.reconnectInitialDelayMs * (2 ** Math.max(0, attempts - 1)), this.reconnectMaxDelayMs);
+    const state = { attempts, timer: null };
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (this.closingAll || this.systemSuspended || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return;
+      void this.connectHost(id, { isReconnect: true }).catch((error) => {
+        if (isSshAuthenticationError(error)) {
+          this.sshAuthPausedIds.add(id);
+          this.clearReconnect(id);
+          this.broadcast();
+          return;
+        }
+        this.log(`[desktop] remote reconnect ${id} attempt ${attempts} failed: ${error?.message || error}`);
+        this.scheduleReconnect(id);
+      });
+    }, delay);
+    state.timer.unref?.();
+    this.reconnectStates.set(id, state);
+    return true;
+  }
+
+  setSystemSuspended(suspended) {
+    this.systemSuspended = Boolean(suspended);
+    for (const host of this.hosts.hosts.values()) {
+      host.setSystemSuspended?.(this.systemSuspended);
+    }
+    if (!this.systemSuspended) {
+      this.onNetworkOnline();
+      this.retrySshAuthenticationPausedConnections();
+    }
+  }
+
+  onNetworkOnline() {
+    if (this.closingAll || this.systemSuspended) return;
+    for (const [id] of [...this.reconnectStates]) {
+      this.scheduleReconnect(id, { immediate: true });
+    }
+  }
+
+  retrySshAuthenticationPausedConnections() {
+    if (this.closingAll || this.systemSuspended) return;
+    for (const id of [...this.sshAuthPausedIds]) {
+      this.sshAuthPausedIds.delete(id);
+      this.scheduleReconnect(id, { immediate: true });
+    }
+  }
+
+  isSshAuthenticationPaused(id) {
+    return this.sshAuthPausedIds.has(id);
   }
 
   async refresh() {
@@ -66,7 +155,10 @@ class RemoteDesktop {
     return this.connectHost(id);
   }
 
-  async connectHost(id) {
+  async connectHost(id, { isReconnect = false } = {}) {
+    this.manualDisconnects.delete(id);
+    this.sshAuthPausedIds.delete(id);
+    this.clearReconnect(id);
     try {
       const connecting = this.hosts.connect(id);
       this.broadcast();
@@ -81,7 +173,15 @@ class RemoteDesktop {
           }
         });
         host.on("status", (_status, error) => {
-          if (host.closed) this.bridge.unregisterRemoteHost(id, host);
+          if (host.closed) {
+            this.bridge.unregisterRemoteHost(id, host);
+            if (host.sshAuthPaused || (error && isSshAuthenticationError(error))) {
+              this.sshAuthPausedIds.add(id);
+              this.clearReconnect(id);
+            } else if (error && !this.closingAll && !this.manualDisconnects.has(id)) {
+              this.scheduleReconnect(id);
+            }
+          }
           if (error) this.log(`[desktop] remote connection ${id}: ${error.message}`);
           this.broadcast();
         });
@@ -89,11 +189,25 @@ class RemoteDesktop {
         for (const window of this.windows.getMainWindows()) {
           const record = this.windows.getWindowRecord(window);
           if (record.remoteHostId !== id) continue;
-          record.runtime = { ...host.runtime(), revision: record.runtime.revision + 1 };
-          this.windows.reloadWindow(window);
+          const previousGeneration = record.runtime?.remoteHost?.generation;
+          const nextRuntime = { ...host.runtime(), revision: (record.runtime?.revision || 0) + 1 };
+          const sameHostReattach = isReconnect
+            || (previousGeneration && nextRuntime.remoteHost?.generation && previousGeneration === nextRuntime.remoteHost.generation);
+          record.runtime = nextRuntime;
+          if (sameHostReattach && typeof window.webContents?.send === "function") {
+            // Codex parity: reattach same remote daemon without destroying drafts via full reload.
+            window.webContents.send("minicode:runtime:changed", nextRuntime);
+          } else {
+            this.windows.reloadWindow(window);
+          }
         }
       }
       return host;
+    } catch (error) {
+      if (isSshAuthenticationError(error)) {
+        this.sshAuthPausedIds.add(id);
+      }
+      throw error;
     } finally { this.broadcast(); }
   }
 
@@ -110,6 +224,9 @@ class RemoteDesktop {
   }
 
   async disconnect(id) {
+    this.manualDisconnects.add(id);
+    this.sshAuthPausedIds.delete(id);
+    this.clearReconnect(id);
     const host = this.hosts.hosts.get(id);
     if (host) await this.closeHost(host);
     this.broadcast();
@@ -170,7 +287,12 @@ class RemoteDesktop {
     return release.task;
   }
 
-  async close() { await Promise.all([...this.hosts.hosts.values()].map(host => this.closeHost(host))); }
+  async close() {
+    this.closingAll = true;
+    for (const id of [...this.reconnectStates.keys()]) this.clearReconnect(id);
+    this.sshAuthPausedIds.clear();
+    await Promise.all([...this.hosts.hosts.values()].map(host => this.closeHost(host)));
+  }
 
   settingsHosts() {
     return [{ id: "local", displayName: "Local", kind: "local" },

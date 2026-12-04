@@ -41,3 +41,345 @@ document.addEventListener("submit", event => {
   ipcRenderer.send("minicode:browserPassword:submitted", { origin: location.origin, documentUrl: location.href, username: username?.value ?? "", password: password.value,
     ...(oldPassword ? { oldPassword } : {}) });
 }, true);
+
+// ---------------------------------------------------------------------------
+// Mouse 4th / 5th side-button Back / Forward navigation (Codex BROWSER-03)
+// ---------------------------------------------------------------------------
+const handleMouseSideButton = event => {
+  if (!event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (event.type === "mousedown" || event.type === "auxclick") {
+    ipcRenderer.send("minicode:browserNav:mouseNavigation", {
+      direction: event.button === 3 ? "back" : "forward",
+      documentUrl: location.href,
+    });
+  }
+};
+for (const type of ["mousedown", "mouseup", "auxclick"]) {
+  window.addEventListener(type, handleMouseSideButton, true);
+}
+
+// ---------------------------------------------------------------------------
+// Web image drag capture for dragging page images into composer (BROWSER-03)
+// ---------------------------------------------------------------------------
+document.addEventListener("dragstart", event => {
+  if (!event.isTrusted) return;
+  const img = event.target instanceof HTMLImageElement
+    ? event.target
+    : event.composedPath().find(node => node instanceof HTMLImageElement);
+  if (!img) return;
+  const src = img.currentSrc || img.src || "";
+  if (!src || !/^(?:https?|data|blob):/i.test(src)) return;
+  ipcRenderer.send("minicode:browserImageDrag:started", {
+    url: src,
+    alt: img.alt || "",
+    documentUrl: location.href,
+    width: img.naturalWidth || img.width || 0,
+    height: img.naturalHeight || img.height || 0,
+  });
+}, true);
+
+document.addEventListener("dragend", event => {
+  if (!event.isTrusted) return;
+  ipcRenderer.send("minicode:browserImageDrag:ended", { documentUrl: location.href });
+}, true);
+
+// ---------------------------------------------------------------------------
+// Preload-level WebMCP policy query (Codex get-browser-webmcp-policy)
+// ---------------------------------------------------------------------------
+try {
+  const webMcpPolicy = ipcRenderer.sendSync("minicode:browserWebMcp:getPolicy", { origin: location.origin });
+  if (webMcpPolicy && typeof webMcpPolicy === "object") {
+    globalThis.__miniCodeWebMcpPolicy = webMcpPolicy;
+  }
+} catch {}
+
+// ---------------------------------------------------------------------------
+// In-page ShadowDOM Annotation / Comment / Design Mode Runtime (BROWSER-01)
+// ---------------------------------------------------------------------------
+(function mountBrowserCommentRuntime() {
+  let policy = { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true };
+  try {
+    const queried = ipcRenderer.sendSync("minicode:browserAnnotation:getPolicy", { origin: location.origin });
+    if (queried && typeof queried === "object") policy = { ...policy, ...queried };
+  } catch {}
+  if (!policy.enabled) return;
+
+  let mode = "off"; // "off" | "comment" | "design"
+  let markersVisible = true;
+  let markers = [];
+  let screenshotHidden = false;
+  let overlayHost = null;
+  let shadowRoot = null;
+  let highlightBox = null;
+  let highlightBadge = null;
+  let markersLayer = null;
+  let activeScrub = null;
+
+  const cssSelectorFor = el => {
+    if (!el || !(el instanceof Element)) return "";
+    if (el.id) return `#${CSS.escape(el.id)}`;
+    const parts = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur instanceof Element && cur !== document.documentElement && depth < 6) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.classList && cur.classList.length > 0) {
+        part += "." + Array.from(cur.classList).slice(0, 2).map(c => CSS.escape(c)).join(".");
+      }
+      const parent = cur.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter(s => s.tagName === cur.tagName);
+        if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
+      }
+      parts.unshift(part);
+      cur = parent;
+      depth++;
+    }
+    return parts.join(" > ");
+  };
+
+  const readAnnotationMetadata = el => {
+    let cur = el instanceof Element ? el : null;
+    while (cur) {
+      const raw = cur.getAttribute("oai-annotation-metadata");
+      if (raw) {
+        try { return JSON.parse(raw); } catch { return { raw }; }
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
+  const ensureOverlay = () => {
+    const root = document.documentElement;
+    if (!root) return null;
+    if (overlayHost && overlayHost.isConnected) return shadowRoot;
+    overlayHost = document.createElement("div");
+    overlayHost.setAttribute("data-minicode-browser-annotation-root", "true");
+    try { overlayHost.setAttribute("popover", "manual"); } catch {}
+    overlayHost.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;margin:0;padding:0;border:0;background:transparent;pointer-events:none;z-index:2147483647;overflow:visible;";
+    shadowRoot = overlayHost.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = [
+      ".mc-box{position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,0.10);border-radius:4px;box-sizing:border-box;display:none;}",
+      ".mc-box[data-mode='design']{border-color:#9333ea;background:rgba(147,51,234,0.10);}",
+      ".mc-badge{position:fixed;pointer-events:none;background:#111827;color:#f9fafb;font:500 11px/1.2 ui-monospace,monospace;padding:2px 6px;border-radius:4px;display:none;white-space:nowrap;}",
+      ".mc-marker{position:fixed;pointer-events:auto;width:24px;height:24px;border-radius:999px;background:#2563eb;color:#fff;border:2px solid #fff;font:600 11px/20px system-ui,sans-serif;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.28);cursor:pointer;transform:translate(-50%,-50%);}",
+    ].join("");
+    highlightBox = document.createElement("div");
+    highlightBox.className = "mc-box";
+    highlightBadge = document.createElement("div");
+    highlightBadge.className = "mc-badge";
+    markersLayer = document.createElement("div");
+    shadowRoot.append(style, highlightBox, highlightBadge, markersLayer);
+    root.appendChild(overlayHost);
+    try { if (typeof overlayHost.showPopover === "function") overlayHost.showPopover(); } catch {}
+    return shadowRoot;
+  };
+
+  const renderMarkers = () => {
+    if (!ensureOverlay() || !markersLayer) return;
+    markersLayer.textContent = "";
+    if (!markersVisible || screenshotHidden) return;
+    for (let i = 0; i < markers.length; i++) {
+      const m = markers[i];
+      const badge = document.createElement("button");
+      badge.type = "button";
+      badge.className = "mc-marker";
+      badge.textContent = String(m.index ?? i + 1);
+      badge.style.left = `${Number(m.x) || 0}px`;
+      badge.style.top = `${Number(m.y) || 0}px`;
+      badge.addEventListener("click", ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ipcRenderer.send("minicode:browserAnnotation:event", {
+          type: "annotation-marker-clicked",
+          id: m.id,
+          documentUrl: location.href,
+        });
+      });
+      markersLayer.appendChild(badge);
+    }
+  };
+
+  const setMode = nextMode => {
+    const normalized = nextMode === "comment" || nextMode === "design" ? nextMode : "off";
+    if (mode === normalized) return;
+    mode = normalized;
+    if (highlightBox) {
+      highlightBox.dataset.mode = mode;
+      if (mode === "off") highlightBox.style.display = "none";
+    }
+    if (highlightBadge && mode === "off") highlightBadge.style.display = "none";
+    document.dispatchEvent(new CustomEvent("oaiannotationmodechange", {
+      detail: { mode, active: mode !== "off" },
+    }));
+  };
+
+  const captureTextSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const text = sel.toString().trim();
+    if (!text) return null;
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    const container = range.commonAncestorContainer instanceof Element
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer?.parentElement;
+    return {
+      text: text.slice(0, 2000),
+      selector: cssSelectorFor(container),
+      rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      metadata: readAnnotationMetadata(container),
+      documentUrl: location.href,
+    };
+  };
+
+  document.addEventListener("mousemove", event => {
+    if (activeScrub && activeScrub.el) {
+      const delta = Math.round((event.clientX - activeScrub.startX) * (activeScrub.step || 1));
+      const nextValue = `${activeScrub.baseNumber + delta}${activeScrub.unit}`;
+      activeScrub.el.style[activeScrub.property] = nextValue;
+      ipcRenderer.send("minicode:browserAnnotation:event", {
+        type: "browser-sidebar-runtime-design-scrub-changed",
+        selector: activeScrub.selector,
+        property: activeScrub.property,
+        value: nextValue,
+        documentUrl: location.href,
+      });
+      return;
+    }
+    if (mode === "off" || screenshotHidden) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target === overlayHost) return;
+    if (!ensureOverlay() || !highlightBox || !highlightBadge) return;
+    const rect = target.getBoundingClientRect();
+    highlightBox.dataset.mode = mode;
+    highlightBox.style.display = "block";
+    highlightBox.style.left = `${rect.left}px`;
+    highlightBox.style.top = `${rect.top}px`;
+    highlightBox.style.width = `${rect.width}px`;
+    highlightBox.style.height = `${rect.height}px`;
+    highlightBadge.style.display = "block";
+    highlightBadge.textContent = target.tagName.toLowerCase() + (target.id ? `#${target.id}` : "");
+    highlightBadge.style.left = `${Math.max(4, rect.left)}px`;
+    highlightBadge.style.top = `${Math.max(4, rect.top - 22)}px`;
+  }, true);
+
+  document.addEventListener("mouseup", () => {
+    if (activeScrub) activeScrub = null;
+  }, true);
+
+  document.addEventListener("click", event => {
+    if (mode === "off" || !event.isTrusted) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target === overlayHost) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const rect = target.getBoundingClientRect();
+    const selector = cssSelectorFor(target);
+    if (mode === "design") {
+      ipcRenderer.send("minicode:browserAnnotation:event", {
+        type: "browser-sidebar-runtime-open-design-editor-at-point",
+        x: event.clientX,
+        y: event.clientY,
+        selector,
+        tagName: target.tagName.toLowerCase(),
+        rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        documentUrl: location.href,
+      });
+      return;
+    }
+    const selectionPayload = captureTextSelection();
+    ipcRenderer.send("minicode:browserAnnotation:event", {
+      type: selectionPayload ? "create-comment-from-selection" : "browser-sidebar-runtime-create-comment-at-point",
+      x: event.clientX,
+      y: event.clientY,
+      selector,
+      tagName: target.tagName.toLowerCase(),
+      textSnippet: (selectionPayload?.text || target.textContent || "").trim().slice(0, 240),
+      rect: selectionPayload?.rect || { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      metadata: readAnnotationMetadata(target),
+      annotatable: target.hasAttribute("oai-annotatable") || Boolean(target.closest("[oai-annotatable]")),
+      multiSelect: Boolean(policy.canUseAnnotationMultiSelect && event.shiftKey),
+      documentUrl: location.href,
+    });
+  }, true);
+
+  if (policy.allowSiteApi) {
+    for (const eventName of [
+      "codex:register-annotation-controls",
+      "codex:update-annotation-controls",
+      "codex:dispose-annotation-controls",
+    ]) {
+      document.addEventListener(eventName, event => {
+        ipcRenderer.send("minicode:browserAnnotation:event", {
+          type: "site-annotation-api",
+          eventName,
+          detail: event && "detail" in event ? event.detail : null,
+          documentUrl: location.href,
+        });
+      }, true);
+    }
+  }
+
+  ipcRenderer.on("minicode:browserAnnotation:command", (_event, command) => {
+    if (!command || typeof command !== "object") return;
+    if (command.type === "set-state") {
+      if ("mode" in command) setMode(command.mode);
+      if ("markersVisible" in command) markersVisible = Boolean(command.markersVisible);
+      if (Array.isArray(command.markers)) markers = command.markers;
+      renderMarkers();
+      return;
+    }
+    if (command.type === "prepare-comment-screenshot") {
+      screenshotHidden = true;
+      if (overlayHost) overlayHost.style.visibility = "hidden";
+      ipcRenderer.send("minicode:browserAnnotation:event", {
+        type: "browser-sidebar-runtime-prepare-comment-screenshot-ack",
+        requestId: command.requestId || null,
+      });
+      return;
+    }
+    if (command.type === "clear-comment-screenshot") {
+      screenshotHidden = false;
+      if (overlayHost) overlayHost.style.visibility = "visible";
+      renderMarkers();
+      return;
+    }
+    if (command.type === "capture-text-selection") {
+      ipcRenderer.send("minicode:browserAnnotation:event", {
+        type: "capture-text-selection-result",
+        requestId: command.requestId || null,
+        selection: captureTextSelection(),
+      });
+      return;
+    }
+    if (command.type === "start-design-scrub" && typeof command.selector === "string" && typeof command.property === "string") {
+      const el = document.querySelector(command.selector);
+      if (!el) return;
+      activeScrub = {
+        el,
+        selector: command.selector,
+        property: command.property,
+        startX: Number(command.startX) || 0,
+        baseNumber: Number(command.baseNumber) || 0,
+        unit: typeof command.unit === "string" ? command.unit : "px",
+        step: Number(command.step) || 1,
+      };
+    }
+  });
+
+  try {
+    const observer = new MutationObserver(() => {
+      if (overlayHost && !overlayHost.isConnected && document.documentElement) {
+        overlayHost = null;
+        shadowRoot = null;
+        if (mode !== "off" || markers.length > 0) renderMarkers();
+      }
+    });
+    observer.observe(document, { childList: true, subtree: false });
+  } catch {}
+})();

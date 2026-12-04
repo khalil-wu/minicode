@@ -1,8 +1,20 @@
 "use strict";
 
+const DEFAULT_WEBMCP_MAX_TOOLS = 64;
+const DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES = 262_144;
+
 async function webMcpPageRequest(request) {
   const stale = "The original WebMCP registration changed. Call webmcp_list_tools again.";
   if (location.href !== request.frameUrl) throw new Error(stale);
+  const policy = request.policy && typeof request.policy === "object" ? request.policy : null;
+  if (policy && policy.enabled === false) return [];
+  const limits = (policy && policy.limits && typeof policy.limits === "object")
+    ? policy.limits
+    : (request.limits && typeof request.limits === "object" ? request.limits : {});
+  const maxTools = Number.isInteger(limits.maxTools) && limits.maxTools > 0 ? limits.maxTools : 64;
+  const maxTotalDescriptorBytes = Number.isInteger(limits.maxTotalDescriptorBytes) && limits.maxTotalDescriptorBytes > 0
+    ? limits.maxTotalDescriptorBytes
+    : 262144;
   const context = document.modelContext;
   if (request.action === "list" && (!context || typeof context.getTools !== "function" || globalThis.origin === "null")) return [];
   const stateKey = "__miniCodeNativeWebMcpState";
@@ -10,6 +22,10 @@ async function webMcpPageRequest(request) {
     input_schema: typeof tool.inputSchema === "string" ? JSON.parse(tool.inputSchema) : tool.inputSchema ?? null,
     annotations: tool.annotations, origin: tool.origin });
   const descriptor = tool => JSON.stringify(describe(tool));
+  const byteLength = text => {
+    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).length;
+    return unescape(encodeURIComponent(text)).length;
+  };
   let state = Reflect.get(globalThis, stateKey);
   if (request.action === "list") {
     state ??= { handles: new Map(), registrationIds: new Map(), generation: request.generation, listening: false };
@@ -30,14 +46,21 @@ async function webMcpPageRequest(request) {
       throw error;
     }
     if (location.href !== request.frameUrl || registrations !== state.registrationIds) throw new Error(stale);
-    return tools.filter(tool => tool.window === window && tool.origin !== "null").map(tool => {
+    const results = [];
+    let totalBytes = 0;
+    for (const tool of tools.filter(tool => tool.window === window && tool.origin !== "null")) {
+      if (results.length >= maxTools) break;
       const metadata = describe(tool), fingerprint = descriptor(tool);
+      const entryBytes = byteLength(fingerprint);
+      if (totalBytes + entryBytes > maxTotalDescriptorBytes) continue;
+      totalBytes += entryBytes;
       let id = registrations.get(tool.name);
       if (id != null && state.handles.get(id)?.descriptor !== fingerprint) { state.handles.delete(id); id = undefined; }
       if (id == null) { id = crypto.randomUUID(); registrations.set(tool.name, id); }
       state.handles.set(id, { tool, descriptor: fingerprint });
-      return { ...metadata, registration_id: id, call_name: `${tool.name}__${id}`, pageUrl: request.pageUrl };
-    });
+      results.push({ ...metadata, registration_id: id, call_name: `${tool.name}__${id}`, pageUrl: request.pageUrl });
+    }
+    return results;
   }
   const handle = state?.handles.get(request.registrationId), tool = handle?.tool;
   if (!context || !state || !tool || state.generation !== request.generation) throw new Error(stale);
@@ -57,4 +80,9 @@ async function webMcpPageRequest(request) {
 
 function webMcpExpression(request) { return `(${webMcpPageRequest.toString()})(${JSON.stringify(request)})`; }
 
-module.exports = { webMcpPageRequest, webMcpExpression };
+module.exports = {
+  webMcpPageRequest,
+  webMcpExpression,
+  DEFAULT_WEBMCP_MAX_TOOLS,
+  DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
+};

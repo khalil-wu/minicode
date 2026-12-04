@@ -236,10 +236,12 @@ export const TreeNode = memo(({
               : normalizedRoot
                 ? `${normalizedRoot.replace(/\/+$/, "")}/${rawPath.replace(/^[./\\]+/, "")}`
                 : rawPath;
-            e.preventDefault();
-            clearActiveTreeDrag();
-            desktop()?.fs?.startDrag?.(absolutePath);
-            return;
+            const started = desktop()?.fs?.startDrag?.(absolutePath);
+            if (started !== false) {
+              e.preventDefault();
+              clearActiveTreeDrag();
+              return;
+            }
           }
           const payload: FileTreeDragPayload = {
             path: targetNode.path,
