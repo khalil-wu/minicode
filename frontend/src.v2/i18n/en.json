@@ -3059,6 +3059,7 @@
   "与 Git HEAD 对比": "Compare with Git HEAD",
   "对比 Git HEAD": "Compare with Git HEAD",
   "无法读取 Git HEAD 基线": "Unable to read Git HEAD baseline",
+  "无法读取磁盘上的已保存内容": "Unable to read saved file from disk",
   "剪切": "Cut",
   "已剪切": "Cut",
   "粘贴": "Paste",

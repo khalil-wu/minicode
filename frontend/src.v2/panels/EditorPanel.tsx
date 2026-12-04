@@ -681,7 +681,17 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [symbolMode, setSymbolMode] = useState<"file" | "project" | null>(null);
   const [symbolInitialQuery, setSymbolInitialQuery] = useState("");
   const [documentSymbolsState, setDocumentSymbolsState] = useState<import("monaco-editor").languages.DocumentSymbol[]>([]);
-  const [compareView, setCompareView] = useState<{ path: string; title: string; original: string; modified: string; editable?: boolean } | null>(null);
+  const [compareView, setCompareView] = useState<{
+    path: string;
+    tabId: string;
+    workspaceRoot: string;
+    kind: "saved" | "clipboard" | "git-head" | "timeline";
+    title: string;
+    original: string;
+    modified: string;
+    editable?: boolean;
+  } | null>(null);
+  const compareRequestSeqRef = useRef(0);
   const [compilingLatex, setCompilingLatex] = useState(false);
   const [inlineEditSession, setInlineEditSession] = useState<{
     path: string;
@@ -696,7 +706,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [timelineOpen, setTimelineOpen] = useState(false);
   const mergeConflictDecorationsRef = useRef<{ clear: () => void } | null>(null);
   const resolveConflictBlockRef = useRef<(block: MergeConflictBlock, choice: MergeConflictChoice) => void>(() => {});
-  useEffect(() => { setSymbolMode(null); setSymbolInitialQuery(""); setDocumentSymbolsState([]); setCompareView(null); setInlineEditSession(null); setConflictIndex(0); setTimelineOpen(false); }, [workingDirectory, activeTabPath]);
+  useEffect(() => { compareRequestSeqRef.current += 1; setSymbolMode(null); setSymbolInitialQuery(""); setDocumentSymbolsState([]); setCompareView(null); setInlineEditSession(null); setConflictIndex(0); setTimelineOpen(false); }, [workingDirectory, activeTabPath]);
   useEffect(() => {
     const onOpenSymbols = (event: Event) => {
       const detail = (event as CustomEvent<{ mode?: "file" | "project"; query?: string }>).detail;
@@ -1689,6 +1699,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             saveWorkspace,
             nextSavedOwner,
           );
+          setCompareView((prev) => (
+            prev
+            && prev.kind === "saved"
+            && prev.tabId === tab.id
+            && workspaceRootsEqual(prev.workspaceRoot, saveWorkspace)
+            && editorPathsEqual(prev.path, currentPath, saveWorkspace)
+              ? { ...prev, original: saveContent }
+              : prev
+          ));
           if (currentTab.externalChanged && workspaceRootsEqual(state.workingDirectory, saveWorkspace)) {
             void reloadFileFromDisk(currentPath, { silent: true, preserveEdits: true });
           }
@@ -1908,10 +1927,30 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       const currentTab = useAppStore.getState().editorTabs.find((tab) => editorPathsEqual(tab.path, path, directory))!;
       if (preserveEdits && currentTab.content !== currentTab.original) {
         markTabExternalChanged(path, { changed: snapshot.content !== currentTab.original });
+        setCompareView((prev) => (
+          prev
+          && prev.kind === "saved"
+          && prev.tabId === currentTab.id
+          && workspaceRootsEqual(prev.workspaceRoot, directory)
+          && editorPathsEqual(prev.path, path, directory)
+            ? { ...prev, original: snapshot.content }
+            : prev
+        ));
         return;
       }
       const warning = applyFileSnapshot(path, snapshot);
-      setCompareView((prev) => (prev && editorPathsEqual(prev.path, path, directory) ? { ...prev, modified: snapshot.content } : prev));
+      setCompareView((prev) => (
+        prev
+        && prev.tabId === currentTab.id
+        && workspaceRootsEqual(prev.workspaceRoot, directory)
+        && editorPathsEqual(prev.path, path, directory)
+          ? {
+              ...prev,
+              original: prev.kind === "saved" ? snapshot.content : prev.original,
+              modified: snapshot.content,
+            }
+          : prev
+      ));
       if (!silent) pushToast(warning || tr("已从磁盘重新加载 {v0}。", { v0: basename(path) }), warning ? "warning" : "success", warning ? 3500 : 1800);
     } catch (error) {
       if (!canCommit()) return;
@@ -2402,35 +2441,69 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       onToggleMarkdownSplit={() => setMarkdownSplitPreview((v) => !v)}
       splitOpen={Boolean(secondaryTab)}
       onToggleSplitEditor={activeTab ? toggleSplitEditor : undefined}
-      canCompareSaved={Boolean(activeTab && !activeTab.readOnly && activeTab.content !== activeTab.original)}
+      canCompareSaved={Boolean(activeTab && !activeTab.readOnly && (activeTab.content !== activeTab.original || activeTab.externalChanged))}
       onCompareSaved={() => {
         if (!activeTab) return;
-        setCompareView({
-          path: activeTab.path,
-          title: tr("对比已保存内容"),
-          original: activeTab.original,
-          modified: activeTab.content,
-          editable: !activeTab.readOnly,
-        });
+        const targetTabId = activeTab.id;
+        const targetPath = activeTab.path;
+        const targetRoot = workingDirectory;
+        const requestOwner = resolveEditorWorkspaceOwner(activeTab.workspaceOwner, targetPath, targetRoot);
+        const requestSeq = ++compareRequestSeqRef.current;
+        void readFileSnapshot(targetPath, targetRoot, requestOwner)
+          .then((snapshot) => {
+            if (compareRequestSeqRef.current !== requestSeq) return;
+            const current = useAppStore.getState();
+            if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
+            const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
+            if (!latestTab) return;
+            if (snapshot == null) {
+              pushToast(tr("无法读取磁盘上的已保存内容"), "error", 3000);
+              return;
+            }
+            setCompareView({
+              path: latestTab.path,
+              tabId: latestTab.id,
+              workspaceRoot: targetRoot,
+              kind: "saved",
+              title: tr("对比已保存内容"),
+              original: snapshot.content,
+              modified: latestTab.content,
+              editable: !latestTab.readOnly,
+            });
+          })
+          .catch((error) => {
+            if (compareRequestSeqRef.current !== requestSeq) return;
+            const current = useAppStore.getState();
+            if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
+            pushToast(errorMessage(tr, error) || tr("无法读取磁盘上的已保存内容"), "error", 3000);
+          });
       }}
       onCompareClipboard={() => {
         if (!activeTab) return;
+        const targetTabId = activeTab.id;
         const targetPath = activeTab.path;
         const targetContent = activeTab.content;
         const targetRoot = workingDirectory;
         const targetReadOnly = Boolean(activeTab.readOnly);
+        const requestSeq = ++compareRequestSeqRef.current;
         void navigator.clipboard.readText().then((text) => {
+          if (compareRequestSeqRef.current !== requestSeq) return;
           const current = useAppStore.getState();
           if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
-          const latestTab = current.editorTabs.find((tab) => editorPathsEqual(tab.path, targetPath, targetRoot));
+          const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
+          if (!latestTab) return;
           setCompareView({
-            path: targetPath,
+            path: latestTab.path,
+            tabId: latestTab.id,
+            workspaceRoot: targetRoot,
+            kind: "clipboard",
             title: tr("对比剪贴板"),
             original: text,
-            modified: latestTab?.content ?? targetContent,
-            editable: !targetReadOnly && !(latestTab?.readOnly),
+            modified: latestTab.content ?? targetContent,
+            editable: !targetReadOnly && !latestTab.readOnly,
           });
         }).catch(() => {
+          if (compareRequestSeqRef.current !== requestSeq) return;
           pushToast(tr("无法读取剪贴板内容"), "error", 3000);
         });
       }}
@@ -2444,29 +2517,37 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           pushToast(tr("无法读取 Git HEAD 基线"), "error", 3000);
           return;
         }
+        const targetTabId = activeTab.id;
         const targetPath = activeTab.path;
         const targetContent = activeTab.content;
         const targetRoot = workingDirectory;
         const targetReadOnly = Boolean(activeTab.readOnly);
         const owner = resolveEditorWorkspaceOwner(activeTab.workspaceOwner, targetPath, targetRoot);
+        const requestSeq = ++compareRequestSeqRef.current;
         void fetchWorkspaceGitHeadFile(relativePath, targetRoot, owner)
           .then((headText) => {
+            if (compareRequestSeqRef.current !== requestSeq) return;
             if (headText === null) {
               pushToast(tr("无法读取 Git HEAD 基线"), "error", 3000);
               return;
             }
             const current = useAppStore.getState();
             if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
-            const latestTab = current.editorTabs.find((tab) => editorPathsEqual(tab.path, targetPath, targetRoot));
+            const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
+            if (!latestTab) return;
             setCompareView({
-              path: targetPath,
+              path: latestTab.path,
+              tabId: latestTab.id,
+              workspaceRoot: targetRoot,
+              kind: "git-head",
               title: tr("对比 Git HEAD"),
               original: headText,
-              modified: latestTab?.content ?? targetContent,
-              editable: !targetReadOnly && !(latestTab?.readOnly),
+              modified: latestTab.content ?? targetContent,
+              editable: !targetReadOnly && !latestTab.readOnly,
             });
           })
           .catch(() => {
+            if (compareRequestSeqRef.current !== requestSeq) return;
             pushToast(tr("无法读取 Git HEAD 基线"), "error", 3000);
           });
       }}
@@ -2670,6 +2751,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             onCompareWithCurrent={(snapshotContent, label) => {
               setCompareView({
                 path: activeTab.path,
+                tabId: activeTab.id,
+                workspaceRoot: workingDirectory,
+                kind: "timeline",
                 title: `${tr("对比时间线")} · ${label}`,
                 original: snapshotContent,
                 modified: activeTab.content,
@@ -2848,7 +2932,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             }}
           />
         )}
-        {compareView && activeTab && editorPathsEqual(compareView.path, activeTab.path, workingDirectory) && (
+        {compareView && activeTab && compareView.tabId === activeTab.id && workspaceRootsEqual(compareView.workspaceRoot, workingDirectory) && editorPathsEqual(compareView.path, activeTab.path, workingDirectory) && (
           <div
             role="region"
             aria-label={compareView.title}

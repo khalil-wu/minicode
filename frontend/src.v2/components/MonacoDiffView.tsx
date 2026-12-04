@@ -206,6 +206,11 @@ export function MonacoDiffView({
     if (diffEditorRef.current) applySourceLineNumbers(diffEditorRef.current);
   }, [originalLines, modifiedLines]);
   useEffect(() => {
+    const model = diffEditorRef.current?.getOriginalEditor()?.getModel();
+    if (!model || model.getValue() === original) return;
+    model.setValue(original);
+  }, [original]);
+  useEffect(() => {
     const model = diffEditorRef.current?.getModifiedEditor()?.getModel();
     if (!model || model.getValue() === modified) return;
     suppressOnChangeRef.current = true;
