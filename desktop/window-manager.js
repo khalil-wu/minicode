@@ -647,9 +647,9 @@ function getWindowForSender(sender) {
   return mainWindows.get(sender)?.window || null;
 }
 
-function registerAuxiliaryWindow(window, { kind, windowOwnerId, runtime }) {
+function registerAuxiliaryWindow(window, { kind, windowOwnerId = null, runtime = {} } = {}) {
   const record = { window, webContents: window.webContents, kind, windowOwnerId, runtime,
-    remoteHostId: runtime.remoteHost?.id ?? null, windowInstanceId: crypto.randomUUID(),
+    remoteHostId: runtime?.remoteHost?.id ?? null, windowInstanceId: crypto.randomUUID(),
     windowBindingToken: crypto.randomBytes(32).toString("hex"),
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
   auxiliaryWindows.set(record.webContents, record);
@@ -742,6 +742,249 @@ function setWindowTitle(window, rawTitle) {
   return nextTitle;
 }
 
+const presentationSlideshows = new Map();
+
+function buildSlideshowWindowHtml(role, title) {
+  const safeTitle = String(title || "MiniCode Presentation")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  const heading = role === "notes" ? `${safeTitle} — Presenter Notes` : safeTitle;
+  const isNotes = role === "notes";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;"><title>${heading}</title><style>body{margin:0;background:#111;color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;height:100vh}header{padding:12px 16px;border-bottom:1px solid #2b2b2b;font-size:13px;display:flex;justify-content:space-between}main{flex:1;padding:24px;overflow:auto;display:flex;flex-direction:column;gap:12px}.slide-stage{flex:1;border-radius:10px;padding:24px;display:flex;flex-direction:column;gap:12px;color:#111}.slide-el{font-size:20px;line-height:1.4}pre{white-space:pre-wrap;font-family:inherit;font-size:16px;line-height:1.5;margin:0;padding:12px;background:#1c1c1c;border-radius:8px;color:#e5e5e5}</style></head><body><header><span id="slide-counter">Slide 1</span><span id="slide-timer">00:00</span></header><main><div id="slide-body" class="slide-stage"></div><pre id="slide-notes"></pre></main><script>(function(){var IS_NOTES=${isNotes ? "true" : "false"};var SAFE_BG=/^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[a-zA-Z]{3,24}|(?:rgb|rgba|hsl|hsla)\\(\\s*[0-9.%\\s,/+-]+\\))$/;var fmt=function(ms){var s=Math.max(0,Math.floor((Number(ms)||0)/1000));var m=String(Math.floor(s/60)).padStart(2,"0");var r=String(s%60).padStart(2,"0");return m+":"+r;};var render=function(st){if(!st||typeof st!=="object")return;var counter=document.getElementById("slide-counter");var timer=document.getElementById("slide-timer");var body=document.getElementById("slide-body");var notes=document.getElementById("slide-notes");if(counter)counter.textContent="Slide "+((st.currentSlideIndex||0)+1)+" / "+(st.totalSlides||1);if(timer)timer.textContent=fmt(st.elapsedMs);if(body){body.textContent="";var bg=st.activeSlide&&typeof st.activeSlide.background==="string"&&SAFE_BG.test(st.activeSlide.background.trim())?st.activeSlide.background.trim():"#ffffff";body.style.background=bg;var els=Array.isArray(st.activeSlide&&st.activeSlide.elements)?st.activeSlide.elements:[];for(var i=0;i<els.length;i+=1){var el=els[i];var node=document.createElement("div");node.className="slide-el";node.textContent=String((el&&(el.text||el.title||el.alt||el.kind))||"");body.appendChild(node);}}if(notes){notes.style.display=IS_NOTES?"block":"none";notes.textContent=IS_NOTES?String(st.speakerNotes||""):"";}};if(window.__MINICODE_SLIDESHOW__&&typeof window.__MINICODE_SLIDESHOW__.onSlideshowState==="function"){window.__MINICODE_SLIDESHOW__.onSlideshowState(render);}})();</script></body></html>`;
+}
+
+function getAllDisplaysSafe() {
+  try {
+    const electron = require("electron");
+    if (electron?.screen && typeof electron.screen.getAllDisplays === "function") {
+      return electron.screen.getAllDisplays() || [];
+    }
+  } catch { /* test context without screen */ }
+  return [];
+}
+
+function serializeSlideshowState(entry) {
+  const now = Date.now();
+  const elapsedMs = entry.timerRunning
+    ? entry.elapsedBeforeStartMs + Math.max(0, now - entry.timerStartedAt)
+    : entry.elapsedBeforeStartMs;
+  const activeSlide = entry.slides[entry.currentSlideIndex] || null;
+  return {
+    sessionId: entry.sessionId,
+    title: entry.title,
+    totalSlides: entry.slides.length,
+    currentSlideIndex: entry.currentSlideIndex,
+    withNotes: entry.withNotes,
+    timerRunning: entry.timerRunning,
+    elapsedMs,
+    activeSlide,
+    speakerNotes: activeSlide?.speakerNotes || "",
+    stageWindowOpen: Boolean(entry.stageWindow && !entry.stageWindow.isDestroyed?.()),
+    notesWindowOpen: Boolean(entry.notesWindow && !entry.notesWindow.isDestroyed?.()),
+  };
+}
+
+function broadcastSlideshowState(entry, eventType = "updated") {
+  const state = { type: eventType, ...serializeSlideshowState(entry) };
+  const targets = [entry.stageWindow, entry.notesWindow, entry.ownerWindow];
+  for (const win of targets) {
+    if (win && !win.isDestroyed?.() && typeof win.webContents?.send === "function") {
+      try { win.webContents.send("minicode:artifactSession:slideshowState", state); } catch { /* ignore */ }
+    }
+  }
+  return state;
+}
+
+function closePresentationSlideshow(sessionId) {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  const entry = presentationSlideshows.get(id);
+  if (!entry) return { closed: false, sessionId: id };
+  presentationSlideshows.delete(id);
+  entry.closing = true;
+  for (const win of [entry.notesWindow, entry.stageWindow]) {
+    if (win && !win.isDestroyed?.()) {
+      try { win.close(); } catch { /* ignore */ }
+    }
+  }
+  entry.stageWindow = null;
+  entry.notesWindow = null;
+  broadcastSlideshowState(entry, "closed");
+  return { closed: true, sessionId: id };
+}
+
+function closePresentationSlideshowsForOwner(ownerWindow) {
+  if (!ownerWindow) return 0;
+  let closed = 0;
+  for (const [id, entry] of Array.from(presentationSlideshows.entries())) {
+    if (entry.ownerWindow === ownerWindow) {
+      if (closePresentationSlideshow(id).closed) closed += 1;
+    }
+  }
+  return closed;
+}
+
+function closeAllPresentationSlideshows() {
+  let closed = 0;
+  for (const id of Array.from(presentationSlideshows.keys())) {
+    if (closePresentationSlideshow(id).closed) closed += 1;
+  }
+  return closed;
+}
+
+function openPresentationSlideshowWindow({
+  sessionId,
+  title = "Presentation",
+  slides = [],
+  currentSlideIndex = 0,
+  withNotes = false,
+  fullscreen = true,
+  ownerWindow = null,
+} = {}) {
+  const id = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "";
+  if (!id) throw new Error("Presentation slideshow requires a sessionId.");
+  const normalizedSlides = Array.isArray(slides) && slides.length > 0
+    ? slides.map((s, idx) => ({
+      id: typeof s?.id === "string" ? s.id : `slide-${idx + 1}`,
+      background: typeof s?.background === "string" ? s.background : "#ffffff",
+      elements: Array.isArray(s?.elements) ? s.elements : [],
+      speakerNotes: typeof s?.speakerNotes === "string" ? s.speakerNotes : "",
+    }))
+    : [{ id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" }];
+  const clampedIdx = Math.max(0, Math.min(normalizedSlides.length - 1, Number.isInteger(currentSlideIndex) ? currentSlideIndex : 0));
+
+  if (presentationSlideshows.has(id)) {
+    closePresentationSlideshow(id);
+  }
+
+  const displays = getAllDisplaysSafe();
+  const stageDisplay = displays.length > 1 ? displays[1] : displays[0];
+  const notesDisplay = displays[0];
+  const createSafeChild = (opts, role) => {
+    const win = new BrowserWindow({
+      show: true,
+      backgroundColor: "#111111",
+      webPreferences: {
+        preload: path.join(__dirname, "presentation-slideshow-preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+      ...opts,
+    });
+    win.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
+    win.webContents?.on?.("will-navigate", (ev) => ev.preventDefault());
+    const ownerRec = ownerWindow ? getWindowRecord(ownerWindow) : null;
+    registerAuxiliaryWindow(win, {
+      kind: `presentation-${role}`,
+      windowOwnerId: ownerRec?.windowOwnerId || `presentation-${role}-${id}`,
+      runtime: ownerRec?.runtime || {},
+    });
+    if (typeof win.loadURL === "function") {
+      void Promise.resolve(win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildSlideshowWindowHtml(role, title))}`)).catch(() => {});
+    }
+    return win;
+  };
+
+  const stageBounds = stageDisplay?.bounds || { x: 80, y: 60, width: 1280, height: 720 };
+  const stageWindow = createSafeChild({
+    title: `${title} — Slideshow`,
+    x: stageBounds.x,
+    y: stageBounds.y,
+    width: stageBounds.width,
+    height: stageBounds.height,
+    fullscreen: Boolean(fullscreen),
+  }, "stage");
+
+  let notesWindow = null;
+  if (withNotes) {
+    const notesBounds = notesDisplay?.workArea || notesDisplay?.bounds || { x: 120, y: 100, width: 960, height: 640 };
+    notesWindow = createSafeChild({
+      title: `${title} — Presenter Notes`,
+      x: notesBounds.x,
+      y: notesBounds.y,
+      width: Math.min(1040, notesBounds.width),
+      height: Math.min(720, notesBounds.height),
+      fullscreen: false,
+    }, "notes");
+  }
+
+  const entry = {
+    sessionId: id,
+    title: String(title || "Presentation"),
+    slides: normalizedSlides,
+    currentSlideIndex: clampedIdx,
+    withNotes: Boolean(withNotes),
+    timerRunning: true,
+    timerStartedAt: Date.now(),
+    elapsedBeforeStartMs: 0,
+    stageWindow,
+    notesWindow,
+    ownerWindow: ownerWindow || null,
+    closing: false,
+  };
+  presentationSlideshows.set(id, entry);
+
+  const onWindowClosed = (closedRole) => {
+    if (entry.closing) return;
+    if (closedRole === "stage") {
+      // Closing the main slideshow window tears down the paired notes window too.
+      closePresentationSlideshow(id);
+    } else if (closedRole === "notes") {
+      entry.notesWindow = null;
+      entry.withNotes = false;
+      broadcastSlideshowState(entry, "updated");
+    }
+  };
+  stageWindow.on?.("closed", () => onWindowClosed("stage"));
+  notesWindow?.on?.("closed", () => onWindowClosed("notes"));
+  stageWindow.webContents?.once?.("did-finish-load", () => {
+    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
+  });
+  notesWindow?.webContents?.once?.("did-finish-load", () => {
+    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
+  });
+
+  return broadcastSlideshowState(entry, "opened");
+}
+
+function syncPresentationSlideshow(sessionId, patch = {}) {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  const entry = presentationSlideshows.get(id);
+  if (!entry) throw new Error(`Presentation slideshow is not active for session: ${id}`);
+  if (Array.isArray(patch.slides) && patch.slides.length > 0) {
+    entry.slides = patch.slides.map((s, idx) => ({
+      id: typeof s?.id === "string" ? s.id : `slide-${idx + 1}`,
+      background: typeof s?.background === "string" ? s.background : "#ffffff",
+      elements: Array.isArray(s?.elements) ? s.elements : [],
+      speakerNotes: typeof s?.speakerNotes === "string" ? s.speakerNotes : "",
+    }));
+  }
+  if (Number.isInteger(patch.currentSlideIndex)) {
+    entry.currentSlideIndex = Math.max(0, Math.min(entry.slides.length - 1, patch.currentSlideIndex));
+  }
+  if (typeof patch.speakerNotes === "string" && entry.slides[entry.currentSlideIndex]) {
+    entry.slides[entry.currentSlideIndex].speakerNotes = patch.speakerNotes;
+  }
+  if (patch.timerAction === "pause" && entry.timerRunning) {
+    entry.elapsedBeforeStartMs += Math.max(0, Date.now() - entry.timerStartedAt);
+    entry.timerRunning = false;
+  } else if (patch.timerAction === "start" && !entry.timerRunning) {
+    entry.timerStartedAt = Date.now();
+    entry.timerRunning = true;
+  } else if (patch.timerAction === "reset") {
+    entry.elapsedBeforeStartMs = 0;
+    entry.timerStartedAt = Date.now();
+  }
+  return broadcastSlideshowState(entry, "updated");
+}
+
+function getPresentationSlideshowState(sessionId) {
+  const entry = presentationSlideshows.get(typeof sessionId === "string" ? sessionId.trim() : "");
+  return entry ? serializeSlideshowState(entry) : null;
+}
+
 function readWindowStatePublic() {
   return readWindowState();
 }
@@ -791,6 +1034,12 @@ module.exports = {
   setUnsentReviewComments,
   setWindowTitle,
   requestCloseWindow,
+  openPresentationSlideshowWindow,
+  syncPresentationSlideshow,
+  closePresentationSlideshow,
+  closePresentationSlideshowsForOwner,
+  closeAllPresentationSlideshows,
+  getPresentationSlideshowState,
 
   // Frontend target
   getFrontendDistFile,

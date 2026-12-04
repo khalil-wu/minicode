@@ -413,6 +413,10 @@ const IPC_CAPABILITIES = new Set([
   "minicode:window:initialAppearance", "minicode:startup:dismissed",
   "minicode:screenshot:getHotkeys", "minicode:screenshot:setHotkeys", "minicode:screenshot:triggerSelection",
   "minicode:regionScreenshot:consumePendingSelection",
+  "minicode:artifactSession:ensureHost", "minicode:artifactSession:create", "minicode:artifactSession:get", "minicode:artifactSession:list",
+  "minicode:artifactSession:applyOps", "minicode:artifactSession:export", "minicode:artifactSession:markSaved", "minicode:artifactSession:retrySync",
+  "minicode:artifactSession:close", "minicode:artifactSession:openSlideshow", "minicode:artifactSession:syncSlideshow", "minicode:artifactSession:closeSlideshow",
+  "minicode:appTools:response", "minicode:appTools:getStatus",
   "minicode:workspace:pickDirectory", "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:attachments:importRemoteFile", "minicode:attachments:pickFiles", "minicode:attachments:countFolderFiles",
 ]);
 
