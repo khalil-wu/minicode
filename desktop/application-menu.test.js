@@ -1079,3 +1079,66 @@ test("W10DW7-04: real minicode:menu:setState IPC whitelist accepts activeConvers
     { name: "TypeError" },
   );
 });
+
+test("W11DESK-10: openReviewTab (Ctrl+Shift+G), toggleReviewTab, toggleWorkspaceTabs, and focusTab1..9 work in Cowork mode (non-codeOnly) and forward through preload", () => {
+  const h = applicationMenuHarness("en-US", "win32");
+  // Cowork / projectless mode (editorWorkspace=false) must STILL enable openReviewTab / toggleWorkspaceTabs / focusTab1..9
+  h.setApplicationMenuState(h.owner, {
+    terminalEnabled: false,
+    bottomPanelToggleEnabled: true,
+    newProjectEnabled: true,
+    editorFocused: false,
+    imagePreviewOpen: false,
+    shortcutRecording: false,
+    workspaceRoot: "",
+    accelerators: { openReviewTab: "Ctrl+Shift+G" },
+    acceleratorBindings: {},
+    shortcutOverrides: [],
+  });
+  const viewMenu = submenu(h, "view");
+  const openReviewItem = viewMenu.find((item) => item.id === "minicode-shortcut-openReviewTab");
+  assert.ok(openReviewItem, "View menu must register minicode-shortcut-openReviewTab");
+  assert.equal(openReviewItem.enabled, true, "openReviewTab must not be restricted to codeOnly mode");
+  assert.equal(openReviewItem.accelerator, "Ctrl+Shift+G");
+
+  const toggleTabsItem = viewMenu.find((item) => item.id === "minicode-shortcut-toggleWorkspaceTabs");
+  assert.ok(toggleTabsItem, "View menu must register minicode-shortcut-toggleWorkspaceTabs");
+  assert.equal(toggleTabsItem.enabled, true);
+
+  assert.equal(h.executeApplicationMenuAction(h.owner, "openReviewTab"), true);
+  assert.equal(h.events.at(-1).channel, "minicode:menu:open-review-tab");
+  assert.equal(h.executeApplicationMenuAction(h.owner, "toggleReviewTab"), true);
+  assert.equal(h.events.at(-1).channel, "minicode:menu:toggle-review-tab");
+  assert.equal(h.executeApplicationMenuAction(h.owner, "toggleWorkspaceTabs"), true);
+  assert.equal(h.events.at(-1).channel, "minicode:menu:toggle-workspace-tabs");
+
+  for (let i = 1; i <= 9; i += 1) {
+    assert.equal(h.executeApplicationMenuAction(h.owner, `focusTab${i}`), true, `focusTab${i} must execute`);
+    assert.equal(h.events.at(-1).channel, `minicode:menu:focus-tab-${i}`);
+  }
+
+  // Verify preload forwards all W11DESK-10 menu IPC events to DOM events
+  const listeners = new Map();
+  const dispatched = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({
+      ipcRenderer: { on: (ch, cb) => listeners.set(ch, cb), sendSync: () => ({}), invoke: async () => ({}) },
+      contextBridge: { exposeInMainWorld() {} },
+    }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: "darwin", arch: "arm64" },
+    window: { dispatchEvent: (event) => dispatched.push({ type: event.type, detail: event.detail }) },
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+    console,
+  });
+  for (const evName of ["open-review-tab", "toggle-review-tab", "toggle-workspace-tabs", "focus-tab-1", "focus-tab-9"]) {
+    assert.equal(listeners.has(`minicode:menu:${evName}`), true, `preload must forward minicode:menu:${evName}`);
+    listeners.get(`minicode:menu:${evName}`)();
+  }
+  listeners.get("minicode:menu:focus-tab")({}, { index: 4 });
+  assert.ok(dispatched.some((e) => e.type === "open-review-tab"));
+  assert.ok(dispatched.some((e) => e.type === "toggle-review-tab"));
+  assert.ok(dispatched.some((e) => e.type === "toggle-workspace-tabs"));
+  assert.ok(dispatched.some((e) => e.type === "focus-tab" && e.detail?.index === 4));
+  assert.ok(dispatched.some((e) => e.type === "focus-tab-9"));
+});

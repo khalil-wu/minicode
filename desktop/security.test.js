@@ -1259,3 +1259,97 @@ test("DESKTOP-04, W7FE4-02, UI13-10 & WORKER-01: deep-link rejects malicious pro
   assert.deepEqual(invokeCalls[1], ["minicode:window:returnToMain", { conversationId: "c-1" }]);
   assert.deepEqual(invokeCalls[2], ["minicode:pty:spawn", "/ws", "c-1", { shellProfile: "zsh" }]);
 });
+
+test("NAT-03: native-execpolicy resolves 6 platform/arch triples, degrades gracefully without crashing when arch binary is missing, decodes non-UTF8 stderr safely, and supports cross-target build plans", async (t) => {
+  const {
+    SUPPORTED_ARCH_TRIPLES,
+    resolveExecPolicyBinary,
+    createNativeExecPolicyRuntime,
+    decodeUtf8Lossy,
+  } = require("./native-execpolicy");
+  const { resolveBuildPlan, parseCliArgs } = require("./scripts/build-native-execpolicy");
+  const { inspectExecPolicyPackagingStatus } = require("./scripts/verify-release-before-pack");
+
+  // 1) All 6 required platform/arch triples are declared
+  assert.deepEqual(
+    [...SUPPORTED_ARCH_TRIPLES].sort(),
+    ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"],
+  );
+
+  // 2) Missing host-arch binary degrades gracefully (0 uncaught ENOENT crash) and recommends Python fallback
+  const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-nat03-empty-"));
+  t.after(() => fs.rmSync(emptyRoot, { recursive: true, force: true }));
+  for (const [platform, arch, expectedTriple] of [
+    ["darwin", "x64", "darwin-x64"],
+    ["linux", "x64", "linux-x64"],
+    ["win32", "arm64", "win32-arm64"],
+  ]) {
+    const rt = createNativeExecPolicyRuntime({ platform, arch, desktopDir: emptyRoot, env: {} });
+    const status = rt.getStatus();
+    assert.equal(status.available, false);
+    assert.equal(status.fallbackReason, "missing-arch-binary");
+    assert.equal(status.archTriple, expectedTriple);
+    assert.equal(status.pythonFallbackRecommended, true);
+    const invoked = await rt.invoke({ operation: "identity" });
+    assert.equal(invoked.ok, false);
+    assert.equal(invoked.available, false);
+    assert.equal(invoked.fallback, true);
+    assert.equal(invoked.fallbackReason, "missing-arch-binary");
+    assert.equal(invoked.archTriple, expectedTriple);
+  }
+
+  // 3) Flat directory binary with mismatched runtime.json target is skipped (never executes wrong-arch binary)
+  const stagedRoot = path.join(emptyRoot, "execpolicy-runtime");
+  fs.mkdirSync(stagedRoot, { recursive: true });
+  fs.writeFileSync(path.join(stagedRoot, "minicode-execpolicy"), "fake-arm64-bin");
+  fs.writeFileSync(path.join(stagedRoot, "runtime.json"), JSON.stringify({ target: "aarch64-apple-darwin" }));
+  const wrongArchProbe = resolveExecPolicyBinary({ platform: "darwin", arch: "x64", desktopDir: emptyRoot, env: {} });
+  assert.equal(wrongArchProbe.available, false);
+  assert.equal(wrongArchProbe.fallbackReason, "missing-arch-binary");
+
+  // Arch-specific subdirectory binary resolves cleanly
+  const x64Dir = path.join(stagedRoot, "darwin-x64");
+  fs.mkdirSync(x64Dir, { recursive: true });
+  fs.writeFileSync(path.join(x64Dir, "minicode-execpolicy"), "fake-x64-bin");
+  const matchedProbe = resolveExecPolicyBinary({ platform: "darwin", arch: "x64", desktopDir: emptyRoot, env: {} });
+  assert.equal(matchedProbe.available, true);
+  assert.equal(matchedProbe.binaryPath, path.join(x64Dir, "minicode-execpolicy"));
+
+  // 4) Non-UTF8 stderr (e.g. GBK Windows bytes) decodes safely without throwing UnicodeDecodeError
+  const gbkBytes = Buffer.from([0xb4, 0xed, 0xce, 0xf3, 0xff, 0xfe]);
+  const decoded = decodeUtf8Lossy(gbkBytes);
+  assert.equal(typeof decoded, "string");
+  assert.ok(decoded.length > 0);
+
+  // Timeout degrades safely instead of hanging forever
+  const timeoutRt = createNativeExecPolicyRuntime({
+    platform: "darwin",
+    arch: "x64",
+    desktopDir: emptyRoot,
+    env: {},
+    execFileImpl: (_bin, _args, _opts, cb) => {
+      const err = Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" });
+      queueMicrotask(() => cb(err, Buffer.alloc(0), gbkBytes));
+      return { stdin: { on() {}, end() {} } };
+    },
+  });
+  const timeoutRes = await timeoutRt.invoke({ operation: "inspect" }, { timeoutMs: 200 });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.fallback, true);
+  assert.equal(timeoutRes.fallbackReason, "timeout");
+
+  // 5) build-native-execpolicy.js supports --target & MINICODE_EXECPOLICY_TARGET cross-compilation plans
+  const cliPlan = resolveBuildPlan(parseCliArgs(["--target", "linux-arm64", "--dry-run"], {}), { desktopDir: emptyRoot });
+  assert.equal(cliPlan.archTriple, "linux-arm64");
+  assert.equal(cliPlan.rustTarget, "aarch64-unknown-linux-gnu");
+  assert.equal(cliPlan.outputDirectory, path.join(emptyRoot, "execpolicy-runtime", "linux-arm64"));
+
+  const envPlan = resolveBuildPlan(parseCliArgs(["--dry-run"], { MINICODE_EXECPOLICY_TARGET: "x86_64-pc-windows-msvc" }), { desktopDir: emptyRoot });
+  assert.equal(envPlan.archTriple, "win32-x64");
+  assert.equal(envPlan.binaryName, "minicode-execpolicy.exe");
+
+  // 6) verify-release-before-pack inspects multi-arch packaging status without crashing
+  const packStatus = inspectExecPolicyPackagingStatus({ platform: "darwin", arch: "universal", desktopDir: emptyRoot });
+  assert.equal(packStatus.targets.length, 2);
+  assert.equal(packStatus.degradedFallbackAllowed, true);
+});

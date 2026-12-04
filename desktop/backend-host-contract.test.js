@@ -385,3 +385,183 @@ test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/ch
   assert.equal(traversal.result.isError, true);
   child.kill();
 });
+
+test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-LE framing, main-process orchestration tools, authenticated renderer relay with timeout, and clean dispose", async (t) => {
+  const { createCodexAppPipe, sendCodexAppPipeRpc } = require("./codex-app-pipe");
+  const deepLinks = [];
+  const menuEvents = [];
+  const notifications = [];
+  const focusedWins = [];
+  const relayedRequests = [];
+  let miniOverlayOpened = 0;
+
+  const makeWin = (id, wcId, title) => ({
+    id,
+    isDestroyed: () => false,
+    isFocused: () => id === "win-1",
+    getTitle: () => title,
+    webContents: {
+      id: wcId,
+      send: (channel, payload) => {
+        if (channel === "minicode:appTools:request") {
+          relayedRequests.push({ wcId, payload });
+        } else {
+          menuEvents.push({ id, channel, payload });
+        }
+      },
+    },
+  });
+  const win1 = makeWin("win-1", 101, "Main Workspace");
+  const win2 = makeWin("win-2", 202, "Secondary Workspace");
+  const records = new Map([
+    [win1, { windowInstanceId: "win-1", windowOwnerId: "primary", title: "Main Workspace", detached: false, remoteHostId: null }],
+    [win2, { windowInstanceId: "win-2", windowOwnerId: "secondary", title: "Secondary Workspace", detached: false, remoteHostId: null }],
+  ]);
+
+  const pipe = createCodexAppPipe({
+    defaultRelayTimeoutMs: 120,
+    getMainWindows: () => [win1, win2],
+    getWindowRecord: (w) => records.get(w) || null,
+    getWindowByInstanceId: (id) => (id === "win-1" ? win1 : (id === "win-2" ? win2 : null)),
+    getFocusedMainWindow: () => win1,
+    focusMainWindow: (w) => focusedWins.push(w.id),
+    getWindowMenuState: (w) => (w === win1 ? { workspaceRoot: "/repo/main", activeConversationId: "conv-77" } : { workspaceRoot: "/repo/sec" }),
+    showDesktopNotification: (payload) => { notifications.push(payload); return true; },
+    dispatchDeepLink: (target, w) => { deepLinks.push({ target, winId: w.id }); return true; },
+    openMiniOverlay: async () => { miniOverlayOpened += 1; return { open: true }; },
+  });
+  t.after(() => pipe.dispose());
+
+  const info = await pipe.start();
+  assert.equal(info.running, true);
+  assert.ok(info.pipePath.length < 104);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(info.pipePath).mode & 0o777, 0o600);
+  }
+  const publicStatus = pipe.getPublicStatus();
+  assert.equal(publicStatus.running, true);
+  assert.equal("token" in publicStatus, false, "public status must never leak bearer token");
+  assert.equal("pipePath" in publicStatus, false, "public status must never leak pipe path");
+
+  // 1) Unauthenticated or wrong-token requests are rejected
+  await assert.rejects(
+    sendCodexAppPipeRpc({ pipePath: info.pipePath, token: "", method: "tools/call", params: { name: "list_windows" } }),
+    (err) => err.code === "ERR_UNAUTHORIZED",
+  );
+  await assert.rejects(
+    sendCodexAppPipeRpc({ pipePath: info.pipePath, token: "forged-token", method: "tools/call", params: { name: "list_windows" } }),
+    (err) => err.code === "ERR_UNAUTHORIZED",
+  );
+
+  // 2) Authenticated main-process orchestration tools work over both NDJSON and 4-byte LE framing
+  const winList = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "list_windows" },
+    framing: "ndjson",
+  });
+  assert.equal(winList.count, 2);
+  assert.equal(winList.windows[0].activeConversationId, "conv-77");
+
+  const activeCtx = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "get_active_context" },
+    framing: "length-prefixed",
+  });
+  assert.equal(activeCtx.active, true);
+  assert.equal(activeCtx.window.windowInstanceId, "win-1");
+
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "focus_window", arguments: { windowInstanceId: "win-2" } } });
+  assert.equal(focusedWins.at(-1), "win-2");
+
+  const notifRes = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "show_notification", arguments: { kind: "dot", title: "Ready", body: "Done", conversationId: "conv-77" } },
+  });
+  assert.equal(notifRes.delivered, true);
+  assert.equal(notifications.at(-1).conversationId, "conv-77");
+
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "show_mini_overlay" } });
+  assert.equal(miniOverlayOpened, 1);
+
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "open_settings", arguments: { tab: "shortcuts" } } });
+  assert.equal(menuEvents.at(-1).channel, "minicode:menu:settings");
+  assert.deepEqual(menuEvents.at(-1).payload, { tab: "shortcuts" });
+
+  // open_browser_url enforces parseSafeHttpUrl (rejects credentialed URLs)
+  await assert.rejects(
+    sendCodexAppPipeRpc({
+      pipePath: info.pipePath,
+      token: info.token,
+      method: "tools/call",
+      params: { name: "open_browser_url", arguments: { url: "https://user:pass@evil.example/steal" } },
+    }),
+    (err) => err.code === "ERR_INVALID_URL",
+  );
+  await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "open_browser_url", arguments: { url: "https://docs.example.org/guide" } },
+  });
+  assert.deepEqual(deepLinks.at(-1).target, { kind: "browser", url: "https://docs.example.org/guide" });
+
+  // toggle_sidebar, open_review_tab, toggle_workspace_tabs, focus_tab (1..9 validated)
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "toggle_sidebar" } });
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "open_review_tab" } });
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "toggle_workspace_tabs" } });
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "focus_tab", arguments: { index: 3 } } });
+  assert.ok(menuEvents.some((e) => e.channel === "minicode:menu:open-review-tab"));
+  assert.ok(menuEvents.some((e) => e.channel === "minicode:menu:toggle-workspace-tabs"));
+  assert.ok(menuEvents.some((e) => e.channel === "minicode:menu:focus-tab" && e.payload?.index === 3));
+  await assert.rejects(
+    sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "focus_tab", arguments: { index: 10 } } }),
+    (err) => err.code === "ERR_INVALID_ARGS",
+  );
+
+  // 3) Authenticated renderer relay: rejects wrong sender window, resolves for owning window, times out cleanly when unanswered
+  const relayPromise = sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "list_threads", arguments: { limit: 5 } },
+    meta: { "openai/threadId": "conv-77" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const lastRelay = relayedRequests.at(-1);
+  assert.equal(lastRelay.wcId, 101);
+  assert.equal(lastRelay.payload.tool, "list_threads");
+  assert.throws(
+    () => pipe.handleRendererResponse(202, { requestId: lastRelay.payload.requestId, ok: true, result: { hijacked: true } }),
+    (err) => err.code === "ERR_UNAUTHORIZED_RELAY_SENDER",
+  );
+  assert.equal(
+    pipe.handleRendererResponse(101, { requestId: lastRelay.payload.requestId, ok: true, result: { threads: ["conv-77"] } }),
+    true,
+  );
+  const relayResult = await relayPromise;
+  assert.deepEqual(relayResult, { threads: ["conv-77"] });
+
+  // Unanswered relay times out cleanly and releases pending map
+  await assert.rejects(
+    sendCodexAppPipeRpc({
+      pipePath: info.pipePath,
+      token: info.token,
+      method: "tools/call",
+      params: { name: "read_thread", arguments: { threadId: "conv-slow", timeoutMs: 60 } },
+    }),
+    (err) => err.code === "ERR_RELAY_TIMEOUT",
+  );
+  assert.equal(pipe.getPublicStatus().pendingRelays, 0);
+
+  const savedPipePath = info.pipePath;
+  await pipe.dispose();
+  if (process.platform !== "win32") {
+    assert.equal(fs.existsSync(savedPipePath), false, "dispose must unlink codex_app Unix socket");
+  }
+});

@@ -21,6 +21,22 @@ const SHORTCUT_COEXISTENCE_GROUPS = Object.freeze([
   Object.freeze(["composer.toggleDictation", "globalDictationHold", "globalDictationSingleTap"]),
 ]);
 
+// W11DESK-10: Workspace review & tab commands available in both Cowork and Code modes (not codeOnly).
+const UNIVERSAL_WORKSPACE_COMMANDS = Object.freeze([
+  "openReviewTab",
+  "toggleReviewTab",
+  "toggleWorkspaceTabs",
+  "focusTab1",
+  "focusTab2",
+  "focusTab3",
+  "focusTab4",
+  "focusTab5",
+  "focusTab6",
+  "focusTab7",
+  "focusTab8",
+  "focusTab9",
+]);
+
 const DEFAULT_PREFERENCES = Object.freeze({
   fileOpenTarget: "minicode",
   fileOpenTargetPerPath: {},
@@ -642,6 +658,7 @@ module.exports = {
   canShortcutsCoexist,
   detectShortcutConflicts,
   SHORTCUT_COEXISTENCE_GROUPS,
+  UNIVERSAL_WORKSPACE_COMMANDS,
   DEFAULT_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,

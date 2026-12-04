@@ -2821,6 +2821,23 @@ function registerIpcHandlers() {
     }
     return ctx.closePresentationSlideshow(sessionId);
   }));
+
+  // -----------------------------------------------------------------------
+  // codex_app Native Pipe Relay (W10APP-01)
+  // -----------------------------------------------------------------------
+  ipcMain.handle("minicode:appTools:response", withMainSender("minicode:appTools:response", (event, payload = {}) => {
+    if (!ctx.codexAppPipe || typeof ctx.codexAppPipe.handleRendererResponse !== "function") {
+      return false;
+    }
+    return ctx.codexAppPipe.handleRendererResponse(event.sender.id, payload);
+  }));
+  ipcMain.handle("minicode:appTools:getStatus", withMainSender("minicode:appTools:getStatus", () => {
+    if (!ctx.codexAppPipe || typeof ctx.codexAppPipe.getPublicStatus !== "function") {
+      return { running: false, toolCount: 0, relaySupported: false, pendingRelays: 0 };
+    }
+    // Never leak auth token or pipe path to renderer.
+    return ctx.codexAppPipe.getPublicStatus();
+  }));
 }
 
 // ---------------------------------------------------------------------------

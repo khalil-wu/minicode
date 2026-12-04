@@ -64,6 +64,8 @@ const { createPetManager } = require("./pet-manager");
 const { createPetActionBridge } = require("./pet-action-bridge");
 const { createDictationHotkeys } = require("./dictation-hotkeys");
 const { createArtifactSessionHost } = require("./artifact-session-host");
+const { createCodexAppPipe } = require("./codex-app-pipe");
+const { createNativeExecPolicyRuntime } = require("./native-execpolicy");
 const { createDictationSetupWindow } = require("./dictation-setup-window");
 const { createAppshots, createWindowsAppshotBridge, createRegionScreenshotController } = require("./appshots");
 const { createCuaPipWindowController } = require("./cua-pip-window");
@@ -554,6 +556,9 @@ function buildDiagnosticsPayload() {
     processMetrics: typeof app.getAppMetrics === "function" ? app.getAppMetrics() : [],
     childProcessCrashes: childProcessCrashTracker.getSnapshot(),
     orphanReclamation: lastOrphanReclamationSummary,
+    nativeExecPolicy: typeof nativeExecPolicyRuntime !== "undefined" && typeof nativeExecPolicyRuntime?.getStatus === "function"
+      ? nativeExecPolicyRuntime.getStatus()
+      : null,
     recentIncidents: recentDiagnosticIncidents.slice(),
   };
 }
@@ -1504,6 +1509,19 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           label: label("显示/隐藏“变更”面板", "Toggle Changes Panel"), accelerator: "Ctrl+Alt+B",
           click: () => send("minicode:menu:toggle-side-panel"),
         },
+        { ...hidden(label("打开审查标签页", "Open Review Tab"), "Ctrl+Shift+G", () => send("minicode:menu:open-review-tab")), enabled: true },
+        { ...hidden(label("切换审查标签页", "Toggle Review Tab"), undefined, () => send("minicode:menu:toggle-review-tab")), enabled: true },
+        { ...hidden(label("切换工作区标签页", "Toggle Workspace Tabs"), undefined, () => send("minicode:menu:toggle-workspace-tabs")), enabled: true },
+        ...Array.from({ length: 9 }, (_, idx) => {
+          const tabNum = idx + 1;
+          return {
+            ...hidden(label(`聚焦标签页 ${tabNum}`, `Focus Tab ${tabNum}`), undefined, () => {
+              send("minicode:menu:focus-tab", { index: tabNum });
+              send(`minicode:menu:focus-tab-${tabNum}`);
+            }),
+            enabled: true,
+          };
+        }),
         {
           label: label("全视图", "Full View"),
           click: () => send("minicode:menu:toggle-full-view"),
@@ -1647,6 +1665,9 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     ["settings", ["设置…", "Settings…"]], ["leftSidebar", ["显示/隐藏侧边栏", "Toggle Sidebar"]], ["bottomPanel", ["显示/隐藏底部面板", "Toggle Bottom Panel"]],
     ["pinnedSummary", ["切换摘要面板固定状态", "Toggle Pinned Summary"]], ["terminal", ["打开终端", "Open Terminal"]],
     ["fileTree", ["显示/隐藏导航面板", "Toggle navigation panel"]], ["sidePanel", ["显示/隐藏“变更”面板", "Toggle Changes Panel"]],
+    ["openReviewTab", ["打开审查标签页", "Open Review Tab"]], ["toggleReviewTab", ["切换审查标签页", "Toggle Review Tab"]],
+    ["toggleWorkspaceTabs", ["切换工作区标签页", "Toggle Workspace Tabs"]],
+    ...Array.from({ length: 9 }, (_, idx) => [`focusTab${idx + 1}`, [`聚焦标签页 ${idx + 1}`, `Focus Tab ${idx + 1}`]]),
     ["fullView", ["全视图", "Full View"]], ["cycleLayout", ["切换布局", "Cycle Layout"]],
     ["browserTab", ["打开浏览器标签页", "Open Browser Tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]], ["browserCopyUrl", ["复制浏览器网址", "Copy Browser URL"]],
     ["browserReload", ["重新加载页面", "Reload Browser Page"]], ["browserHardReload", ["Force Reload Browser Page"]],
@@ -1864,6 +1885,36 @@ security.init({
   logger: appendDesktopLog,
 });
 
+const nativeExecPolicyRuntime = createNativeExecPolicyRuntime({
+  desktopDir: __dirname,
+  resourcesDir: app.isPackaged ? process.resourcesPath : null,
+  logger: appendDesktopLog,
+});
+
+const codexAppPipe = createCodexAppPipe({
+  getMainWindows: windowManager.getMainWindows,
+  getWindowRecord: windowManager.getWindowRecord,
+  getWindowByInstanceId: windowManager.getWindowByInstanceId,
+  getFocusedMainWindow: windowManager.getFocusedMainWindow,
+  focusMainWindow: windowManager.focusMainWindow,
+  getWindowMenuState: (win) => applicationMenuStates.get(win) || null,
+  showDesktopNotification,
+  dispatchDeepLink,
+  openMiniOverlay: async () => {
+    if (petManager && typeof petManager.invokeAvatarOverlay === "function") {
+      return petManager.invokeAvatarOverlay();
+    }
+    return miniQuickChat?.toggle?.();
+  },
+  sendMenuEvent: (channel, win, payload) => {
+    if (!win || win.isDestroyed?.() || typeof win.webContents?.send !== "function") return false;
+    if (payload !== undefined) win.webContents.send(channel, payload);
+    else win.webContents.send(channel);
+    return true;
+  },
+  logger: appendDesktopLog,
+});
+
 const artifactSessionHost = createArtifactSessionHost({
   logger: appendDesktopLog,
 });
@@ -1913,10 +1964,15 @@ backendSidecar.init({
     desktopDir: app.getPath("desktop"),
     documentsDir: app.getPath("documents"),
     downloadsDir: app.getPath("downloads"),
-    getExtraEnv: () => ({
-      ...artifactSessionHost.getBackendEnv(),
-      MINICODE_ARTIFACT_TEMPLATE_PICKER_SCRIPT: resolveArtifactTemplatePickerScriptPath(),
-    }),
+    getExtraEnv: () => {
+      const execPolicyStatus = nativeExecPolicyRuntime.getStatus();
+      return {
+        ...artifactSessionHost.getBackendEnv(),
+        ...codexAppPipe.getBackendEnv(),
+        MINICODE_ARTIFACT_TEMPLATE_PICKER_SCRIPT: resolveArtifactTemplatePickerScriptPath(),
+        ...(execPolicyStatus.binaryPath ? { MINICODE_EXECPOLICY_BINARY: execPolicyStatus.binaryPath } : {}),
+      };
+    },
     restartInitialDelayMs: BACKEND_RESTART_INITIAL_DELAY_MS,
     restartMaxDelayMs: BACKEND_RESTART_MAX_DELAY_MS,
     restartJitterRatio: 0.15,
@@ -2188,6 +2244,7 @@ ipcHandlers.init({
   appshots,
   miniQuickChat,
   artifactSessionHost,
+  codexAppPipe,
   openPresentationSlideshowWindow: windowManager.openPresentationSlideshowWindow,
   syncPresentationSlideshow: windowManager.syncPresentationSlideshow,
   closePresentationSlideshow: windowManager.closePresentationSlideshow,
@@ -2331,6 +2388,13 @@ async function attemptAppStartup(source = "startup") {
         await artifactSessionHost.start();
       } catch (err) {
         appendDesktopLog(`[artifact-session-host] startup deferred: ${err?.message || err}`);
+      }
+    }
+    if (typeof codexAppPipe !== "undefined" && typeof codexAppPipe?.start === "function") {
+      try {
+        await codexAppPipe.start();
+      } catch (err) {
+        appendDesktopLog(`[codex-app-pipe] startup deferred: ${err?.message || err}`);
       }
     }
     if (typeof emitStartupProgress === "function") emitStartupProgress("backend", 0.5, "Connecting backend runtime");
@@ -2555,6 +2619,9 @@ async function drainDesktopResources() {
     if (typeof threadCatalogStore !== "undefined" && threadCatalogStore) await threadCatalogStore.close();
     if (typeof artifactSessionHost !== "undefined" && typeof artifactSessionHost?.dispose === "function") {
       await artifactSessionHost.dispose();
+    }
+    if (typeof codexAppPipe !== "undefined" && typeof codexAppPipe?.dispose === "function") {
+      await codexAppPipe.dispose();
     }
     await backendSidecar.stopBackendSidecar();
     if (backendSidecar.getBackendProcess()) throw new Error("The backend is still running; rollback data cannot be prepared.");

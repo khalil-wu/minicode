@@ -903,6 +903,15 @@ const runtimeConfig = {
         return () => ipcRenderer.removeListener("minicode:artifactSession:slideshowState", handler);
       },
     },
+    appTools: {
+      getStatus: () => ipcRenderer.invoke("minicode:appTools:getStatus"),
+      respond: (payload) => ipcRenderer.invoke("minicode:appTools:response", payload),
+      onRequest: (callback) => {
+        const handler = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:appTools:request", handler);
+        return () => ipcRenderer.removeListener("minicode:appTools:request", handler);
+      },
+    },
   },
 };
 
@@ -967,9 +976,15 @@ if (process.contextIsolated) {
   ipcRenderer.on("minicode:menu:redo-app-action", () => window.dispatchEvent(new Event("redo-app-action")));
   ipcRenderer.on("minicode:menu:image-preview-zoom", (_event, detail) => window.dispatchEvent(new CustomEvent("image-preview-zoom", { detail })));
   ipcRenderer.on("minicode:pets:refreshed", () => window.dispatchEvent(new Event("pets:refreshed")));
-  for (const event of ["new-project", "new-temporary-chat", "toggle-full-view", "cycle-layout", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "copy-session-id", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
+  for (const event of ["new-project", "new-temporary-chat", "toggle-full-view", "cycle-layout", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "open-review-tab", "toggle-review-tab", "toggle-workspace-tabs", "focus-tab-1", "focus-tab-2", "focus-tab-3", "focus-tab-4", "focus-tab-5", "focus-tab-6", "focus-tab-7", "focus-tab-8", "focus-tab-9", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "copy-session-id", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
     ipcRenderer.on(`minicode:menu:${event}`, () => window.dispatchEvent(new Event(event)));
   }
+  ipcRenderer.on("minicode:menu:focus-tab", (_event, detail) => {
+    const focusTabEvent = typeof CustomEvent === "function"
+      ? new CustomEvent("focus-tab", { detail })
+      : Object.assign(new Event("focus-tab"), { detail });
+    window.dispatchEvent(focusTabEvent);
+  });
   ipcRenderer.on("minicode:menu:close-tab", (_event, detail) => {
     const closeEvent = typeof CustomEvent === "function"
       ? new CustomEvent("close-tab", { detail })
