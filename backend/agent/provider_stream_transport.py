@@ -23,6 +23,10 @@ from backend.agent.provider_stream_failures import (
     recover_provider_failure,
     recover_stream_timeout,
 )
+from backend.agent.tool_events import (
+    abandoned_tool_announcement_events,
+    cancelled_pending_tool_events,
+)
 from backend.agent.policies.stream_retry import (
     StreamRetryState,
     plan_connection_retry,
@@ -305,6 +309,19 @@ async def handle_provider_transport_failure(
         )
         return
 
+    for abandoned in abandoned_tool_announcement_events(
+        stream_state,
+        iteration_id=iteration_id_value,
+    ):
+        yield abandoned
+    for cancelled in cancelled_pending_tool_events(
+        stream_state,
+        tool_tracker,
+        iteration_id=iteration_id_value,
+        reason="provider_truncated",
+    ):
+        yield cancelled
+    tool_tracker.cancel_remaining()
     if is_timeout:
         logger.warning("LLM stream timeout: %ss", settings.stream_timeout_seconds)
         recovery_events = recover_stream_timeout(

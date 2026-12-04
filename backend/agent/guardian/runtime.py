@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from io import BytesIO
 from dataclasses import dataclass, replace
 from copy import deepcopy
@@ -11,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from backend.agent.context import ContextBuilder, clone_context_builder
+from backend.async_cleanup import raise_collected_errors
 from backend.agent.guardian.contract import GuardianReviewError
 from backend.agent.guardian.config import reviewer_permission_profile
 from backend.agent.guardian.context import GuardianCheckpointRecoveryNeeded, GuardianParentCheckpoint
@@ -55,9 +57,30 @@ def guardian_input_messages(items):
             messages.append(GuardianInputMessage(role="user", content="\n".join(text_parts), guardian_parts=tuple(text_parts)))
             text_parts = []
         if item.get("type") == "input_image":
-            prefix, data = item["image_url"].split(";base64,", 1)
-            messages.append(LLMMessage(role="user", content="", images=[{"media_type": prefix.removeprefix("data:"), "data": data,
-                **({"detail": item["detail"]} if item.get("detail") is not None else {})}]))
+            image_url = item.get("image_url")
+            if isinstance(image_url, str) and ";base64," in image_url:
+                prefix, data = image_url.split(";base64,", 1)
+                messages.append(
+                    LLMMessage(
+                        role="user",
+                        content="",
+                        images=[
+                            {
+                                "media_type": prefix.removeprefix("data:"),
+                                "data": data,
+                                **(
+                                    {"detail": item["detail"]}
+                                    if item.get("detail") is not None
+                                    else {}
+                                ),
+                            }
+                        ],
+                    )
+                )
+            else:
+                # Preserve non-data-URI images (e.g. file_id or remote HTTPS URL)
+                # as native provider items instead of crashing on split().
+                messages.append(LLMMessage(role="user", provider_items=[deepcopy(item)]))
             continue
         messages.append(LLMMessage(role="assistant", provider_items=[deepcopy(item)]))
     if text_parts:
@@ -94,7 +117,22 @@ class GuardianContextBuilder(ContextBuilder):
         # Guardian does not load a second Skill/plugin/parent prompt bundle.
         return ""
 
+    def _has_followup_reminder(self) -> bool:
+        return any(
+            msg.role == "developer" and msg.content == FOLLOWUP_REMINDER
+            for msg in self._history_store.messages
+        )
+
+    def ensure_followup_reminder(self) -> bool:
+        """Append FOLLOWUP_REMINDER to history once on subsequent reviews (preserving prefix KV cache)."""
+        if not self.followup_reminder or self._has_followup_reminder():
+            return False
+        reminder = LLMMessage(role="developer", content=FOLLOWUP_REMINDER)
+        self._history_store.append(reminder, raw_content=FOLLOWUP_REMINDER)
+        return True
+
     async def start_turn(self, user_message: str, state) -> LLMMessage:
+        self.ensure_followup_reminder()
         messages = guardian_input_messages(self.pending_parts or (user_message,))
         for message in messages:
             self._history_store.append(message, raw_content=message.content)
@@ -117,8 +155,6 @@ class GuardianContextBuilder(ContextBuilder):
         prefix = [LLMMessage(role="developer", content=self.policy)]
         if self.node_repl_policy:
             prefix.append(LLMMessage(role="developer", content=self.node_repl_policy))
-        if self.followup_reminder:
-            prefix.append(LLMMessage(role="developer", content=FOLLOWUP_REMINDER))
         return [*prefix, *self._history_store.messages]
 
     async def build(self, user_message, state=None, *, allow_time_based_microcompact=True):
@@ -130,7 +166,10 @@ class GuardianContextBuilder(ContextBuilder):
 
     @property
     def token_usage(self) -> int:
-        return estimate_llm_context_tokens(self._render_prompt_messages(None))
+        messages = self._render_prompt_messages(None)
+        if self.followup_reminder and not self._has_followup_reminder():
+            messages = [*messages, LLMMessage(role="developer", content=FOLLOWUP_REMINDER)]
+        return estimate_llm_context_tokens(messages)
 
     def needs_compaction(self, *args, **kwargs) -> bool:
         # Source skips startup compaction for one fresh captured checkpoint;
@@ -175,12 +214,16 @@ class GuardianCommandTool(RunCommandTool):
         return PermissionLevel.AUTO
 
     def capture_exec_policy(self, request, context, permission):
-        if request.argument_values().get("sandbox_permissions", "use_default") != "use_default":
+        values = request.argument_values()
+        if (
+            values.get("sandbox_permissions", "use_default") != "use_default"
+            or values.get("with_escalated_permissions") is True
+        ):
             raise ValueError("Guardian commands cannot request sandbox escalation")
         scope = permission.environment_scope
         if scope is not None:
             scope = replace(scope, permission_profile=reviewer_permission_profile(scope.permission_profile))
-            cwd = scope.resolve_path(request.argument_values().get("cwd") or scope.cwd_uri)
+            cwd = scope.resolve_path(values.get("cwd") or scope.cwd_uri)
             if not scope.resolve_access(cwd.uri).can_read:
                 raise ValueError("Guardian's read-only policy denies the requested working directory")
         readonly = replace(permission, mode="confirm", approval_policy="never", sandbox_mode="read-only",
@@ -190,15 +233,37 @@ class GuardianCommandTool(RunCommandTool):
 
     def _resolve_cwd(self, cwd, context, *, allow_workspace_escape=False):
         resolved = super()._resolve_cwd(cwd, context, allow_workspace_escape=True)
-        if context.turn_environment is None and resolved is not None and not self.review_sandbox_policy.resolve(cwd=resolved).resolve_access(resolved).can_read:
-            raise ValueError("Guardian's read-only policy denies the requested working directory")
+        if context.turn_environment is None and resolved is not None:
+            if self.review_sandbox_policy is None:
+                raise ValueError("Guardian's read-only policy requires a sandbox policy for local working directory access")
+            if not self.review_sandbox_policy.resolve(cwd=resolved).resolve_access(resolved).can_read:
+                raise ValueError("Guardian's read-only policy denies the requested working directory")
         return resolved
 
     async def execute(self, args, context=None):
-        if args.get("with_escalated_permissions") is True:
+        if (
+            args.get("with_escalated_permissions") is True
+            or args.get("sandbox_permissions", "use_default") != "use_default"
+        ):
             return self._error_result("Guardian commands cannot request sandbox escalation")
-        readonly = replace(context, sandbox_policy=self.review_sandbox_policy, allow_network=False,
-            permission=replace(context.permission, mode="confirm", approval_policy="never", sandbox_mode="read-only", allow_unsandboxed_commands=False))
+        scope = context.permission.environment_scope if context is not None and context.permission is not None else None
+        if scope is not None:
+            scope = replace(scope, permission_profile=reviewer_permission_profile(scope.permission_profile))
+        readonly_permission = replace(
+            context.permission,
+            mode="confirm",
+            approval_policy="never",
+            sandbox_mode="read-only",
+            allow_unsandboxed_commands=False,
+            additional_permissions=None,
+            environment_scope=scope,
+        )
+        readonly = replace(
+            context,
+            sandbox_policy=self.review_sandbox_policy,
+            allow_network=False,
+            permission=readonly_permission,
+        )
         return await super().execute(args, readonly)
 
 
@@ -219,13 +284,23 @@ class GuardianViewImageTool(BaseTool):
 
     async def execute(self, args, context=None):
         from backend.async_cleanup import to_thread_cancel_safe
+        from backend.tools.file_tools_common import MAX_FILE_READ_BYTES
         from backend.tools.view_image import (
+            VIEW_IMAGE_UNSUPPORTED_MESSAGE,
+            context_supports_image_inputs,
             context_supports_original_image_detail,
             normalize_view_image_detail,
             resolve_view_image_detail,
             verify_and_classify_image,
         )
         from backend.workspace.executor_service import ExecutorWorkspaceService, uses_executor_io
+
+        if not context_supports_image_inputs(context):
+            return ToolResult(VIEW_IMAGE_UNSUPPORTED_MESSAGE, is_error=True)
+
+        path_value = str(args.get("path") or "").strip()
+        if not path_value:
+            return ToolResult("Missing path argument", is_error=True)
 
         try:
             requested_detail = normalize_view_image_detail(args.get("detail"))
@@ -238,22 +313,82 @@ class GuardianViewImageTool(BaseTool):
         )
 
         if uses_executor_io(context):
-            scope = context.permission.environment_scope
+            scope = context.permission.environment_scope if context.permission is not None else None
+            if scope is None:
+                return ToolResult("Guardian's read-only policy requires an environment permission scope", is_error=True)
             readonly_scope = replace(scope, permission_profile=reviewer_permission_profile(scope.permission_profile))
             readonly = replace(context, permission=replace(context.permission, environment_scope=readonly_scope))
-            async with ExecutorWorkspaceService(readonly) as service:
-                path = service.resolve(args["path"])
-                if not readonly_scope.resolve_access(path.uri).can_read:
-                    return ToolResult("Guardian's read-only policy denies this image path", is_error=True)
-                image_bytes = await service.read_bytes(path)
-                display = path.native
+            try:
+                async with ExecutorWorkspaceService(readonly) as service:
+                    path = service.resolve(path_value)
+                    if not readonly_scope.resolve_access(path.uri).can_read:
+                        return ToolResult("Guardian's read-only policy denies this image path", is_error=True)
+                    metadata = await service.metadata(path)
+                    if metadata is None:
+                        return ToolResult(
+                            f"unable to locate image at `{path.native}`: file does not exist",
+                            is_error=True,
+                        )
+                    if not metadata.get("isFile"):
+                        return ToolResult(
+                            f"image path `{path.native}` is not a file",
+                            is_error=True,
+                        )
+                    size = int(metadata.get("size") or 0)
+                    if size > MAX_FILE_READ_BYTES:
+                        return ToolResult(
+                            f"Image is too large ({size} bytes); limit is {MAX_FILE_READ_BYTES} bytes",
+                            is_error=True,
+                        )
+                    image_bytes = await service.read_bytes(path)
+                    display = path.native
+            except Exception as exc:
+                return ToolResult(f"unable to read image at `{path_value}`: {exc}", is_error=True)
         else:
-            path = Path(args["path"]).expanduser()
-            path = path if path.is_absolute() else context.workspace_root / path
-            if not self.review_sandbox_policy.resolve(cwd=context.workspace_root).resolve_access(path).can_read:
+            if self.review_sandbox_policy is None:
+                return ToolResult(
+                    "Guardian's read-only policy requires a sandbox policy for local image access",
+                    is_error=True,
+                )
+            path = Path(path_value).expanduser()
+            if not path.is_absolute():
+                workspace_root = context.workspace_root if context is not None else None
+                if workspace_root is None:
+                    return ToolResult(
+                        "Workspace root is required to resolve a relative image path",
+                        is_error=True,
+                    )
+                path = workspace_root / path
+            cwd_for_policy = (context.workspace_root if context is not None else None) or path.parent
+            if not self.review_sandbox_policy.resolve(cwd=cwd_for_policy).resolve_access(path).can_read:
                 return ToolResult("Guardian's read-only policy denies this image path", is_error=True)
-            image_bytes = await to_thread_cancel_safe(path.read_bytes)
+            try:
+                if not path.exists():
+                    return ToolResult(
+                        f"unable to locate image at `{path}`: file does not exist",
+                        is_error=True,
+                    )
+                if not path.is_file():
+                    return ToolResult(
+                        f"image path `{path}` is not a file",
+                        is_error=True,
+                    )
+                size = path.stat().st_size
+                if size > MAX_FILE_READ_BYTES:
+                    return ToolResult(
+                        f"Image is too large ({size} bytes); limit is {MAX_FILE_READ_BYTES} bytes",
+                        is_error=True,
+                    )
+                image_bytes = await to_thread_cancel_safe(path.read_bytes)
+            except OSError as exc:
+                return ToolResult(f"unable to read image at `{path}`: {exc}", is_error=True)
             display = str(path)
+
+        if len(image_bytes) > MAX_FILE_READ_BYTES:
+            return ToolResult(
+                f"Image is too large ({len(image_bytes)} bytes); limit is {MAX_FILE_READ_BYTES} bytes",
+                is_error=True,
+            )
 
         try:
             image_type = await to_thread_cancel_safe(
@@ -370,19 +505,38 @@ class GuardianRuntime:
         self.context_builder.pending_node_repl_evidence_admission = (
             (metadata["run_id"], prompt.node_repl_evidence_sequence)
             if prompt.node_repl_evidence_sequence > self.context_builder.last_admitted_node_repl_response_sequence else None)
+        remaining_seconds = float(deadline) - time.monotonic()
+        if remaining_seconds <= 0.0:
+            raise GuardianReviewError("timeout", "guardian review timed out before starting")
+        base_limit = float(getattr(self.config.agent, "max_turn_seconds", 0.0) or 0.0)
+        effective_limit = min(base_limit, remaining_seconds) if base_limit > 0.0 else remaining_seconds
+        previous_settings = self.session.agent_settings
+        self.session.agent_settings = replace(self.config.agent, max_turn_seconds=effective_limit)
         terminal = None
         reply = ""
-        async for event in QueryEngine().submit(QuerySubmission(user_message=prompt.text, session=self.session, state=state, runtime=runtime)):
-            if event.type == "agent_message" and event.data.get("phase") != "commentary":
-                reply = str(event.data.get("content") or reply)
-            if event.type == "done":
-                terminal = event.data
+        try:
+            async for event in QueryEngine().submit(QuerySubmission(user_message=prompt.text, session=self.session, state=state, runtime=runtime)):
+                if event.type == "item.completed" and isinstance(event.data, dict):
+                    item = event.data.get("item")
+                    if isinstance(item, dict) and item.get("type") == "agentMessage" and item.get("phase") != "commentary":
+                        text_value = item.get("text") or item.get("content")
+                        if isinstance(text_value, str) and text_value:
+                            reply = text_value
+                elif event.type == "agent_message" and event.data.get("phase") != "commentary":
+                    reply = str(event.data.get("content") or reply)
+                if event.type == "done":
+                    terminal = event.data
+        finally:
+            self.session.agent_settings = previous_settings
         if self.context_builder.checkpoint_recovery_requested:
             raise GuardianCheckpointRecoveryNeeded()
         if terminal is None or terminal.get("status") not in {"completed", "success"}:
             if cancel_event.is_set():
                 raise GuardianReviewError("cancelled")
-            raise GuardianReviewError("session", str((terminal or {}).get("reason") or "guardian review did not complete"))
+            reason = str((terminal or {}).get("reason") or "guardian review did not complete")
+            if reason == "max_turn_seconds":
+                raise GuardianReviewError("timeout", "guardian review exceeded its wall-clock deadline")
+            raise GuardianReviewError("session", reason)
         reply = state.reply or reply
         if not reply:
             raise GuardianReviewError("session", "guardian review completed without an assessment payload")
@@ -393,7 +547,15 @@ class GuardianRuntime:
         if self.closed:
             return
         self.closed = True
-        await self.session.aclose()
+        errors: list[BaseException] = []
+        try:
+            await self.session.aclose()
+        except BaseException as exc:
+            errors.append(exc)
         close_llm = getattr(self.llm, "aclose", None)
         if callable(close_llm):
-            await close_llm()
+            try:
+                await close_llm()
+            except BaseException as exc:
+                errors.append(exc)
+        raise_collected_errors("Failed while closing GuardianRuntime", errors)

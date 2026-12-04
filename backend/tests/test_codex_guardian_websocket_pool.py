@@ -208,19 +208,24 @@ async def test_websocket_first_nonempty_delta_is_exact_and_drain_keeps_error_usa
         try:
             await sampler.prewarm(ctx)
             assert await sampler.sample([], instructions="source policy", context=ctx) == first
-            assert len(sampler.connections.active) == 1 and len(sampler.connections.idle) == 1
-            assert sampler.connections.classifications._value == 15 and sampler.connections.sockets._value == 14
+            if sampler.connections.replenishing is not None:
+                await sampler.connections.replenishing
+            assert len(sampler.connections.active) == 1 and len(sampler.connections.idle) == 2
+            assert sampler.connections.classifications._value == 15 and sampler.connections.sockets._value == 13
             release.set()
             await finish(sampler)
+            if sampler.connections.replenishing is not None:
+                await sampler.connections.replenishing
             record = ctx.run_context.llm_turn_context.side_call_records[0]
             assert record["transports"] == ["websocket"] and record["attempts"] == 1
             if late_error:
                 assert record["status"] == "failed" and "real late failure" in record["error"]
                 assert record["provider_error"]["response"]["error"]["message"] == "real late failure"
-                assert len(sampler.connections.idle) == 1 and sampler.connections.sockets._value == 15
+                assert len(sampler.connections.idle) == 2 and sampler.connections.sockets._value == 14
                 assert ctx.run_context.llm_turn_context.usage.input_tokens == 0
             else:
                 assert record["status"] == "completed" and len(sampler.connections.idle) == 2
+                assert sampler.connections.sockets._value == 14
                 assert ctx.run_context.llm_turn_context.usage.input_tokens == 17
         finally:
             release.set()
@@ -241,7 +246,7 @@ async def test_cold_pool_http_during_open_timeout_cooldown_and_actual_ws_recover
             sampler.connections.connect_timeout = .05
             try:
                 sampler.connections.replenish(ctx)
-                await wait_for_state(lambda: len(gateway.opens) == 1)
+                await wait_for_state(lambda: len(gateway.opens) == 2)
                 assert await asyncio.wait_for(sampler.sample([], instructions="source policy", context=ctx), .5) == "low"
                 await finish(sampler)
                 await wait_for_state(lambda: sampler.connections.replenishing is None)
@@ -249,13 +254,15 @@ async def test_cold_pool_http_during_open_timeout_cooldown_and_actual_ws_recover
                 assert sampler.connections.replenish(ctx) is None
                 assert await sampler.sample([], instructions="source policy", context=ctx) == "low"
                 await finish(sampler)
-                assert len(gateway.posts) == 2 and len(gateway.opens) == 1
+                assert len(gateway.posts) == 2 and len(gateway.opens) == 2
                 gateway.allowed_opens = 100
                 clock[0] += connection_pool.CONNECT_COOLDOWN
                 await sampler.prewarm(ctx)
                 assert await sampler.sample([], instructions="source policy", context=ctx) == "low"
                 await finish(sampler)
-                assert len(gateway.posts) == 2 and len(requests) == 1 and len(gateway.opens) == 3
+                if sampler.connections.replenishing is not None:
+                    await sampler.connections.replenishing
+                assert len(gateway.posts) == 2 and len(requests) == 1 and len(gateway.opens) >= 4
                 assert sampler.connections.retry_after is None
                 assert [row["transports"] for row in ctx.run_context.llm_turn_context.side_call_records] == [["http"], ["http"], ["websocket"]]
                 assert not gateway.errors

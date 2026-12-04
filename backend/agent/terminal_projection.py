@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.atomic_io import await_task_despite_cancellation
+
+logger = logging.getLogger(__name__)
 
 from backend.agent.message import AgentEvent
 from backend.agent.run_context import is_turn_suspension_cancel
@@ -207,7 +210,10 @@ async def terminal_boundary_events(
     if is_user_interrupt and code_store is not None:
         await await_task_despite_cancellation(asyncio.ensure_future(code_store.interrupt_active_cells()))
     if code_execution is not None and status != "completed":
-        await code_execution.aclose()
+        try:
+            await await_task_despite_cancellation(asyncio.ensure_future(code_execution.aclose()))
+        except Exception:
+            logger.warning("Failed while closing code execution runtime at terminal boundary", exc_info=True)
 
     checkpoint_status = await to_thread_cancel_safe(turn_kernel.finalize_checkpoint,
         session_id=session_id,

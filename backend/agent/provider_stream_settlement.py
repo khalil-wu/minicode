@@ -260,10 +260,11 @@ async def complete_provider_response(*, retry_budget_boundary, budget_runtime, t
     )
     if stream_state.committed_tool_ids and not state.stopped_reason and is_max_output_finish_reason(finish_reason):
         retry_budget_boundary = budget_runtime.consume_retry("provider_stream_after_tools")
-        context_builder.append_user_context(
-            "The provider response stopped after completed tool calls were accepted. Their results are retained. "
-            "Continue from those results; do not repeat successful operations just to replay the interrupted response."
-        )
+        if retry_budget_boundary is None:
+            context_builder.append_user_context(
+                "The provider response stopped after completed tool calls were accepted. Their results are retained. "
+                "Continue from those results; do not repeat successful operations just to replay the interrupted response."
+            )
     settlement = None
     async for update in settle_provider_stream(retry_budget_boundary=retry_budget_boundary,
         budget_runtime=budget_runtime, turn_kernel=turn_kernel, provider_attempt=provider_attempt,

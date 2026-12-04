@@ -9,10 +9,13 @@ from dataclasses import asdict
 from typing import Any
 
 from backend.agent.loop_runtime_helpers import epoch_ms, is_max_output_finish_reason
+from backend.agent.message import AgentEvent
 from backend.agent.provider_stream_settlement import ProviderStreamResult
 from backend.agent.runtime_spans import runtime_span_from_tool_context
+from backend.agent.stream_sanitizer import scrub_thinking_tags
 from backend.agent.tool_batch_execution import _parallel_tool_concurrency, batch_tool_calls
 from backend.agent.tool_batch_runner import ToolBatchRunner
+from backend.agent.tool_stream_tracker import StreamingToolStatus
 from backend.agent.tool_transition import prepare_tool_transition
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.llm.base import StreamEvent, StreamEventType
@@ -33,7 +36,9 @@ class StreamingToolExecution:
         self._slots = asyncio.Semaphore(_parallel_tool_concurrency(1_000_000))
         self._events: asyncio.Queue = asyncio.Queue(maxsize=64)
         self._closing = False
+        self._projecting = False
         self._journal_message = None
+        self._tracker: Any | None = None
         self._dispatch_gate: asyncio.Event | None = None
         self._deferred_aborted = False
         maximum = owner.settings.max_tool_calls
@@ -71,8 +76,9 @@ class StreamingToolExecution:
             prepared = prepare_tool_transition(state=owner.agent_state, tool_calls=[call], tool_registry=owner.tool_registry, tool_context=owner.tool_context).tool_calls[0]
             self.calls[call.id] = deepcopy(call)
             stream_state.committed_tool_ids.add(call.id)
+            self._tracker = tracker
             self.history_message = owner.context_builder.append_assistant_tool_calls(
-                [prepared], content=stream_text.full_text, phase=stream_state.response_phase or "commentary",
+                [prepared], content=scrub_thinking_tags(stream_text.full_text), phase=stream_state.response_phase or "commentary",
                 provider_items=self._committed_provider_items(stream_state.response_items), message=self.history_message,
             )
             if defer_dispatch and self._dispatch_gate is None:
@@ -114,8 +120,14 @@ class StreamingToolExecution:
         if self._dispatch_gate is None or self._dispatch_gate.is_set() or self._deferred_aborted:
             return
         self._deferred_aborted = True
+        if self.history_message is None:
+            return
         journal = self.owner.tool_context.run_context.execution_journal
         for call in self.history_message.tool_calls:
+            if self._tracker is not None:
+                record = self._tracker.tracked_tools.get(call.id)
+                if record is not None:
+                    record.status = StreamingToolStatus.CANCELLED
             self.owner.context_builder.append_tool_result(
                 call.id, call.name,
                 ToolResult(content="aborted before dispatch", is_error=True, status="cancelled"),
@@ -133,6 +145,28 @@ class StreamingToolExecution:
                     "id": call.id, "name": call.name, "status": "cancelled", "is_error": True,
                     "content": "aborted before dispatch", "model_content": message.content,
                 }, tool_name=call.name)
+            cancelled_event = AgentEvent.tool_result(
+                id=call.id,
+                summary="aborted before dispatch",
+                is_error=True,
+                status="cancelled",
+                tool_name=call.name,
+                display_summary="Not executed: aborted before dispatch",
+                error_kind="deferred_tool_aborted",
+                user_summary="该工具调用在派发前被中止。",
+                developer_detail="The deferred tool call was aborted before dispatch.",
+                recoverable=True,
+                group_id=self.iteration_id,
+                step_id=call.id,
+                iteration_id=self.iteration_id,
+                phase="tool",
+            )
+            if self._projecting:
+                await self._publish(cancelled_event)
+            elif not self._closing:
+                acknowledged = asyncio.Event()
+                acknowledged.set()
+                self._events.put_nowait((cancelled_event, acknowledged))
 
     async def _publish(self, event: Any) -> None:
         if not self._closing:
@@ -202,6 +236,7 @@ class StreamingToolExecution:
 
     async def project(self, provider_events: Any):
         """Forward tool progress while the provider is still producing its tail."""
+        self._projecting = True
         provider = asyncio.create_task(self._pump_provider(provider_events))
         next_event = asyncio.create_task(self._events.get())
         result = None
@@ -229,15 +264,19 @@ class StreamingToolExecution:
                 if provider.done() and not active:
                     if next_event.done():
                         event, acknowledged = next_event.result()
-                        yield event
-                        acknowledged.set()
+                        try:
+                            yield event
+                        finally:
+                            acknowledged.set()
                     else:
                         next_event.cancel()
                         await asyncio.gather(next_event, return_exceptions=True)
                     while not self._events.empty():
                         event, acknowledged = self._events.get_nowait()
-                        yield event
-                        acknowledged.set()
+                        try:
+                            yield event
+                        finally:
+                            acknowledged.set()
                     break
                 waiters = {next_event, *active}
                 if not provider.done():
@@ -249,15 +288,17 @@ class StreamingToolExecution:
                     continue
                 if next_event in done:
                     event, acknowledged = next_event.result()
-                    yield event
-                    acknowledged.set()
+                    try:
+                        yield event
+                    finally:
+                        acknowledged.set()
                     next_event = asyncio.create_task(self._events.get())
             if failure is not None:
                 raise failure
             if result is not None:
                 if self.history_message is not None:
                     self.owner.context_builder.append_assistant_tool_calls(
-                        [], content=result.stream_text.full_text,
+                        [], content=scrub_thinking_tags(result.stream_text.full_text),
                         phase=result.response_phase or "commentary",
                         provider_items=self._committed_provider_items(result.stream_state.response_items), message=self.history_message,
                     )
@@ -272,6 +313,10 @@ class StreamingToolExecution:
                 yield result
         finally:
             self._closing = True
+            self._projecting = False
+            while not self._events.empty():
+                _ev, ack = self._events.get_nowait()
+                ack.set()
             tasks = [*self.tasks, next_event, provider]
             for task in tasks:
                 if not task.done():
