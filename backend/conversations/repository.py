@@ -635,6 +635,7 @@ class ConversationRepository:
         permission_mode_override: str | None = None,
         app_server_policy_override: dict[str, Any] | None = None,
         app_server_settings_override: dict[str, Any] | None = None,
+        app_server_dynamic_tools_override: list[dict[str, Any]] | None = None,
         model_selection_override: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
         """Create an independent, replayable copy of a conversation.
@@ -728,6 +729,8 @@ class ConversationRepository:
                 existing_settings = dict(clone.context_snapshot.get("app_server_settings") or {})
                 existing_settings.update(copy.deepcopy(dict(app_server_settings_override)))
                 clone.context_snapshot["app_server_settings"] = existing_settings
+            if app_server_dynamic_tools_override is not None:
+                clone.context_snapshot["app_server_dynamic_tools"] = copy.deepcopy(list(app_server_dynamic_tools_override))
             if model_selection_override is not None:
                 clone.model_selection = {
                     str(k): v
@@ -2583,6 +2586,7 @@ class ConversationRepository:
         permission_mode: str | None = None,
         app_server_policy: dict[str, Any] | None = None,
         app_server_settings_updates: dict[str, Any] | None = None,
+        app_server_dynamic_tools: list[dict[str, Any]] | None = None,
         history_override: list[dict[str, Any]] | None = None,
         model_selection: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
@@ -2630,6 +2634,13 @@ class ConversationRepository:
                 merged_settings = {**existing_settings, **copy.deepcopy(dict(app_server_settings_updates))}
                 if existing_settings != merged_settings:
                     snapshot["app_server_settings"] = merged_settings
+                    record.context_snapshot = snapshot
+                    changed = True
+            if app_server_dynamic_tools is not None:
+                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
+                new_dynamic_tools = copy.deepcopy(list(app_server_dynamic_tools))
+                if snapshot.get("app_server_dynamic_tools") != new_dynamic_tools:
+                    snapshot["app_server_dynamic_tools"] = new_dynamic_tools
                     record.context_snapshot = snapshot
                     changed = True
             if history_override is not None:

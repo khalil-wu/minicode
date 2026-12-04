@@ -57,6 +57,7 @@ SUSPEND_CANCEL_REASONS: frozenset[str] = frozenset(
         "execution_host_idle",
         "disconnect_timeout",
         "application_shutdown",
+        "turn_suspended",
     }
 )
 
@@ -107,6 +108,7 @@ class RunContext:
     # Its owner drains the turn before publishing the captured response.
     response_capture: Any | None = None
     mcp_servers_disabled: bool = False
+    disabled_plugin_ids: tuple[str, ...] = ()
     is_subagent: bool = False
     thread_environments: ThreadEnvironments | None = None
     retain_thread_environments: bool = False

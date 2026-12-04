@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -99,6 +99,13 @@ class ActiveTurn:
     drained_pending_inputs: list[Any] = field(default_factory=list)
     output_schema: dict[str, Any] | None = None
     turn_settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    task_kind: str = "regular"
+    suspended: bool = False
+    suppress_terminal_events: bool = False
+    flush_persistence: Callable[[], Awaitable[None]] | None = None
+    apply_dynamic_tools: Callable[[list[dict[str, Any]]], None] | None = None
+    pending_patch_approvals: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
+    initial_input_state: dict[str, Any] = field(default_factory=dict)
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -2188,39 +2195,187 @@ def _minicode_approval_to_codex_request(
     return "item/commandExecution/requestApproval", payload
 
 
+_DYNAMIC_TOOL_NAME_MAX_LEN = 128
+_DYNAMIC_TOOL_NAMESPACE_MAX_LEN = 64
+_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN = 1024
+_DYNAMIC_TOOL_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+_RESERVED_RESPONSES_NAMESPACES = frozenset({
+    "api_tool",
+    "browser",
+    "computer",
+    "container",
+    "file_search",
+    "functions",
+    "image_gen",
+    "multi_tool_use",
+    "python",
+    "python_user_visible",
+    "submodel_delegator",
+    "terminal",
+    "tool_search",
+    "web",
+})
+
+
+def _validate_dynamic_tool_identifier(value: str, label: str, max_len: int) -> None:
+    if not _DYNAMIC_TOOL_IDENTIFIER_RE.match(value):
+        raise ValueError(f"{label} must match ^[a-zA-Z0-9_-]+$ to match Responses API: {value!r}")
+    if len(value) > max_len:
+        raise ValueError(f"{label} must be at most {max_len} characters to match Responses API: {value!r}")
+
+
+def _validate_dynamic_tool_namespace(raw_ns: str) -> str:
+    ns = raw_ns.strip()
+    if not ns:
+        raise ValueError("dynamic tool namespace must not be empty")
+    if ns != raw_ns:
+        raise ValueError(f"dynamic tool namespace has leading/trailing whitespace: {raw_ns!r}")
+    _validate_dynamic_tool_identifier(ns, "dynamic tool namespace", _DYNAMIC_TOOL_NAMESPACE_MAX_LEN)
+    if ns == "mcp" or ns.startswith("mcp__"):
+        raise ValueError(f"dynamic tool namespace is reserved: {ns}")
+    if ns in _RESERVED_RESPONSES_NAMESPACES:
+        raise ValueError(f"dynamic tool namespace collides with a reserved Responses API namespace: {ns}")
+    return ns
+
+
+def _validate_dynamic_tool_function(
+    entry: Mapping[str, Any],
+    *,
+    namespace: str | None,
+    seen_names: set[str],
+    allow_legacy_expose: bool = False,
+) -> dict[str, Any]:
+    raw_name = entry.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("Each dynamicTools entry must define a non-empty name")
+    name = raw_name.strip()
+    if name != raw_name:
+        raise ValueError(f"dynamic tool name has leading/trailing whitespace: {raw_name!r}")
+    _validate_dynamic_tool_identifier(name, "dynamic tool name", _DYNAMIC_TOOL_NAME_MAX_LEN)
+    if name == "mcp" or name.startswith("mcp__"):
+        raise ValueError(f"dynamic tool name is reserved: {name}")
+    full_key = f"{namespace}__{name}" if namespace else name
+    if full_key in seen_names:
+        if namespace:
+            raise ValueError(f"Duplicate dynamic tool declaration in namespace {namespace}: {name}")
+        raise ValueError(f"Duplicate dynamic tool declaration: {name}")
+    seen_names.add(full_key)
+    raw_defer = entry.get("deferLoading") if "deferLoading" in entry else entry.get("defer_loading")
+    if raw_defer is not None and not isinstance(raw_defer, bool):
+        raise ValueError(f"dynamicTools[{name}].deferLoading must be a boolean")
+    defer_loading = bool(raw_defer) if raw_defer is not None else False
+    if allow_legacy_expose and raw_defer is None:
+        raw_expose = entry.get("exposeToContext") if "exposeToContext" in entry else entry.get("expose_to_context")
+        if raw_expose is not None:
+            if not isinstance(raw_expose, bool):
+                raise ValueError(f"dynamicTools[{name}].exposeToContext must be a boolean")
+            defer_loading = not raw_expose
+    if defer_loading and namespace is None:
+        raise ValueError(f"deferred dynamic tool must include a namespace: {name}")
+    description = str(entry.get("description") or "")
+    input_schema = entry.get("inputSchema") if "inputSchema" in entry else entry.get("input_schema")
+    if input_schema is None:
+        input_schema = {"type": "object", "properties": {}}
+    if not isinstance(input_schema, Mapping):
+        raise ValueError(f"dynamicTools[{name}].inputSchema must be a JSON Schema object")
+    spec_entry: dict[str, Any] = {
+        "name": name,
+        "description": description,
+        "inputSchema": copy.deepcopy(dict(input_schema)),
+    }
+    if namespace is not None:
+        spec_entry["namespace"] = namespace
+    if defer_loading:
+        spec_entry["deferLoading"] = True
+    return spec_entry
+
+
 def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
-    """Validate Codex v2 thread/start dynamicTools declarations."""
+    """Validate Codex v2 dynamicTools declarations (canonical and legacy formats)."""
     if raw_tools is None:
         return []
     if not isinstance(raw_tools, list):
         raise ValueError("dynamicTools must be an array")
-    normalized: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
+    if not raw_tools:
+        return []
+
+    def _is_legacy(item: Mapping[str, Any]) -> bool:
+        return (
+            "namespace" in item
+            or "exposeToContext" in item
+            or "expose_to_context" in item
+            or "type" not in item
+        )
+
     for entry in raw_tools:
         if not isinstance(entry, Mapping):
             raise ValueError("Each dynamicTools entry must be an object")
-        name = str(entry.get("name") or "").strip()
-        if not name:
-            raise ValueError("Each dynamicTools entry must define a non-empty name")
-        namespace = str(entry.get("namespace") or "").strip() or None
-        full_key = f"{namespace}__{name}" if namespace else name
-        if full_key in seen_names:
-            raise ValueError(f"Duplicate dynamic tool declaration: {full_key}")
-        seen_names.add(full_key)
-        description = str(entry.get("description") or "")
-        input_schema = entry.get("inputSchema") if "inputSchema" in entry else entry.get("input_schema")
-        if input_schema is None:
-            input_schema = {"type": "object", "properties": {}}
-        if not isinstance(input_schema, Mapping):
-            raise ValueError(f"dynamicTools[{name}].inputSchema must be a JSON Schema object")
-        spec_entry: dict[str, Any] = {
-            "name": name,
-            "description": description,
-            "inputSchema": copy.deepcopy(dict(input_schema)),
-        }
-        if namespace is not None:
-            spec_entry["namespace"] = namespace
-        normalized.append(spec_entry)
+
+    has_canonical = any("type" in entry for entry in raw_tools)
+    has_legacy = any(
+        _is_legacy(entry)
+        or (
+            isinstance(entry.get("tools"), list)
+            and any(isinstance(sub, Mapping) and _is_legacy(sub) for sub in entry["tools"])
+        )
+        for entry in raw_tools
+    )
+    if has_canonical and has_legacy:
+        raise ValueError("dynamic tools must use either canonical or legacy format consistently")
+
+    normalized: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    seen_namespaces: set[str] = set()
+
+    if has_canonical:
+        for entry in raw_tools:
+            entry_type = str(entry.get("type") or "").strip()
+            if entry_type == "function":
+                normalized.append(
+                    _validate_dynamic_tool_function(entry, namespace=None, seen_names=seen_names)
+                )
+            elif entry_type == "namespace":
+                raw_ns = entry.get("name")
+                if not isinstance(raw_ns, str):
+                    raise ValueError("dynamic tool namespace must be a string")
+                ns = _validate_dynamic_tool_namespace(raw_ns)
+                ns_desc = str(entry.get("description") or "")
+                if len(ns_desc) > _DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN:
+                    raise ValueError(
+                        f"dynamic tool namespace description must be at most {_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN} characters"
+                    )
+                if ns in seen_namespaces:
+                    raise ValueError(f"duplicate dynamic tool namespace: {ns}")
+                seen_namespaces.add(ns)
+                ns_tools = entry.get("tools")
+                if not isinstance(ns_tools, list) or not ns_tools:
+                    raise ValueError(f"dynamic tool namespace must contain at least one tool: {ns}")
+                for sub in ns_tools:
+                    if not isinstance(sub, Mapping) or str(sub.get("type") or "").strip() != "function":
+                        raise ValueError(f"dynamic tool namespace {ns} tools must be function objects")
+                    normalized.append(
+                        _validate_dynamic_tool_function(sub, namespace=ns, seen_names=seen_names)
+                    )
+            else:
+                raise ValueError(f"Unsupported dynamicTools entry type: {entry_type!r}")
+        return normalized
+
+    for entry in raw_tools:
+        raw_ns = entry.get("namespace")
+        namespace: str | None = None
+        if raw_ns is not None:
+            if not isinstance(raw_ns, str):
+                raise ValueError("dynamic tool namespace must be a string")
+            if raw_ns != "":
+                namespace = _validate_dynamic_tool_namespace(raw_ns)
+        normalized.append(
+            _validate_dynamic_tool_function(
+                entry,
+                namespace=namespace,
+                seen_names=seen_names,
+                allow_legacy_expose=True,
+            )
+        )
     return normalized
 
 
@@ -2616,8 +2771,15 @@ async def run_thread_turn(
             return
         llm_lease_count += 1
         task.add_done_callback(lambda _done: _release_turn_llm_resources_sync())
+    is_recovery_turn = bool(params.get("_recovery_turn"))
+    recovery_state = params.get("_recovery_state") if isinstance(params.get("_recovery_state"), Mapping) else None
     record: Any | None = None
-    assistant_msg_id = f"ast_{uuid.uuid4().hex}"
+    recovered_assistant_id = (
+        str(recovery_state.get("assistant_msg_id") or "").strip()
+        if is_recovery_turn and isinstance(recovery_state, Mapping)
+        else ""
+    )
+    assistant_msg_id = recovered_assistant_id or f"ast_{uuid.uuid4().hex}"
     status = "completed"
     done_status = ""
     done_reason = ""
@@ -2767,6 +2929,7 @@ async def run_thread_turn(
         error_obj: dict[str, Any] | None = None,
         *,
         persist_empty_assistant: bool = False,
+        suspended_payload: dict[str, Any] | None = None,
     ) -> None:
         if record is None or active_turn.termination_reason == "deleted":
             return
@@ -2777,6 +2940,7 @@ async def run_thread_turn(
         if not exists:
             return
 
+        persisted_terminal_status = "in_progress" if terminal_status == "suspended" else terminal_status
         assistant_text = "".join(final_chunks)
         reasoning_text = "".join(reasoning_chunks)
         if (
@@ -2786,7 +2950,7 @@ async def run_thread_turn(
             or turn_async_items
             or turn_plan_items
             or reasoning_text
-            or terminal_status != "completed"
+            or persisted_terminal_status != "completed"
             or bool(error_obj)
         ):
             blocks: list[dict[str, Any]] = []
@@ -2822,8 +2986,8 @@ async def run_thread_turn(
                 blocks.append({
                     "type": "text",
                     "content": assistant_text,
-                    "source": "partial" if terminal_status in {"interrupted", "in_progress"} else "model_final",
-                    "status": "partial" if terminal_status in {"interrupted", "in_progress"} else "completed",
+                    "source": "partial" if persisted_terminal_status in {"interrupted", "in_progress"} else "model_final",
+                    "status": "partial" if persisted_terminal_status in {"interrupted", "in_progress"} else "completed",
                 })
             assistant_msg: dict[str, Any] = {
                 "id": assistant_msg_id,
@@ -2831,9 +2995,9 @@ async def run_thread_turn(
                 "content": assistant_text,
                 "turn_id": turn_id,
                 "timestamp": int(time.time() * 1000),
-                "terminal_status": terminal_status,
+                "terminal_status": persisted_terminal_status,
             }
-            if terminal_status == "failed" and isinstance(error_obj, dict) and error_obj:
+            if persisted_terminal_status == "failed" and isinstance(error_obj, dict) and error_obj:
                 assistant_msg["turn_error"] = copy.deepcopy(error_obj)
                 err_message = str(error_obj.get("message") or "").strip()
                 if err_message:
@@ -2853,37 +3017,55 @@ async def run_thread_turn(
             except Exception:
                 pass
 
-        if sdk_session is not None:
-            live_cb = getattr(sdk_session, "context_builder", None)
-            if live_cb is not None and callable(getattr(live_cb, "export_snapshot", None)):
-                try:
-                    exported = live_cb.export_snapshot()
-                    if isinstance(exported, dict):
-                        latest_rec = await to_thread_cancel_safe(repo.get_conversation, thread_id)
-                        old_snap = getattr(latest_rec, "context_snapshot", None) if latest_rec is not None else getattr(record, "context_snapshot", None)
-                        if isinstance(old_snap, dict):
-                            for snap_key, snap_val in old_snap.items():
-                                if str(snap_key).startswith("app_server_") and snap_key not in exported:
-                                    exported[snap_key] = copy.deepcopy(snap_val)
-                        if turn_compaction_checkpoints:
-                            merged_cps = [
-                                copy.deepcopy(cp)
-                                for cp in (exported.get("app_server_compaction_checkpoints") or [])
-                                if isinstance(cp, Mapping)
-                            ]
-                            for cp in turn_compaction_checkpoints:
-                                cid_key = str(cp.get("compaction_id") or "")
-                                merged_cps = [
-                                    existing for existing in merged_cps
-                                    if str(existing.get("compaction_id") or "") != cid_key
-                                ]
-                                merged_cps.append(copy.deepcopy(cp))
-                            exported["app_server_compaction_checkpoints"] = merged_cps[-20:]
-                        if thread_total_usage is not None:
-                            exported["app_server_token_usage"] = copy.deepcopy(thread_total_usage)
-                        await to_thread_cancel_safe(repo.save_context_snapshot, thread_id, exported)
-                except Exception:
-                    pass
+        live_cb = (
+            getattr(sdk_session, "context_builder", None)
+            if sdk_session is not None
+            else context_builder
+        )
+        exported: dict[str, Any] | None = None
+        if live_cb is not None and callable(getattr(live_cb, "export_snapshot", None)):
+            try:
+                raw_exported = live_cb.export_snapshot()
+                if isinstance(raw_exported, dict):
+                    exported = raw_exported
+            except Exception:
+                exported = None
+        if exported is None and suspended_payload is not None:
+            latest_for_snap = await to_thread_cancel_safe(repo.get_conversation, thread_id)
+            base_snap = getattr(latest_for_snap, "context_snapshot", None) if latest_for_snap is not None else getattr(record, "context_snapshot", None)
+            exported = copy.deepcopy(dict(base_snap)) if isinstance(base_snap, Mapping) else {}
+        if exported is not None:
+            try:
+                latest_rec = await to_thread_cancel_safe(repo.get_conversation, thread_id)
+                old_snap = getattr(latest_rec, "context_snapshot", None) if latest_rec is not None else getattr(record, "context_snapshot", None)
+                if isinstance(old_snap, dict):
+                    for snap_key, snap_val in old_snap.items():
+                        if str(snap_key).startswith("app_server_") and snap_key not in exported:
+                            exported[snap_key] = copy.deepcopy(snap_val)
+                if turn_compaction_checkpoints:
+                    merged_cps = [
+                        copy.deepcopy(cp)
+                        for cp in (exported.get("app_server_compaction_checkpoints") or [])
+                        if isinstance(cp, Mapping)
+                    ]
+                    for cp in turn_compaction_checkpoints:
+                        cid_key = str(cp.get("compaction_id") or "")
+                        merged_cps = [
+                            existing for existing in merged_cps
+                            if str(existing.get("compaction_id") or "") != cid_key
+                        ]
+                        merged_cps.append(copy.deepcopy(cp))
+                    exported["app_server_compaction_checkpoints"] = merged_cps[-20:]
+                if thread_total_usage is not None:
+                    exported["app_server_token_usage"] = copy.deepcopy(thread_total_usage)
+                if suspended_payload is not None:
+                    exported["app_server_suspended_turn"] = copy.deepcopy(suspended_payload)
+                elif terminal_status in {"completed", "interrupted", "failed"}:
+                    exported.pop("app_server_suspended_turn", None)
+                await to_thread_cancel_safe(repo.save_context_snapshot, thread_id, exported)
+            except Exception:
+                if suspended_payload is not None:
+                    raise
 
     try:
         try:
@@ -2925,14 +3107,43 @@ async def run_thread_turn(
 
         cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or service.default_workspace)
         active_turn.cwd = cwd
-        prompt, attachments, selected_skills = _parse_turn_input(params.get("input"), cwd=cwd)
-        has_non_empty_input = bool(prompt.strip() or attachments or selected_skills)
-        tool_output_spec = validate_and_normalize_tool_output(
-            params.get("toolOutput"),
-            has_non_empty_input=has_non_empty_input,
+        recovery_pending_input = (
+            recovery_state.get("pending_initial_input")
+            if is_recovery_turn and isinstance(recovery_state, Mapping)
+            else None
         )
+        recovery_already_recorded = bool(
+            is_recovery_turn
+            and isinstance(recovery_pending_input, Mapping)
+            and recovery_pending_input.get("already_recorded", True)
+        )
+        if is_recovery_turn and isinstance(recovery_pending_input, Mapping) and not recovery_already_recorded:
+            prompt = str(recovery_pending_input.get("prompt") or "")
+            attachments = [dict(a) for a in (recovery_pending_input.get("attachments") or []) if isinstance(a, Mapping)]
+            selected_skills = [dict(s) for s in (recovery_pending_input.get("selected_skills") or []) if isinstance(s, Mapping)]
+            tool_output_spec = (
+                copy.deepcopy(dict(recovery_pending_input["tool_output"]))
+                if isinstance(recovery_pending_input.get("tool_output"), Mapping)
+                else None
+            )
+            additional_context_items = [
+                copy.deepcopy(dict(c))
+                for c in (recovery_pending_input.get("additional_context") or [])
+                if isinstance(c, Mapping)
+            ]
+        elif is_recovery_turn:
+            prompt, attachments, selected_skills = "", [], []
+            tool_output_spec = None
+            additional_context_items = []
+        else:
+            prompt, attachments, selected_skills = _parse_turn_input(params.get("input"), cwd=cwd)
+            has_non_empty_input = bool(prompt.strip() or attachments or selected_skills)
+            tool_output_spec = validate_and_normalize_tool_output(
+                params.get("toolOutput"),
+                has_non_empty_input=has_non_empty_input,
+            )
+            additional_context_items = validate_and_normalize_additional_context(params.get("additionalContext"))
         output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
-        additional_context_items = validate_and_normalize_additional_context(params.get("additionalContext"))
         has_sandbox_param = (
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
             or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
@@ -2945,6 +3156,38 @@ async def run_thread_turn(
         runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
         validated_settings = validate_turn_settings_fields(params)
         active_turn.output_schema = copy.deepcopy(output_schema)
+        preserved_turn_params = {
+            k: copy.deepcopy(v)
+            for k, v in params.items()
+            if k not in {"input", "_recovery_turn", "_recovery_state"}
+        }
+        active_turn.initial_input_state = {
+            "prompt": prompt,
+            "attachments": copy.deepcopy(attachments),
+            "selected_skills": copy.deepcopy(selected_skills),
+            "additional_context": copy.deepcopy(additional_context_items),
+            "tool_output": copy.deepcopy(tool_output_spec) if tool_output_spec is not None else None,
+            "client_user_message_id": str(params.get("clientUserMessageId") or "").strip(),
+            "responsesapi_client_metadata": (
+                {str(k): str(v) for k, v in params["responsesapiClientMetadata"].items()}
+                if isinstance(params.get("responsesapiClientMetadata"), Mapping)
+                else None
+            ),
+            "already_recorded": recovery_already_recorded,
+            "transcript_recorded": bool(
+                is_recovery_turn
+                and isinstance(recovery_pending_input, Mapping)
+                and recovery_pending_input.get("transcript_recorded", recovery_already_recorded)
+            ),
+            "assistant_msg_id": assistant_msg_id,
+            "params": preserved_turn_params,
+            "cwd": str(cwd),
+        }
+
+        async def _flush_turn_persistence() -> None:
+            await _persist_turn_progress("in_progress", persist_empty_assistant=True)
+
+        active_turn.flush_persistence = _flush_turn_persistence
 
         config = await to_thread_cancel_safe(load_config, cwd=cwd)
 
@@ -3108,25 +3351,16 @@ async def run_thread_turn(
             mcp_manager=service.mcp_manager,
         )
         raw_snap_for_init = getattr(record, "context_snapshot", None)
+        initial_dynamic_tools_specs: list[Mapping[str, Any]] = []
         if isinstance(raw_snap_for_init, Mapping):
             raw_prior_usage = raw_snap_for_init.get("app_server_token_usage")
             if isinstance(raw_prior_usage, Mapping):
                 thread_total_usage = _build_token_usage_breakdown(raw_prior_usage)
             raw_dynamic_tools = raw_snap_for_init.get("app_server_dynamic_tools")
             if isinstance(raw_dynamic_tools, list):
-                for dyn_spec in raw_dynamic_tools:
-                    if not isinstance(dyn_spec, Mapping):
-                        continue
-                    dyn_tool = _create_app_server_dynamic_tool(
-                        dyn_spec,
-                        session=session,
-                        thread_id=thread_id,
-                        turn_id=turn_id,
-                        active_turn=active_turn,
-                        safe_notify=_safe_notify,
-                    )
-                    if tool_registry.get_tool(dyn_tool.name) is None:
-                        tool_registry.register(dyn_tool)
+                initial_dynamic_tools_specs = [
+                    spec for spec in raw_dynamic_tools if isinstance(spec, Mapping)
+                ]
         permission_checker = PermissionChecker(config.permissions, cwd)
         permission_context = build_thread_permission_context(
             record,
@@ -3140,30 +3374,154 @@ async def run_thread_turn(
             if runtime_ws_roots_override is not None
             else stored_settings_early.get("runtime_workspace_roots")
         )
-        if isinstance(effective_runtime_ws_roots, list) and effective_runtime_ws_roots:
-            existing_roots = tuple(getattr(permission_context, "additional_writable_roots", ()) or ())
-            extra_roots = tuple(Path(r).expanduser().resolve() for r in effective_runtime_ws_roots if isinstance(r, str) and r.strip())
-            if hasattr(permission_context, "additional_writable_roots"):
-                permission_context = replace(
-                    permission_context,
-                    additional_writable_roots=tuple(dict.fromkeys([*existing_roots, *extra_roots])),
-                )
         effective_permissions_profile = (
             permissions_override
             if permissions_override is not None
             else stored_settings_early.get("active_permission_profile")
         )
-        if isinstance(effective_permissions_profile, Mapping):
-            fs_prof = effective_permissions_profile.get("fileSystem") or effective_permissions_profile.get("file_system")
-            if isinstance(fs_prof, Mapping):
-                prof_write = fs_prof.get("write")
-                if isinstance(prof_write, list) and hasattr(permission_context, "additional_writable_roots"):
-                    existing_roots = tuple(getattr(permission_context, "additional_writable_roots", ()) or ())
-                    prof_roots = tuple(Path(str(r)).expanduser().resolve() for r in prof_write if isinstance(r, str) and r.strip())
-                    permission_context = replace(
-                        permission_context,
-                        additional_writable_roots=tuple(dict.fromkeys([*existing_roots, *prof_roots])),
-                    )
+        if (
+            (isinstance(effective_runtime_ws_roots, list) and effective_runtime_ws_roots)
+            or isinstance(effective_permissions_profile, Mapping)
+        ):
+            from backend.sandbox.policy import (
+                AdditionalPermissionProfile,
+                FileSystemAccessMode,
+                FileSystemPath,
+                FileSystemPermissions,
+                FileSystemSandboxEntry,
+                NetworkPermissions,
+            )
+
+            existing_constraints = copy.deepcopy(dict(getattr(permission_context, "filesystem_constraints", None) or {}))
+            readable_roots = list(existing_constraints.get("readable_roots") or [])
+            write_allowlist = list(existing_constraints.get("write_allowlist") or [])
+            existing_additional = getattr(permission_context, "additional_permissions", None)
+            extra_fs_entries: list[FileSystemSandboxEntry] = list(
+                existing_additional.file_system.entries
+                if existing_additional is not None and existing_additional.file_system is not None
+                else ()
+            )
+            net_perm: NetworkPermissions | None = (
+                existing_additional.network if existing_additional is not None else None
+            )
+
+            if isinstance(effective_runtime_ws_roots, list):
+                for raw_root in effective_runtime_ws_roots:
+                    if isinstance(raw_root, str) and raw_root.strip():
+                        resolved_root = Path(raw_root).expanduser().resolve()
+                        root_str = str(resolved_root)
+                        if root_str not in write_allowlist:
+                            write_allowlist.append(root_str)
+                        if root_str not in readable_roots:
+                            readable_roots.append(root_str)
+                        extra_fs_entries.append(
+                            FileSystemSandboxEntry(FileSystemPath.path(resolved_root), FileSystemAccessMode.WRITE)
+                        )
+
+            sandbox_override_updated = (
+                copy.deepcopy(dict(permission_context.sandbox_policy_override))
+                if isinstance(getattr(permission_context, "sandbox_policy_override", None), Mapping)
+                else None
+            )
+            net_overlay_controller: dict[str, Any] | None = None
+            if isinstance(effective_permissions_profile, Mapping):
+                fs_prof = effective_permissions_profile.get("fileSystem") or effective_permissions_profile.get("file_system")
+                if isinstance(fs_prof, Mapping):
+                    for raw_read in fs_prof.get("read") or []:
+                        if isinstance(raw_read, str) and raw_read.strip():
+                            resolved_read = Path(raw_read).expanduser().resolve()
+                            read_str = str(resolved_read)
+                            if read_str not in readable_roots:
+                                readable_roots.append(read_str)
+                            extra_fs_entries.append(
+                                FileSystemSandboxEntry(FileSystemPath.path(resolved_read), FileSystemAccessMode.READ)
+                            )
+                    for raw_write in fs_prof.get("write") or []:
+                        if isinstance(raw_write, str) and raw_write.strip():
+                            resolved_write = Path(raw_write).expanduser().resolve()
+                            write_str = str(resolved_write)
+                            if write_str not in write_allowlist:
+                                write_allowlist.append(write_str)
+                            extra_fs_entries.append(
+                                FileSystemSandboxEntry(FileSystemPath.path(resolved_write), FileSystemAccessMode.WRITE)
+                            )
+                net_prof = effective_permissions_profile.get("network")
+                if isinstance(net_prof, Mapping):
+                    raw_net_enabled = net_prof.get("enabled")
+                    allowed_domains = [
+                        str(d).strip()
+                        for d in (net_prof.get("allowedDomains") if "allowedDomains" in net_prof else net_prof.get("allowed_domains") or [])
+                        if isinstance(d, str) and d.strip()
+                    ]
+                    denied_domains = [
+                        str(d).strip()
+                        for d in (net_prof.get("deniedDomains") if "deniedDomains" in net_prof else net_prof.get("denied_domains") or [])
+                        if isinstance(d, str) and d.strip()
+                    ]
+                    if isinstance(raw_net_enabled, bool):
+                        net_perm = NetworkPermissions(enabled=raw_net_enabled)
+                    elif allowed_domains or denied_domains:
+                        net_perm = NetworkPermissions(enabled=True)
+                    if isinstance(raw_net_enabled, bool) or allowed_domains or denied_domains:
+                        net_overlay_controller = {}
+                        if isinstance(raw_net_enabled, bool):
+                            net_overlay_controller["enabled"] = raw_net_enabled
+                        else:
+                            net_overlay_controller["enabled"] = True
+                        if allowed_domains or denied_domains:
+                            domains_map = {d: "allow" for d in allowed_domains}
+                            domains_map.update({d: "deny" for d in denied_domains})
+                            net_overlay_controller["domains"] = domains_map
+                        if sandbox_override_updated is None:
+                            sandbox_override_updated = {}
+                        if isinstance(raw_net_enabled, bool):
+                            sandbox_override_updated["networkAccess"] = raw_net_enabled
+                        sandbox_override_updated["network"] = {
+                            **({"enabled": net_overlay_controller["enabled"]}),
+                            **({"allowedDomains": allowed_domains} if allowed_domains else {}),
+                            **({"deniedDomains": denied_domains} if denied_domains else {}),
+                        }
+
+            if readable_roots:
+                existing_constraints["readable_roots"] = readable_roots
+            if write_allowlist:
+                existing_constraints["write_allowlist"] = write_allowlist
+            deduped_entries = tuple(dict.fromkeys(extra_fs_entries))
+            merged_additional = AdditionalPermissionProfile(
+                file_system=FileSystemPermissions(entries=deduped_entries) if deduped_entries else None,
+                network=net_perm,
+            )
+            permission_context = replace(
+                permission_context,
+                filesystem_constraints=existing_constraints,
+                additional_permissions=merged_additional if not merged_additional.is_empty else permission_context.additional_permissions,
+                sandbox_policy_override=sandbox_override_updated if sandbox_override_updated is not None else permission_context.sandbox_policy_override,
+            )
+            if net_overlay_controller is not None and config.config_layer_stack is not None:
+                from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+
+                net_layer = ConfigLayer(
+                    source=ConfigLayerSource(kind="session_flags", name="turn_permissions_network"),
+                    config={"permissions": {"network": copy.deepcopy(net_overlay_controller)}},
+                )
+                base_layers = list(config.config_layer_stack.layers)
+                insert_idx = len(base_layers)
+                for idx, existing_layer in enumerate(base_layers):
+                    if existing_layer.source.precedence > net_layer.source.precedence:
+                        insert_idx = idx
+                        break
+                base_layers.insert(insert_idx, net_layer)
+                config = replace(
+                    config,
+                    config_layer_stack=ConfigLayerStack(
+                        layers=tuple(base_layers),
+                        requirements=config.config_layer_stack.requirements,
+                        startup_warnings=config.config_layer_stack.startup_warnings,
+                        managed_policy_errors=config.config_layer_stack.managed_policy_errors,
+                        project_trusted=config.config_layer_stack.project_trusted,
+                    ),
+                )
+                model_execution = replace(model_execution, config=config)
 
         settings_persisted_dirty = False
         updated_settings = copy.deepcopy(dict(stored_settings_early))
@@ -3371,6 +3729,34 @@ async def run_thread_turn(
             else None,
         )
 
+        def _apply_live_dynamic_tools(raw_specs: list[dict[str, Any]]) -> None:
+            targets = [tool_registry]
+            live_rc = active_turn.run_context
+            live_reg = getattr(live_rc, "active_tool_registry", None) if live_rc is not None else None
+            if live_reg is not None and live_reg is not tool_registry:
+                targets.append(live_reg)
+            for reg_target in targets:
+                for existing_name in list(reg_target.list_tools()):
+                    if reg_target.get_tool_owner(existing_name) == "app_server_dynamic":
+                        reg_target.unregister(existing_name)
+                for dyn_spec in raw_specs:
+                    if not isinstance(dyn_spec, Mapping):
+                        continue
+                    dyn_tool = _create_app_server_dynamic_tool(
+                        dyn_spec,
+                        session=session,
+                        thread_id=thread_id,
+                        turn_id=turn_id,
+                        active_turn=active_turn,
+                        safe_notify=_safe_notify,
+                    )
+                    existing_owner = reg_target.get_tool_owner(dyn_tool.name)
+                    if reg_target.get_tool(dyn_tool.name) is None or existing_owner == "app_server_dynamic":
+                        reg_target.register(dyn_tool, replace=True, owner="app_server_dynamic")
+
+        _apply_live_dynamic_tools([dict(spec) for spec in initial_dynamic_tools_specs])
+        active_turn.apply_dynamic_tools = _apply_live_dynamic_tools
+
         # Hydrate prior context strictly before appending the new user turn to transcript.
         context_builder = build_restored_context_builder(
             record,
@@ -3435,26 +3821,34 @@ async def run_thread_turn(
             else None
         )
 
-        if not is_goal_continuation and tool_output_spec is None:
-            user_transcript_entry: dict[str, Any] = {
-                "id": raw_client_msg_id or f"usr_{uuid.uuid4().hex}",
-                "role": "user",
-                "content": prompt,
-                "attachments": attachments,
-                "turn_id": turn_id,
-                "turn_status": "in_progress",
-            }
-            if raw_client_msg_id:
-                user_transcript_entry["client_user_message_id"] = raw_client_msg_id
-            if clean_responses_meta:
-                user_transcript_entry["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
-            if selected_skills:
-                user_transcript_entry["skills"] = [dict(item) for item in selected_skills]
-            await to_thread_cancel_safe(
-                repo.append_transcript_message,
-                thread_id,
-                user_transcript_entry,
+        if not is_goal_continuation and tool_output_spec is None and not active_turn.initial_input_state.get("transcript_recorded"):
+            has_existing_user_for_turn = is_recovery_turn and any(
+                isinstance(msg, Mapping)
+                and str(msg.get("role") or "") == "user"
+                and str(msg.get("turn_id") or "") == turn_id
+                for msg in (getattr(record, "transcript", None) or [])
             )
+            if not has_existing_user_for_turn and (prompt or attachments or selected_skills or not is_recovery_turn):
+                user_transcript_entry: dict[str, Any] = {
+                    "id": raw_client_msg_id or f"usr_{uuid.uuid4().hex}",
+                    "role": "user",
+                    "content": prompt,
+                    "attachments": attachments,
+                    "turn_id": turn_id,
+                    "turn_status": "in_progress",
+                }
+                if raw_client_msg_id:
+                    user_transcript_entry["client_user_message_id"] = raw_client_msg_id
+                if clean_responses_meta:
+                    user_transcript_entry["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
+                if selected_skills:
+                    user_transcript_entry["skills"] = [dict(item) for item in selected_skills]
+                await to_thread_cancel_safe(
+                    repo.append_transcript_message,
+                    thread_id,
+                    user_transcript_entry,
+                )
+            active_turn.initial_input_state["transcript_recorded"] = True
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -3512,6 +3906,9 @@ async def run_thread_turn(
                 req_coro = session.send_request(method, req_params)
             req_task = asyncio.create_task(req_coro)
             cancel_task = asyncio.create_task(active_turn.cancel_event.wait())
+            is_patch_approval = method == "item/fileChange/requestApproval"
+            if is_patch_approval:
+                active_turn.pending_patch_approvals[request_id] = (turn_id, fut, req_task)
             try:
                 done, _ = await asyncio.wait(
                     {req_task, cancel_task},
@@ -3520,7 +3917,7 @@ async def run_thread_turn(
                 if cancel_task in done and req_task not in done:
                     req_task.cancel()
                     await asyncio.gather(req_task, return_exceptions=True)
-                    decision = {"action": "reject"}
+                    decision = fut.result() if fut.done() and not fut.cancelled() else {"action": "reject"}
                 else:
                     try:
                         reply = req_task.result()
@@ -3531,7 +3928,10 @@ async def run_thread_turn(
                             spec_args=spec[1],
                         )
                     except asyncio.CancelledError:
-                        raise
+                        if fut.done() and not fut.cancelled():
+                            decision = fut.result()
+                        else:
+                            raise
                     except Exception:
                         decision = {"action": "reject"}
             except asyncio.CancelledError:
@@ -3547,8 +3947,24 @@ async def run_thread_turn(
                     await _notify_thread_status({"type": "active", "activeFlags": _current_active_flags()})
                 await _safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
             if decision.get("abort_turn") is True:
-                active_turn.termination_reason = active_turn.termination_reason or "cancelled"
-                active_turn.cancel_event.set()
+                if is_patch_approval:
+                    # Codex Op::CancelPatchApproval parity (handlers.rs:228-239):
+                    # Bind file-change abort strictly to (approval_id, expected_turn_id)
+                    # so a stale/mismatched cancel never aborts a newer turn.
+                    cancel_patch_fn = getattr(service, "cancel_patch_approval", None)
+                    if callable(cancel_patch_fn):
+                        cancel_patch_fn(thread_id, request_id, expected_turn_id=turn_id)
+                    else:
+                        active_turn.pending_patch_approvals.pop(request_id, None)
+                        active_turn.termination_reason = active_turn.termination_reason or "cancelled"
+                        active_turn.cancel_event.set()
+                else:
+                    active_turn.termination_reason = active_turn.termination_reason or "cancelled"
+                    active_turn.cancel_event.set()
+            elif is_patch_approval:
+                current_pending = active_turn.pending_patch_approvals.get(request_id)
+                if current_pending is not None and current_pending[1] is fut:
+                    active_turn.pending_patch_approvals.pop(request_id, None)
             digest = spec[1].get("request_digest")
             if digest and "request_digest" not in decision:
                 decision["request_digest"] = str(digest)
@@ -3575,7 +3991,7 @@ async def run_thread_turn(
                 "conversation_store_id": store_id,
                 "conversation_type": str(getattr(record, "conversation_type", "main") or "main"),
                 "ephemeral": bool(getattr(record, "ephemeral", False)),
-                "run_id": turn_id,
+                "run_id": f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id,
                 "turn_id": turn_id,
                 "assistant_message_id": assistant_msg_id,
                 "collaboration_mode": collab_mode,
@@ -3843,7 +4259,10 @@ async def run_thread_turn(
             if "summary" in merged_update:
                 effective_summary = merged_update["summary"]
                 pol_patch["reasoning_summary"] = effective_summary
-            if merged_update.get("has_service_tier"):
+            if merged_update.get("has_service_tier_for_turn"):
+                effective_service_tier = merged_update.get("service_tier_for_turn")
+                pol_patch["service_tier"] = effective_service_tier
+            elif merged_update.get("has_service_tier"):
                 effective_service_tier = merged_update.get("service_tier")
                 pol_patch["service_tier"] = effective_service_tier
             if model_changed:
@@ -3923,6 +4342,7 @@ async def run_thread_turn(
             model_execution=model_execution,
             active_final_output_json_schema=copy.deepcopy(output_schema),
             apply_pending_turn_settings=_apply_pending_turn_settings,
+            disabled_plugin_ids=tuple(effective_disabled_plugins or ()),
             conversation_repository=repo,
             environment_thread_runtime=thread_runtime,
             environment_requests=turn_environment_requests,
@@ -5057,7 +5477,9 @@ async def run_thread_turn(
                 if id(item) not in seen_drained:
                     active_turn.drained_pending_inputs.append(item)
                     seen_drained.add(id(item))
-        if active_turn.cancel_event.is_set() and status == "completed":
+        if active_turn.suspended:
+            status = "suspended"
+        elif active_turn.cancel_event.is_set() and status == "completed":
             status = "interrupted"
         if status == "interrupted":
             # Cancellation owns this outcome. Earlier provider errors are
@@ -5066,6 +5488,116 @@ async def run_thread_turn(
 
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key
+            if active_turn.suspended:
+                # Codex Op::SuspendTurnAndShutdown parity (turn_suspension.rs:57-121):
+                # Do not emit TurnAborted / turn/completed / Interrupt hooks / failed tool items.
+                # Reconcile dangling tool calls, record unclaimed initial input with abort_reason=None,
+                # close resources, and persist resumable suspension state under the original turn_id.
+                live_cb = (
+                    getattr(sdk_session, "context_builder", None)
+                    if sdk_session is not None
+                    else context_builder
+                )
+                init_state = dict(active_turn.initial_input_state or {})
+                init_prompt = str(init_state.get("prompt") or "")
+                init_already_recorded = bool(init_state.get("already_recorded", False))
+                if live_cb is not None:
+                    reconcile_fn = getattr(live_cb, "reconcile_dangling_tool_calls", None)
+                    if callable(reconcile_fn):
+                        try:
+                            reconcile_fn()
+                        except Exception:
+                            pass
+                    if not init_already_recorded and init_prompt.strip():
+                        raw_hist = list(getattr(live_cb, "_history", None) or [])
+                        if any(
+                            getattr(msg, "role", None) == "user"
+                            and str(getattr(msg, "content", "") or "").strip() == init_prompt.strip()
+                            for msg in reversed(raw_hist[-6:])
+                        ):
+                            init_already_recorded = True
+                        elif callable(getattr(live_cb, "append_user", None)):
+                            try:
+                                live_cb.append_user(init_prompt)
+                                init_already_recorded = True
+                            except Exception:
+                                pass
+                if (
+                    not init_state.get("transcript_recorded")
+                    and init_state.get("tool_output") is None
+                    and init_prompt.strip()
+                    and record is not None
+                ):
+                    try:
+                        await to_thread_cancel_safe(
+                            repo.append_transcript_message,
+                            thread_id,
+                            {
+                                "id": str(init_state.get("client_user_message_id") or f"usr_{uuid.uuid4().hex}"),
+                                "role": "user",
+                                "content": init_prompt,
+                                "attachments": copy.deepcopy(init_state.get("attachments") or []),
+                                "turn_id": turn_id,
+                                "turn_status": "in_progress",
+                            },
+                        )
+                        init_state["transcript_recorded"] = True
+                    except Exception:
+                        pass
+                suspended_payload: dict[str, Any] = {
+                    "turn_id": turn_id,
+                    "root_turn_id": turn_id,
+                    "assistant_msg_id": assistant_msg_id,
+                    "cwd": str(init_state.get("cwd") or (active_turn.cwd or "")),
+                    "pending_initial_input": {
+                        "prompt": init_prompt,
+                        "attachments": copy.deepcopy(init_state.get("attachments") or []),
+                        "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
+                        "additional_context": copy.deepcopy(init_state.get("additional_context") or []),
+                        "tool_output": copy.deepcopy(init_state.get("tool_output")),
+                        "client_user_message_id": str(init_state.get("client_user_message_id") or ""),
+                        "responsesapi_client_metadata": copy.deepcopy(init_state.get("responsesapi_client_metadata")),
+                        "already_recorded": init_already_recorded,
+                        "transcript_recorded": bool(init_state.get("transcript_recorded", False)),
+                    },
+                    "params": copy.deepcopy(init_state.get("params") or {}),
+                    "suspended_at_ms": int(time.time() * 1000),
+                    "abort_reason": None,
+                }
+                active_turn.drained_pending_inputs.clear()
+                if run_context is not None:
+                    run_context.staged_pending_turn_inputs.clear()
+                await _persist_turn_progress(
+                    "suspended",
+                    persist_empty_assistant=(record is not None),
+                    suspended_payload=suspended_payload,
+                )
+                if sdk_session is not None:
+                    try:
+                        await sdk_session.aclose()
+                    except Exception:
+                        pass
+                for extra_adapter in list(extra_owned_adapters):
+                    close_extra = getattr(extra_adapter, "aclose", None)
+                    if callable(close_extra):
+                        try:
+                            await close_extra()
+                        except Exception:
+                            pass
+                extra_owned_adapters.clear()
+                if artifact_store is not None:
+                    try:
+                        artifact_store.shutdown()
+                    except Exception:
+                        pass
+                close_llm_fn = _release_turn_llm_resources_sync(schedule_close=False)
+                if callable(close_llm_fn):
+                    try:
+                        await close_llm_fn()
+                    except Exception:
+                        pass
+                return
+
             staged_inputs = (
                 list(getattr(run_context, "staged_pending_turn_inputs", []) or [])
                 if run_context is not None

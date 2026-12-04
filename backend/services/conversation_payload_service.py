@@ -38,6 +38,7 @@ class ConversationCreateRequest:
     projectless_base: str = ""
     initial_prompt: str = ""
     sidebar_section_id: str | None = None
+    base_branch: str | None = None
     workspace_required_error: AgentEvent | None = None
     error_event: AgentEvent | None = None
 
@@ -298,6 +299,29 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
             error_type="workspace",
             error_code="workspace_required",
         )
+    raw_base_branch = data.get("base_branch")
+    base_branch: str | None = None
+    if raw_base_branch is not None:
+        if not isinstance(raw_base_branch, str):
+            permission_mode_error = permission_mode_error or AgentEvent.error(
+                "Invalid base_branch: must be a string.",
+                recoverable=True,
+                error_type="validation",
+                error_code="invalid_base_branch",
+            )
+        else:
+            cleaned_base = raw_base_branch.strip()
+            if cleaned_base:
+                base_branch_error = validate_git_branch_name(cleaned_base)
+                if base_branch_error:
+                    permission_mode_error = permission_mode_error or AgentEvent.error(
+                        f"Invalid Git base branch '{cleaned_base}': {base_branch_error}",
+                        recoverable=True,
+                        error_type="validation",
+                        error_code="invalid_base_branch",
+                    )
+                else:
+                    base_branch = cleaned_base
     return ConversationCreateRequest(
         conversation_id=str(data.get("conversation_id") or "").strip() or None,
         title=str(data.get("title") or "New chat"),
@@ -311,6 +335,7 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
         projectless_base=str(data.get("projectless_base") or "").strip(),
         initial_prompt=str(data.get("initial_prompt") or ""),
         sidebar_section_id=data.get("sidebar_section_id"),
+        base_branch=base_branch,
         git_isolated=git_isolated,
         activate=activate,
         workspace_required_error=workspace_required_error,
@@ -481,6 +506,7 @@ def create_isolated_worktree_binding(
     worktree_manager_factory: Any | None = None,
     branch: str | None = None,
     new_branch: bool = True,
+    base_branch: str | None = None,
 ) -> IsolatedWorktreeCreationResult:
     from backend.workspace.worktree import WorktreeManager, isolated_worktree_root
 
@@ -523,6 +549,15 @@ def create_isolated_worktree_binding(
             conversation_id=conversation_id,
             error_event=AgentEvent.error(f"Invalid Git branch name '{branch}': {branch_error}", recoverable=True),
         )
+    clean_base_branch = str(base_branch or "").strip() or None
+    if clean_base_branch is not None:
+        base_error = validate_git_branch_name(clean_base_branch)
+        if base_error:
+            return IsolatedWorktreeCreationResult(
+                created=False,
+                conversation_id=conversation_id,
+                error_event=AgentEvent.error(f"Invalid Git base branch '{clean_base_branch}': {base_error}", recoverable=True),
+            )
     try:
         worktree_root.mkdir(parents=True, exist_ok=True)
         create_kwargs: dict[str, Any] = {
@@ -536,6 +571,8 @@ def create_isolated_worktree_binding(
             sig = inspect.signature(manager.create_worktree)
             if "owner_thread_id" in sig.parameters and conversation_id:
                 create_kwargs["owner_thread_id"] = conversation_id
+            if "commit" in sig.parameters and clean_base_branch is not None:
+                create_kwargs["commit"] = clean_base_branch
         except (TypeError, ValueError):
             pass
         created = manager.create_worktree(worktree_path, **create_kwargs)

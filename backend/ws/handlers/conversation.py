@@ -921,7 +921,10 @@ async def handle_conversation_create(
             })
             return True
     if request.git_isolated and not source_fields and not created.worktree_path:
-        isolated = await session.create_isolated_conversation_worktree(created)
+        isolated = await session.create_isolated_conversation_worktree(
+            created,
+            base_branch=request.base_branch,
+        )
         if isolated is None:
             # The isolation request failed and the lifecycle owner already
             # reported the concrete error.  Do not continue with a shared

@@ -661,7 +661,12 @@ class SessionLifecycle:
             return
         cancel_and_retire(task, owner=self._retired_workspace_tasks)
 
-    async def create_isolated_conversation_worktree(self, conversation: Any) -> Any | None:
+    async def create_isolated_conversation_worktree(
+        self,
+        conversation: Any,
+        *,
+        base_branch: str | None = None,
+    ) -> Any | None:
         from backend.services.conversation_payload_service import create_isolated_worktree_binding
         from backend.workspace.worktree import WorktreeManager
         from backend.workspace.local_environment_lifecycle import context_environment_runner
@@ -680,6 +685,7 @@ class SessionLifecycle:
                 current_workspace_root=source_workspace_root,
                 main_worktree_root=self._session.main_worktree_root,
                 worktree_manager_factory=lambda root: WorktreeManager(root, environment_runner=environment_runner),
+                base_branch=base_branch,
             )
             updated = conversation
             if result.created:

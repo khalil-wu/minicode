@@ -2637,6 +2637,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self.cloud_skill_provider = None
         self._thread_cloud_skill_states: dict[str, Any] = {}
         self._thread_skill_aliases: dict[str, Any] = {}
+        self._thread_persistence_locks: dict[str, asyncio.Lock] = {}
+        self._thread_suspend_locks: dict[str, asyncio.Lock] = {}
         if background_manager is None:
             self._background_manager = BackgroundCommandManager(
                 session_id=f"app-server-{uuid.uuid4().hex[:8]}",
@@ -3397,6 +3399,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "turn/start": self.handle_turn_start,
             "turn/steer": self.handle_turn_steer,
             "turn/interrupt": self.handle_turn_interrupt,
+            "turn/suspendAndShutdown": self.handle_turn_suspend_and_shutdown,
+            "turn/recover": self.handle_turn_recover,
+            "thread/dynamicTools/replace": self.handle_thread_replace_dynamic_tools,
+            "approval/cancelPatch": self.handle_cancel_patch_approval,
             "plugin/list": self.handle_plugin_list,
             "plugin/installed": self.handle_plugin_installed,
             "plugin/read": self.handle_plugin_read,
@@ -5031,7 +5037,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
             or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
         )
+        has_dynamic_tools_param = "dynamicTools" in params and params["dynamicTools"] is not None
+        dynamic_tools_override: list[dict[str, Any]] | None = None
         try:
+            if has_dynamic_tools_param:
+                dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
             permissions_override = validate_and_normalize_permissions_profile(
                 params.get("permissions"),
                 has_sandbox_policy=has_sandbox_param,
@@ -5048,6 +5058,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if "cannot both be set" in msg:
                 raise JsonRpcError(INVALID_REQUEST, msg) from exc
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        if permissions_override is not None:
+            settings_updates["active_permission_profile"] = copy.deepcopy(permissions_override)
+        if environments_override is not None:
+            settings_updates["environments"] = copy.deepcopy(environments_override)
+        if runtime_ws_roots_override is not None:
+            settings_updates["runtime_workspace_roots"] = list(runtime_ws_roots_override)
+        if "summary" in validated_fields:
+            settings_updates["summary"] = validated_fields["summary"]
+        if validated_fields.get("has_service_tier"):
+            settings_updates["service_tier"] = validated_fields["service_tier"]
+        if "approvals_reviewer" in validated_fields:
+            settings_updates["approvals_reviewer"] = validated_fields["approvals_reviewer"]
+        if "personality" in validated_fields:
+            settings_updates["personality"] = validated_fields["personality"]
+        if "disabled_plugin_ids" in validated_fields:
+            settings_updates["disabled_plugin_ids"] = list(validated_fields["disabled_plugin_ids"])
         raw_cwd = str(params.get("cwd") or "").strip()
         effective_cwd = Path(
             raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace
@@ -5078,7 +5104,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if model_updates
             else None
         )
-        if raw_cwd or model_updates or has_policy_change or settings_updates or history_override is not None:
+        if (
+            raw_cwd
+            or model_updates
+            or has_policy_change
+            or settings_updates
+            or history_override is not None
+            or dynamic_tools_override is not None
+        ):
             resume_policy: dict[str, Any] = {
                 "approval_policy": approval_policy,
                 "sandbox_mode": sandbox_mode,
@@ -5086,22 +5119,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
             }
             if sandbox_policy is not None:
                 resume_policy["sandbox_policy"] = sandbox_policy
-            updated = await to_thread_cancel_safe(
-                self.repository.update_thread_overrides,
-                tid,
-                cwd=raw_cwd or None,
-                permission_mode=mode,
-                app_server_policy=resume_policy if (raw_cwd or has_policy_change) else None,
-                app_server_settings_updates=settings_updates or None,
-                history_override=history_override,
-                model_selection=merged_selection,
-            )
+            async with self._thread_persistence_lock(tid):
+                updated = await to_thread_cancel_safe(
+                    self.repository.update_thread_overrides,
+                    tid,
+                    cwd=raw_cwd or None,
+                    permission_mode=mode,
+                    app_server_policy=resume_policy if (raw_cwd or has_policy_change) else None,
+                    app_server_settings_updates=settings_updates or None,
+                    app_server_dynamic_tools=dynamic_tools_override,
+                    history_override=history_override,
+                    model_selection=merged_selection,
+                )
             if updated is not None:
                 record = updated
+            if dynamic_tools_override is not None:
+                for live_active in self._all_active_turns_for(tid):
+                    if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
+                        try:
+                            live_active.apply_dynamic_tools(copy.deepcopy(dynamic_tools_override))
+                        except Exception:
+                            logger.debug("Live dynamic tools refresh skipped on resume for %s", tid, exc_info=True)
         record = await self._reconcile_thread_command_executions(record) or record
         self._loaded_threads.add(record.id)
         self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
+        recovered_turn_payload: dict[str, Any] | None = None
+        if params.get("recoverTurn") is True and not self._active_turn_ids_for(record.id):
+            recovery_result = await self.recover_turn(record.id, session=session)
+            if recovery_result.get("status") == "started":
+                recovered_turn_payload = copy.deepcopy(recovery_result.get("turn"))
         active_ids = self._active_turn_ids_for(record.id)
         turns, entries = _transcript_to_turns_with_entries(
             record.transcript,
@@ -5129,7 +5176,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             include_turns=not exclude_turns,
             active_turn_ids=active_ids,
         )
-        return _build_thread_lifecycle_response(
+        response = _build_thread_lifecycle_response(
             thread,
             config=cfg,
             record=record,
@@ -5139,6 +5186,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             include_cursors=True,
             initial_turns_page=initial_turns_page,
         )
+        if recovered_turn_payload is not None:
+            response["recoveredTurn"] = recovered_turn_payload
+        return response
 
     async def handle_thread_fork(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
@@ -5180,7 +5230,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if source is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
 
+        fork_dynamic_tools_override: list[dict[str, Any]] | None = None
         try:
+            if "dynamicTools" in params and params["dynamicTools"] is not None:
+                fork_dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=source)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=source)
@@ -5265,6 +5318,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             permission_mode_override=mode,
             app_server_policy_override=fork_policy,
             app_server_settings_override=fork_settings_updates or None,
+            app_server_dynamic_tools_override=fork_dynamic_tools_override,
             model_selection_override=merged_selection,
         )
         if cloned is None:
@@ -7735,7 +7789,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 self._active_turns.pop(key, None)
                 _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
                 if (
-                    active.termination_reason not in {"deleted", "archived", "cancelled"}
+                    active.termination_reason not in {"deleted", "archived", "cancelled", "suspended"}
                     and not active.cancel_event.is_set()
                     and _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
                 ):
@@ -7860,6 +7914,496 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 except asyncio.TimeoutError:
                     pass
         return {}
+
+    def _thread_persistence_lock(self, thread_id: str) -> asyncio.Lock:
+        lock = self._thread_persistence_locks.get(thread_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_persistence_locks[thread_id] = lock
+        return lock
+
+    def _thread_suspend_lock(self, thread_id: str) -> asyncio.Lock:
+        lock = self._thread_suspend_locks.get(thread_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_suspend_locks[thread_id] = lock
+        return lock
+
+    def _all_active_turns_for(self, thread_id: str) -> list[ActiveTurn]:
+        found: list[ActiveTurn] = []
+        seen: set[int] = set()
+        for (k_tid, _), active in list(self._active_turns.items()):
+            if k_tid == thread_id and id(active) not in seen:
+                seen.add(id(active))
+                found.append(active)
+        for active in _THREAD_COORDINATOR.active_turns_for(self._store_id(), thread_id):
+            if id(active) not in seen:
+                seen.add(id(active))
+                found.append(active)
+        return found
+
+    async def replace_dynamic_tools(
+        self,
+        thread_id: str,
+        tools: Any,
+        *,
+        allow_persistent_updates: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Atomically replace a thread's dynamic tool catalog (persist before publish).
+
+        Matches Codex `Session::replace_dynamic_tools` (`thread_settings.rs:25-57`):
+        validates tools, persists under a per-thread lock before publishing to live
+        running turns so a write failure never mutates the running catalog, preserves
+        in-flight tool calls, and accepts an empty list `[]` to clear all dynamic tools.
+        """
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("threadId is required")
+        normalized = normalize_dynamic_tools(tools)
+        async with self._thread_persistence_lock(tid):
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise LookupError(f"Thread not found: {tid}")
+            is_persistent = not bool(getattr(record, "ephemeral", False))
+            if is_persistent and not allow_persistent_updates:
+                raise PermissionError(
+                    "The host has disabled dynamic tool updates for persistent threads."
+                )
+            updated = await to_thread_cancel_safe(
+                self.repository.update_thread_overrides,
+                tid,
+                app_server_dynamic_tools=normalized,
+            )
+            if updated is None:
+                raise LookupError(f"Thread not found: {tid}")
+            for live_active in self._all_active_turns_for(tid):
+                if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
+                    live_active.apply_dynamic_tools(copy.deepcopy(normalized))
+        return normalized
+
+    async def handle_thread_replace_dynamic_tools(
+        self,
+        params: dict[str, Any],
+        _session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if "tools" in params:
+            raw_tools = params.get("tools")
+        elif "dynamicTools" in params:
+            raw_tools = params.get("dynamicTools")
+        else:
+            raise JsonRpcError(INVALID_PARAMS, "tools (or dynamicTools) is required")
+        if raw_tools is None or not isinstance(raw_tools, list):
+            raise JsonRpcError(INVALID_PARAMS, "tools must be an array")
+        allow_persistent = bool(params.get("allowPersistentUpdates", True))
+        try:
+            replaced = await self.replace_dynamic_tools(
+                tid,
+                raw_tools,
+                allow_persistent_updates=allow_persistent,
+            )
+        except LookupError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except PermissionError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        return {"dynamicTools": replaced}
+
+    def cancel_patch_approval(
+        self,
+        thread_id: str,
+        approval_id: str,
+        *,
+        expected_turn_id: str | None = None,
+    ) -> bool:
+        """Turn-bound file-change approval cancel (`Op::CancelPatchApproval`).
+
+        Matches Codex `handlers.rs:228-239`: atomically takes the pending patch
+        approval only if `(approval_id, expected_turn_id)` matches the currently
+        active turn, aborts that exact turn, and resolves the approval waiter with
+        `ReviewDecision::Abort`. A stale cancel for an older turn is a safe no-op.
+        """
+        tid = str(thread_id or "").strip()
+        aid = str(approval_id or "").strip()
+        exp_tid = str(expected_turn_id).strip() if expected_turn_id is not None else None
+        if not tid or not aid:
+            return False
+        for active in self._all_active_turns_for(tid):
+            if exp_tid is not None and active.turn_id != exp_tid:
+                continue
+            pending = active.pending_patch_approvals.get(aid)
+            if pending is None:
+                continue
+            pending_turn_id, fut, req_task = pending
+            if exp_tid is not None and pending_turn_id != exp_tid:
+                continue
+            active.pending_patch_approvals.pop(aid, None)
+            abort_decision = {"action": "reject", "decision": "abort", "abort_turn": True}
+            if not fut.done():
+                fut.set_result(abort_decision)
+            active.termination_reason = active.termination_reason or "cancelled"
+            if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+                active.run_context.cancel_reason = "user_interrupted"
+            active.cancel_event.set()
+            if req_task is not None and not req_task.done():
+                req_task.cancel()
+            return True
+        return False
+
+    async def handle_cancel_patch_approval(
+        self,
+        params: dict[str, Any],
+        _session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        aid = str(params.get("id") or params.get("approvalId") or params.get("itemId") or "").strip()
+        raw_turn = params.get("turnId")
+        exp_turn = str(raw_turn).strip() if raw_turn is not None and str(raw_turn).strip() else None
+        if not tid or not aid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId and id are required")
+        cancelled = self.cancel_patch_approval(tid, aid, expected_turn_id=exp_turn)
+        return {"cancelled": cancelled}
+
+    async def suspend_turn_and_shutdown(
+        self,
+        thread_id: str,
+        *,
+        session: JsonRpcSession | None = None,
+        graceful_timeout: float = 5.0,
+    ) -> dict[str, Any]:
+        """Gracefully suspend an active root turn without emitting terminal TurnAborted.
+
+        Matches Codex `turn_suspension.rs:13-122`:
+        1. Reject non-root subagent threads.
+        2. Verify an active Regular task exists (else `notActive` / `unsupportedTask`).
+        3. Flush live thread persistence BEFORE cancelling execution (flush failure leaves turn running).
+        4. Recheck under per-thread suspension lock.
+        5. Suppress terminal outcome, cancel task and wait up to `graceful_timeout`.
+        6. Persist unclaimed initial input (`abort_reason=None`) and suspension state under original `turn_id`.
+        7. Stop local subagents owned by this root turn/thread.
+        8. Second flush + close runtime writers.
+        9. Emit `thread/shutdownComplete` and return `{"status": "suspended", "turnId": turn_id}`.
+        """
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("threadId is required")
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None:
+            raise LookupError(f"Thread not found: {tid}")
+        conv_type = str(getattr(record, "conversation_type", "main") or "main").strip().lower()
+        thread_src = str(getattr(record, "thread_source", "") or "").strip().lower()
+        if conv_type == "subagent" or thread_src == "subagent" or bool(getattr(record, "is_subagent", False)):
+            raise PermissionError("turn suspension requires the owning root thread")
+
+        def _pick_active_turn() -> tuple[ActiveTurn | None, str | None]:
+            turns = self._all_active_turns_for(tid)
+            for candidate in turns:
+                if candidate.finalizing or (candidate.task is not None and candidate.task.done()):
+                    continue
+                if candidate.task_kind != "regular":
+                    return None, "unsupportedTask"
+                return candidate, None
+            claim = conversation_query_guards().active_claim(tid)
+            if claim is not None:
+                owner_id = str(getattr(claim, "owner_id", "") or "")
+                if owner_id and "compact" in owner_id:
+                    return None, "unsupportedTask"
+            return None, "notActive"
+
+        active, early_status = _pick_active_turn()
+        if early_status is not None or active is None:
+            return {"status": early_status or "notActive"}
+
+        # Step 1: Pre-cancel flush. A flush failure leaves the running turn untouched.
+        if callable(active.flush_persistence):
+            await active.flush_persistence()
+
+        # Step 2: Recheck under per-thread suspension lock after flush yield.
+        async with self._thread_suspend_lock(tid):
+            rechecked, recheck_status = _pick_active_turn()
+            if recheck_status is not None or rechecked is None:
+                return {"status": recheck_status or "notActive"}
+            active = rechecked
+            turn_id = active.turn_id
+            self._cancel_post_turn_dispatch(tid)
+
+            # Step 3: Suppress terminal outcome and cancel execution gracefully.
+            active.suspended = True
+            active.suppress_terminal_events = True
+            active.accepting_steer = False
+            active.termination_reason = "suspended"
+            if active.run_context is not None:
+                active.run_context.cancel_reason = "turn_suspended"
+            active.turn_input_queue.seal_and_drain_commands()
+            active.cancel_event.set()
+            task = active.task
+            if task is not None and not task.done():
+                active.interrupt_dispatched = True
+                task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=max(0.1, float(graceful_timeout)))
+                except (asyncio.CancelledError, Exception):
+                    pass
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+            # Step 4: Stop local subagents owned by this root turn/thread.
+            runtime_obj = (
+                getattr(active.run_context, "agent_runtime", None)
+                if active.run_context is not None
+                else None
+            ) or getattr(self, "runtime", None)
+            if runtime_obj is not None:
+                suspend_run_fn = getattr(runtime_obj, "suspend_run", None)
+                if callable(suspend_run_fn):
+                    try:
+                        await to_thread_cancel_safe(suspend_run_fn, turn_id, reason="turn_suspended")
+                    except Exception:
+                        logger.debug("Runtime suspend_run skipped during turn suspension %s/%s", tid, turn_id, exc_info=True)
+                cancel_children_fn = getattr(runtime_obj, "cancel_child_subagent_tasks", None)
+                if callable(cancel_children_fn):
+                    try:
+                        cancel_children_fn(turn_id, reason="turn_suspended", force=False)
+                    except Exception:
+                        pass
+                subagent_tasks = getattr(runtime_obj, "_subagent_tasks", None)
+                subagent_parents = getattr(runtime_obj, "_subagent_parent_run_ids", None)
+                close_sub_fn = getattr(runtime_obj, "close_subagent_session", None)
+                if isinstance(subagent_tasks, dict) and isinstance(subagent_parents, dict) and callable(close_sub_fn):
+                    for sub_id, parent_rid in list(subagent_parents.items()):
+                        if parent_rid == turn_id:
+                            try:
+                                await close_sub_fn(sub_id, reason="turn_suspended")
+                            except Exception:
+                                pass
+
+            # Step 5: Second flush verification — ensure durable suspension state exists before closing writers.
+            verified_rec = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if verified_rec is None:
+                raise RuntimeError(f"Thread disappeared during suspension flush: {tid}")
+            snap = copy.deepcopy(dict(getattr(verified_rec, "context_snapshot", None) or {}))
+            existing_suspended = snap.get("app_server_suspended_turn")
+            if not isinstance(existing_suspended, Mapping) or str(existing_suspended.get("turn_id") or "") != turn_id:
+                init_state = dict(active.initial_input_state or {})
+                snap["app_server_suspended_turn"] = {
+                    "turn_id": turn_id,
+                    "root_turn_id": turn_id,
+                    "assistant_msg_id": str(init_state.get("assistant_msg_id") or f"ast_{turn_id}"),
+                    "cwd": str(init_state.get("cwd") or (active.cwd or "")),
+                    "pending_initial_input": {
+                        "prompt": str(init_state.get("prompt") or ""),
+                        "attachments": copy.deepcopy(init_state.get("attachments") or []),
+                        "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
+                        "additional_context": copy.deepcopy(init_state.get("additional_context") or []),
+                        "tool_output": copy.deepcopy(init_state.get("tool_output")),
+                        "client_user_message_id": str(init_state.get("client_user_message_id") or ""),
+                        "responsesapi_client_metadata": copy.deepcopy(init_state.get("responsesapi_client_metadata")),
+                        "already_recorded": bool(init_state.get("already_recorded", False)),
+                        "transcript_recorded": bool(init_state.get("transcript_recorded", False)),
+                    },
+                    "params": copy.deepcopy(init_state.get("params") or {}),
+                    "suspended_at_ms": int(time.time() * 1000),
+                    "abort_reason": None,
+                }
+                await to_thread_cancel_safe(self.repository.save_context_snapshot, tid, snap)
+
+            # Close runtime writers and release thread ownership.
+            self._active_turns.pop((tid, turn_id), None)
+            _THREAD_COORDINATOR.unregister_turn(self._store_id(), tid, turn_id)
+            await self._close_and_drop_thread_runtime(tid)
+            self._loaded_threads.discard(tid)
+
+            # Step 6: Announce ShutdownComplete only after cleanup & writer closure.
+            shutdown_payload = {"threadId": tid, "turnId": turn_id, "reason": "suspended"}
+            if session is not None:
+                await self._broadcast_notification("thread/shutdownComplete", shutdown_payload, trigger_session=session)
+            else:
+                await self._broadcast_notification("thread/shutdownComplete", shutdown_payload)
+            return {"status": "suspended", "turnId": turn_id}
+
+    async def handle_turn_suspend_and_shutdown(
+        self,
+        params: dict[str, Any],
+        session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        try:
+            return await self.suspend_turn_and_shutdown(tid, session=session)
+        except LookupError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except PermissionError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+
+    async def recover_turn(
+        self,
+        thread_id: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        session: JsonRpcSession | None = None,
+    ) -> dict[str, Any]:
+        """Recover a suspended/unfinished turn on an idle thread (`Op::RecoverTurn`).
+
+        Matches Codex `turn_input.rs:338-366,650-682`: starts recovery only when the
+        thread is idle, preserves the original `turn_id` and context continuity without
+        duplicating already-recorded user input, and replays unclaimed initial input if
+        suspension happened before admission.
+        """
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("threadId is required")
+        store_id = self._store_id()
+        closing = _THREAD_COORDINATOR.closing_operation(store_id, tid)
+        if closing is not None:
+            return {"status": "notSubmitted", "reason": f"closing:{closing}"}
+        if self._all_active_turns_for(tid):
+            return {"status": "notSubmitted", "reason": "activeTurn"}
+        guards = conversation_query_guards()
+        if guards.active_claim(tid) is not None or guards.has_transition(tid):
+            return {"status": "notSubmitted", "reason": "activeTurn"}
+
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None:
+            raise LookupError(f"Thread not found: {tid}")
+        if getattr(record, "archived", False):
+            raise ValueError(f"Thread is archived: {tid}")
+
+        snap = getattr(record, "context_snapshot", None)
+        suspended = (
+            copy.deepcopy(dict(snap["app_server_suspended_turn"]))
+            if isinstance(snap, Mapping) and isinstance(snap.get("app_server_suspended_turn"), Mapping)
+            else None
+        )
+        if suspended is None:
+            # Fallback: detect an unfinished non-terminal in-progress assistant turn from transcript.
+            for msg in reversed(getattr(record, "transcript", None) or []):
+                if not isinstance(msg, Mapping):
+                    continue
+                if str(msg.get("role") or "") == "assistant":
+                    term_st = str(msg.get("terminal_status") or "").strip().lower()
+                    msg_turn_id = str(msg.get("turn_id") or "").strip()
+                    if term_st == "in_progress" and msg_turn_id:
+                        suspended = {
+                            "turn_id": msg_turn_id,
+                            "root_turn_id": msg_turn_id,
+                            "assistant_msg_id": str(msg.get("id") or f"ast_{msg_turn_id}"),
+                            "cwd": str(record.execution_cwd or record.workspace_root or self.default_workspace),
+                            "pending_initial_input": {
+                                "prompt": "",
+                                "attachments": [],
+                                "selected_skills": [],
+                                "additional_context": [],
+                                "tool_output": None,
+                                "already_recorded": True,
+                                "transcript_recorded": True,
+                            },
+                            "params": {},
+                            "abort_reason": None,
+                        }
+                    break
+        if suspended is None:
+            return {"status": "notSubmitted", "reason": "noSuspendedTurn"}
+
+        turn_id = str(suspended.get("turn_id") or "").strip()
+        if not turn_id:
+            return {"status": "notSubmitted", "reason": "noSuspendedTurn"}
+        root_turn_id = str(suspended.get("root_turn_id") or turn_id)
+
+        merged_params: dict[str, Any] = copy.deepcopy(dict(suspended.get("params") or {}))
+        if isinstance(params, Mapping):
+            for k, v in params.items():
+                if k not in {"threadId", "input", "_recovery_turn", "_recovery_state"}:
+                    merged_params[k] = copy.deepcopy(v)
+        merged_params["threadId"] = tid
+        merged_params["_recovery_turn"] = True
+        merged_params["_recovery_state"] = suspended
+
+        turn_cwd = Path(
+            merged_params.get("cwd")
+            or suspended.get("cwd")
+            or record.execution_cwd
+            or record.workspace_root
+            or self.default_workspace
+        )
+        cancel_event = asyncio.Event()
+        active = ActiveTurn(thread_id=tid, turn_id=turn_id, cancel_event=cancel_event, cwd=turn_cwd)
+        active.turn_input_queue.begin_turn(turn_id)
+        conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
+        if conflict is not None:
+            return {"status": "notSubmitted", "reason": str(conflict)}
+
+        key = (tid, turn_id)
+        self._active_turns[key] = active
+        self._loaded_threads.add(tid)
+        self._session_end_fired.discard(tid)
+        effective_session = session or next(iter(self._thread_subscribers.get(tid) or ()), None)
+        if effective_session is None:
+            service_ref = self
+
+            class _HeadlessRecoverySession:
+                initialized = True
+                client_info: dict[str, Any] = {}
+
+                async def notify(self, method: str, payload: dict[str, Any] | None = None) -> None:
+                    await service_ref._broadcast_notification(method, payload or {})
+
+                async def send_request(self, _method: str, _payload: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+                    return {"decision": "decline"}
+
+            effective_session = _HeadlessRecoverySession()  # type: ignore[assignment]
+        else:
+            self._subscribe_thread(tid, effective_session)
+
+        async def _runner() -> None:
+            try:
+                await run_thread_turn(
+                    session=effective_session,
+                    service=self,
+                    thread_id=tid,
+                    turn_id=turn_id,
+                    params=merged_params,
+                    active_turn=active,
+                )
+            finally:
+                active.completed_event.set()
+                self._active_turns.pop(key, None)
+                _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                if (
+                    active.termination_reason not in {"deleted", "archived", "cancelled", "suspended"}
+                    and not active.cancel_event.is_set()
+                    and _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
+                ):
+                    self._schedule_post_turn_dispatch(tid, session=effective_session)
+
+        active.task = asyncio.create_task(_runner())
+        return {
+            "status": "started",
+            "turnId": turn_id,
+            "rootTurnId": root_turn_id,
+            "turn": {"id": turn_id, "status": "inProgress", "items": []},
+        }
+
+    async def handle_turn_recover(
+        self,
+        params: dict[str, Any],
+        session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        try:
+            return await self.recover_turn(tid, params=params, session=session)
+        except LookupError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
 
     async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         raw_cwds = params.get("cwds") if isinstance(params, Mapping) else None
@@ -8928,10 +9472,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             updated.execution_cwd = str(candidate_cwd)
 
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
-        # Propagate live settings changes into any active turn on this thread.
+        # Propagate live settings changes into any active turn on this thread
+        # (including turns registered via _THREAD_COORDINATOR).
         if validated_fields:
-            for (k_tid, _), active in list(self._active_turns.items()):
-                if k_tid == tid and not active.finalizing and not active.cancel_event.is_set():
+            for active in self._all_active_turns_for(tid):
+                if not active.finalizing and not active.cancel_event.is_set():
                     active.pending_settings_updates.append(dict(validated_fields))
         effective_cwd = Path(saved.execution_cwd or saved.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
