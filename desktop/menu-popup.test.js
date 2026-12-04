@@ -315,3 +315,22 @@ test("W8DT1-08: generic multi-level showContextMenu and main-window default nati
   fakeWc.emit("context-menu", {}, { x: 10, y: 10 });
   assert.equal(popped, 1);
 });
+
+test("DTX-11: popupApplicationMenu guards null menu/submenu/destroyed window and settles when window closes mid-popup", async () => {
+  await popupApplicationMenu(null, "file", { isDestroyed: () => false });
+  await popupApplicationMenu({ getMenuItemById: () => null }, "file", { isDestroyed: () => false });
+  await popupApplicationMenu({ getMenuItemById: () => ({ submenu: null }) }, "file", { isDestroyed: () => false });
+  await popupApplicationMenu({ getMenuItemById: () => ({ submenu: { popup() { assert.fail("destroyed window must not popup"); } } }) }, "file", { isDestroyed: () => true });
+
+  const win = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    focused: 0,
+    isDestroyed() { return this.destroyed; },
+    focus() { this.focused += 1; },
+  });
+  const pending = popupApplicationMenu({ getMenuItemById: () => ({ submenu: { popup() {} } }) }, "file", win);
+  win.destroyed = true;
+  win.emit("closed");
+  await pending;
+  assert.equal(win.focused, 0);
+});

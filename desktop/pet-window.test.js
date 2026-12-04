@@ -122,3 +122,28 @@ test("dismiss and native mute carry only the original notification identity", as
   assert.deepEqual(JSON.parse(JSON.stringify(h.actions.find(item => item.action === "task-context-menu").payload)), { taskId: "actual" });
   assert.deepEqual(JSON.parse(JSON.stringify(h.actions.find(item => item.action === "dismiss-task").payload)), { taskId: "actual", turnKey: "actual-turn" });
 });
+
+test("SKL-07: v2 pet supports 16-direction eye tracking (Row 9 & Row 10) when idle and waving wakeup animation (Row 3) on miniOpen wake", async t => {
+  const h = await renderer(t, [], { reducedMotion: false, miniOpen: false }, undefined, { fakeTimers: true });
+  h.pet.getBoundingClientRect = () => ({ left: 100, top: 100, width: 100, height: 100 });
+
+  // 1) Wakeup transition miniOpen: false -> true triggers waving animation (Row 3 => y = 30%)
+  h.changed({ ...h.state, miniOpen: true });
+  await h.flush();
+  assert.equal(h.pet.style.backgroundPosition, "0% 30%", "waking Mini should play Row 3 waving animation");
+
+  // Finish waving cycle (8 frames) so pet returns to idle
+  for (let i = 0; i < 10 && h.timers.size > 0; i += 1) {
+    const [id, fn] = h.timers.entries().next().value;
+    h.timers.delete(id);
+    fn();
+  }
+  assert.equal(h.pet.style.backgroundPosition.endsWith(" 0%"), true, "pet should return to Row 0 idle after waving finishes");
+
+  // 2) Cursor movement while idle steers v2 16-direction eye tracking across Row 9 (90%) and Row 10 (100%)
+  h.dom.window.document.body.dispatchEvent(new h.dom.window.MouseEvent("mousemove", { clientX: 250, clientY: 150, bubbles: true }));
+  assert.equal(h.pet.style.backgroundPosition.endsWith(" 90%"), true, "east gaze (dir 0..7) should render Row 9 (90%)");
+
+  h.dom.window.document.body.dispatchEvent(new h.dom.window.MouseEvent("mousemove", { clientX: 50, clientY: 150, bubbles: true }));
+  assert.equal(h.pet.style.backgroundPosition.endsWith(" 100%"), true, "west gaze (dir 8..15) should render Row 10 (100%)");
+});

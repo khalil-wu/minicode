@@ -352,10 +352,18 @@ function parseSettingsRoute(segments, sp, hash) {
   }
 
   if (hasDuplicateParams(sp)) return null;
-  const section = segments[0] || "general";
+  if (sp.has("section")) {
+    const querySection = String(sp.get("section") || "").trim();
+    if (!querySection || !SAFE_SEGMENT_RE.test(querySection)) return null;
+  }
+  const section = segments[0] || (sp.has("section") ? String(sp.get("section") || "").trim() : "general");
+  if (!SAFE_SEGMENT_RE.test(section)) return null;
   const subpath = segments.slice(1).join("/");
   const params = {};
-  for (const [k, v] of sp.entries()) params[k] = v;
+  for (const [k, v] of sp.entries()) {
+    if (k === "section" && segments.length === 0) continue;
+    params[k] = v;
+  }
   return {
     kind: "settings",
     section,
@@ -494,15 +502,37 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
     const sp = parsed.searchParams;
 
     if (host === "file") {
+      if (hasDuplicateParams(sp)) return null;
       const filePath = String(sp.get("path") || "").trim();
-      return filePath && path.isAbsolute(filePath) ? { kind: "file", path: path.resolve(filePath) } : null;
+      if (!filePath || /[\0\r\n]/.test(filePath) || !path.isAbsolute(filePath)) return null;
+      const rawLine = sp.get("line");
+      let lineNum = NaN;
+      if (rawLine !== null) {
+        if (!/^\d+$/.test(rawLine.trim())) return null;
+        lineNum = Number.parseInt(rawLine.trim(), 10);
+        if (!Number.isInteger(lineNum) || lineNum <= 0) return null;
+      }
+      const rawSide = sp.get("side");
+      if (rawSide !== null && rawSide !== "left" && rawSide !== "right") return null;
+      return {
+        kind: "file",
+        path: path.resolve(filePath),
+        ...(Number.isInteger(lineNum) && lineNum > 0 ? { line: lineNum } : {}),
+        ...(rawSide ? { side: rawSide } : {}),
+      };
     }
     if (host === "browser") {
       const href = parseSafeHttpUrl(sp.get("url") || "");
       return href ? { kind: "browser", url: href } : null;
     }
     if (host === "launch") {
-      return segments.length === 0 ? { kind: "launch" } : null;
+      if (segments.length !== 0 || hasDuplicateParams(sp)) return null;
+      if (sp.has("originUrl")) {
+        const originUrl = parseSafeHttpUrl(sp.get("originUrl") || "");
+        if (!originUrl) return null;
+        return { kind: "launch", originUrl };
+      }
+      return { kind: "launch" };
     }
     if (host === "codex-app" || host === "minicode-app") {
       if (segments.length !== 1 || segments[0] !== "apply-config" || parsed.search || parsed.hash) {
@@ -557,13 +587,20 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       return { kind: "wake_thread", conversationId };
     }
     if (host === "new" || (host === "threads" && segments[0]?.toLowerCase() === "new")) {
+      if (hasDuplicateParams(sp)) return null;
       const browserParams = parseThreadBrowserParams(sp);
       if (!browserParams) return null;
-      const originUrl = parseSafeHttpUrl(sp.get("originUrl") || "");
+      let originUrl = null;
+      if (sp.has("originUrl")) {
+        originUrl = parseSafeHttpUrl(sp.get("originUrl") || "");
+        if (!originUrl) return null;
+      }
+      const rawPath = sp.get("path");
+      if (rawPath !== null && /[\0\r\n]/.test(rawPath)) return null;
       return {
         kind: "new_thread",
         ...(sp.get("prompt") ? { prompt: sp.get("prompt") } : {}),
-        ...(sp.get("path") ? { path: sp.get("path") } : {}),
+        ...(rawPath ? { path: rawPath } : {}),
         ...(sp.get("mode") ? { mode: sp.get("mode") } : {}),
         ...(sp.get("projectId") ? { projectId: sp.get("projectId") } : {}),
         ...browserParams,
@@ -597,29 +634,53 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       return parsePluginsRoute(segments, sp);
     }
     if (host === "skills") {
+      if (hasDuplicateParams(sp) || segments.length > 1) return null;
+      const skillId = segments[0] ? String(segments[0]).trim() : "";
+      if (skillId && !SAFE_SEGMENT_RE.test(skillId)) return null;
       return {
         kind: "skills",
+        ...(skillId ? { skillId } : {}),
         ...(sp.get("category") ? { category: sp.get("category") } : {}),
       };
     }
     if (host === "automations") {
+      if (hasDuplicateParams(sp) || segments.length > 1) return null;
+      const automationId = segments[0] ? String(segments[0]).trim() : "";
+      if (automationId && !SAFE_SEGMENT_RE.test(automationId)) return null;
+      const editParam = parseStrictBooleanParam(sp, "edit");
+      if (!editParam.valid) return null;
       return {
         kind: "automations",
-        ...(segments[0] ? { automationId: segments[0] } : {}),
+        ...(automationId ? { automationId } : {}),
         ...(sp.get("automationSource") ? { automationSource: sp.get("automationSource") } : {}),
-        ...(sp.get("edit") === "true" ? { edit: true } : {}),
+        ...(editParam.value === true ? { edit: true } : {}),
       };
     }
     if (host === "review" || host === "code-review") {
-      const prUrl = parseSafeHttpUrl(sp.get("pullRequest") || sp.get("pr") || "");
-      const lineNum = sp.get("line") ? Number.parseInt(sp.get("line"), 10) : NaN;
-      const side = sp.get("side") === "left" || sp.get("side") === "right" ? sp.get("side") : undefined;
+      if (hasDuplicateParams(sp)) return null;
+      const rawPr = sp.get("pullRequest") ?? sp.get("pr");
+      let prUrl = null;
+      if (rawPr !== null) {
+        prUrl = parseSafeHttpUrl(rawPr);
+        if (!prUrl) return null;
+      }
+      const rawLine = sp.get("line");
+      let lineNum = NaN;
+      if (rawLine !== null) {
+        if (!/^\d+$/.test(rawLine.trim())) return null;
+        lineNum = Number.parseInt(rawLine.trim(), 10);
+        if (!Number.isInteger(lineNum) || lineNum <= 0) return null;
+      }
+      const rawSide = sp.get("side");
+      if (rawSide !== null && rawSide !== "left" && rawSide !== "right") return null;
+      const rawPath = sp.get("path");
+      if (rawPath !== null && /[\0\r\n]/.test(rawPath)) return null;
       return {
         kind: "review",
         ...(prUrl ? { pullRequest: prUrl } : {}),
-        ...(sp.get("path") ? { path: sp.get("path") } : {}),
+        ...(rawPath ? { path: rawPath } : {}),
         ...(Number.isInteger(lineNum) && lineNum > 0 ? { line: lineNum } : {}),
-        ...(side ? { side } : {}),
+        ...(rawSide ? { side: rawSide } : {}),
       };
     }
     if (host === "pets") {

@@ -118,9 +118,10 @@ test("W8DT1-05: thread-catalog-store runs SQLite writes in a worker thread with 
   assert.equal(status.busyTimeoutMs, BUSY_TIMEOUT_MS);
   assert.equal(status.journalMode, "wal");
   assert.equal(status.synchronous, "NORMAL");
-  assert.equal(status.migrations.length, 2);
+  assert.equal(status.migrations.length, 3);
   assert.equal(status.migrations[0].predecessorId, null);
   assert.equal(status.migrations[1].predecessorId, status.migrations[0].id);
+  assert.equal(status.migrations[2].predecessorId, status.migrations[1].id);
 
   // Pre-seed deleted thread with an older timestamp to verify syncFromLocalStorage prunes tombstoned manifests and advances watermark.
   await store.upsertThreads("local", [{ threadId: "conv-del", title: "Stale Deleted", updatedAt: 1000 }]);
@@ -898,4 +899,238 @@ test("W10DW5-04: tabDragPreview avoids reloading HTML on pure move, auto-hides o
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(dialogCalls, 1);
   assert.equal(win.closedCount, 1);
+});
+
+test("W8DT1-06 & WORKER-01: chat-search-worker uses SQLite FTS5 multi-token search, honors maxScanRows, and streams progressive chunks", async (t) => {
+  const { createThreadCatalogStore } = require("./thread-catalog-store");
+  const { runChatSearchAsync, hasFtsTables, buildFtsPrefixExpression } = require("./chat-search-worker");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-fts5-search-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = createThreadCatalogStore({ userData: dir, appVersion: "0.2.4" });
+  t.after(async () => { await store.close(); });
+  await store.ready();
+
+  await store.upsertThreads("local", [
+    { id: "fts-1", title: "OAuth Refresh Pipeline", preview: "Handle token rotation", updatedAt: 5000 },
+    { id: "fts-2", title: "Sidebar Bootstrap Perf", preview: "Preload initial SQLite state", updatedAt: 4000 },
+    { id: "fts-3", title: "Unrelated Note", preview: "Nothing here", updatedAt: 3000 },
+  ], { hostKind: "local", displayName: "Local" });
+  await store.upsertTurnSummary({ hostId: "local", threadId: "fts-1", turnId: "t1", summaryText: "Fixed exponential backoff retry" });
+
+  assert.equal(buildFtsPrefixExpression("oauth"), '"oauth"*');
+  assert.equal(buildFtsPrefixExpression("backoff"), '"backoff"*');
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(store.dbPath, { readOnly: true });
+  t.after(() => db.close());
+  assert.equal(hasFtsTables(db), true, "migration v3 must create FTS5 virtual tables");
+
+  const chunks = [];
+  const res = await runChatSearchAsync({
+    dbPath: store.dbPath,
+    query: "oauth backoff",
+    hostIds: ["local"],
+    maxScanRows: 1000,
+    chunkSize: 1,
+    onChunk: (chunk) => chunks.push(chunk),
+  });
+  assert.equal(res.total, 1);
+  assert.equal(res.results[0].threadId, "fts-1");
+  assert.ok(chunks.length >= 1, "onChunk must emit progressive result batches");
+});
+
+test("W8DT1-13 & W8DT1-14: platform-resilience handles Rosetta, DMG move, Windows EFS errno=6000 stream fallback, relaunch open-url queue, app://- Range serving, and fatal process error sync logging", async (t) => {
+  const pr = require("./platform-resilience");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-platform-resilience-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1) Rosetta 2 detection
+  assert.equal(pr.isRunningUnderRosetta({ platform: "darwin", execFileSync: () => "1\n" }), true);
+  assert.equal(pr.isRunningUnderRosetta({ platform: "darwin", execFileSync: () => "0\n" }), false);
+  assert.equal(pr.isRunningUnderRosetta({ platform: "win32", execFileSync: () => "1\n" }), false);
+
+  // 2) DMG / AppTranslocation detection + single-instance lock release around moveToApplicationsFolder
+  assert.equal(pr.isRunningFromDmgOrTranslocatedPath("/Volumes/MiniCode/MiniCode.app/Contents/MacOS/MiniCode"), true);
+  assert.equal(pr.isRunningFromDmgOrTranslocatedPath("/private/var/folders/xx/AppTranslocation/ABC/d/MiniCode.app"), true);
+  assert.equal(pr.isRunningFromDmgOrTranslocatedPath("/Applications/MiniCode.app/Contents/MacOS/MiniCode"), false);
+  const lockCalls = [];
+  const cancelRes = pr.maybeMoveToApplications({
+    platform: "darwin",
+    isPackaged: true,
+    env: {},
+    app: {
+      getPath: () => "/Volumes/MiniCode/MiniCode.app/Contents/MacOS/MiniCode",
+      isInApplicationsFolder: () => false,
+      releaseSingleInstanceLock: () => lockCalls.push("release"),
+      requestSingleInstanceLock: () => lockCalls.push("request"),
+      moveToApplicationsFolder: () => { lockCalls.push("move"); return false; },
+    },
+  });
+  assert.equal(cancelRes.status, "canceled");
+  assert.deepEqual(lockCalls, ["release", "move", "request"]);
+
+  // 3) Windows EFS errno=6000 decrypted stream fallback & symlink refusal
+  const srcDir = path.join(dir, "efs-src");
+  const dstDir = path.join(dir, "efs-dst");
+  fs.mkdirSync(path.join(srcDir, "nested"), { recursive: true });
+  fs.writeFileSync(path.join(srcDir, "nested", "payload.txt"), "decrypted-ok", "utf8");
+  const efsErr = Object.assign(new Error("EFS encryption failed"), { errno: 6000 });
+  const copyRes = await pr.copyDirectoryAllowDecryptedDestinationOnEncryptionFailure({
+    source: srcDir,
+    destination: dstDir,
+    platform: "win32",
+    copy: async () => { throw efsErr; },
+  });
+  assert.equal(copyRes.fallbackUsed, true);
+  assert.equal(fs.readFileSync(path.join(dstDir, "nested", "payload.txt"), "utf8"), "decrypted-ok");
+
+  const symlinkSrc = path.join(dir, "efs-symlink-src");
+  fs.mkdirSync(symlinkSrc, { recursive: true });
+  fs.symlinkSync(path.join(srcDir, "nested", "payload.txt"), path.join(symlinkSrc, "link.txt"));
+  await assert.rejects(
+    pr.copyDirectoryAllowDecryptedDestinationOnEncryptionFailure({
+      source: symlinkSrc,
+      destination: path.join(dir, "efs-symlink-dst"),
+      platform: "win32",
+      copy: async () => { throw efsErr; },
+    }),
+    /reparse points/,
+  );
+
+  // 4) file:// open-url conversion & relaunch open-events queue
+  const sampleFile = path.join(dir, "hello world.md");
+  const sampleUrl = require("node:url").pathToFileURL(sampleFile).toString();
+  const normalizedFile = pr.normalizeExternalOpenUrl(sampleUrl, () => null);
+  assert.deepEqual(normalizedFile, { kind: "file", path: sampleFile });
+  const envBox = {};
+  assert.equal(pr.serializeRelaunchOpenEvents({ filePaths: [sampleFile], urls: ["minicode://settings"] }, envBox), true);
+  assert.deepEqual(pr.consumeRelaunchOpenEvents(envBox), { filePaths: [sampleFile], urls: ["minicode://settings"] });
+  assert.deepEqual(pr.consumeRelaunchOpenEvents(envBox), { filePaths: [], urls: [] });
+
+  // 5) app://- privileged protocol handler with Range streaming & traversal rejection
+  const distDir = path.join(dir, "dist");
+  fs.mkdirSync(distDir, { recursive: true });
+  fs.writeFileSync(path.join(distDir, "index.html"), "<!doctype html><h1>MiniCode</h1>", "utf8");
+  fs.writeFileSync(path.join(distDir, "clip.txt"), "0123456789ABCDEF", "utf8");
+  const handler = pr.createAppProtocolHandler({ distDir });
+
+  const indexResp = await handler({ url: "app://-/", headers: new Headers() });
+  assert.equal(indexResp.status, 200);
+  assert.equal(indexResp.headers.get("accept-ranges"), "bytes");
+  assert.match(indexResp.headers.get("content-type"), /^text\/html/);
+  assert.equal(await indexResp.text(), "<!doctype html><h1>MiniCode</h1>");
+
+  const rangeResp = await handler({ url: "app://-/clip.txt", headers: new Headers({ range: "bytes=4-9" }) });
+  assert.equal(rangeResp.status, 206);
+  assert.equal(rangeResp.headers.get("content-range"), "bytes 4-9/16");
+  assert.equal(rangeResp.headers.get("content-length"), "6");
+  assert.equal(await rangeResp.text(), "456789");
+
+  const badRange = await handler({ url: "app://-/clip.txt", headers: new Headers({ range: "bytes=99-120" }) });
+  assert.equal(badRange.status, 416);
+
+  const traversal = await handler({ url: "app://-/%2e%2e/efs-src/nested/payload.txt", headers: new Headers() });
+  assert.equal(traversal.status, 403);
+
+  const badHost = await handler({ url: "app://evil/index.html", headers: new Headers() });
+  assert.equal(badHost.status, 404);
+
+  // 6) Fatal process error handler logs + sync flushes + triggers recovery on uncaughtException
+  const logs = [];
+  const incidents = [];
+  let flushed = 0;
+  let recovered = 0;
+  const handleFatal = pr.createFatalProcessErrorHandler({
+    isBenignPipeError: (e) => e?.code === "EPIPE",
+    appendDesktopLog: (m) => logs.push(m),
+    recordDiagnosticIncident: (k, d) => incidents.push({ k, d }),
+    flushDesktopLogSync: () => { flushed += 1; },
+    onFatalRecovery: () => { recovered += 1; },
+  });
+  const epipeRes = handleFatal("uncaughtException", Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+  assert.equal(epipeRes.suppressed, true);
+  assert.equal(flushed, 0);
+  const fatalRes = handleFatal("uncaughtException", new Error("fatal boom"));
+  assert.equal(fatalRes.suppressed, false);
+  assert.equal(fatalRes.recovered, true);
+  assert.equal(flushed, 1);
+  assert.equal(incidents.length, 1);
+  await new Promise(r => setImmediate(r));
+  assert.equal(recovered, 1);
+});
+
+test("W9SEAL-09 & W7DT-06: Windows runtime scripts enforce SHA-256 verification, macOS scripts reject unknown arch, and third-party notices filter by platform & deduplicate Rust crates", (t) => {
+  const pyPs1 = fs.readFileSync(path.join(__dirname, "scripts", "build-python-runtime.ps1"), "utf8");
+  assert.match(pyPs1, /009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b/);
+  assert.match(pyPs1, /Official Python \$PythonVersion embeddable archive failed SHA-256 verification/);
+  const clangdPs1 = fs.readFileSync(path.join(__dirname, "scripts", "prepare-clangd-runtime.ps1"), "utf8");
+  assert.match(clangdPs1, /23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810/);
+  assert.match(clangdPs1, /Official clangd \$taskClangdVersion archive failed SHA-256 verification/);
+
+  for (const scriptName of ["prepare-appshot-runtime.js", "prepare-dictation-runtime.js", "prepare-native-cua-runtime.js"]) {
+    const mod = require(`./scripts/${scriptName}`);
+    assert.equal(mod.normalizeMacArchitecture("universal"), "universal");
+    assert.equal(mod.normalizeMacArchitecture("arm64"), "arm64");
+    assert.equal(mod.normalizeMacArchitecture("x86_64"), "x64");
+    assert.throws(() => mod.normalizeMacArchitecture("mips64"), RangeError);
+  }
+
+  // W7DT-06: verify collect-third-party-notices.py excludes --others, filters platform triples, supports Unix site-packages, and deduplicates Rust crates
+  const noticesScript = path.join(__dirname, "scripts", "collect-third-party-notices.py");
+  const noticesSrc = fs.readFileSync(noticesScript, "utf8");
+  assert.equal(noticesSrc.includes("--others"), false, "collect-third-party-notices.py must not scan untracked files via --others");
+  const pythonBin = process.env.MINICODE_TEST_PYTHON || "python3";
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-notices-w7dt06-"));
+  t.after(() => fs.rmSync(tmpRepo, { recursive: true, force: true }));
+  const probePy = `
+import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location("notices", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+root = pathlib.Path(sys.argv[2])
+# Create Unix python-runtime layout
+dist = root / "desktop/python-runtime/lib/python3.11/site-packages/demo-1.0.dist-info"
+dist.mkdir(parents=True)
+(root / "desktop/python-runtime/LICENSE.txt").write_text("PSF-2.0 text", encoding="utf8")
+(dist / "METADATA").write_text("Name: demo\\nVersion: 1.0\\nLicense: MIT\\n", encoding="utf8")
+(dist / "LICENSE").write_text("Demo MIT License", encoding="utf8")
+# Create darwin + win32 prebuilt Rust THIRD_PARTY_NOTICES with shared crate + shared license text
+rust_a = "alpha 1.0.0 — MIT\\n\\nSHARED_MIT_TEXT\\n\\nbeta 2.0.0 — MIT\\n\\nSHARED_MIT_TEXT\\n"
+rust_b = "alpha 1.0.0 — MIT\\n\\nSHARED_MIT_TEXT\\n\\ngamma 3.0.0 — MIT\\n\\nSHARED_MIT_TEXT\\n"
+rust_win = "winonly 9.9.9 — Apache-2.0\\n\\nWIN_ONLY_LICENSE\\n"
+for rel, content in [
+    ("backend/network/resources/aarch64-apple-darwin/THIRD_PARTY_NOTICES.txt", rust_a),
+    ("backend/permissions/resources/execpolicy/aarch64-apple-darwin/THIRD_PARTY_NOTICES.txt", rust_b),
+    ("backend/network/resources/x86_64-pc-windows-msvc/THIRD_PARTY_NOTICES.txt", rust_win),
+]:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf8")
+tracked_list = "\\n".join([
+    "backend/network/resources/aarch64-apple-darwin/THIRD_PARTY_NOTICES.txt",
+    "backend/permissions/resources/execpolicy/aarch64-apple-darwin/THIRD_PARTY_NOTICES.txt",
+    "backend/network/resources/x86_64-pc-windows-msvc/THIRD_PARTY_NOTICES.txt",
+])
+mod.subprocess.check_output = lambda *a, **k: tracked_list
+text, count = mod.collect_notices(root, target_platform="darwin")
+print(json.dumps({
+    "count": count,
+    "hasDemo": "demo 1.0" in text,
+    "hasAlpha": "Rust crate — alpha 1.0.0" in text,
+    "alphaCount": text.count("\\nRust crate — alpha 1.0.0\\n"),
+    "hasBeta": "Rust crate — beta 2.0.0" in text,
+    "hasGamma": "Rust crate — gamma 3.0.0" in text,
+    "hasWinOnly": "winonly" in text,
+    "sharedMitOccurrences": text.count("SHARED_MIT_TEXT"),
+}))
+`;
+  const out = require("node:child_process").execFileSync(pythonBin, ["-c", probePy, noticesScript, tmpRepo], { encoding: "utf8" });
+  const summary = JSON.parse(out.trim());
+  assert.equal(summary.hasDemo, true, "Unix lib/python*/site-packages must be scanned");
+  assert.equal(summary.hasAlpha, true);
+  assert.equal(summary.alphaCount, 1, "shared Rust crate across network+execpolicy must be deduplicated");
+  assert.equal(summary.hasBeta, true);
+  assert.equal(summary.hasGamma, true);
+  assert.equal(summary.hasWinOnly, false, "darwin build must exclude win32 target triple notices");
+  assert.equal(summary.sharedMitOccurrences, 1, "identical Rust crate license bodies must deduplicate via seen table");
 });

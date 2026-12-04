@@ -582,3 +582,20 @@ test("showFullAccess defaults to false for safe fail-closed startup and persists
   preferences.init(file, { defaultTaskDirectory: path.join(directory, "tasks") });
   assert.equal(preferences.getPreferences().showFullAccess, true);
 });
+
+test("SKL-06 & TERMINAL-08: reasoning-effort-options uses canonical none (not off) and resolveTerminalShell honors explicit shellProfile overrides across platforms", () => {
+  const reasoningOptions = require("./reasoning-effort-options.json");
+  assert.equal(reasoningOptions.levels.includes("none"), true, "reasoning-effort-options must include canonical 'none'");
+  assert.equal(reasoningOptions.levels.includes("off"), false, "reasoning-effort-options must not contain legacy 'off'");
+
+  const darwinFixture = shellFixture({ SHELL: "/bin/zsh", PATH: "/bin:/usr/bin" }, "darwin");
+  try {
+    const defaultShell = darwinFixture.prefs.resolveTerminalShell();
+    assert.ok(defaultShell.executable);
+    const shProfile = darwinFixture.prefs.resolveTerminalShell("sh");
+    assert.equal(shProfile.id, "sh");
+    assert.equal(path.basename(shProfile.executable), "sh");
+  } finally {
+    fs.rmSync(darwinFixture.directory, { recursive: true, force: true });
+  }
+});

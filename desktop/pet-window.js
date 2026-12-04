@@ -16,6 +16,11 @@ let hover = false;
 let pointerInteractive = false;
 let composingTask = null;
 let spriteFailed = false;
+let lastPointer = null;
+let initializedMiniState = false;
+let wasMiniOpen = false;
+let lastSelectedPetId = null;
+let wavingPending = false;
 const pendingTasks = new Set();
 const actionErrors = new Map();
 const followupDrafts = new Map();
@@ -102,6 +107,18 @@ function renderActivity() {
   }
   requestAnimationFrame(() => act("element-size-changed", { height: activity.scrollHeight }));
 }
+function computeEyeLookFrame(rect, point, spriteVersionNumber) {
+  // SKL-07: Codex v2 16-direction eye tracking across Row 9 (sectors 0..7) & Row 10 (sectors 8..15).
+  if (spriteVersionNumber !== 2 || !rect || !point) return null;
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) return null;
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  const dx = point.x - (rect.left + rect.width / 2);
+  const dy = point.y - (rect.top + rect.height / 2);
+  if (Math.hypot(dx, dy) <= 1) return null;
+  const sector = Math.round((((180 / Math.PI) * Math.atan2(dx, -dy) + 360) % 360) / 22.5) % 16;
+  return { row: 9 + Math.floor(sector / 8), column: sector % 8 };
+}
+
 function draw(row, column) {
   const selected = state.pets.find(pet => pet.id === state.selectedPetId);
   const rows = selected.spriteVersionNumber === 2 ? 11 : 9;
@@ -111,13 +128,63 @@ function draw(row, column) {
 function animate() {
   clearTimeout(timer);
   if (!state || state.selectedPetId === null || !state.petVisible || !state.miniOpen) return;
-  const animation = drag ? drag.direction : hover ? "jumping" : state.activity.waiting ? "waiting" : state.activity.running ? "running" : state.activity.failed ? "failed" : state.activity.review ? "review" : "idle";
+  const selected = state.pets.find(pet => pet.id === state.selectedPetId);
+  if (!selected) return;
+  const baseAnimation = drag
+    ? drag.direction
+    : hover
+      ? "jumping"
+      : state.activity.waiting
+        ? "waiting"
+        : state.activity.running
+          ? "running"
+          : state.activity.failed
+            ? "failed"
+            : state.activity.review
+              ? "review"
+              : wavingPending && state.animations?.states?.waving
+                ? "waving"
+                : "idle";
+  if (baseAnimation !== "waving" && baseAnimation !== "idle") {
+    wavingPending = false;
+  }
   const reduced = state.reducedMotion;
-  if (currentAnimation !== animation) { currentAnimation = animation; frame = 0; }
+  // SKL-07: In idle state on v2 sprites, apply 16-direction eye tracking when cursor is active.
+  if (baseAnimation === "idle") {
+    const pointer = state.cursorPosition || lastPointer;
+    const lookFrame = computeEyeLookFrame(sprite.getBoundingClientRect?.(), pointer, selected.spriteVersionNumber);
+    if (lookFrame) {
+      currentAnimation = "look";
+      frame = 0;
+      draw(lookFrame.row, lookFrame.column);
+      return;
+    }
+  }
+  if (currentAnimation !== baseAnimation) { currentAnimation = baseAnimation; frame = 0; }
   const idle = state.animations.idleDurations.map((duration, column) => ({ row: 0, column, duration: duration * state.animations.idleHoldMultiplier }));
-  const row = state.animations.states[animation];
+  const row = state.animations.states[baseAnimation];
   const frames = row ? Array.from({ length: row[1] }, (_, column) => ({ row: row[0], column, duration: row[column === row[1] - 1 ? 3 : 2] })) : idle;
-  const loop = ["idle", "running", "waiting", "review", "running-left", "running-right"].includes(animation);
+  if (baseAnimation === "waving") {
+    if (reduced) {
+      wavingPending = false;
+      frame = 0;
+      draw(frames[0].row, frames[0].column);
+      return;
+    }
+    const current = frames[frame] || frames[0];
+    draw(current.row, current.column);
+    timer = setTimeout(() => {
+      if (frame + 1 < frames.length) {
+        frame += 1;
+      } else {
+        wavingPending = false;
+        frame = 0;
+      }
+      animate();
+    }, current.duration);
+    return;
+  }
+  const loop = ["idle", "running", "waiting", "review", "running-left", "running-right"].includes(baseAnimation);
   const sequence = loop ? frames : [...frames, ...frames, ...frames, ...idle];
   if (reduced) { frame = 0; draw(sequence[0].row, sequence[0].column); return; }
   const current = sequence[frame];
@@ -125,8 +192,20 @@ function animate() {
   timer = setTimeout(() => { frame = frame + 1 < sequence.length ? frame + 1 : loop ? 0 : frames.length * 3; animate(); }, current.duration);
 }
 async function apply(next) {
+  const prevMiniOpen = initializedMiniState ? wasMiniOpen : Boolean(next.miniOpen);
+  const prevPetId = initializedMiniState ? lastSelectedPetId : next.selectedPetId;
+  initializedMiniState = true;
+  wasMiniOpen = Boolean(next.miniOpen);
+  lastSelectedPetId = next.selectedPetId;
+  if (
+    next.wakeWave === true
+    || (!prevMiniOpen && Boolean(next.miniOpen))
+    || (prevPetId !== null && next.selectedPetId !== null && prevPetId !== next.selectedPetId)
+  ) {
+    wavingPending = true;
+  }
   state = next;
-  if (!state.miniOpen) { drag = null; hover = false; sprite.dataset.dragging = "false"; miniBar.dataset.dragging = "false"; pointerInteraction(false); }
+  if (!state.miniOpen) { drag = null; hover = false; lastPointer = null; wavingPending = false; sprite.dataset.dragging = "false"; miniBar.dataset.dragging = "false"; pointerInteraction(false); }
   const actionIds = new Set(state.activity.tasks.flatMap(task => (task.actions ?? []).map(action => action.id)));
   for (const id of actionErrors.keys()) if (!actionIds.has(id)) actionErrors.delete(id);
   document.documentElement.lang = next.locale;
@@ -199,8 +278,20 @@ miniMenu.addEventListener("pointerdown", event => event.stopPropagation());
 miniMenu.addEventListener("click", () => act("context-menu"));
 miniBar.addEventListener("contextmenu", event => { event.preventDefault(); act("context-menu"); });
 sprite.addEventListener("contextmenu", event => { event.preventDefault(); act("context-menu"); });
-document.addEventListener("mousemove", event => pointerInteraction(Boolean(drag || event.target.closest("#pet, #mini-bar, .notice, #error:not([hidden])"))));
-document.addEventListener("mouseleave", () => { if (!drag) pointerInteraction(false); });
+document.addEventListener("mousemove", event => {
+  pointerInteraction(Boolean(drag || event.target?.closest?.("#pet, #mini-bar, .notice, #error:not([hidden])")));
+  if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+    lastPointer = { x: event.clientX, y: event.clientY };
+    if (!drag && !hover) animate();
+  }
+});
+document.addEventListener("mouseleave", () => {
+  lastPointer = null;
+  if (!drag) {
+    pointerInteraction(false);
+    animate();
+  }
+});
 window.miniPet.onState(next => { void apply(next).catch(showError); });
 window.miniPet.onError(showError);
 void window.miniPet.getState().then(apply).catch(showError);

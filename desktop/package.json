@@ -176,6 +176,7 @@
       "orphan-reaper.js",
       "managed-network-policy.js",
       "native-browser-proxy.js",
+      "platform-resilience.js",
       "notification-sounds.js",
       "system-settings.js",
       "system-fonts.js",

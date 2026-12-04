@@ -297,7 +297,87 @@ function terminalShellTargets() {
   return targets;
 }
 
-function resolveTerminalShell() {
+function resolveUnixShellExecutable(profile) {
+  const normalized = String(profile || "").trim().toLowerCase();
+  const candidatesByProfile = {
+    zsh: ["/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh"],
+    bash: ["/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"],
+    fish: ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish", "/bin/fish"],
+    sh: ["/bin/sh", "/usr/bin/sh"],
+    pwsh: ["/opt/homebrew/bin/pwsh", "/usr/local/bin/pwsh", "/usr/bin/pwsh"],
+  };
+  const candidates = candidatesByProfile[normalized];
+  if (!candidates) return null;
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return { id: normalized, label: normalized, executable: candidate, args: [] };
+  }
+  const onPath = terminalExecutableOnPath(normalized);
+  if (onPath) return { id: normalized, label: normalized, executable: onPath, args: [] };
+  return null;
+}
+
+function resolveTerminalShell(profileOverride = null) {
+  const rawProfile = typeof profileOverride === "string"
+    ? profileOverride.trim()
+    : (profileOverride && typeof profileOverride === "object"
+      ? String(profileOverride.shellProfile || profileOverride.shell || profileOverride.id || "").trim()
+      : "");
+  const effectiveProfile = rawProfile || null;
+
+  if (effectiveProfile) {
+    const lower = effectiveProfile.toLowerCase();
+    if (process.platform !== "win32") {
+      if (lower !== "system" && lower !== "default") {
+        const unixMatch = resolveUnixShellExecutable(lower);
+        if (unixMatch) return unixMatch;
+      }
+      const fallbackExec = process.env.SHELL || "/bin/bash";
+      return { id: "system", label: fallbackExec, executable: fallbackExec, args: [] };
+    }
+    const winMap = {
+      powershell: () => {
+        const executable = sourcePowerShell();
+        return executable ? { id: "powershell", label: "PowerShell", executable, args: [] } : null;
+      },
+      pwsh: () => {
+        const executable = explicitPwsh();
+        return executable ? { id: "pwsh", label: "PowerShell (pwsh)", executable, args: [] } : null;
+      },
+      cmd: () => {
+        const executable = commandPrompt();
+        return executable ? { id: "cmd", label: "Command Prompt", executable, args: [] } : null;
+      },
+      gitbash: () => {
+        const executable = gitBash();
+        return executable ? { id: "gitBash", label: "Git Bash", executable, args: ["--login", "-i"] } : null;
+      },
+      "git-bash": () => {
+        const executable = gitBash();
+        return executable ? { id: "gitBash", label: "Git Bash", executable, args: ["--login", "-i"] } : null;
+      },
+      bash: () => {
+        const executable = gitBash();
+        return executable ? { id: "gitBash", label: "Git Bash", executable, args: ["--login", "-i"] } : null;
+      },
+      wsl: () => {
+        const executable = terminalExecutableOnPath("wsl.exe");
+        return executable ? { id: "wsl", label: "WSL", executable, args: [] } : null;
+      },
+      system: () => {
+        const executable = process.env.SHELL ? terminalExecutableOnPath(process.env.SHELL) : commandPrompt();
+        return executable ? { id: "system", label: terminalShellLabel(executable), executable, args: [] } : null;
+      },
+    };
+    const resolver = winMap[lower];
+    if (resolver) {
+      const resolved = resolver();
+      if (resolved) return resolved;
+      if (lower !== "system") {
+        throw new Error(`The requested terminal shell profile '${effectiveProfile}' is not installed.`);
+      }
+    }
+  }
+
   const targets = terminalShellTargets();
   const selected = targets.find(target => target.id === preferences.terminalShell);
   if (selected) return selected;

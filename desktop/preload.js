@@ -1,4 +1,14 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
+
+function safeGetPathForFile(file) {
+  if (!file || typeof webUtils?.getPathForFile !== "function") return "";
+  try {
+    const resolved = webUtils.getPathForFile(file);
+    return typeof resolved === "string" ? resolved : "";
+  } catch {
+    return "";
+  }
+}
 
 // Native host relay, using the same-window target for the packaged file origin.
 ipcRenderer.on("minicode:visualization:host-init", (event, message) => {
@@ -438,6 +448,7 @@ const runtimeConfig = {
         : `MiniCodeDesktop/${process.platform}-${process.arch || ""}`
     ),
     isIntelMacBuild: () => process.platform === "darwin" && process.arch === "x64",
+    getInitialSidebarBootstrap: () => ipcRenderer.sendSync("minicode:sidebar:bootstrap"),
     sidebar: {
       getInitialBootstrap: () => ipcRenderer.sendSync("minicode:sidebar:bootstrap"),
     },
@@ -481,7 +492,13 @@ const runtimeConfig = {
       openConversation: (conversationId) => ipcRenderer.invoke("minicode:window:openConversation", conversationId),
       detachTarget: (payload) => ipcRenderer.invoke("minicode:window:detachTarget", payload),
       getState: () => ipcRenderer.invoke("minicode:window:state"),
+      setTitle: (title) => ipcRenderer.invoke("minicode:window:setTitle", title),
       setAlwaysOnTop: (flag) => ipcRenderer.invoke("minicode:window:setAlwaysOnTop", Boolean(flag)),
+      returnToMain: (payload) => (
+        payload === undefined
+          ? ipcRenderer.invoke("minicode:window:returnToMain")
+          : ipcRenderer.invoke("minicode:window:returnToMain", payload)
+      ),
       getAppearance: () => ipcRenderer.invoke("minicode:window:appearance:get"),
       setAppearance: (options) => ipcRenderer.invoke("minicode:window:appearance:set", options),
       onAppearanceChanged: (callback) => {
@@ -597,12 +614,20 @@ const runtimeConfig = {
       startLinkDrag: (payload) => Boolean(ipcRenderer.sendSync("minicode:fs:startLinkDrag", payload)),
       readDraggedImage: (url) => ipcRenderer.sendSync("minicode:fs:readDraggedImage", url),
       readDraggedImageAsync: (url) => ipcRenderer.invoke("minicode:fs:readDraggedImageAsync", url),
+      getPathForFile: (file) => safeGetPathForFile(file),
+    },
+    webUtils: {
+      getPathForFile: (file) => safeGetPathForFile(file),
     },
     terminal: {
       ackOutput: (sessionId, ack, conversationId) => ipcRenderer.invoke("minicode:pty:ackOutput", sessionId, ack, conversationId),
     },
     pty: {
-      spawn: (cwd, conversationId) => ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId),
+      spawn: (cwd, conversationId, options) => (
+        options === undefined
+          ? ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId)
+          : ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId, options)
+      ),
       write: (sessionId, data, conversationId) => ipcRenderer.invoke("minicode:pty:write", sessionId, data, conversationId),
       resize: (sessionId, cols, rows, conversationId) => ipcRenderer.invoke("minicode:pty:resize", sessionId, cols, rows, conversationId),
       kill: (sessionId, conversationId) => ipcRenderer.invoke("minicode:pty:kill", sessionId, conversationId),

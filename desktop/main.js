@@ -57,6 +57,7 @@ const browserBookmarks = require("./browser-bookmarks");
 const { createBrowserProfileImporter, isExternalBrowserImportAllowed } = require("./browser-profile-import");
 const { createBrowserPersonalData } = require("./browser-personal-data");
 const { registerSandboxSchemes, createSandboxServices } = require("./sandbox-services");
+const platformResilience = require("./platform-resilience");
 const { startGeneralMaintenance } = require("./general-maintenance");
 const notificationSounds = require("./notification-sounds");
 const { createPetManager } = require("./pet-manager");
@@ -90,7 +91,15 @@ let tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0,
 let lastTabDragPreviewKey = "";
 let keyboardLayoutSubscriptionId = null;
 let lastKeyboardLayoutSignature = "";
+let cachedRosettaTranslated = null;
+function getRosettaTranslated() {
+  if (cachedRosettaTranslated === null) {
+    cachedRosettaTranslated = platformResilience.isRunningUnderRosetta();
+  }
+  return cachedRosettaTranslated;
+}
 registerSandboxSchemes(protocol);
+platformResilience.registerAppProtocolScheme(protocol);
 const petActionBridge = createPetActionBridge(windowManager.getWindowByInstanceId);
 const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow, getFocusedWebContents: () => webContents.getFocusedWebContents(),
@@ -248,7 +257,7 @@ function installRendererCspHeaders(targetSession = session.defaultSession) {
       Boolean(FRONTEND_DEV_URL) && details.url.startsWith(FRONTEND_DEV_URL);
     const isRendererDocument =
       details.resourceType === "mainFrame" &&
-      (details.url.startsWith("file:") || isDevDocument);
+      (details.url.startsWith("file:") || details.url.startsWith(`${platformResilience.APP_PROTOCOL_ORIGIN}/`) || isDevDocument);
     if (!isRendererDocument) {
       callback({ responseHeaders: details.responseHeaders });
       return;
@@ -439,26 +448,26 @@ function writeStderr(message) {
 // Process-level error handlers
 // ---------------------------------------------------------------------------
 
+const handleFatalProcessError = platformResilience.createFatalProcessErrorHandler({
+  isBenignPipeError,
+  recordDiagnosticIncident,
+  appendDesktopLog,
+  flushDesktopLogSync: utils.flushDesktopLogSync,
+  onFatalRecovery: async (error) => {
+    if (app.isReady?.() && !appQuitRequested && !quitCleanupStarted) {
+      await createStartupFailureWindow(
+        serializeError(error, "MiniCode Desktop encountered an unexpected main-process error."),
+      );
+    }
+  },
+});
+
 process.on("uncaughtException", (error) => {
-  if (isBenignPipeError(error)) {
-    appendDesktopLog(`[desktop] suppressed uncaughtException: ${error.message}`);
-    return;
-  }
-  recordDiagnosticIncident("uncaughtException", {
-    message: error instanceof Error ? error.message : String(error),
-    stack: error instanceof Error ? error.stack : undefined,
-  });
+  handleFatalProcessError("uncaughtException", error);
 });
 
 process.on("unhandledRejection", (reason) => {
-  if (isBenignPipeError(reason)) {
-    appendDesktopLog(`[desktop] suppressed unhandledRejection: ${reason.message}`);
-    return;
-  }
-  recordDiagnosticIncident("unhandledRejection", {
-    message: reason instanceof Error ? reason.message : String(reason),
-    stack: reason instanceof Error ? reason.stack : undefined,
-  });
+  handleFatalProcessError("unhandledRejection", reason);
 });
 
 // ---------------------------------------------------------------------------
@@ -478,6 +487,10 @@ function serializeError(error, contextLabel) {
 
 function buildDiagnosticsPayload() {
   const logPath = utils.getDesktopLogPath();
+  let crashDumpsPath = "";
+  try {
+    crashDumpsPath = typeof app.getPath === "function" ? app.getPath("crashDumps") : "";
+  } catch { /* ignore */ }
   return {
     generatedAt: new Date().toISOString(),
     app: {
@@ -488,7 +501,7 @@ function buildDiagnosticsPayload() {
       appRoot: getAppRoot(),
     },
     release: {
-      channel: "windows_private_beta",
+      channel: crashReporting.getReleaseChannel(),
       // Permission decisions and enforced filesystem/network capabilities
       // come from the live harness/execution plane, not desktop constants.
       capabilitySource: "runtime.capabilities.inspect",
@@ -496,9 +509,14 @@ function buildDiagnosticsPayload() {
     runtime: {
       platform: process.platform,
       arch: process.arch,
+      rosettaTranslated: getRosettaTranslated(),
       node: process.versions.node,
       electron: process.versions.electron,
       chrome: process.versions.chrome,
+    },
+    crashReporting: {
+      crashDumpsPath,
+      lastCrashReport: crashReporting.readLastCrashReport(crashReporter),
     },
     backend: {
       apiBaseUrl: resolvedApiBaseUrl,
@@ -535,7 +553,7 @@ function buildDiagnosticsPayload() {
 
 function exportDesktopDiagnostics() {
   const outputPath = path.join(app.getPath("userData"), "desktop.diagnostics.json");
-  const payload = buildDiagnosticsPayload();
+  const payload = crashReporting.redactSensitiveFields(buildDiagnosticsPayload());
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, JSON.stringify(payload, null, 2), "utf8");
   appendDesktopLog(`[desktop] diagnostics exported: ${outputPath}`);
@@ -1880,6 +1898,12 @@ ipcHandlers.init({
   createNewWindow: windowManager.createNewWindow,
   focusMainWindow: windowManager.focusMainWindow,
   requestCloseWindow: windowManager.requestCloseWindow,
+  setWindowTitle: windowManager.setWindowTitle,
+  returnPopoutToMain: (win, payload = {}) => popoutWindow.returnToMain({
+    sourceWindow: win,
+    conversationId: payload?.conversationId || null,
+    dispatchToMain: (targetWin, target) => dispatchDeepLink(target, targetWin),
+  }),
   popupApplicationMenu: (key, window) => {
     buildApplicationMenu(window);
     return popupApplicationMenu(Menu.getApplicationMenu(), key, window);
@@ -2098,7 +2122,8 @@ app.on("second-instance", (_event, argv) => {
 
 app.on("open-url", (event, url) => {
   event.preventDefault();
-  dispatchDeepLink(url);
+  const normalized = platformResilience.normalizeExternalOpenUrl(url, normalizeDeepLinkTarget);
+  if (normalized) dispatchDeepLink(normalized);
 });
 
 app.on("open-file", (event, filePath) => {
@@ -2432,6 +2457,26 @@ app.on("child-process-gone", (_event, details) => {
 
 app.whenReady().then(async () => {
   if (!singleInstanceLock) return;
+  if (getRosettaTranslated()) {
+    appendDesktopLog("[platform] Running under Rosetta 2 translation on Apple Silicon; native arm64 build is recommended.");
+  }
+  if (app.isPackaged && process.platform === "darwin") {
+    const moveResult = platformResilience.maybeMoveToApplications({ app, logger: appendDesktopLog });
+    if (moveResult.status === "moved") {
+      const pendingFiles = [];
+      const pendingUrls = [];
+      for (const entry of unassignedPendingDeepLinks) {
+        if (entry?.target?.kind === "file" && entry.target.path) pendingFiles.push(entry.target.path);
+        else if (entry?.target?.rawUrl) pendingUrls.push(entry.target.rawUrl);
+      }
+      platformResilience.serializeRelaunchOpenEvents({ filePaths: pendingFiles, urls: pendingUrls });
+      return;
+    }
+  }
+  const appDistDir = path.dirname(windowManager.getFrontendDistFile());
+  if (platformResilience.installAppProtocolHandler({ protocol, distDir: appDistDir, logger: appendDesktopLog })) {
+    windowManager.setAppProtocolReady(true);
+  }
   app.setAppUserModelId("MiniCode.Desktop");
   orphanExecReaper = createOrphanExecReaper({
     userDataDir: app.getPath("userData"),
@@ -2489,6 +2534,14 @@ app.whenReady().then(async () => {
     remoteDesktop?.retrySshAuthenticationPausedConnections?.();
   });
   appendDesktopLog("[desktop] app ready");
+  const relaunchedOpenEvents = platformResilience.consumeRelaunchOpenEvents(process.env);
+  for (const filePath of relaunchedOpenEvents.filePaths) {
+    dispatchDeepLink({ kind: "file", path: filePath });
+  }
+  for (const rawUrl of relaunchedOpenEvents.urls) {
+    const normalized = platformResilience.normalizeExternalOpenUrl(rawUrl, normalizeDeepLinkTarget);
+    if (normalized) dispatchDeepLink(normalized);
+  }
   const initialDeepLinks = process.argv.filter(
     (arg) => typeof arg === "string" && arg.startsWith("minicode://"),
   );

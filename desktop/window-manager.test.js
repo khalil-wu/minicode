@@ -248,3 +248,23 @@ test("W11DESK-14: CUA PiP floating window loads HTML shell once, pushes incremen
   assert.equal(winWin.options.roundedCorners, false);
   assert.equal(winWin.options.thickFrame, false);
 });
+
+test("UI13-10 & W8DT1-14: setWindowTitle updates native title safely and isTrustedRendererUrl validates app://- custom protocol host", () => {
+  const { setWindowTitle } = require("./window-manager");
+  let appliedTitle = "";
+  const fakeWin = {
+    webContents: {},
+    isDestroyed: () => false,
+    setTitle: (title) => { appliedTitle = title; },
+  };
+  assert.equal(setWindowTitle(fakeWin, "  Fix Auth\r\nBug  "), "Fix Auth Bug");
+  assert.equal(appliedTitle, "Fix Auth Bug");
+  assert.equal(setWindowTitle(fakeWin, "   "), "MiniCode");
+  assert.equal(appliedTitle, "MiniCode");
+
+  const appTarget = { type: "url", value: "app://-/index.html" };
+  assert.equal(isTrustedRendererUrl(appTarget, "app://-/index.html"), true);
+  assert.equal(isTrustedRendererUrl(appTarget, "app://-/settings"), true);
+  assert.equal(isTrustedRendererUrl(appTarget, "app://evil/index.html"), false);
+  assert.equal(isTrustedRendererUrl(appTarget, "https://evil.example/"), false);
+});

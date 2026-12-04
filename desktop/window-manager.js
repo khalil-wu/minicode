@@ -78,6 +78,7 @@ let onMainWindowCreated = null;
 let onMainWindowClosed = null;
 let onMainWindowCloseCancelled = () => {};
 let onDiagnosticIncident = null;
+let appProtocolReady = false;
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -95,6 +96,11 @@ function init(deps) {
   if (typeof deps.onMainWindowClosed === "function") onMainWindowClosed = deps.onMainWindowClosed;
   if (typeof deps.onMainWindowCloseCancelled === "function") onMainWindowCloseCancelled = deps.onMainWindowCloseCancelled;
   if (typeof deps.onDiagnosticIncident === "function") onDiagnosticIncident = deps.onDiagnosticIncident;
+  if (typeof deps.appProtocolReady === "boolean") appProtocolReady = deps.appProtocolReady;
+}
+
+function setAppProtocolReady(ready) {
+  appProtocolReady = Boolean(ready);
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +258,18 @@ function getFrontendTarget() {
     );
   }
 
+  let isPackaged = false;
+  try {
+    isPackaged = Boolean(require("electron").app?.isPackaged);
+  } catch { /* test context */ }
+  const useAppProtocol = appProtocolReady && (
+    process.env.MINICODE_USE_APP_PROTOCOL === "1"
+    || (isPackaged && process.env.MINICODE_USE_FILE_PROTOCOL !== "1")
+  );
+  if (useAppProtocol) {
+    return { type: "url", value: "app://-/index.html", distFile: frontendDistFile };
+  }
+
   return { type: "file", value: frontendDistFile };
 }
 
@@ -288,6 +306,9 @@ function isTrustedRendererUrl(target, candidateUrl) {
     const candidate = new URL(candidateUrl);
     if (expected.protocol === "file:") {
       return candidate.protocol === "file:" && candidate.pathname === expected.pathname;
+    }
+    if (expected.protocol === "app:") {
+      return candidate.protocol === "app:" && candidate.host === expected.host;
     }
     return candidate.origin === expected.origin;
   } catch {
@@ -654,6 +675,20 @@ function setUnsentReviewComments(window, payload = {}) {
   return { ...record.unsentReviewComments };
 }
 
+function setWindowTitle(window, rawTitle) {
+  if (!window || window.isDestroyed?.()) return "";
+  const normalized = typeof rawTitle === "string"
+    ? rawTitle.replace(/[\r\n\0]+/g, " ").trim().slice(0, 160)
+    : "";
+  const nextTitle = normalized || "MiniCode";
+  const record = getWindowRecord(window);
+  if (record) record.title = nextTitle;
+  try {
+    if (typeof window.setTitle === "function") window.setTitle(nextTitle);
+  } catch {}
+  return nextTitle;
+}
+
 function readWindowStatePublic() {
   return readWindowState();
 }
@@ -698,9 +733,12 @@ module.exports = {
   reloadWindow,
   setMainWindow,
   setUnsentReviewComments,
+  setWindowTitle,
   requestCloseWindow,
 
   // Frontend target
+  getFrontendDistFile,
   getFrontendTarget,
+  setAppProtocolReady,
   isTrustedRendererUrl,
 };

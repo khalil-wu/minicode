@@ -1197,3 +1197,65 @@ test("W10DW5-03: unified managed network policy blocks trailing-dot bypasses, ex
   assert.match(mainSrc, /if \(security\.isManagedNetworkSession\(createdSession\)\) return;/);
   assert.match(mainSrc, /if \(rawStoragePath === null\) return;/);
 });
+
+test("DESKTOP-04, W7FE4-02, UI13-10 & WORKER-01: deep-link rejects malicious protocols/params, preload exposes webUtils.getPathForFile & sidebar bootstrap, and window setTitle/returnToMain are capability-gated", () => {
+  const { normalizeDeepLinkTarget } = require("./deep-link");
+  // Valid Codex routes
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://skills/code-review"), { kind: "skills", skillId: "code-review" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://automations/auto-42"), { kind: "automations", automationId: "auto-42" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://review?pr=https://github.com/org/repo/pull/12"), {
+    kind: "review",
+    pullRequest: "https://github.com/org/repo/pull/12",
+  });
+  // Reject malicious protocol / invalid params / duplicate params / control chars
+  assert.equal(normalizeDeepLinkTarget("minicode://review?pr=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://launch?originUrl=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://file?path=/tmp/foo.ts&line=-5"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://file?path=/tmp/foo.ts&side=evil"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings?section=../../../etc"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/abc?a=1&a=2"), null);
+
+  // Capabilities registered in security.js
+  assert.equal(security.assertIpcCapability("minicode:window:setTitle"), "minicode:window:setTitle");
+  assert.equal(security.assertIpcCapability("minicode:window:returnToMain"), "minicode:window:returnToMain");
+
+  // Preload exposes safe webUtils.getPathForFile, getInitialSidebarBootstrap, setTitle, returnToMain, and pty.spawn options
+  let exposedRuntime = null;
+  const invokeCalls = [];
+  const syncCalls = [];
+  const fakeFile = { name: "note.md" };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require(name) {
+      if (name === "electron") {
+        return {
+          ipcRenderer: {
+            sendSync(ch, ...args) {
+              syncCalls.push([ch, ...args]);
+              if (ch === "minicode:sidebar:bootstrap") return { hosts: [], threads: [] };
+              return { apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000" };
+            },
+            on() {},
+            invoke(ch, ...args) { invokeCalls.push([ch, ...args]); return Promise.resolve({ ok: true }); },
+          },
+          contextBridge: { exposeInMainWorld(_k, v) { exposedRuntime = v; } },
+          webUtils: { getPathForFile: (f) => (f === fakeFile ? "/safe/note.md" : "") },
+        };
+      }
+      return require(name);
+    },
+    process: { env: {}, argv: [], contextIsolated: true, platform: "darwin", arch: "arm64" },
+    window: {},
+    console,
+  });
+
+  assert.equal(exposedRuntime.desktop.fs.getPathForFile(fakeFile), "/safe/note.md");
+  assert.equal(exposedRuntime.desktop.webUtils.getPathForFile(fakeFile), "/safe/note.md");
+  assert.equal(exposedRuntime.desktop.fs.getPathForFile(null), "");
+  assert.deepEqual(exposedRuntime.desktop.getInitialSidebarBootstrap(), { hosts: [], threads: [] });
+  exposedRuntime.desktop.windowControls.setTitle("Thread Alpha — MiniCode");
+  exposedRuntime.desktop.windowControls.returnToMain({ conversationId: "c-1" });
+  exposedRuntime.desktop.pty.spawn("/ws", "c-1", { shellProfile: "zsh" });
+  assert.deepEqual(invokeCalls[0], ["minicode:window:setTitle", "Thread Alpha — MiniCode"]);
+  assert.deepEqual(invokeCalls[1], ["minicode:window:returnToMain", { conversationId: "c-1" }]);
+  assert.deepEqual(invokeCalls[2], ["minicode:pty:spawn", "/ws", "c-1", { shellProfile: "zsh" }]);
+});

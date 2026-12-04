@@ -48,3 +48,22 @@ test("Popout creates one stable native owner and hiding then waking retains its 
   assert.equal(h.windows[1].options.windowOwnerId, "popout"); assert.equal(h.windows[1].options.initialWorkspaceRoot, "");
   h.manager.dispose(); assert.equal(h.callbacks.size, 0);
 });
+
+test("UI13-10: Popout supports setAlwaysOnTop toggle and returnToMain hands focus back to the main window", async () => {
+  const h = fixture();
+  await h.manager.toggle();
+  const pop = h.windows[0];
+  let pinState = false;
+  pop.setAlwaysOnTop = (flag) => { pinState = Boolean(flag); };
+  pop.isAlwaysOnTop = () => pinState;
+
+  assert.equal(h.manager.isPopoutWindow(pop), true);
+  assert.equal(h.manager.setAlwaysOnTop(true), true);
+  assert.equal(pinState, true);
+  assert.equal(h.manager.setAlwaysOnTop(false), false);
+  assert.equal(pinState, false);
+
+  const returned = await h.manager.returnToMain({ sourceWindow: pop, conversationId: "conv-pop-1" });
+  assert.equal(returned, true);
+  assert.equal(pop.visible, false, "popout window should hide when returning to main");
+});

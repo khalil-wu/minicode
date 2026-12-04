@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { atomicWriteTextSync } = require("./utils");
+const { copyDirectoryAllowDecryptedDestinationOnEncryptionFailure } = require("./platform-resilience");
 
 let autoUpdater = null;
 let appRef = null;
@@ -379,11 +380,16 @@ async function createRollbackBackup(app) {
   }
   await fs.promises.mkdir(backupStore, { recursive: true });
   await fs.promises.rm(stagingDirectory, { recursive: true, force: true });
-  await fs.promises.cp(installRoot, stagingDirectory, {
-    recursive: true,
-    force: true,
-    errorOnExist: false,
-    verbatimSymlinks: true,
+  await copyDirectoryAllowDecryptedDestinationOnEncryptionFailure({
+    source: installRoot,
+    destination: stagingDirectory,
+    copy: () => fs.promises.cp(installRoot, stagingDirectory, {
+      recursive: true,
+      force: true,
+      errorOnExist: false,
+      verbatimSymlinks: true,
+    }),
+    logger: (...args) => updaterState.logger?.(...args),
   });
   if (!fs.existsSync(path.resolve(stagingDirectory, executableRelativePath))) {
     await fs.promises.rm(stagingDirectory, { recursive: true, force: true });
