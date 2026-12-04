@@ -101,8 +101,13 @@ def _scope_for_tool(tc, tool):
 def _scope_for_action(action):
     if action.kind == "mcp_tool_call":
         return "computer_use" if getattr(action, "computer_use", False) else "mcp"
-    return {"exec_command": "shell", "write_stdin": "shell", "apply_patch": "file_changes",
-        "request_permissions": "permissions", "network_access": "network"}[action.kind]
+    return {
+        "exec_command": "shell",
+        "write_stdin": "shell",
+        "apply_patch": "file_changes",
+        "request_permissions": "permissions",
+        "network_access": "network",
+    }.get(action.kind)
 
 
 def select_async_parent_checkpoint(evidence, config, sampler, parent_model):
@@ -576,7 +581,7 @@ class GuardianAsyncService:
             return None
         policy = resolve_guardian_model_policy(context.model_execution.config, context.model_execution.model_info)
         scope = _scope_for_action(action)
-        if policy.mode(scope) != "adaptive":
+        if scope is None or policy.mode(scope) != "adaptive":
             return None
         if not (required or strict_auto_review) and (context.permission.approval_policy not in {"on-request", "granular"} or _settings(context).get("approvals_reviewer", "user") == "user"):
             return None

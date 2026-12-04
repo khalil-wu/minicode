@@ -2396,6 +2396,11 @@ async def execute_serial(
                                 "conversation_id": tool_ctx.conversation_id, "tool_call_id": tc.id,
                                 "request_digest": approval_request.digest})
                     await tool_ctx.run_context.exec_policy_owner.apply_approved_amendment(native, amendment_warning)
+                final_digest = _final_tool_request_digest(tc)
+                args_unchanged = (
+                    final_digest == approval_request.digest
+                    and tc.arguments == approval_request.arguments
+                )
                 if (
                     not core_store_hit
                     and not guardian_owned_approval
@@ -2403,6 +2408,7 @@ async def execute_serial(
                     and core_approval_keys
                     and core_approval_store is not None
                     and action == "approve"
+                    and args_unchanged
                     and (
                         approval.get("persist") is True
                         or approval.get("remember_for_session") is True
@@ -2417,7 +2423,7 @@ async def execute_serial(
                 approved_digests = tool_ctx.metadata.setdefault(
                     "_approved_request_digests", set()
                 )
-                approved_digests.add(_final_tool_request_digest(tc))
+                approved_digests.add(final_digest)
                 if action in {"approve", "partial"}:
                     from backend.permissions.denial_memory import discard_denied_write_targets
 

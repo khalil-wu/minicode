@@ -36,6 +36,7 @@ def discover_hook_snapshot(
     workspace_root: Path | None,
     workspace_trusted: bool,
     plugin_sources: Iterable[Mapping[str, Any]] | None = None,
+    verify_plugin_content: bool = False,
 ) -> HookSnapshot:
     """Build one immutable, source-aware hook registry for a turn.
 
@@ -207,6 +208,7 @@ def discover_hook_snapshot(
                 HookLoadWarning(message=plugin_warning, source=HookSource.PLUGIN)
             )
             plugin_sources = ()
+    plugin_content_hashes: dict[str, tuple[str | None, str | None]] = {}
     for raw_source in plugin_sources:
         plugin_managed = bool(raw_source.get("managed"))
         # The managed-only gate excludes plugin hooks even when plugin
@@ -219,6 +221,41 @@ def discover_hook_snapshot(
             continue
         plugin_root = str(raw_source.get("plugin_root") or "")
         plugin_data_root = str(raw_source.get("plugin_data_root") or "")
+        plugin_id = str(raw_source.get("plugin_id") or "")
+        source_path = str(raw_source.get("source_path") or "<plugin>/hooks.json")
+        scanned_content_hash: str | None = None
+        if verify_plugin_content and plugin_root and not plugin_managed:
+            if plugin_root not in plugin_content_hashes:
+                from backend.hooks.plugin_trust import plugin_content_hash
+
+                try:
+                    plugin_content_hashes[plugin_root] = (
+                        plugin_content_hash(Path(plugin_root).expanduser().resolve()),
+                        None,
+                    )
+                except Exception as exc:
+                    plugin_content_hashes[plugin_root] = (None, str(exc))
+            scanned_content_hash, scan_err = plugin_content_hashes[plugin_root]
+            if scan_err is not None:
+                msg = f"Skipping plugin hooks in {source_path}: failed to fingerprint plugin contents: {scan_err}"
+                warnings.append(msg)
+                warning_records.append(
+                    HookLoadWarning(
+                        message=msg,
+                        source=HookSource.PLUGIN,
+                        source_path=source_path,
+                        plugin_id=plugin_id,
+                    )
+                )
+                errors.append(
+                    HookLoadError(
+                        path=source_path,
+                        message=f"failed to fingerprint plugin contents: {scan_err}",
+                        source=HookSource.PLUGIN,
+                        plugin_id=plugin_id,
+                    )
+                )
+                continue
         env = {
             "MINICODE_PLUGIN_ROOT": plugin_root,
             "MINICODE_PLUGIN_DATA": plugin_data_root,
@@ -228,16 +265,18 @@ def discover_hook_snapshot(
             warnings,
             warning_records=warning_records,
             hook_map=hook_map,
-            source_path=str(raw_source.get("source_path") or "<plugin>/hooks.json"),
+            source_path=source_path,
             source=HookSource.PLUGIN,
             is_managed=plugin_managed,
             trust_unlisted=False,
             states=states,
             display_order=display_order,
-            plugin_id=str(raw_source.get("plugin_id") or ""),
+            plugin_id=plugin_id,
             plugin_root=plugin_root,
             plugin_data_root=plugin_data_root,
             env=env,
+            config_stack=config_stack,
+            plugin_content_hash_value=scanned_content_hash,
         )
 
     return HookSnapshot(
@@ -304,6 +343,8 @@ def _append_source(
     plugin_data_root: str = "",
     env: Mapping[str, str] | None = None,
     cwd: str = "",
+    config_stack: Any | None = None,
+    plugin_content_hash_value: str | None = None,
 ) -> int:
     for raw_event_name, raw_groups in hook_map.items():
         event = _PASCAL_EVENT_KEYS.get(str(raw_event_name), str(raw_event_name))
@@ -337,6 +378,8 @@ def _append_source(
                     plugin_data_root=plugin_data_root,
                     env=env or {},
                     warnings=warnings,
+                    config_stack=config_stack,
+                    plugin_content_hash_value=plugin_content_hash_value,
                 )
                 if warning_records is not None:
                     for msg in warnings[before_warnings:]:
@@ -374,6 +417,8 @@ def _definition_from_handler(
     plugin_data_root: str,
     env: Mapping[str, str],
     warnings: list[str],
+    config_stack: Any | None = None,
+    plugin_content_hash_value: str | None = None,
 ) -> HookDefinition | None:
     handler_type = str(raw_handler.get("type") or "command").strip().lower()
     if handler_type not in {"command", "prompt", "agent", "http", "mcp_tool"}:
@@ -443,9 +488,48 @@ def _definition_from_handler(
     key = f"{source_path}:{event}:{group_index}:{handler_index}"
     state = states.get(key, {})
     enabled = is_managed or state.get("enabled") is not False
-    trusted_hash = str(state.get("trusted_hash") or "")
+    raw_trusted_hash = str(state.get("trusted_hash") or "")
+    trusted_content_hash = str(state.get("trusted_content_hash") or "")
+    if "/" in raw_trusted_hash:
+        decl_part, content_part = raw_trusted_hash.split("/", 1)
+        trusted_hash = decl_part
+        if not trusted_content_hash and content_part:
+            trusted_content_hash = content_part
+    else:
+        trusted_hash = raw_trusted_hash
+
+    plugin_trust: Any | None = None
+    if (
+        source == HookSource.PLUGIN
+        and not is_managed
+        and plugin_root
+        and plugin_id
+        and trusted_hash
+    ):
+        from backend.hooks.plugin_trust import PluginHookTrust, legacy_trust_path
+
+        plugin_trust = PluginHookTrust(
+            root=Path(plugin_root).expanduser().resolve(),
+            declaration_hash=current_hash,
+            trusted_hash=trusted_hash,
+            trusted_content_hash=trusted_content_hash or None,
+            legacy_path=legacy_trust_path(config_stack, plugin_id),
+        )
+
     if is_managed:
         trust_status = HookTrustStatus.MANAGED
+    elif plugin_content_hash_value is not None and plugin_trust is not None:
+        try:
+            trust_status = (
+                HookTrustStatus.TRUSTED
+                if plugin_trust.matches_hash(plugin_content_hash_value)
+                else HookTrustStatus.MODIFIED
+            )
+        except Exception as exc:
+            warnings.append(
+                f"Skipping plugin hook in {source_path}: failed to migrate hook trust: {exc}"
+            )
+            return None
     elif trusted_hash and trusted_hash == current_hash:
         trust_status = HookTrustStatus.TRUSTED
     elif trusted_hash:
@@ -503,20 +587,29 @@ def _definition_from_handler(
         enabled=enabled,
         current_hash=current_hash,
         trusted_hash=trusted_hash,
+        trusted_content_hash=trusted_content_hash,
         trust_status=trust_status,
+        plugin_trust=plugin_trust,
     )
 
 
 def _hook_states(config_stack: Any) -> dict[str, Mapping[str, Any]]:
-    states: dict[str, Mapping[str, Any]] = {}
+    states: dict[str, dict[str, Any]] = {}
     for layer in config_stack.get_layers():
         hooks = layer.config.get("hooks") if isinstance(layer.config, Mapping) else None
         raw_states = hooks.get("state") if isinstance(hooks, Mapping) else None
         if not isinstance(raw_states, Mapping):
             continue
         for key, value in raw_states.items():
-            if isinstance(value, Mapping):
-                states[str(key)] = dict(value)
+            if not isinstance(value, Mapping):
+                continue
+            merged = states.setdefault(str(key), {})
+            if "enabled" in value and value.get("enabled") is not None:
+                merged["enabled"] = value.get("enabled")
+            if value.get("trusted_hash"):
+                merged["trusted_hash"] = value.get("trusted_hash")
+            if value.get("trusted_content_hash"):
+                merged["trusted_content_hash"] = value.get("trusted_content_hash")
     return states
 
 

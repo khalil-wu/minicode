@@ -7452,6 +7452,25 @@ class SessionAgentRunnerMixin:
                     AgentEvent(type="agent.run.completed", data=run_completed_payload)
                 )
             terminal_delivered = await _send_done_once()
+            if (
+                terminal_projection_owned
+                and terminal_status == "completed"
+                and not getattr(run_context, "is_subagent", False)
+            ):
+                notify_argv = getattr(run_config, "notify", ()) if run_config is not None else ()
+                if notify_argv:
+                    from backend.hooks.legacy_notify import dispatch_legacy_notify
+
+                    input_msgs = [user_message] if isinstance(user_message, str) and user_message else []
+                    dispatch_legacy_notify(
+                        notify_argv,
+                        thread_id=conversation.id,
+                        turn_id=str(run_metadata.get("run_id") or ""),
+                        cwd=str(run_workspace_root or ""),
+                        client="minicode-ws",
+                        input_messages=input_msgs,
+                        last_assistant_message=assistant_content if assistant_content else None,
+                    )
             mark_delivery_complete = getattr(run_manager, "mark_delivery_complete", None)
             if terminal_projection_owned and terminal_delivered and callable(mark_delivery_complete):
                 mark_delivery_complete(conversation.id, run_task_id)

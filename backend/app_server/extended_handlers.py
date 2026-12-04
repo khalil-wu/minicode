@@ -2306,6 +2306,50 @@ class AppServerExtendedHandlersMixin:
         pid = await to_thread_cancel_safe(_move)
         return {"projectId": pid}
 
+    @staticmethod
+    def _validate_thread_section_appearance(raw: Any) -> dict[str, str | None] | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "appearance must be an object or null")
+        allowed_fields = {"icon", "color"}
+        unknown_fields = [str(k) for k in raw.keys() if str(k) not in allowed_fields]
+        if unknown_fields:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"section appearance contains unsupported field(s): {', '.join(sorted(unknown_fields))}",
+            )
+        normalized: dict[str, str | None] = {}
+        for field_name in ("icon", "color"):
+            val = raw.get(field_name)
+            if val is None:
+                normalized[field_name] = None
+            elif not isinstance(val, str):
+                raise JsonRpcError(INVALID_PARAMS, f"section appearance {field_name} must be a string or null")
+            elif len(val.encode("utf-8")) > 64:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"section appearance {field_name} must not exceed 64 bytes",
+                )
+            else:
+                normalized[field_name] = val
+        return normalized
+
+    @staticmethod
+    def _serialize_thread_section(raw: Mapping[str, Any]) -> dict[str, Any]:
+        app = raw.get("appearance")
+        serialized_app: dict[str, str | None] | None = None
+        if isinstance(app, Mapping):
+            serialized_app = {
+                "icon": str(app["icon"]) if isinstance(app.get("icon"), str) else None,
+                "color": str(app["color"]) if isinstance(app.get("color"), str) else None,
+            }
+        return {
+            "id": str(raw.get("id") or ""),
+            "name": str(raw.get("name") or ""),
+            "appearance": serialized_app,
+        }
+
     async def handle_thread_section_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List persisted sidebar thread sections including built-in Pinned section."""
         from backend.conversations.thread_sections import (
@@ -2317,17 +2361,15 @@ class AppServerExtendedHandlersMixin:
         limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
 
         def _load() -> list[dict[str, Any]]:
-            custom = list(self.repository.thread_sections.list())
-            pinned_ids = list(
-                self.repository.get_pinned_order(self.repository.list_conversations()).get(
-                    "pinned_conversation_ids", []
-                )
-            )
+            custom = [
+                self._serialize_thread_section(item)
+                for item in self.repository.thread_sections.list()
+                if isinstance(item, Mapping)
+            ]
             builtin_pinned = {
                 "id": BUILTIN_PINNED_SECTION_ID,
                 "name": BUILTIN_PINNED_SECTION_NAME,
                 "appearance": None,
-                "item_keys": [f"thread:{tid}" for tid in pinned_ids],
             }
             return [builtin_pinned, *custom]
 
@@ -2338,19 +2380,17 @@ class AppServerExtendedHandlersMixin:
     async def handle_thread_section_create(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Create a new thread section via ThreadSectionStore."""
         name = _non_empty_str(params.get("name"), "name")
-        appearance = params.get("appearance")
-        if appearance is not None and not isinstance(appearance, Mapping):
-            raise JsonRpcError(INVALID_PARAMS, "appearance must be an object")
+        appearance = self._validate_thread_section_appearance(params.get("appearance"))
         try:
             section = await to_thread_cancel_safe(
                 lambda: self.repository.thread_sections.create(
                     name,
-                    appearance=copy.deepcopy(dict(appearance)) if isinstance(appearance, Mapping) else None,
+                    appearance=appearance,
                 )
             )
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        return {"section": section}
+        return {"section": self._serialize_thread_section(section)}
 
     async def handle_thread_section_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing thread section via ThreadSectionStore."""
@@ -2358,17 +2398,14 @@ class AppServerExtendedHandlersMixin:
         name = _non_empty_str(params.get("name"), "name")
         updates: dict[str, Any] = {}
         if "appearance" in params:
-            app = params.get("appearance")
-            if app is not None and not isinstance(app, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "appearance must be an object or null")
-            updates["appearance"] = copy.deepcopy(dict(app)) if isinstance(app, Mapping) else None
+            updates["appearance"] = self._validate_thread_section_appearance(params.get("appearance"))
         try:
             section = await to_thread_cancel_safe(
                 lambda: self.repository.thread_sections.update(section_id, name, **updates)
             )
         except (ValueError, KeyError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        return {"section": section}
+        return {"section": self._serialize_thread_section(section)}
 
     async def handle_thread_section_delete(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Delete a thread section via ThreadSectionStore."""
@@ -2377,7 +2414,7 @@ class AppServerExtendedHandlersMixin:
             await to_thread_cancel_safe(self.repository.thread_sections.delete, section_id)
         except (ValueError, KeyError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        return {"deleted": True}
+        return {}
 
     async def handle_thread_section_move(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Move a thread into/between thread sections via ThreadSectionStore."""
@@ -2412,7 +2449,7 @@ class AppServerExtendedHandlersMixin:
                 {"threadId": tid, "sectionId": section_id},
                 trigger_session=session,
             )
-        return {"threadId": tid, "sectionId": section_id}
+        return {}
 
     async def handle_thread_attachment_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List attachments persisted on a thread's context snapshot."""

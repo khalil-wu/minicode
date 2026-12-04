@@ -87,10 +87,26 @@ def build_command_approval_key(
 ) -> str:
     """Build the 8-tuple Codex command approval cache key."""
     canonical_cmd = canonicalize_command_for_approval(command)
+    raw_exe = str(executable or "").strip()
+    if canonical_cmd:
+        head = canonical_cmd[0]
+        if head in {_CANONICAL_BASH_SCRIPT_PREFIX, _CANONICAL_POWERSHELL_SCRIPT_PREFIX}:
+            if not raw_exe or _base_exe_name(raw_exe) in (_POSIX_SHELL_NAMES | _POWERSHELL_NAMES):
+                resolved_exe = head
+            else:
+                resolved_exe = raw_exe
+        elif not raw_exe or _base_exe_name(raw_exe) in (_POSIX_SHELL_NAMES | _POWERSHELL_NAMES):
+            # Shell wrapper was stripped to a direct command (e.g. `bash -lc "pytest -q"` -> `("pytest", "-q")`).
+            # Normalize executable to the canonical command head so cross-shell invocations share cache entries.
+            resolved_exe = head
+        else:
+            resolved_exe = raw_exe
+    else:
+        resolved_exe = raw_exe
     payload = {
         "kind": "exec_command",
         "environment_id": str(environment_id or "local"),
-        "executable": str(executable or (canonical_cmd[0] if canonical_cmd else "")),
+        "executable": resolved_exe,
         "command": list(canonical_cmd),
         "cwd": os.path.normcase(os.path.abspath(str(cwd))) if cwd else "",
         "tty": bool(tty),

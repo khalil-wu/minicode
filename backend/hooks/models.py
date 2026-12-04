@@ -122,7 +122,9 @@ class HookDefinition:
     enabled: bool = True
     current_hash: str = ""
     trusted_hash: str = ""
+    trusted_content_hash: str = ""
     trust_status: HookTrustStatus = HookTrustStatus.UNTRUSTED
+    plugin_trust: Any | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "headers", MappingProxyType(dict(self.headers)))
@@ -156,6 +158,7 @@ class HookDefinition:
             "is_managed": self.is_managed,
             "current_hash": self.current_hash,
             "trusted_hash": self.trusted_hash or None,
+            **({"trusted_content_hash": self.trusted_content_hash} if self.trusted_content_hash else {}),
             "trust_status": self.trust_status.value,
             "execution_mode": "async" if self.run_async else "sync",
         }

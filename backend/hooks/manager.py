@@ -777,6 +777,7 @@ class _HookEntry:
     source: str = "unknown"
     display_order: int = 0
     env: dict[str, str] = field(default_factory=dict)
+    plugin_trust: Any | None = field(default=None, repr=False)
     execution_environment: Any | None = field(default=None, repr=False)
 
 
@@ -972,6 +973,7 @@ class HookManager:
                     source=definition.source.value,
                     display_order=definition.display_order,
                     env=dict(definition.env),
+                    plugin_trust=getattr(definition, "plugin_trust", None),
                 )
             )
         return mgr

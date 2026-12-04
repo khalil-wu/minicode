@@ -2389,7 +2389,8 @@ def store_result(
         if node_repl is not None and tool_ctx.model_execution is not None:
             node_repl.accept_mcp_result(server=mcp_identity.server, tool=mcp_identity.tool,
                 source=tool_ctx.source_for_call(tc.id), call_id=tc.id, result=result,
-                execution=tool_ctx.model_execution)
+                execution=tool_ctx.model_execution,
+                connector_id=getattr(mcp_identity, "connector_id", None))
     committed_record = state.record_tool_call(
         tc.name,
         tc.arguments,

@@ -87,6 +87,8 @@ class ActiveTurn:
     cwd: Path | None = None
     session: JsonRpcSession | None = None
     interrupt_dispatched: bool = False
+    interrupt_requested: bool = False
+    interrupt_hook_fired: bool = False
     finalizing: bool = False
     run_context: Any | None = None
 
@@ -2968,6 +2970,8 @@ async def run_thread_turn(
             )
 
         async def _on_steer_consumed(item: TurnInput) -> None:
+            if isinstance(item.content, str) and item.content:
+                turn_input_messages.append(item.content)
             await _persist_steered_user(
                 item.content,
                 item.attachments,
@@ -3498,9 +3502,14 @@ async def run_thread_turn(
                 return
             if run_id:
                 emitted_hook_keys.add(dedupe_key)
+            if (
+                event_type == "hook.completed"
+                and str(run_obj.get("eventName") or "").strip().lower() == "interrupt"
+            ):
+                active_turn.interrupt_hook_fired = True
             resolved_turn = str(event_data.get("turn_id") or event_data.get("turnId") or turn_id).strip() or None
             wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
-            await session.notify(wire_method, {
+            await _safe_notify(wire_method, {
                 "threadId": thread_id,
                 "turnId": resolved_turn,
                 "run": copy.deepcopy(dict(run_obj)),
@@ -3546,6 +3555,7 @@ async def run_thread_turn(
                         await _handle_runtime_item_event(event_type, event_data)
 
         current_prompt = prompt
+        turn_input_messages: list[str] = [prompt] if isinstance(prompt, str) and prompt else []
         current_attachments = attachments
         current_selected_skills = list(selected_skills)
         turn_base_metadata: dict[str, Any] = {}
@@ -4175,6 +4185,8 @@ async def run_thread_turn(
                 next_steer.user_message_id,
                 next_steer.selected_skills,
             )
+            if isinstance(next_steer.content, str) and next_steer.content:
+                turn_input_messages.append(next_steer.content)
             current_prompt = next_steer.content
             current_attachments = list(next_steer.attachments)
             current_selected_skills = list(next_steer.selected_skills)
@@ -4349,6 +4361,107 @@ async def run_thread_turn(
                 persist_empty_assistant=(record is not None),
             )
 
+            # Codex parity (W11RPC-10): run Interrupt hooks on user-initiated
+            # turn/interrupt after transcript/journal persistence, before
+            # emitting turn/completed, if QueryEngine did not already run them.
+            if (
+                status == "interrupted"
+                and active_turn.interrupt_requested
+                and not active_turn.interrupt_hook_fired
+                and active_turn.termination_reason not in {"deleted", "archived", "shutdown"}
+                and not (run_context is not None and run_context.is_subagent)
+            ):
+                active_turn.interrupt_hook_fired = True
+                try:
+                    from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
+                    from backend.permissions.context import ToolExecutionContext
+
+                    hook_mgr = getattr(run_context, "hook_manager", None) if run_context is not None else None
+                    if hook_mgr is None:
+                        hook_mgr = await to_thread_cancel_safe(
+                            load_hook_manager_for_workspace,
+                            cwd,
+                            config_layer_stack=getattr(config, "config_layer_stack", None),
+                            session_id=thread_id,
+                            owner_session_id=thread_id,
+                        )
+                    if hook_mgr is not None and hook_mgr.has_hooks(HookEvent.INTERRUPT):
+                        teardown_tool_ctx = getattr(hook_mgr, "_tool_context", None)
+                        if teardown_tool_ctx is None:
+                            teardown_tool_ctx = ToolExecutionContext(
+                                permission=permission_context,
+                                run_context=run_context,
+                                session_id=thread_id,
+                                conversation_id=thread_id,
+                                turn_id=turn_id,
+                                workspace_root=cwd,
+                                emit_event=_on_runtime_emit,
+                                metadata={
+                                    "emit_hook_lifecycle_events": True,
+                                    "hook_session_id": thread_id,
+                                    "conversation_id": thread_id,
+                                    "turn_id": turn_id,
+                                    "run_id": turn_id,
+                                },
+                            )
+                        else:
+                            td_meta = dict(getattr(teardown_tool_ctx, "metadata", {}) or {})
+                            td_meta["emit_hook_lifecycle_events"] = True
+                            td_meta.setdefault("hook_session_id", thread_id)
+                            td_meta.setdefault("conversation_id", thread_id)
+                            td_meta["turn_id"] = turn_id
+                            teardown_tool_ctx = replace(
+                                teardown_tool_ctx,
+                                turn_id=turn_id,
+                                cancel_event=None,
+                                deadline_monotonic=None,
+                                emit_event=_on_runtime_emit,
+                                metadata=td_meta,
+                            )
+                        hook_mgr.bind_runtime(
+                            llm=getattr(hook_mgr, "_llm", None),
+                            tool_registry=getattr(hook_mgr, "_tool_registry", None),
+                            tool_context=teardown_tool_ctx,
+                            mcp_executor=getattr(hook_mgr, "_mcp_executor", None),
+                        )
+                        active_model = (
+                            (run_context.active_model_execution or run_context.model_execution)
+                            if run_context is not None
+                            else model_execution
+                        )
+                        model_name = str(
+                            getattr(active_model, "model", "")
+                            or getattr(getattr(config, "llm", None), "model", "")
+                            or ""
+                        )
+                        perm_mode = (
+                            "bypassPermissions"
+                            if permission_context is not None
+                            and getattr(permission_context, "approval_policy", None) == "never"
+                            else "default"
+                        )
+                        transcript_path = (
+                            str(journal.path)
+                            if journal is not None and getattr(journal, "path", None) is not None
+                            else ""
+                        )
+                        await asyncio.wait_for(
+                            hook_mgr.run_interrupt(
+                                turn_id=turn_id,
+                                model=model_name,
+                                permission_mode=perm_mode,
+                                transcript_path=transcript_path,
+                            ),
+                            timeout=3.5,
+                        )
+                except Exception:
+                    logger.debug(
+                        "AppServer interrupt hook execution failed for %s/%s",
+                        thread_id,
+                        turn_id,
+                        exc_info=True,
+                    )
+
             if not completed_emitted:
                 completed_emitted = True
                 completed_at_ms = int(time.time() * 1000)
@@ -4370,6 +4483,41 @@ async def run_thread_turn(
                     await _notify_thread_status(
                         {"type": "systemError"} if status == "failed" else {"type": "idle"}
                     )
+                if (
+                    status == "completed"
+                    and active_turn.termination_reason != "deleted"
+                    and not (run_context is not None and run_context.is_subagent)
+                ):
+                    notify_argv = getattr(config, "notify", ()) if config is not None else ()
+                    if notify_argv:
+                        from backend.hooks.legacy_notify import dispatch_legacy_notify
+
+                        last_assistant_text: str | None = None
+                        for item in reversed(turn_completed_items):
+                            if isinstance(item, Mapping) and item.get("type") == "agentMessage":
+                                candidate_text = str(item.get("text") or "")
+                                if candidate_text:
+                                    last_assistant_text = candidate_text
+                                    break
+                        if last_assistant_text is None and final_chunks:
+                            joined_text = "".join(final_chunks)
+                            if joined_text:
+                                last_assistant_text = joined_text
+                        raw_client_info = getattr(session, "client_info", None)
+                        client_name = (
+                            str(raw_client_info.get("name") or "").strip()
+                            if isinstance(raw_client_info, Mapping)
+                            else ""
+                        ) or "minicode-app-server"
+                        dispatch_legacy_notify(
+                            notify_argv,
+                            thread_id=thread_id,
+                            turn_id=turn_id,
+                            cwd=cwd,
+                            client=client_name,
+                            input_messages=turn_input_messages,
+                            last_assistant_message=last_assistant_text,
+                        )
 
         # Shield finalization (session close, interrupted-tool recording,
         # durable transcript/context snapshot persistence, and turn/completed

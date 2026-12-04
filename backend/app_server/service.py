@@ -814,6 +814,8 @@ def _serialize_thread(
     include_turns: bool = False,
     active_turn_ids: tuple[str, ...] | set[str] = (),
     preview_override: str | None = None,
+    section: Mapping[str, Any] | None = None,
+    section_entered_at: int | None = None,
 ) -> dict[str, Any]:
     selection = dict(getattr(summary_or_record, "model_selection", {}) or {})
     provider = str(selection.get("provider") or "").strip()
@@ -852,6 +854,26 @@ def _serialize_thread(
         payload["daybreakEnabled"] = snapshot["daybreak_enabled"]
     if bool(getattr(summary_or_record, "ephemeral", False)):
         payload["ephemeral"] = True
+    if isinstance(section, Mapping):
+        raw_app = section.get("appearance")
+        serialized_app: dict[str, str | None] | None = None
+        if isinstance(raw_app, Mapping):
+            serialized_app = {
+                "icon": str(raw_app["icon"]) if isinstance(raw_app.get("icon"), str) else None,
+                "color": str(raw_app["color"]) if isinstance(raw_app.get("color"), str) else None,
+            }
+        payload["section"] = {
+            "id": str(section.get("id") or ""),
+            "name": str(section.get("name") or ""),
+            "appearance": serialized_app,
+        }
+    else:
+        payload["section"] = None
+    payload["sectionEnteredAt"] = (
+        int(section_entered_at)
+        if isinstance(section_entered_at, (int, float)) and not isinstance(section_entered_at, bool)
+        else None
+    )
     attached_parent = str(getattr(summary_or_record, "attached_to_thread_id", "") or "").strip()
     if attached_parent:
         payload["attachedToThreadId"] = attached_parent
@@ -2225,6 +2247,8 @@ async def stop_app_server_turns_for_conversation(
         active.termination_reason = operation
         active.accepting_steer = False
         active.turn_input_queue.seal_and_drain_commands()
+        if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+            active.run_context.cancel_reason = f"conversation_{operation}"
         active.cancel_event.set()
         if active.task is not None and not active.task.done():
             tasks.append(active.task)
@@ -2620,6 +2644,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._command_finalize_locks: dict[str, asyncio.Lock] = {}
         self._active_turns: dict[tuple[str, str], ActiveTurn] = {}
         self._loaded_threads: set[str] = set()
+        self._session_end_fired: set[str] = set()
         self._extra_skill_roots: list[str] = []
         self._owns_skill_roots = False
         self._fs_watches: dict[str, tuple[Any, Path, Path | None]] = {}
@@ -3602,9 +3627,195 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
+    def _resolve_thread_section(
+        self,
+        summary_or_record: Any,
+        *,
+        section_map: Mapping[str, tuple[dict[str, Any], int | None]] | None = None,
+    ) -> tuple[dict[str, Any] | None, int | None]:
+        from backend.conversations.thread_sections import (
+            BUILTIN_PINNED_SECTION_ID,
+            BUILTIN_PINNED_SECTION_NAME,
+        )
+
+        tid = str(getattr(summary_or_record, "id", "") or "").strip()
+        if not tid:
+            return None, None
+        pinned = bool(getattr(summary_or_record, "pinned", False))
+        pinned_ts = _to_unix_sec(getattr(summary_or_record, "updated_at", None)) or None
+        if section_map is not None:
+            hit = section_map.get(tid)
+            if hit is not None:
+                return hit
+            if pinned:
+                return (
+                    {
+                        "id": BUILTIN_PINNED_SECTION_ID,
+                        "name": BUILTIN_PINNED_SECTION_NAME,
+                        "appearance": None,
+                    },
+                    pinned_ts,
+                )
+            return None, None
+        thread_sections = getattr(self.repository, "thread_sections", None)
+        if thread_sections is not None and callable(getattr(thread_sections, "thread_section_for", None)):
+            return thread_sections.thread_section_for(tid, pinned=pinned, pinned_entered_at=pinned_ts)
+        return None, None
+
+    def _serialize_thread_for_service(
+        self,
+        summary_or_record: Any,
+        *,
+        include_turns: bool = False,
+        active_turn_ids: tuple[str, ...] | set[str] = (),
+        preview_override: str | None = None,
+        section_map: Mapping[str, tuple[dict[str, Any], int | None]] | None = None,
+    ) -> dict[str, Any]:
+        section, section_entered_at = self._resolve_thread_section(
+            summary_or_record,
+            section_map=section_map,
+        )
+        return _serialize_thread(
+            summary_or_record,
+            include_turns=include_turns,
+            active_turn_ids=active_turn_ids,
+            preview_override=preview_override,
+            section=section,
+            section_entered_at=section_entered_at,
+        )
+
+    async def _run_thread_session_end_hooks(
+        self,
+        tid: str,
+        *,
+        session: JsonRpcSession | None = None,
+        cwd: Path | None = None,
+        reason: str = "other",
+    ) -> None:
+        """Run Codex-aligned SessionEnd hooks (1s default / 3s cap) once per thread lifecycle."""
+        clean_tid = str(tid or "").strip()
+        if not clean_tid or clean_tid in self._session_end_fired:
+            return
+        self._session_end_fired.add(clean_tid)
+        try:
+            from dataclasses import replace as _dc_replace
+
+            from backend.hooks.manager import (
+                HookEvent,
+                _release_hook_manager_for_owner,
+                _session_hook_managers,
+                get_hook_manager_for_session,
+                load_hook_manager_for_workspace,
+            )
+            from backend.permissions.context import PermissionContext, ToolExecutionContext
+
+            hook_mgr = get_hook_manager_for_session(clean_tid, owner_session_id=clean_tid)
+            owner_key = clean_tid
+            if hook_mgr is None:
+                for (own_id, scope_id), candidate in tuple(_session_hook_managers.items()):
+                    if scope_id == clean_tid or own_id == clean_tid:
+                        hook_mgr = candidate
+                        owner_key = own_id
+                        break
+
+            resolved_cwd = cwd
+            if resolved_cwd is None:
+                rt = self._thread_runtimes.get((self._store_id(), clean_tid))
+                if rt is not None and getattr(rt, "workspace_root", None):
+                    resolved_cwd = Path(str(rt.workspace_root)).expanduser()
+            if resolved_cwd is None:
+                try:
+                    summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, clean_tid)
+                except Exception:
+                    summary = None
+                if summary is not None:
+                    raw_cwd = str(getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or "").strip()
+                    if raw_cwd:
+                        resolved_cwd = Path(raw_cwd).expanduser()
+            if resolved_cwd is None:
+                resolved_cwd = self.default_workspace
+
+            if hook_mgr is None:
+                hook_mgr = await to_thread_cancel_safe(
+                    load_hook_manager_for_workspace,
+                    resolved_cwd,
+                    session_id=clean_tid,
+                    owner_session_id=clean_tid,
+                )
+
+            if hook_mgr is None:
+                return
+
+            async def _emit_session_end_hook(event_type: str, event_data: Mapping[str, Any]) -> None:
+                if event_type not in {"hook.started", "hook.completed"}:
+                    return
+                run_obj = event_data.get("run")
+                if not isinstance(run_obj, Mapping):
+                    return
+                wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
+                await self._notify_thread_subscribers(
+                    clean_tid,
+                    wire_method,
+                    {
+                        "threadId": clean_tid,
+                        "turnId": None,
+                        "run": copy.deepcopy(dict(run_obj)),
+                    },
+                    trigger_session=session,
+                )
+
+            existing_ctx = getattr(hook_mgr, "_tool_context", None)
+            if existing_ctx is not None:
+                td_meta = dict(getattr(existing_ctx, "metadata", {}) or {})
+                td_meta["emit_hook_lifecycle_events"] = True
+                td_meta.setdefault("hook_session_id", clean_tid)
+                td_meta.setdefault("conversation_id", clean_tid)
+                teardown_ctx = _dc_replace(
+                    existing_ctx,
+                    cancel_event=None,
+                    deadline_monotonic=None,
+                    emit_event=_emit_session_end_hook,
+                    metadata=td_meta,
+                )
+            else:
+                teardown_ctx = ToolExecutionContext(
+                    permission=PermissionContext(workspace_root=resolved_cwd),
+                    session_id=clean_tid,
+                    conversation_id=clean_tid,
+                    workspace_root=resolved_cwd,
+                    emit_event=_emit_session_end_hook,
+                    metadata={
+                        "emit_hook_lifecycle_events": True,
+                        "hook_session_id": clean_tid,
+                        "conversation_id": clean_tid,
+                    },
+                )
+            hook_mgr.bind_runtime(
+                llm=getattr(hook_mgr, "_llm", None),
+                tool_registry=getattr(hook_mgr, "_tool_registry", None),
+                tool_context=teardown_ctx,
+                mcp_executor=getattr(hook_mgr, "_mcp_executor", None),
+            )
+            try:
+                if hook_mgr.has_hooks(HookEvent.SESSION_END):
+                    await asyncio.wait_for(
+                        hook_mgr.run_session_end(session_id=clean_tid, reason=reason),
+                        timeout=3.5,
+                    )
+            finally:
+                try:
+                    await hook_mgr.finalize_async_hooks()
+                finally:
+                    _release_hook_manager_for_owner(owner_key, hook_mgr)
+        except Exception:
+            logger.debug("AppServer SessionEnd hook teardown failed for %s", clean_tid, exc_info=True)
+
     async def shutdown(self) -> None:
         """Cancel any active turn tasks owned by this service session."""
         for active in list(self._active_turns.values()):
+            active.termination_reason = active.termination_reason or "shutdown"
+            if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+                active.run_context.cancel_reason = "app_shutdown"
             active.cancel_event.set()
             if (
                 active.task is not None
@@ -3618,6 +3829,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._active_turns.clear()
+        for loaded_tid in list(self._loaded_threads):
+            await self._run_thread_session_end_hooks(loaded_tid, reason="shutdown")
+        self._loaded_threads.clear()
         self._close_shared_ws_queues()
         if self.mcp_manager is not None:
             for unreg_name, cb in (
@@ -3709,7 +3923,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._sample_tasks.clear()
 
     async def handle_initialize(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        del params
+        client_info = params.get("clientInfo") if isinstance(params, Mapping) else None
+        if isinstance(client_info, Mapping):
+            setattr(_session, "client_info", copy.deepcopy(dict(client_info)))
         return {
             "userAgent": "minicode-app-server/0.1.0",
             "capabilities": {"experimentalApi": True},
@@ -3956,6 +4172,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 config_stack=stack,
                 workspace_root=cwd,
                 workspace_trusted=trusted,
+                verify_plugin_content=True,
             )
         except Exception as exc:
             return {
@@ -4463,6 +4680,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     except OSError:
                         pass
 
+        def _split_combined_hook_trust_hashes(container: Any) -> None:
+            hooks_tbl = container.get("hooks") if isinstance(container, Mapping) else None
+            states_tbl = hooks_tbl.get("state") if isinstance(hooks_tbl, Mapping) else None
+            if not isinstance(states_tbl, Mapping):
+                return
+            for _hook_key, raw_state in list(states_tbl.items()):
+                if not isinstance(raw_state, Mapping):
+                    continue
+                raw_hash = raw_state.get("trusted_hash")
+                if isinstance(raw_hash, str) and "/" in raw_hash:
+                    decl_hash, content_hash = raw_hash.split("/", 1)
+                    if decl_hash and content_hash:
+                        raw_state["trusted_hash"] = decl_hash
+                        raw_state["trusted_content_hash"] = content_hash
+
         def _mutate_json(settings_data: dict[str, Any]) -> None:
             _check_version_under_lock(settings_data)
             for segments, value, strategy in parsed_edits:
@@ -4480,6 +4712,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     cursor[leaf] = _deep_merge(cursor[leaf], value)
                 else:
                     cursor[leaf] = copy.deepcopy(value)
+            _split_combined_hook_trust_hashes(settings_data)
 
         def _write_toml_atomic() -> None:
             with file_mutation_locks([target_path]):
@@ -4505,6 +4738,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         cursor[leaf] = tomlkit.item(merged)
                     else:
                         cursor[leaf] = tomlkit.item(_strip_none_for_toml(value))
+                _split_combined_hook_trust_hashes(doc)
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(target_path, tomlkit.dumps(doc))
 
@@ -4730,8 +4964,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 has_local_environment=has_local_env,
             )
         self._loaded_threads.add(record.id)
+        self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
-        thread = _serialize_thread(record, include_turns=True)
+        thread = self._serialize_thread_for_service(record, include_turns=True)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record)
         await session.notify("thread/started", {"thread": thread})
         return response
@@ -4843,6 +5078,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 record = updated
         record = await self._reconcile_thread_command_executions(record) or record
         self._loaded_threads.add(record.id)
+        self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
         active_ids = self._active_turn_ids_for(record.id)
         turns, entries = _transcript_to_turns_with_entries(
@@ -4866,7 +5102,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cursor_anchor=cursor_anchor,
             )
         instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
-        thread = _serialize_thread(
+        thread = self._serialize_thread_for_service(
             record,
             include_turns=not exclude_turns,
             active_turn_ids=active_ids,
@@ -5012,11 +5248,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         self._loaded_threads.add(cloned.id)
+        self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
         turns, entries = _transcript_to_turns_with_entries(cloned.transcript, active_turn_ids=())
         turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
         instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
-        thread = _serialize_thread(cloned, include_turns=not exclude_turns)
+        thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
         response = _build_thread_lifecycle_response(
             thread,
             config=cfg,
@@ -5204,7 +5441,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cut_idx=len(slices) - raw_num,
         )
         return {
-            "thread": _serialize_thread(
+            "thread": self._serialize_thread_for_service(
                 saved,
                 include_turns=True,
                 active_turn_ids=(),
@@ -5244,7 +5481,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns, entries = _transcript_to_turns_with_entries(saved.transcript, active_turn_ids=())
         turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries)
         await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
-        thread_payload = _serialize_thread(saved, include_turns=False, active_turn_ids=())
+        thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
         thread_payload["turns"] = []
         return {
             "thread": thread_payload,
@@ -5489,10 +5726,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     }
                 )
 
+            section_map = (
+                self.repository.thread_sections.thread_section_map()
+                if getattr(self.repository, "thread_sections", None) is not None
+                and callable(getattr(self.repository.thread_sections, "thread_section_map", None))
+                else {}
+            )
             result: list[dict[str, Any]] = []
             read_states: dict[str, dict[str, Any]] = {}
             for _val, rid, row in page_entries:
-                result.append(_serialize_thread(row, preview_override=_preview_for_row(row)))
+                result.append(
+                    self._serialize_thread_for_service(
+                        row,
+                        preview_override=_preview_for_row(row),
+                        section_map=section_map,
+                    )
+                )
                 if not bool(getattr(row, "archived", False)):
                     snap = _thread_read_state_snapshot(row)
                     if snap is not None:
@@ -5535,7 +5784,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if include_turns:
             record = await self._reconcile_thread_command_executions(record) or record
         response: dict[str, Any] = {
-            "thread": _serialize_thread(
+            "thread": self._serialize_thread_for_service(
                 record,
                 include_turns=include_turns,
                 active_turn_ids=self._active_turn_ids_for(record.id),
@@ -6464,7 +6713,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         await session.notify("thread/name/updated", {"threadId": tid, "threadName": name})
-        return {"thread": _serialize_thread(updated)}
+        return {"thread": self._serialize_thread_for_service(updated)}
 
     async def _begin_thread_closing_fence(self, store_id: str, tid: str, operation: str, deadline: float) -> None:
         while True:
@@ -6726,6 +6975,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     )
                 except Exception:
                     logger.debug("AppServer failed to clean goal attachments on delete for %s", tid, exc_info=True)
+                prior_cwd_raw = (
+                    str(getattr(prior_record, "execution_cwd", "") or getattr(prior_record, "workspace_root", "") or "").strip()
+                    if prior_record is not None
+                    else ""
+                )
+                prior_cwd = Path(prior_cwd_raw).expanduser() if prior_cwd_raw else None
+                await self._run_thread_session_end_hooks(
+                    tid,
+                    session=session,
+                    cwd=prior_cwd,
+                    reason="other",
+                )
                 self._loaded_threads.discard(tid)
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
@@ -6786,6 +7047,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         subscribers = self._thread_subscribers.get(tid)
         will_unload = not subscribers or subscribers == {session}
         if will_unload:
+            if tid in self._loaded_threads or bool(subscribers):
+                await self._run_thread_session_end_hooks(
+                    tid,
+                    session=session,
+                    reason="other",
+                )
             rt = self._thread_runtimes.get((self._store_id(), tid))
             realtime_rt = getattr(rt, "realtime_runtime", None) if rt is not None else None
             if realtime_rt is not None:
@@ -7432,8 +7699,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if not turn_id or active.turn_id == turn_id:
                 by_id.setdefault(active.turn_id, active)
         for active in by_id.values():
+            active.interrupt_requested = True
             active.accepting_steer = False
             active.turn_input_queue.seal_and_drain_commands()
+            if active.run_context is not None:
+                active.run_context.cancel_reason = "user_interrupted"
             active.cancel_event.set()
             if (
                 active.task is not None
@@ -8355,7 +8625,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
         return {
-            "thread": _serialize_thread(
+            "thread": self._serialize_thread_for_service(
                 saved,
                 include_turns=False,
                 active_turn_ids=self._active_turn_ids_for(tid),

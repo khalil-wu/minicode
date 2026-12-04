@@ -13,14 +13,21 @@ from backend.permissions.grants import permission_context_with_grants
 async def review_tool_request(request, context, registry):
     tool = request.prepared_tool if request.prepared_tool is not None else registry.get_tool(request.tool_name)
     browser_strict = isinstance(tool, BrowserControlTool) and tool.requires_strict_approval
+    native_review = (
+        getattr(tool, "requires_native_guardian_review", False) is True
+        or getattr(request, "native_tool_review", False) is True
+    )
     service = context.run_context.guardian_review_service if context.run_context is not None else None
     if service is None:
         if browser_strict:
             from backend.agent.guardian.contract import GuardianReviewError
             raise GuardianReviewError("session", "The original WebMCP call requires its configured automatic approval reviewer")
+        if native_review:
+            from backend.agent.guardian.contract import GuardianReviewError
+            raise GuardianReviewError("session", f"The native tool {request.tool_name} requires its configured automatic approval reviewer")
         return None
     permission = permission_context_with_grants(context.permission, context)
-    if browser_strict:
+    if browser_strict or native_review:
         permission = replace(permission, strict_auto_review=True)
     parent = context.model_execution
     settings = parent.config.config_layer_stack.effective_config() if parent is not None and parent.config.config_layer_stack is not None else {}
@@ -32,10 +39,6 @@ async def review_tool_request(request, context, registry):
         and settings.get("approvals_reviewer", "user") == "auto_review"
     ):
         return None
-    native_review = (
-        getattr(tool, "requires_native_guardian_review", False) is True
-        or getattr(request, "native_tool_review", False) is True
-    )
     mcp_metadata = None
     if isinstance(tool, MCPToolProxy):
         mcp_metadata = {"server": tool.server_name, "tool_name": tool._tool_def.name,
@@ -48,8 +51,6 @@ async def review_tool_request(request, context, registry):
         mcp_metadata = tool.browser_site_tool_approval()
     elif request.tool_name not in {"run_command", "apply_patch", "write_file", "edit_file"} and not native_review:
         return None
-    if native_review:
-        permission = replace(permission, strict_auto_review=True)
     owned = replace(context, tool_call_id=request.tool_call_id, authorization_digest=request.digest,
         authorization_policy_identity=request.policy_identity,
         permission=permission)

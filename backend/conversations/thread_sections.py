@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
+import time
 
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.sidebar_order import replace_visible_slots
@@ -88,8 +89,22 @@ class ThreadSectionStore:
                 raise ValueError("The destination item changed before this move")
             if before_move is not None:
                 before_move()
+            prev_section = next((section for section in sections if item_key in section["item_keys"]), None)
+            prev_entered_at = None
+            if (
+                prev_section is not None
+                and destination is not None
+                and prev_section["id"] == destination["id"]
+                and isinstance(prev_section.get("item_entered_at"), dict)
+            ):
+                raw_ts = prev_section["item_entered_at"].get(item_key)
+                if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+                    prev_entered_at = int(raw_ts)
             for section in sections:
                 section["item_keys"] = [key for key in section["item_keys"] if key != item_key]
+                entered_map = section.get("item_entered_at")
+                if isinstance(entered_map, dict):
+                    entered_map.pop(item_key, None)
             if destination is not None:
                 position = (
                     (len(destination["item_keys"]) if append else 0)
@@ -97,6 +112,11 @@ class ThreadSectionStore:
                     else destination["item_keys"].index(before_item_key)
                 )
                 destination["item_keys"].insert(position, item_key)
+                entered_map = destination.get("item_entered_at")
+                if not isinstance(entered_map, dict):
+                    entered_map = {}
+                    destination["item_entered_at"] = entered_map
+                entered_map[item_key] = prev_entered_at if prev_entered_at is not None else int(time.time())
             self._write(sections)
 
     def move_thread(self, conversation_id, section_id, *, before_item_key=None, append=False):
@@ -150,7 +170,13 @@ class ThreadSectionStore:
             sections = self._read()
             section = next((item for item in sections if source_key in item["item_keys"]), None)
             if section is not None:
-                section["item_keys"].insert(section["item_keys"].index(source_key) + 1, "thread:" + destination_id)
+                dest_key = "thread:" + destination_id
+                section["item_keys"].insert(section["item_keys"].index(source_key) + 1, dest_key)
+                entered_map = section.get("item_entered_at")
+                if not isinstance(entered_map, dict):
+                    entered_map = {}
+                    section["item_entered_at"] = entered_map
+                entered_map[dest_key] = int(time.time())
                 self._write(sections)
 
     def find_thread_placement(self, conversation_id):
@@ -170,6 +196,9 @@ class ThreadSectionStore:
                 return False
             for section in sections:
                 section["item_keys"] = [item for item in section["item_keys"] if item != key]
+                entered_map = section.get("item_entered_at")
+                if isinstance(entered_map, dict):
+                    entered_map.pop(key, None)
             existing = destination["item_keys"]
             existing_set = set(existing)
             target_before = before_item_key if before_item_key is not None and before_item_key in existing_set else None
@@ -192,6 +221,11 @@ class ThreadSectionStore:
                             target_before = existing[prev_pos + 1]
             position = len(existing) if target_before is None else existing.index(target_before)
             existing.insert(position, key)
+            entered_map = destination.get("item_entered_at")
+            if not isinstance(entered_map, dict):
+                entered_map = {}
+                destination["item_entered_at"] = entered_map
+            entered_map[key] = int(time.time())
             self._write(sections)
             return True
 
@@ -203,4 +237,62 @@ class ThreadSectionStore:
                 return
             for section in sections:
                 section["item_keys"] = [item for item in section["item_keys"] if item != key]
+                entered_map = section.get("item_entered_at")
+                if isinstance(entered_map, dict):
+                    entered_map.pop(key, None)
             self._write(sections)
+
+    def thread_section_map(self):
+        """Return `{thread_id: (section_metadata, section_entered_at_sec)}` for custom sections."""
+        mapping = {}
+        with file_mutation_locks([self.path]):
+            for section in self._read():
+                section_meta = {
+                    "id": section["id"],
+                    "name": section["name"],
+                    "appearance": deepcopy(section.get("appearance")),
+                }
+                entered_map = section.get("item_entered_at") if isinstance(section.get("item_entered_at"), dict) else {}
+                for item_key in section.get("item_keys", ()):
+                    if isinstance(item_key, str) and item_key.startswith("thread:"):
+                        tid = item_key[7:]
+                        raw_ts = entered_map.get(item_key)
+                        entered_at = (
+                            int(raw_ts)
+                            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)
+                            else None
+                        )
+                        mapping[tid] = (section_meta, entered_at)
+        return mapping
+
+    def thread_section_for(self, conversation_id, *, pinned=False, pinned_entered_at=None):
+        """Return `(section_metadata | None, section_entered_at_sec | None)` for one thread."""
+        key = "thread:" + conversation_id
+        with file_mutation_locks([self.path]):
+            for section in self._read():
+                if key in section.get("item_keys", ()):
+                    entered_map = section.get("item_entered_at") if isinstance(section.get("item_entered_at"), dict) else {}
+                    raw_ts = entered_map.get(key)
+                    entered_at = (
+                        int(raw_ts)
+                        if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)
+                        else None
+                    )
+                    return (
+                        {
+                            "id": section["id"],
+                            "name": section["name"],
+                            "appearance": deepcopy(section.get("appearance")),
+                        },
+                        entered_at,
+                    )
+        if pinned:
+            return (
+                {
+                    "id": BUILTIN_PINNED_SECTION_ID,
+                    "name": BUILTIN_PINNED_SECTION_NAME,
+                    "appearance": None,
+                },
+                int(pinned_entered_at) if isinstance(pinned_entered_at, (int, float)) and not isinstance(pinned_entered_at, bool) else None,
+            )
+        return None, None

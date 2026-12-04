@@ -298,8 +298,20 @@ class NodeReplReviewEvidence:
         self.retained_bytes += response.retained_bytes
         self.responses.append(response)
 
-    def accept_mcp_result(self, *, server: str, tool: str, source, call_id: str, result, execution) -> None:
-        if source.kind != "code_mode" or server not in {"node_repl", "cua_repl"} or result.is_error:
+    def accept_mcp_result(
+        self,
+        *,
+        server: str,
+        tool: str,
+        source,
+        call_id: str,
+        result,
+        execution,
+        connector_id: str | None = None,
+    ) -> None:
+        from backend.mcp.registry import is_node_repl_backed_connector
+
+        if source.kind != "code_mode" or not is_node_repl_backed_connector(server, connector_id) or result.is_error:
             return
         mode = evidence_mode(execution)
         if mode is NodeReplEvidenceMode.DISABLED and not self.image_capture_enabled:
