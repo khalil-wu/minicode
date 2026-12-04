@@ -8,6 +8,19 @@ const { FILE_OPEN_TARGET_IDS, fileOpenTarget, fileOpenTargets } = require("./ope
 const { availableSounds, isNotificationSound } = require("./notification-sounds");
 const reasoningEffortOptions = require("./reasoning-effort-options.json");
 
+const DEFAULT_SIDEBAR_WIDTH = 275;
+const MIN_SIDEBAR_WIDTH = 240;
+const MAX_SIDEBAR_WIDTH = 520;
+
+// Codex 5-group context coexistence exemption matrix (400187.2ef54b8a93.js@1525661).
+const SHORTCUT_COEXISTENCE_GROUPS = Object.freeze([
+  Object.freeze(["closeTab", "closeWindow"]),
+  Object.freeze(["goToLine", "focusBrowserAddressBar", "browserAddress"]),
+  Object.freeze(["browser.bookmarkPage", "presentation.duplicateSelection"]),
+  Object.freeze(["file.goToDefinition", "navigateForward"]),
+  Object.freeze(["composer.toggleDictation", "globalDictationHold", "globalDictationSingleTap"]),
+]);
+
 const DEFAULT_PREFERENCES = Object.freeze({
   fileOpenTarget: "minicode",
   fileOpenTargetPerPath: {},
@@ -16,7 +29,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   defaultTaskDirectory: path.join(os.homedir(), "Documents", "MiniCode"),
   defaultPermissionMode: "confirm",
   showFullAccess: false,
-  showContextWindowUsage: false,
+  showContextWindowUsage: true,
   enabledReasoningEfforts: reasoningEffortOptions.default,
   localeOverride: null,
   terminalShell: process.platform === "win32" ? "powershell" : "system",
@@ -25,6 +38,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   permissionNotifications: true,
   questionNotifications: true,
   dotNotifications: true,
+  mutedThreadIds: [],
   notificationSound: "default",
   autoArchiveAfterDays: 0,
   localHistoryCompression: false,
@@ -34,6 +48,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   popoutWindowProjectlessDefault: false,
   petVisibility: "always-visible",
   openAvatarOverlayShortcut: null,
+  shortcutKeymap: {},
   confettiEnabled: false,
   autoDownloadUpdates: false,
   autoInstallUpdatesWhenIdle: false,
@@ -111,6 +126,87 @@ const OPTIONS = {
 const DICTATION_SERVICE_KEYS = ["speechEnabled", "speechProvider", "speechModel", "speechLanguage", "microphoneId"];
 const DICTATION_KEYS = [...DICTATION_SERVICE_KEYS, "dictationDictionary"];
 const MCP_DEEP_LINK_SERVER_PREFIX = "mcp-deep-link-server:";
+const isShortcutKeymap = (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof k !== "string" || !k.trim()) return false;
+    if (v === null || typeof v === "string") continue;
+    if (Array.isArray(v) && v.every(item => typeof item === "string")) continue;
+    return false;
+  }
+  return true;
+};
+
+function normalizeShortcutChordForConflict(binding) {
+  if (typeof binding !== "string") return "";
+  const trimmed = binding.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .split(/\s+/)
+    .map((chord) => {
+      const parts = chord.split("+").map((p) => p.trim()).filter(Boolean);
+      if (parts.length === 0) return "";
+      const key = parts.pop();
+      const mods = new Set(parts.map((mod) => {
+        const lower = mod.toLowerCase();
+        if (["cmd", "command", "meta", "mod", "cmdorctrl", "commandorcontrol", "ctrl", "control"].includes(lower)) {
+          return lower === "ctrl" || lower === "control" ? "ctrl" : "mod";
+        }
+        if (lower === "option" || lower === "alt") return "alt";
+        if (lower === "shift") return "shift";
+        return lower;
+      }));
+      const normKey = key.toLowerCase().replace(/^digit(\d)$/, "$1").replace(/^key([a-z])$/, "$1");
+      return [...[...mods].sort(), normKey].join("+");
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
+function canShortcutsCoexist(actionA, actionB) {
+  if (!actionA || !actionB || actionA === actionB) return true;
+  // Dictation hold and single-tap are mutually exclusive with each other even though both
+  // coexist with composer.toggleDictation.
+  if (
+    (actionA === "globalDictationHold" && actionB === "globalDictationSingleTap")
+    || (actionA === "globalDictationSingleTap" && actionB === "globalDictationHold")
+  ) {
+    return false;
+  }
+  return SHORTCUT_COEXISTENCE_GROUPS.some((group) => group.includes(actionA) && group.includes(actionB));
+}
+
+function detectShortcutConflicts(keymap = {}, { extraBindings = {} } = {}) {
+  const combined = { ...keymap, ...extraBindings };
+  const ownersByChord = new Map();
+  for (const [action, raw] of Object.entries(combined)) {
+    const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw.trim() ? [raw] : []);
+    for (const binding of list) {
+      const normalized = normalizeShortcutChordForConflict(binding);
+      if (!normalized) continue;
+      const owners = ownersByChord.get(normalized) || [];
+      if (!owners.includes(action)) owners.push(action);
+      ownersByChord.set(normalized, owners);
+    }
+  }
+  const conflicts = [];
+  for (const [binding, actions] of ownersByChord.entries()) {
+    if (actions.length < 2) continue;
+    const conflictingPairs = [];
+    for (let i = 0; i < actions.length; i += 1) {
+      for (let j = i + 1; j < actions.length; j += 1) {
+        if (!canShortcutsCoexist(actions[i], actions[j])) {
+          conflictingPairs.push([actions[i], actions[j]]);
+        }
+      }
+    }
+    if (conflictingPairs.length > 0) {
+      conflicts.push({ binding, actions, pairs: conflictingPairs });
+    }
+  }
+  return conflicts;
+}
+
 const isPlainStringMap = (value, keyCheck = null) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   for (const [k, v] of Object.entries(value)) {
@@ -138,6 +234,14 @@ function init(file, defaults = {}) {
   if (!isPlainStringMap(preferences.preferredUrlViewers, key => key.startsWith(MCP_DEEP_LINK_SERVER_PREFIX) && key.length > MCP_DEEP_LINK_SERVER_PREFIX.length)) {
     preferences.preferredUrlViewers = {};
   }
+  if (!Array.isArray(preferences.mutedThreadIds)) {
+    preferences.mutedThreadIds = [];
+  } else {
+    preferences.mutedThreadIds = [...new Set(preferences.mutedThreadIds.filter(id => typeof id === "string" && id.trim()).map(id => id.trim()))];
+  }
+  if (!isShortcutKeymap(preferences.shortcutKeymap)) {
+    preferences.shortcutKeymap = {};
+  }
 }
 
 function getPreferences() {
@@ -145,6 +249,8 @@ function getPreferences() {
     ...preferences,
     preferredViewers: { ...preferences.preferredViewers },
     preferredUrlViewers: { ...preferences.preferredUrlViewers },
+    mutedThreadIds: [...preferences.mutedThreadIds],
+    shortcutKeymap: { ...preferences.shortcutKeymap },
     defaultTaskDirectory: preferences.defaultTaskDirectory ?? defaultTaskDirectory,
     taskDirectoryOverride: preferences.defaultTaskDirectory,
   };
@@ -152,11 +258,51 @@ function getPreferences() {
 
 function initializeSidebarWidth(legacyWidth) {
   if (preferences.sidebarWidth === undefined && Number.isFinite(legacyWidth) && legacyWidth > 0) {
-    const width = Math.max(240, Math.min(legacyWidth, 520));
+    const width = Math.max(MIN_SIDEBAR_WIDTH, Math.min(legacyWidth, MAX_SIDEBAR_WIDTH));
     try { setPreferences({ sidebarWidth: width }); }
     catch (error) { return { width, error: error.message }; }
   }
-  return { width: Number.isFinite(preferences.sidebarWidth) ? Math.max(240, Math.min(preferences.sidebarWidth, 520)) : 340 };
+  return { width: Number.isFinite(preferences.sidebarWidth) ? Math.max(MIN_SIDEBAR_WIDTH, Math.min(preferences.sidebarWidth, MAX_SIDEBAR_WIDTH)) : DEFAULT_SIDEBAR_WIDTH };
+}
+
+function getMutedThreadIds() {
+  return [...preferences.mutedThreadIds];
+}
+
+function isThreadMuted(threadId) {
+  const id = typeof threadId === "string" ? threadId.trim() : "";
+  return Boolean(id && preferences.mutedThreadIds.includes(id));
+}
+
+function muteThread(threadId) {
+  const id = typeof threadId === "string" ? threadId.trim() : "";
+  if (!id) throw new Error("Thread id is required to mute notifications.");
+  if (preferences.mutedThreadIds.includes(id)) return getMutedThreadIds();
+  setPreferences({ mutedThreadIds: [...preferences.mutedThreadIds, id] });
+  return getMutedThreadIds();
+}
+
+function unmuteThread(threadId) {
+  const id = typeof threadId === "string" ? threadId.trim() : "";
+  if (!id) throw new Error("Thread id is required to unmute notifications.");
+  if (!preferences.mutedThreadIds.includes(id)) return getMutedThreadIds();
+  setPreferences({ mutedThreadIds: preferences.mutedThreadIds.filter(item => item !== id) });
+  return getMutedThreadIds();
+}
+
+function getShortcutKeymap() {
+  return { ...preferences.shortcutKeymap };
+}
+
+function updateShortcutKeymap(patch = {}) {
+  if (!isShortcutKeymap(patch)) throw new Error("Unsupported desktop preference: shortcutKeymap");
+  const next = { ...preferences.shortcutKeymap };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null || v === "") delete next[k];
+    else next[k] = Array.isArray(v) ? [...v] : v;
+  }
+  setPreferences({ shortcutKeymap: next });
+  return getShortcutKeymap();
 }
 
 function getDictationPreferences() {
@@ -165,10 +311,12 @@ function getDictationPreferences() {
 
 function setPreferences(patch) {
   for (const [key, value] of Object.entries(patch)) {
-    if (key === "sidebarWidth" && Number.isFinite(value) && value >= 240 && value <= 520) continue;
+    if (key === "sidebarWidth" && Number.isFinite(value) && value >= MIN_SIDEBAR_WIDTH && value <= MAX_SIDEBAR_WIDTH) continue;
     if (key === "popoutWindowShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
     if (key === "openAvatarOverlayShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
     if (key === "miniQuickChatHotkey" && (value === null || typeof value === "string")) continue;
+    if (key === "mutedThreadIds" && Array.isArray(value) && value.every(id => typeof id === "string" && id.trim().length > 0)) continue;
+    if (key === "shortcutKeymap" && isShortcutKeymap(value)) continue;
     if (key === "defaultTaskDirectory" && (value === null || typeof value === "string" && path.isAbsolute(value))) continue;
     if (key === "notificationSound" && isNotificationSound(value)) continue;
     if (key === "preferredViewers" && isPlainStringMap(value)) continue;
@@ -184,6 +332,12 @@ function setPreferences(patch) {
   }
   if (Object.hasOwn(normalizedPatch, "preferredUrlViewers")) {
     normalizedPatch.preferredUrlViewers = { ...normalizedPatch.preferredUrlViewers };
+  }
+  if (Object.hasOwn(normalizedPatch, "mutedThreadIds")) {
+    normalizedPatch.mutedThreadIds = [...new Set(normalizedPatch.mutedThreadIds.map(id => id.trim()).filter(Boolean))];
+  }
+  if (Object.hasOwn(normalizedPatch, "shortcutKeymap")) {
+    normalizedPatch.shortcutKeymap = { ...normalizedPatch.shortcutKeymap };
   }
   const next = { ...preferences, ...normalizedPatch,
     dictationConfiguredFields: [...new Set([...preferences.dictationConfiguredFields, ...DICTATION_SERVICE_KEYS.filter(key => Object.hasOwn(patch, key))])] };
@@ -425,4 +579,33 @@ function readDesktopFeatureGate(gate, { preferencesSnapshot = getPreferences(), 
   return preferencesSnapshot?.miniQuickChatEnabled === true;
 }
 
-module.exports = { init, getPreferences, initializeSidebarWidth, getDictationPreferences, setPreferences, migrateDictationPreferences, preferredFileOpenTarget, setPreferredFileOpenTarget, fileOpenTarget, fileOpenTargets, terminalShellTargets, resolveTerminalShell, shouldNotify, needsCloseConfirmation, readDesktopFeatureGate, DEFAULT_PREFERENCES };
+module.exports = {
+  init,
+  getPreferences,
+  initializeSidebarWidth,
+  getDictationPreferences,
+  setPreferences,
+  migrateDictationPreferences,
+  preferredFileOpenTarget,
+  setPreferredFileOpenTarget,
+  fileOpenTarget,
+  fileOpenTargets,
+  terminalShellTargets,
+  resolveTerminalShell,
+  shouldNotify,
+  needsCloseConfirmation,
+  readDesktopFeatureGate,
+  getMutedThreadIds,
+  isThreadMuted,
+  muteThread,
+  unmuteThread,
+  getShortcutKeymap,
+  updateShortcutKeymap,
+  canShortcutsCoexist,
+  detectShortcutConflicts,
+  SHORTCUT_COEXISTENCE_GROUPS,
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  DEFAULT_PREFERENCES,
+};

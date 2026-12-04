@@ -801,7 +801,20 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:pets:updateCustomPet", withMainSender("minicode:pets:updateCustomPet", async (_event, request) => (await ctx.getPetManager()).updateCustomPet(request)));
   ipcMain.handle("minicode:pets:toggleMini", withMainSender("minicode:pets:toggleMini", async () => (await ctx.getPetManager()).toggleMini()));
-  ipcMain.handle("minicode:pets:setNotificationMuted", withMainSender("minicode:pets:setNotificationMuted", async (_event, request) => (await ctx.getPetManager()).setNotificationMuted(request)));
+  ipcMain.handle("minicode:pets:setNotificationMuted", withMainSender("minicode:pets:setNotificationMuted", async (_event, request) => {
+    const state = await (await ctx.getPetManager()).setNotificationMuted(request);
+    if (request && typeof request.conversationId === "string" && request.conversationId.trim() && typeof request.muted === "boolean") {
+      try {
+        if (request.muted) ctx.desktopPreferences?.muteThread?.(request.conversationId);
+        else ctx.desktopPreferences?.unmuteThread?.(request.conversationId);
+        const mutedThreadIds = ctx.desktopPreferences?.getMutedThreadIds?.() ?? state.mutedConversationIds ?? [];
+        for (const window of ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || []) {
+          window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
+        }
+      } catch { /* ignore secondary preference sync errors */ }
+    }
+    return state;
+  }));
   ipcMain.handle("minicode:pets:openFolder", withMainSender("minicode:pets:openFolder", async () => (await ctx.getPetManager()).openFolder()));
   ipcMain.handle("minicode:pets:getSprite", withMainSender("minicode:pets:getSprite", async (_event, id) => (await ctx.getPetManager()).getSprite(id)));
   ipcMain.handle("minicode:pets:publishActivity", withMainSender("minicode:pets:publishActivity", async (event, activity) => {
@@ -1231,6 +1244,49 @@ function registerIpcHandlers() {
     }
     return ctx.openNotificationSettings();
   }));
+  const syncThreadMuteState = async (conversationId, muted) => {
+    const id = typeof conversationId === "string" ? conversationId.trim() : "";
+    if (!id) throw new Error("Thread id is required.");
+    const mutedThreadIds = muted
+      ? (ctx.desktopPreferences?.muteThread?.(id) ?? [id])
+      : (ctx.desktopPreferences?.unmuteThread?.(id) ?? []);
+    if (typeof ctx.getPetManager === "function") {
+      try {
+        const manager = await ctx.getPetManager();
+        manager?.setNotificationMuted?.({ conversationId: id, muted });
+      } catch { /* pet manager may not be initialized in headless tests */ }
+    }
+    if (muted && typeof hideDesktopNotifications === "function") {
+      try { hideDesktopNotifications({ conversationId: id }, null); } catch { /* ignore */ }
+    }
+    const windows = ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
+    for (const window of windows) {
+      window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
+    }
+    if (typeof ctx.desktopPreferences?.getPreferences === "function") {
+      const snapshot = await preferencesSnapshot();
+      for (const window of windows) window.webContents?.send?.("minicode:preferences:changed", snapshot);
+    }
+    return { conversationId: id, muted, mutedThreadIds };
+  };
+  ipcMain.handle("minicode:notifications:muteThread", withMainSender("minicode:notifications:muteThread", (_event, conversationId) => syncThreadMuteState(conversationId, true)));
+  ipcMain.handle("minicode:notifications:unmuteThread", withMainSender("minicode:notifications:unmuteThread", (_event, conversationId) => syncThreadMuteState(conversationId, false)));
+  ipcMain.handle("minicode:notifications:isThreadMuted", withMainSender("minicode:notifications:isThreadMuted", (_event, conversationId) => {
+    return Boolean(ctx.desktopPreferences?.isThreadMuted?.(conversationId));
+  }));
+  ipcMain.handle("minicode:notifications:getMutedThreads", withMainSender("minicode:notifications:getMutedThreads", () => {
+    return ctx.desktopPreferences?.getMutedThreadIds?.() ?? [];
+  }));
+  ipcMain.handle("minicode:shortcuts:checkConflicts", withMainSender("minicode:shortcuts:checkConflicts", (_event, payload = {}) => {
+    const keymap = payload?.keymap && typeof payload.keymap === "object"
+      ? payload.keymap
+      : (ctx.desktopPreferences?.getShortcutKeymap?.() ?? {});
+    const extraBindings = payload?.extraBindings && typeof payload.extraBindings === "object" ? payload.extraBindings : {};
+    return {
+      conflicts: ctx.desktopPreferences?.detectShortcutConflicts?.(keymap, { extraBindings }) ?? [],
+      coexistenceGroups: ctx.desktopPreferences?.SHORTCUT_COEXISTENCE_GROUPS ?? [],
+    };
+  }));
   const preferencesSnapshot = () => ({ ...ctx.desktopPreferences.getPreferences(), systemLocale: app.getLocale() });
   let discoveringPreferenceTargets;
   const preferenceTargets = () => {
@@ -1389,6 +1445,11 @@ function registerIpcHandlers() {
           try { ctx.desktopPreferences.setPreferences(rollback); } catch { /* ignore rollback error */ }
           throw error;
         }
+      }
+    }
+    if ("shortcutKeymap" in patch && patch.shortcutKeymap && typeof patch.shortcutKeymap === "object") {
+      if (typeof ctx.dictationHotkeys?.syncFromKeymap === "function") {
+        await ctx.dictationHotkeys.syncFromKeymap(patch.shortcutKeymap);
       }
     }
     const snapshot = await preferencesSnapshot();
@@ -1885,8 +1946,14 @@ function registerIpcHandlers() {
     ctx.onStartupScreenDismissed?.(getWin(event));
     return true;
   }));
-  ipcMain.handle("minicode:diagnostics:export", withMainSender("minicode:diagnostics:export", () => {
-    return typeof exportDesktopDiagnostics === "function" ? exportDesktopDiagnostics() : {};
+  ipcMain.handle("minicode:diagnostics:export", withMainSender("minicode:diagnostics:export", (event, options) => {
+    return typeof exportDesktopDiagnostics === "function" ? exportDesktopDiagnostics(options, getWin(event)) : {};
+  }));
+  ipcMain.handle("minicode:diagnostics:reveal", withMainSender("minicode:diagnostics:reveal", (_event, archivePath) => {
+    if (typeof ctx.revealDiagnosticArchive !== "function") {
+      throw new Error("Reveal diagnostic archive action unavailable.");
+    }
+    return ctx.revealDiagnosticArchive(archivePath);
   }));
 
   // -----------------------------------------------------------------------

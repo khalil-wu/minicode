@@ -221,12 +221,62 @@ const DESKTOP_LOG_FLUSH_INTERVAL_MS = 250;
 const DESKTOP_LOG_FLUSH_BATCH_SIZE = 50;
 const DESKTOP_LOG_FLUSH_BATCH_BYTES = 64 * 1024;
 const DESKTOP_LOG_MAX_BUFFER_BYTES = 1024 * 1024;
+const DESKTOP_LOG_RING_MAX_BYTES = 4 * 1024 * 1024;
 
 let desktopLogQueue = [];
 let desktopLogQueuedBytes = 0;
+let desktopLogRing = [];
+let desktopLogRingBytes = 0;
 let desktopLogFlushTimer = null;
 let desktopLogFlushChain = Promise.resolve();
 let desktopLogEnsuredDir = "";
+
+function pushDesktopLogRingLine(line) {
+  const text = String(line || "");
+  if (!text) return;
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes >= DESKTOP_LOG_RING_MAX_BYTES) {
+    const truncated = Buffer.from(text, "utf8").subarray(bytes - DESKTOP_LOG_RING_MAX_BYTES).toString("utf8");
+    desktopLogRing = [truncated];
+    desktopLogRingBytes = Buffer.byteLength(truncated, "utf8");
+    return;
+  }
+  while (desktopLogRing.length > 0 && desktopLogRingBytes + bytes > DESKTOP_LOG_RING_MAX_BYTES) {
+    const dropped = desktopLogRing.shift();
+    desktopLogRingBytes -= Buffer.byteLength(dropped, "utf8");
+  }
+  desktopLogRing.push(text);
+  desktopLogRingBytes += bytes;
+}
+
+function getDesktopLogRingText(maxBytes = DESKTOP_LOG_RING_MAX_BYTES) {
+  const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+    ? Math.min(DESKTOP_LOG_RING_MAX_BYTES, Math.floor(Number(maxBytes)))
+    : DESKTOP_LOG_RING_MAX_BYTES;
+  if (desktopLogRing.length === 0) return "";
+  if (desktopLogRingBytes <= limit) return desktopLogRing.join("");
+  const selected = [];
+  let total = 0;
+  for (let i = desktopLogRing.length - 1; i >= 0; i -= 1) {
+    const entry = desktopLogRing[i];
+    const size = Buffer.byteLength(entry, "utf8");
+    if (total + size > limit) {
+      if (selected.length === 0) {
+        selected.push(Buffer.from(entry, "utf8").subarray(size - limit).toString("utf8"));
+      }
+      break;
+    }
+    selected.push(entry);
+    total += size;
+  }
+  selected.reverse();
+  return selected.join("");
+}
+
+function clearDesktopLogRing() {
+  desktopLogRing = [];
+  desktopLogRingBytes = 0;
+}
 
 function getDesktopLogPath() {
   return path.join(app.getPath("userData"), "desktop.log");
@@ -318,6 +368,7 @@ function flushDesktopLogSync() {
 function appendDesktopLog(message) {
   try {
     const line = `[${new Date().toISOString()}] ${String(message)}\n`;
+    pushDesktopLogRingLine(line);
     const bytes = Buffer.byteLength(line, "utf8");
     while (desktopLogQueue.length > 0 && desktopLogQueuedBytes + bytes > DESKTOP_LOG_MAX_BUFFER_BYTES) {
       const dropped = desktopLogQueue.shift();
@@ -383,6 +434,7 @@ module.exports = {
   BACKEND_HOST,
   BINARY_READ_DENY_EXTENSIONS,
   DESKTOP_LOG_MAX_BYTES,
+  DESKTOP_LOG_RING_MAX_BYTES,
 
   // Path / URL
   normalizeWithTrailingSeparator,
@@ -412,6 +464,8 @@ module.exports = {
   rotateDesktopLogIfOversized,
   rotateDesktopLogIfOversizedAsync,
   appendDesktopLog,
+  getDesktopLogRingText,
+  clearDesktopLogRing,
   flushDesktopLog,
   flushDesktopLogSync,
 };

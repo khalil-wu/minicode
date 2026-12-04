@@ -22,6 +22,17 @@ const DEFAULT_WINDOW_STATE = {
   isFullScreen: false,
 };
 
+const WINDOW_GEOMETRY_TOKENS = Object.freeze({
+  toolbarHeight: 46,
+  compactHeaderHeight: 44,
+  windowsTitleBarHeight: 36,
+  trafficLightX: 16,
+  trafficLightHeight: 14,
+  defaultSidebarWidth: desktopPreferences.DEFAULT_SIDEBAR_WIDTH ?? 275,
+  minSidebarWidth: desktopPreferences.MIN_SIDEBAR_WIDTH ?? 240,
+  maxSidebarWidth: desktopPreferences.MAX_SIDEBAR_WIDTH ?? 520,
+});
+
 function windowButtonPosition(zoomFactor) {
   const headerHeight = arguments.length > 1 && Number.isFinite(Number(arguments[1])) ? Number(arguments[1]) : 46;
   return { x: 16, y: Math.round((headerHeight * zoomFactor - 14) / 2) };
@@ -734,6 +745,8 @@ function readWindowStatePublic() {
 module.exports = {
   init,
   DEFAULT_WINDOW_STATE,
+  WINDOW_GEOMETRY_TOKENS,
+  windowButtonPosition,
 
   // Window state
   readWindowState: readWindowStatePublic,

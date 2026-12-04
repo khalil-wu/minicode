@@ -969,3 +969,39 @@ test("W8DT1-09: aligned menu commands dispatch new-temporary-chat, full-view, cy
   assert.equal(mainSource.includes("status.openai.com"), false, "Help menu must not retain status.openai.com links");
   assert.match(mainSource, /function syncDockMenu\(\)[\s\S]*app\.dock\.setMenu\(/);
 });
+
+test("W10APP-04: Copy Session ID native menu command copies active session id and dispatches copy-session-id through preload", () => {
+  const copied = [];
+  const hEn = applicationMenuHarness("en-US", "darwin", {
+    clipboard: { writeText: (text) => copied.push(text) },
+  });
+  hEn.setApplicationMenuState(hEn.owner, { activeConversationId: "conv-session-42", terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false });
+  const copySessionItem = submenu(hEn, "file").find((item) => item.id === "minicode-shortcut-copySessionId");
+  assert.ok(copySessionItem, "File menu must register minicode-shortcut-copySessionId");
+  assert.equal(copySessionItem.label, "Copy Session ID");
+  assert.equal(hEn.executeApplicationMenuAction(hEn.owner, "copySessionId"), true);
+  assert.equal(copied.at(-1), "conv-session-42");
+  assert.equal(hEn.events.at(-1).channel, "minicode:menu:copy-session-id");
+
+  const hZh = applicationMenuHarness("zh-CN", "darwin", {
+    clipboard: { writeText: (text) => copied.push(text) },
+  });
+  assert.equal(submenu(hZh, "file").find((item) => item.id === "minicode-shortcut-copySessionId")?.label, "复制会话 ID");
+
+  // Verify preload forwards minicode:menu:copy-session-id -> window DOM event "copy-session-id"
+  const listeners = new Map();
+  const dispatched = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({
+      ipcRenderer: { on: (channel, callback) => listeners.set(channel, callback), sendSync: () => ({}) },
+      contextBridge: { exposeInMainWorld() {} },
+    }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: "darwin", arch: "arm64" },
+    window: { dispatchEvent: (event) => dispatched.push(event.type) },
+    Event: class { constructor(type) { this.type = type; } },
+    console,
+  });
+  assert.equal(listeners.has("minicode:menu:copy-session-id"), true);
+  listeners.get("minicode:menu:copy-session-id")();
+  assert.ok(dispatched.includes("copy-session-id"));
+});

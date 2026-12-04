@@ -204,3 +204,136 @@ test("existing native focus and blur publish their actual owner state", () => {
   focused = false; owner.emit("blur");
   assert.deepEqual(observed.map(([channel, state]) => [channel, state.isFocused]), [["minicode:window:state", true], ["minicode:window:state", false]]);
 });
+
+test("W9FDR-16 & W10UX-11: kind=dot respects dotNotifications + syncs dock badge/dotEvent and muteThread/unmuteThread suppress OS popups two-way", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-dot-mute-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  preferences.init(path.join(root, "preferences.json"), { dotNotifications: true });
+
+  const shown = [];
+  const badges = [];
+  const dotEvents = [];
+  let flashed = 0;
+  const owner = {
+    isFocused: () => false,
+    isDestroyed: () => false,
+    flashFrame: () => { flashed += 1; },
+    webContents: { send: (channel, payload) => { if (channel === "minicode:notifications:dotEvent") dotEvents.push(payload); } },
+  };
+  class FakeNotification extends EventEmitter {
+    static isSupported() { return true; }
+    constructor(payload) { super(); this.payload = payload; }
+    show() { shown.push(this); }
+    close() { this.emit("close"); }
+  }
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const start = source.indexOf("const desktopNotifications = new Map();");
+  const end = source.indexOf("\n// ---------------------------------------------------------------------------", start);
+  const context = vm.createContext({
+    Notification: FakeNotification,
+    desktopPreferences: preferences,
+    DESKTOP_ICON_PATH: "fixture-icon",
+    notificationSounds: { playSound: () => Promise.resolve(true) },
+    app: { getPath: () => root, dock: { setBadge: (value) => badges.push(value) } },
+    process: { platform: "darwin" },
+    appendDesktopLog: () => {},
+    windowManager: { getMainWindows: () => [owner], getFocusedMainWindow: () => owner, focusMainWindow: () => {} },
+    normalizeDeepLinkTarget: (target) => target,
+    dispatchDeepLink: () => {},
+  });
+  vm.runInContext(source.slice(start, end) + ";globalThis.api={showDesktopNotification,hideDesktopNotifications};", context);
+
+  // 1) kind: "dot" delivers OS notification, updates dock badge, flashes frame, broadcasts dotEvent
+  assert.equal(context.api.showDesktopNotification({
+    kind: "dot",
+    dotId: "dot-1",
+    title: "Background task update",
+    body: "Build ready for review",
+    target: { kind: "conversation", conversationId: "thread-dot-1" },
+  }, owner), true);
+  assert.equal(shown.length, 1);
+  assert.equal(badges.at(-1), "1");
+  assert.equal(flashed, 1);
+  assert.equal(dotEvents.at(-1).type, "delivered");
+  assert.equal(dotEvents.at(-1).unreadDotCount, 1);
+  assert.equal(dotEvents.at(-1).conversationId, "thread-dot-1");
+
+  // Hiding clears dock badge and emits cleared dotEvent
+  assert.equal(context.api.hideDesktopNotifications({ conversationId: "thread-dot-1" }, owner), 1);
+  assert.equal(badges.at(-1), "");
+  assert.equal(dotEvents.at(-1).type, "cleared");
+  assert.equal(dotEvents.at(-1).unreadDotCount, 0);
+
+  // Disabling dotNotifications suppresses kind="dot"
+  preferences.setPreferences({ dotNotifications: false });
+  assert.equal(context.api.showDesktopNotification({
+    kind: "dot",
+    dotId: "dot-2",
+    title: "Suppressed dot",
+    body: "Should not deliver",
+    target: { kind: "conversation", conversationId: "thread-dot-1" },
+  }, owner), false);
+  assert.equal(shown.length, 1);
+
+  // 2) Thread-level mute/unmute suppresses OS notifications & restores delivery when unmuted
+  preferences.setPreferences({ dotNotifications: true, permissionNotifications: true });
+  preferences.muteThread("thread-muted-1");
+  assert.equal(preferences.isThreadMuted("thread-muted-1"), true);
+  assert.equal(context.api.showDesktopNotification({
+    kind: "permission",
+    title: "Approval needed",
+    body: "Muted thread must be silent",
+    target: { kind: "conversation", conversationId: "thread-muted-1" },
+  }, owner), false);
+  assert.equal(context.api.showDesktopNotification({
+    kind: "dot",
+    dotId: "dot-muted",
+    title: "Muted dot",
+    body: "Muted thread dot must be silent",
+    target: { kind: "conversation", conversationId: "thread-muted-1" },
+  }, owner), false);
+  assert.equal(shown.length, 1);
+
+  preferences.unmuteThread("thread-muted-1");
+  assert.equal(preferences.isThreadMuted("thread-muted-1"), false);
+  assert.equal(context.api.showDesktopNotification({
+    kind: "permission",
+    title: "Approval needed",
+    body: "Unmuted thread delivers",
+    target: { kind: "conversation", conversationId: "thread-muted-1" },
+  }, owner), true);
+  assert.equal(shown.length, 2);
+
+  // 3) Verify IPC + preload two-way mute/unmute channels
+  const handlers = new Map();
+  const broadcasts = [];
+  const mainFrame = { url: "file:///minicode/index.html" };
+  const wc = { mainFrame, getURL: () => mainFrame.url, send: (ch, p) => broadcasts.push({ ch, p }) };
+  const fakeWin = { webContents: wc, isDestroyed: () => false };
+  const petMutes = [];
+  const ipcBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: ipcBox, process, console,
+    require: (name) => name === "electron"
+      ? { app: { getLocale: () => "en-US" }, ipcMain: { on() {}, handle: (ch, fn) => handlers.set(ch, fn) } }
+      : require(name),
+  });
+  ipcBox.exports.init({
+    desktopPreferences: preferences,
+    getWindowForSender: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    getPreferenceWindows: () => [fakeWin],
+    getWindowRecord: () => ({ windowInstanceId: "notif-win" }),
+    getPetManager: async () => ({ setNotificationMuted: (req) => { petMutes.push(req); return { mutedConversationIds: req.muted ? [req.conversationId] : [] }; } }),
+    hideDesktopNotifications: context.api.hideDesktopNotifications,
+  });
+  ipcBox.exports.registerIpcHandlers();
+  const ev = { sender: wc, senderFrame: mainFrame };
+  const mutedRes = await handlers.get("minicode:notifications:muteThread")(ev, "thread-ipc-9");
+  assert.equal(mutedRes.muted, true);
+  assert.equal(await handlers.get("minicode:notifications:isThreadMuted")(ev, "thread-ipc-9"), true);
+  assert.deepEqual({ ...petMutes.at(-1) }, { conversationId: "thread-ipc-9", muted: true });
+  assert.ok(broadcasts.some((b) => b.ch === "minicode:notifications:mutedThreadsChanged" && b.p.includes("thread-ipc-9")));
+  await handlers.get("minicode:notifications:unmuteThread")(ev, "thread-ipc-9");
+  assert.equal(await handlers.get("minicode:notifications:isThreadMuted")(ev, "thread-ipc-9"), false);
+});

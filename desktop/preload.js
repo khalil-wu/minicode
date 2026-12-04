@@ -536,6 +536,41 @@ const runtimeConfig = {
     },
     notify: (payload) => ipcRenderer.invoke("minicode:notify", payload),
     hideNotifications: (selector) => ipcRenderer.invoke("minicode:notifications:hide", selector),
+    muteThread: (conversationId) => ipcRenderer.invoke("minicode:notifications:muteThread", conversationId),
+    unmuteThread: (conversationId) => ipcRenderer.invoke("minicode:notifications:unmuteThread", conversationId),
+    isThreadMuted: (conversationId) => ipcRenderer.invoke("minicode:notifications:isThreadMuted", conversationId),
+    getMutedThreads: () => ipcRenderer.invoke("minicode:notifications:getMutedThreads"),
+    onMutedThreadsChanged: (callback) => {
+      const listener = (_event, ids) => callback(ids);
+      ipcRenderer.on("minicode:notifications:mutedThreadsChanged", listener);
+      return () => ipcRenderer.removeListener("minicode:notifications:mutedThreadsChanged", listener);
+    },
+    onDotNotification: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("minicode:notifications:dotEvent", listener);
+      return () => ipcRenderer.removeListener("minicode:notifications:dotEvent", listener);
+    },
+    notifications: {
+      notify: (payload) => ipcRenderer.invoke("minicode:notify", payload),
+      hide: (selector) => ipcRenderer.invoke("minicode:notifications:hide", selector),
+      muteThread: (conversationId) => ipcRenderer.invoke("minicode:notifications:muteThread", conversationId),
+      unmuteThread: (conversationId) => ipcRenderer.invoke("minicode:notifications:unmuteThread", conversationId),
+      isThreadMuted: (conversationId) => ipcRenderer.invoke("minicode:notifications:isThreadMuted", conversationId),
+      getMutedThreads: () => ipcRenderer.invoke("minicode:notifications:getMutedThreads"),
+      onMutedThreadsChanged: (callback) => {
+        const listener = (_event, ids) => callback(ids);
+        ipcRenderer.on("minicode:notifications:mutedThreadsChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:notifications:mutedThreadsChanged", listener);
+      },
+      onDotNotification: (callback) => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:notifications:dotEvent", listener);
+        return () => ipcRenderer.removeListener("minicode:notifications:dotEvent", listener);
+      },
+    },
+    shortcuts: {
+      checkConflicts: (keymap, extraBindings) => ipcRenderer.invoke("minicode:shortcuts:checkConflicts", { keymap, extraBindings }),
+    },
     getNotificationPermissionStatus: () => ipcRenderer.invoke("minicode:notifications:getPermissionStatus"),
     openNotificationSettings: () => ipcRenderer.invoke("minicode:notifications:openSettings"),
     notificationPermissionsSupported: process.platform === "darwin" || process.platform === "win32",
@@ -612,7 +647,18 @@ const runtimeConfig = {
     },
     openDeepLink: (target) => ipcRenderer.invoke("minicode:deepLink:open", target),
     diagnostics: {
-      export: () => ipcRenderer.invoke("minicode:diagnostics:export"),
+      export: (options) => (
+        options === undefined
+          ? ipcRenderer.invoke("minicode:diagnostics:export")
+          : ipcRenderer.invoke("minicode:diagnostics:export", options)
+      ),
+      reveal: (archivePath) => ipcRenderer.invoke("minicode:diagnostics:reveal", archivePath),
+      revealDiagnosticArchive: (archivePath) => ipcRenderer.invoke("minicode:diagnostics:reveal", archivePath),
+      onProgress: (callback) => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:diagnostics:progress", listener);
+        return () => ipcRenderer.removeListener("minicode:diagnostics:progress", listener);
+      },
     },
     platformInfo: {
       isDesktop: true,
@@ -897,7 +943,7 @@ if (process.contextIsolated) {
   ipcRenderer.on("minicode:menu:redo-app-action", () => window.dispatchEvent(new Event("redo-app-action")));
   ipcRenderer.on("minicode:menu:image-preview-zoom", (_event, detail) => window.dispatchEvent(new CustomEvent("image-preview-zoom", { detail })));
   ipcRenderer.on("minicode:pets:refreshed", () => window.dispatchEvent(new Event("pets:refreshed")));
-  for (const event of ["new-project", "new-temporary-chat", "toggle-full-view", "cycle-layout", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
+  for (const event of ["new-project", "new-temporary-chat", "toggle-full-view", "cycle-layout", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "copy-session-id", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
     ipcRenderer.on(`minicode:menu:${event}`, () => window.dispatchEvent(new Event(event)));
   }
   ipcRenderer.on("minicode:menu:close-tab", (_event, detail) => {

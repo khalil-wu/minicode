@@ -428,3 +428,81 @@ test("W10DW4-06: macOS dictation stopped auto-recovery uses exponential backoff,
   await manager.recheck();
   assert.equal((await manager.get()).listenerStatus, "ready");
 });
+
+test("W11DESK-16: dictation-hotkeys syncs bidirectionally with preferences.shortcutKeymap, deduplicates colliding legacy pairs, and self-heals on macOS activate/focus", async (t) => {
+  const preferences = require("./preferences");
+  const { createDictationHotkeys } = require("./dictation-hotkeys");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough, Writable } = require("node:stream");
+
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-dictation-keymap-"));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  preferences.init(path.join(userData, "preferences.json"));
+  // Seed colliding legacy dictation-hotkeys.json (same chord for hold & toggle)
+  fs.writeFileSync(path.join(userData, "dictation-hotkeys.json"), JSON.stringify({ holdHotkey: "Alt+D", toggleHotkey: "Alt+D" }));
+
+  const appEmitter = Object.assign(new EventEmitter(), { isPackaged: false, getPath: () => userData });
+  let listenerState = "ready";
+  let permissionsCalls = 0;
+  const worker = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() { this.emit("exit", 0); } });
+  worker.stdin = new Writable({
+    write(chunk, _enc, done) {
+      const msg = JSON.parse(String(chunk));
+      if (msg.op === "configure") {
+        listenerState = "ready";
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: { listenerStatus: listenerState } }) + "\n");
+      } else if (msg.op === "permissions") {
+        permissionsCalls += 1;
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: { listenerStatus: listenerState, inputMonitoring: "granted", accessibility: true } }) + "\n");
+      } else if (msg.op === "shutdown") {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: {} }) + "\n");
+        queueMicrotask(() => worker.emit("exit", 0));
+      } else {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: {} }) + "\n");
+      }
+      done();
+    },
+  });
+  const manager = createDictationHotkeys({
+    app: appEmitter,
+    globalShortcut: { register: () => true, unregister: () => {} },
+    systemPreferences: { getMediaAccessStatus: () => "granted" },
+    shell: { openExternal: async () => {} },
+    getMainWindows: () => [],
+    getFocusedMainWindow: () => null,
+    getFocusedWebContents: () => null,
+    openSetupWindow: async () => {},
+    preferences,
+    platform: "darwin",
+    spawnWorker: () => {
+      queueMicrotask(() => worker.stdout.write(JSON.stringify({ kind: "ready", listenerStatus: "ready" }) + "\n"));
+      return worker;
+    },
+  });
+  t.after(() => manager.dispose());
+
+  const initial = await manager.get();
+  // Legacy colliding pair deduplicated cleanly and synced into preferences.shortcutKeymap
+  assert.equal(initial.holdHotkey, "Alt+D");
+  assert.equal(initial.toggleHotkey, "");
+  assert.equal(preferences.getShortcutKeymap().globalDictationHold, "Alt+D");
+
+  // Reverse sync from main shortcutKeymap updates dictation-hotkeys
+  const synced = await manager.syncFromKeymap({ globalDictationHold: "Alt+Shift+D", globalDictationSingleTap: "Alt+Shift+T" });
+  assert.equal(synced.holdHotkey, "Alt+Shift+D");
+  assert.equal(synced.toggleHotkey, "Alt+Shift+T");
+  assert.equal(preferences.getShortcutKeymap().globalDictationHold, "Alt+Shift+D");
+  assert.equal(preferences.getShortcutKeymap().globalDictationSingleTap, "Alt+Shift+T");
+
+  // macOS app activate triggers automatic recheck self-healing when listener stopped
+  listenerState = "stopped";
+  const beforeRechecks = permissionsCalls;
+  appEmitter.emit("activate");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.ok(permissionsCalls > beforeRechecks, "macOS app activate must trigger dictation listener recheck");
+  assert.equal((await manager.get()).listenerStatus, "ready");
+
+  await manager.dispose();
+  assert.equal(appEmitter.listenerCount("activate"), 0, "dispose must detach macOS activate listener");
+  assert.equal(appEmitter.listenerCount("browser-window-focus"), 0, "dispose must detach macOS focus listener");
+});

@@ -268,3 +268,26 @@ test("UI13-10 & W8DT1-14: setWindowTitle updates native title safely and isTrust
   assert.equal(isTrustedRendererUrl(appTarget, "app://evil/index.html"), false);
   assert.equal(isTrustedRendererUrl(appTarget, "https://evil.example/"), false);
 });
+
+test("UI-03 & W8VIS-11: macOS trafficLightPosition and geometry tokens align with Codex v26.1120 (46px/44px headers, 275px sidebar, context usage ring default true)", (t) => {
+  const { WINDOW_GEOMETRY_TOKENS, windowButtonPosition } = require("./window-manager");
+  const preferences = require("./preferences");
+
+  assert.equal(WINDOW_GEOMETRY_TOKENS.toolbarHeight, 46);
+  assert.equal(WINDOW_GEOMETRY_TOKENS.compactHeaderHeight, 44);
+  assert.equal(WINDOW_GEOMETRY_TOKENS.windowsTitleBarHeight, 36);
+  assert.equal(WINDOW_GEOMETRY_TOKENS.defaultSidebarWidth, 275);
+  assert.deepEqual(windowButtonPosition(1, 46), { x: 16, y: 16 });
+  assert.deepEqual(windowButtonPosition(1, 44), { x: 16, y: 15 });
+  assert.deepEqual(windowButtonPosition(1.25, 46), { x: 16, y: 22 });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w8vis11-prefs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "preferences.json");
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().showContextWindowUsage, true);
+  assert.equal(preferences.initializeSidebarWidth().width, 275);
+  preferences.setPreferences({ showContextWindowUsage: false });
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().showContextWindowUsage, false);
+});
