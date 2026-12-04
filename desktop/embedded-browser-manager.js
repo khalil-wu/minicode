@@ -1,6 +1,6 @@
 "use strict";
 
-const { WebContentsView, app, dialog, session, shell, Menu } = require("electron");
+const { WebContentsView, app, dialog, ipcMain, session, shell, Menu } = require("electron");
 const net = require("node:net");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
@@ -1162,6 +1162,18 @@ async function promptAutomaticDownloads(entry, item, origin) {
 function configureGuestSession(session) {
   if (!session || configuredSessions.has(session)) return;
   configuredSessions.add(session);
+  if (ipcMain && typeof ipcMain.on === "function") {
+    if (ipcMain.listenerCount("minicode:browserWebMcp:getPolicy") === 0) {
+      ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => {
+        event.returnValue = getWebMcpPolicy(event, request);
+      });
+    }
+    if (ipcMain.listenerCount("minicode:browserAnnotation:getPolicy") === 0) {
+      ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => {
+        event.returnValue = getAnnotationPolicy(event, request);
+      });
+    }
+  }
   loadBrowserSettings();
   session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => (
     sitePermissionAllowed(webContents, permission, requestingOrigin, details)
@@ -3161,9 +3173,9 @@ function closeEntry(entry) {
     try { mainWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
   }
   views.delete(entry.key);
-  entriesByWebContentsId.delete(entry.view.webContents.id);
+  if (entry.view?.webContents) entriesByWebContentsId.delete(entry.view.webContents.id);
   if (activeViewIds.get(entry.windowInstanceId) === requestedId) activeViewIds.delete(entry.windowInstanceId);
-  if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
+  if (entry.view?.webContents && !entry.view.webContents.isDestroyed()) entry.view.webContents.close();
   if (entry.presented) onMenuStateChanged(mainWindow);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("minicode:embeddedBrowser:event", {

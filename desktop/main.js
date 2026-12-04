@@ -1370,12 +1370,14 @@ windowManager.init({
     dictationHotkeys.releaseWindow(record.dictationSenderId);
     appshots.releaseWindow(record.dictationSenderId);
     void releaseWindowResources(record);
-    const orphanedDeepLinks = pendingDeepLinksByWindow.get(record.windowInstanceId);
-    if (orphanedDeepLinks?.length) {
-      pendingDeepLinksByWindow.delete(record.windowInstanceId);
-      for (const entry of orphanedDeepLinks) {
-        entry.windowInstanceId = null;
-        unassignedPendingDeepLinks.push(entry);
+    if (typeof pendingDeepLinksByWindow !== "undefined") {
+      const orphanedDeepLinks = pendingDeepLinksByWindow.get(record.windowInstanceId);
+      if (orphanedDeepLinks?.length) {
+        pendingDeepLinksByWindow.delete(record.windowInstanceId);
+        for (const entry of orphanedDeepLinks) {
+          entry.windowInstanceId = null;
+          unassignedPendingDeepLinks.push(entry);
+        }
       }
     }
     if (appQuitRequested && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) app.quit();
@@ -1637,7 +1639,7 @@ async function drainDesktopResources() {
     petManager = null;
     petInitialization = null;
     if (remoteDesktop) await remoteDesktop.close();
-    threadCatalogStore.close();
+    if (typeof threadCatalogStore !== "undefined" && threadCatalogStore) threadCatalogStore.close();
     await backendSidecar.stopBackendSidecar();
     if (backendSidecar.getBackendProcess()) throw new Error("The backend is still running; rollback data cannot be prepared.");
     const bridgeStop = embeddedBrowserBridge.stop();

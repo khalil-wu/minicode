@@ -56,15 +56,18 @@ const handleMouseSideButton = event => {
     });
   }
 };
-for (const type of ["mousedown", "mouseup", "auxclick"]) {
-  window.addEventListener(type, handleMouseSideButton, true);
+const sideButtonTarget = typeof window !== "undefined" ? window : null;
+if (sideButtonTarget && typeof sideButtonTarget.addEventListener === "function") {
+  for (const type of ["mousedown", "mouseup", "auxclick"]) {
+    sideButtonTarget.addEventListener(type, handleMouseSideButton, true);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Web image drag capture for dragging page images into composer (BROWSER-03)
 // ---------------------------------------------------------------------------
 document.addEventListener("dragstart", event => {
-  if (!event.isTrusted) return;
+  if (!event.isTrusted || typeof HTMLImageElement === "undefined") return;
   const img = event.target instanceof HTMLImageElement
     ? event.target
     : event.composedPath().find(node => node instanceof HTMLImageElement);
@@ -88,17 +91,19 @@ document.addEventListener("dragend", event => {
 // ---------------------------------------------------------------------------
 // Preload-level WebMCP policy query (Codex get-browser-webmcp-policy)
 // ---------------------------------------------------------------------------
-try {
-  const webMcpPolicy = ipcRenderer.sendSync("minicode:browserWebMcp:getPolicy", { origin: location.origin });
-  if (webMcpPolicy && typeof webMcpPolicy === "object") {
-    globalThis.__miniCodeWebMcpPolicy = webMcpPolicy;
-  }
-} catch {}
+if (typeof window !== "undefined") {
+  try {
+    const webMcpPolicy = ipcRenderer.sendSync("minicode:browserWebMcp:getPolicy", { origin: location.origin });
+    if (webMcpPolicy && typeof webMcpPolicy === "object") {
+      globalThis.__miniCodeWebMcpPolicy = webMcpPolicy;
+    }
+  } catch {}
+}
 
 // ---------------------------------------------------------------------------
 // In-page ShadowDOM Annotation / Comment / Design Mode Runtime (BROWSER-01)
 // ---------------------------------------------------------------------------
-(function mountBrowserCommentRuntime() {
+if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
   let policy = { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true };
   try {
     const queried = ipcRenderer.sendSync("minicode:browserAnnotation:getPolicy", { origin: location.origin });
@@ -325,7 +330,7 @@ try {
     }
   }
 
-  ipcRenderer.on("minicode:browserAnnotation:command", (_event, command) => {
+  if (typeof ipcRenderer.on === "function") ipcRenderer.on("minicode:browserAnnotation:command", (_event, command) => {
     if (!command || typeof command !== "object") return;
     if (command.type === "set-state") {
       if ("mode" in command) setMode(command.mode);

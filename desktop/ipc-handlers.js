@@ -882,6 +882,10 @@ function registerIpcHandlers() {
   ipcMain.on("minicode:browserNav:mouseNavigation", (event, request) => { ctx.embeddedBrowserManager.handleMouseNavigation?.(event, request); });
   ipcMain.on("minicode:browserImageDrag:started", (event, request) => { ctx.embeddedBrowserManager.handleImageDragStarted?.(event, request); });
   ipcMain.on("minicode:browserImageDrag:ended", (event, request) => { ctx.embeddedBrowserManager.handleImageDragEnded?.(event, request); });
+  if (typeof ipcMain.removeAllListeners === "function") {
+    ipcMain.removeAllListeners("minicode:browserAnnotation:getPolicy");
+    ipcMain.removeAllListeners("minicode:browserWebMcp:getPolicy");
+  }
   ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.getAnnotationPolicy?.(event, request) ?? { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true }; });
   ipcMain.on("minicode:browserAnnotation:event", (event, request) => { ctx.embeddedBrowserManager.handleAnnotationEvent?.(event, request); });
   ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.getWebMcpPolicy?.(event, request) ?? { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } }; });
