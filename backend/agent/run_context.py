@@ -177,11 +177,13 @@ class RunContext:
     turn_terminal_receipt: asyncio.Future[dict[str, Any]] | None = None
     turn_started_receipt: asyncio.Future[dict[str, Any]] | None = None
     active_final_output_json_schema: dict[str, Any] | None = None
+    apply_pending_turn_settings: Callable[[], Awaitable[None]] | None = None
     conversation_revision: int | None = None
     close_turn_inputs: Callable[[], None] | None = None
     initial_scheduled_input: ScheduledInputCommand | RealtimeDelegationCommand | None = None
     persist_consumed_turn_input: Callable[..., Any] | None = None
     acknowledge_consumed_turn_input: Callable[..., Any] | None = None
+    staged_pending_turn_inputs: list[Any] = field(default_factory=list)
     previous_turn_aborted: bool = False
     toolset_policy: ToolsetPolicy | None = None
     session_toolset_policy: ToolsetPolicy | None = None

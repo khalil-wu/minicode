@@ -394,4 +394,6 @@ class GuardianRuntime:
             return
         self.closed = True
         await self.session.aclose()
-        await self.llm.aclose()
+        close_llm = getattr(self.llm, "aclose", None)
+        if callable(close_llm):
+            await close_llm()

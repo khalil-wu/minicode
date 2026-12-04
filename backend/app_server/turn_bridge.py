@@ -91,6 +91,14 @@ class ActiveTurn:
     interrupt_hook_fired: bool = False
     finalizing: bool = False
     run_context: Any | None = None
+    completed_event: asyncio.Event = field(default_factory=asyncio.Event)
+    context_builder: Any | None = None
+    sdk_session: Any | None = None
+    live_settings: dict[str, Any] = field(default_factory=dict)
+    pending_settings_updates: list[dict[str, Any]] = field(default_factory=list)
+    drained_pending_inputs: list[Any] = field(default_factory=list)
+    output_schema: dict[str, Any] | None = None
+    turn_settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -1256,16 +1264,493 @@ def build_restored_context_builder(
     return builder
 
 
+_ALLOWED_REASONING_EFFORTS: frozenset[str] = frozenset(
+    {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "off"}
+)
+_ALLOWED_REASONING_SUMMARIES: frozenset[str] = frozenset({"auto", "concise", "detailed", "none"})
+_ALLOWED_SERVICE_TIERS: frozenset[str] = frozenset({"fast", "flex", "default", "ultrafast"})
+_ALLOWED_APPROVALS_REVIEWERS: frozenset[str] = frozenset({"user", "guardian_subagent", "auto_review"})
+_ALLOWED_RESPONSE_ITEM_TYPES: frozenset[str] = frozenset(
+    {
+        "message",
+        "function_call",
+        "function_call_output",
+        "custom_tool_call",
+        "custom_tool_call_output",
+        "reasoning",
+        "local_shell_call",
+        "web_search_call",
+        "compaction",
+        "ghost_snapshot",
+    }
+)
+
+
+def is_remote_http_image_url(raw_url: Any) -> bool:
+    if not isinstance(raw_url, str):
+        return False
+    lowered = raw_url.strip().lower()
+    return lowered.startswith("http://") or lowered.startswith("https://")
+
+
+def _extract_image_url_from_mapping(item: Mapping[str, Any]) -> str | None:
+    for key in ("url", "image_url", "imageUrl"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+        if isinstance(val, Mapping):
+            nested = val.get("url")
+            if isinstance(nested, str) and nested.strip():
+                return nested
+    return None
+
+
+def validate_user_input_image_urls(raw_input: Any) -> None:
+    """Reject remote http(s):// inline image URLs (Codex turn_processor.rs:23-38)."""
+    if not isinstance(raw_input, list):
+        return
+    for item in raw_input:
+        if not isinstance(item, Mapping):
+            continue
+        kind = str(item.get("type") or "").strip()
+        if kind in {"image", "input_image", "image_url"}:
+            url = _extract_image_url_from_mapping(item)
+            if url is not None and is_remote_http_image_url(url):
+                raise ValueError(
+                    "Remote image URLs are not supported; pass a local image path or data URL instead"
+                )
+
+
+def _validate_content_parts_image_urls(parts: Any, *, reject_audio_file: bool = False) -> None:
+    if not isinstance(parts, list):
+        return
+    for part in parts:
+        if not isinstance(part, Mapping):
+            continue
+        ptype = str(part.get("type") or "").strip()
+        if ptype in {"input_image", "image", "image_url"}:
+            url = _extract_image_url_from_mapping(part)
+            if url is not None and is_remote_http_image_url(url):
+                raise ValueError(
+                    "Remote image URLs are not supported in response items; use a data URL instead"
+                )
+        if reject_audio_file and ptype == "input_audio":
+            audio = part.get("audio")
+            if isinstance(audio, Mapping) and (
+                str(audio.get("type") or "").strip().lower() == "file"
+                or "file_id" in audio
+                or "fileId" in audio
+                or "path" in audio
+            ):
+                raise ValueError("Uploaded audio files must be submitted as turn input.")
+
+
+def validate_response_item_image_urls(items: Any) -> None:
+    """Reject remote http(s):// image URLs in Responses API items (turn_processor.rs:40-79)."""
+    if isinstance(items, Mapping):
+        items = [items]
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        itype = str(item.get("type") or "").strip()
+        if itype == "message":
+            _validate_content_parts_image_urls(item.get("content"))
+        elif itype in {"function_call_output", "custom_tool_call_output", "tool_output"}:
+            out = item.get("output")
+            if isinstance(out, list):
+                _validate_content_parts_image_urls(out)
+            elif isinstance(out, Mapping):
+                _validate_content_parts_image_urls(out.get("content") or out.get("items"))
+            _validate_content_parts_image_urls(item.get("content") or item.get("contentItems"))
+
+
+def validate_injected_response_item(item: Any) -> dict[str, Any]:
+    """Strictly validate one Responses API ResponseItem (codex inject.rs + turn_processor.rs)."""
+    if not isinstance(item, Mapping):
+        raise ValueError("each injected item must be a JSON object")
+    itype = str(item.get("type") or "").strip()
+    if not itype or itype not in _ALLOWED_RESPONSE_ITEM_TYPES:
+        raise ValueError(f"unsupported ResponseItem type: {itype or '<missing>'}")
+    if itype == "message":
+        role = str(item.get("role") or "").strip()
+        if role not in {"user", "assistant", "developer", "system"}:
+            raise ValueError(f"message ResponseItem has invalid role: {role or '<missing>'}")
+        content = item.get("content")
+        if not isinstance(content, (list, str)):
+            raise ValueError("message ResponseItem requires content array or string")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, Mapping) or not str(part.get("type") or "").strip():
+                    raise ValueError("each message content item must be an object with 'type'")
+            _validate_content_parts_image_urls(content, reject_audio_file=True)
+    elif itype == "function_call":
+        name = str(item.get("name") or "").strip()
+        call_id = str(item.get("call_id") or item.get("callId") or "").strip()
+        if not name or not call_id:
+            raise ValueError("function_call ResponseItem requires non-empty name and call_id")
+        args = item.get("arguments")
+        if args is not None and not isinstance(args, (str, Mapping)):
+            raise ValueError("function_call arguments must be a JSON string or object")
+    elif itype == "custom_tool_call":
+        name = str(item.get("name") or "").strip()
+        call_id = str(item.get("call_id") or item.get("callId") or "").strip()
+        if not name or not call_id:
+            raise ValueError("custom_tool_call ResponseItem requires non-empty name and call_id")
+    elif itype in {"function_call_output", "custom_tool_call_output"}:
+        call_id = str(item.get("call_id") or item.get("callId") or "").strip()
+        if not call_id:
+            raise ValueError(f"{itype} ResponseItem requires non-empty call_id")
+        if "output" not in item:
+            raise ValueError(f"{itype} ResponseItem requires output")
+        validate_response_item_image_urls([item])
+    return copy.deepcopy(dict(item))
+
+
+def normalize_collaboration_mode(
+    raw_collab: Mapping[str, Any],
+    *,
+    selected_model: str = "",
+    selected_effort: str | None = None,
+) -> dict[str, Any]:
+    """Normalize Codex CollaborationMode and backfill built-in developer_instructions when None."""
+    from backend.agent.codex_prompts import _COLLABORATION_MODES
+
+    raw_mode = str(raw_collab.get("mode") or "default").strip().lower()
+    if raw_mode not in {"plan", "default"}:
+        raise ValueError(f"Unsupported collaborationMode.mode: {raw_mode}")
+    raw_settings = raw_collab.get("settings")
+    if raw_settings is not None and not isinstance(raw_settings, Mapping):
+        raise ValueError("collaborationMode.settings must be an object")
+    settings_map = dict(raw_settings or {})
+    raw_dev_inst = settings_map.get("developer_instructions")
+    if raw_dev_inst is None and "developerInstructions" in settings_map:
+        raw_dev_inst = settings_map.get("developerInstructions")
+    if raw_dev_inst is not None and not isinstance(raw_dev_inst, str):
+        raise ValueError("collaborationMode.settings.developer_instructions must be a string or null")
+    if raw_dev_inst is None or raw_dev_inst == "":
+        dev_inst = _COLLABORATION_MODES[raw_mode]
+    else:
+        dev_inst = raw_dev_inst
+    effort = (
+        settings_map.get("reasoning_effort")
+        if "reasoning_effort" in settings_map
+        else (
+            settings_map.get("reasoningEffort")
+            if "reasoningEffort" in settings_map
+            else selected_effort
+        )
+    )
+    if effort is not None:
+        if not isinstance(effort, str) or effort.strip().lower() not in _ALLOWED_REASONING_EFFORTS:
+            raise ValueError(f"Invalid collaborationMode reasoning_effort: {effort!r}")
+        effort = effort.strip().lower()
+    return {
+        "mode": raw_mode,
+        "settings": {
+            "model": str(settings_map.get("model") or selected_model or ""),
+            "reasoning_effort": effort,
+            "developer_instructions": dev_inst,
+        },
+    }
+
+
+def validate_and_normalize_additional_context(raw_ctx: Any) -> list[dict[str, str]]:
+    """Validate turn/start & turn/steer `additionalContext` entries (Untrusted / Application)."""
+    if raw_ctx is None:
+        return []
+    if not isinstance(raw_ctx, list):
+        raise ValueError("additionalContext must be an array of context items")
+    normalized: list[dict[str, str]] = []
+    for entry in raw_ctx:
+        if not isinstance(entry, Mapping):
+            raise ValueError("each additionalContext item must be an object")
+        raw_kind = str(entry.get("type") or entry.get("source") or "").strip().lower()
+        if raw_kind not in {"untrusted", "application"}:
+            raise ValueError(f"additionalContext item must specify type/source 'untrusted' or 'application', got {raw_kind!r}")
+        raw_text = entry.get("text") if "text" in entry else entry.get("content")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise ValueError("additionalContext item requires non-empty text/content")
+        normalized.append({"source": raw_kind, "content": raw_text})
+    return normalized
+
+
+def validate_and_normalize_output_schema(raw_schema: Any) -> dict[str, Any] | None:
+    if raw_schema is None:
+        return None
+    if not isinstance(raw_schema, Mapping):
+        raise ValueError("outputSchema must be a JSON Schema object")
+    return copy.deepcopy(dict(raw_schema))
+
+
+def validate_and_normalize_tool_output(
+    raw_tool_output: Any,
+    *,
+    has_non_empty_input: bool,
+) -> dict[str, Any] | None:
+    """Validate `turn/start` `toolOutput` (Codex turn_processor.rs:602-646)."""
+    if raw_tool_output is None:
+        return None
+    if not isinstance(raw_tool_output, Mapping):
+        raise ValueError("toolOutput must be an object")
+    if has_non_empty_input:
+        raise ValueError("toolOutput cannot be combined with non-empty input")
+    name = str(raw_tool_output.get("name") or "").strip()
+    if not name:
+        raise ValueError("toolOutput.name must be a non-empty string")
+    raw_ns = raw_tool_output.get("namespace")
+    if raw_ns is not None and not isinstance(raw_ns, str):
+        raise ValueError("toolOutput.namespace must be a string")
+    namespace = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
+    raw_call_id = raw_tool_output.get("callId") if "callId" in raw_tool_output else raw_tool_output.get("call_id")
+    call_id = str(raw_call_id).strip() if isinstance(raw_call_id, str) and raw_call_id.strip() else None
+    retain = bool(raw_tool_output.get("retain", False))
+    if "retain" in raw_tool_output and not isinstance(raw_tool_output.get("retain"), bool):
+        raise ValueError("toolOutput.retain must be a boolean")
+    output = raw_tool_output.get("output")
+    if output is None and "contentItems" in raw_tool_output:
+        output = raw_tool_output.get("contentItems")
+    if output is None and "content" in raw_tool_output:
+        output = raw_tool_output.get("content")
+    if output is None:
+        output = ""
+    validate_response_item_image_urls([{"type": "function_call_output", "call_id": call_id, "name": name, "output": output}])
+    return {
+        "name": name,
+        "namespace": namespace,
+        "call_id": call_id,
+        "output": copy.deepcopy(output),
+        "retain": retain,
+        "success": raw_tool_output.get("success"),
+    }
+
+
+def validate_and_normalize_permissions_profile(
+    raw_permissions: Any,
+    *,
+    has_sandbox_policy: bool,
+) -> dict[str, Any] | None:
+    """Validate `permissions` profile and enforce mutual exclusion with `sandboxPolicy`."""
+    if raw_permissions is None:
+        return None
+    if has_sandbox_policy:
+        raise ValueError("permissions and sandboxPolicy cannot both be set")
+    if not isinstance(raw_permissions, Mapping):
+        raise ValueError("permissions must be an object")
+    return copy.deepcopy(dict(raw_permissions))
+
+
+def validate_and_normalize_environments(raw_envs: Any) -> list[dict[str, Any]] | None:
+    if raw_envs is None:
+        return None
+    if not isinstance(raw_envs, list):
+        raise ValueError("environments must be an array of environment selections")
+    normalized: list[dict[str, Any]] = []
+    for entry in raw_envs:
+        if not isinstance(entry, Mapping):
+            raise ValueError("each environment selection must be an object")
+        env_id = str(entry.get("environmentId") or entry.get("environment_id") or entry.get("id") or "").strip()
+        if not env_id:
+            raise ValueError("each environment selection requires environmentId")
+        item: dict[str, Any] = {"environment_id": env_id}
+        raw_cwd = entry.get("cwd")
+        if raw_cwd is not None:
+            if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+                raise ValueError("environment cwd must be a non-empty string")
+            item["cwd"] = raw_cwd.strip()
+        raw_roots = entry.get("workspaceRoots") if "workspaceRoots" in entry else entry.get("workspace_roots")
+        if raw_roots is not None:
+            if not isinstance(raw_roots, list) or not all(isinstance(r, str) and r.strip() for r in raw_roots):
+                raise ValueError("environment workspaceRoots must be an array of non-empty strings")
+            item["workspace_roots"] = [r.strip() for r in raw_roots]
+        normalized.append(item)
+    return normalized
+
+
+def validate_and_normalize_runtime_workspace_roots(raw_roots: Any) -> list[str] | None:
+    if raw_roots is None:
+        return None
+    if not isinstance(raw_roots, list) or not all(isinstance(r, str) and r.strip() for r in raw_roots):
+        raise ValueError("runtimeWorkspaceRoots must be an array of non-empty strings")
+    return [r.strip() for r in raw_roots]
+
+
+def validate_turn_settings_fields(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize model/effort/summary/serviceTier/approvalsReviewer/personality/disabledPluginIds."""
+    out: dict[str, Any] = {}
+    if "model" in params and params["model"] is not None:
+        if not isinstance(params["model"], str) or not params["model"].strip():
+            raise ValueError("model must be a non-empty string")
+        out["model"] = params["model"].strip()
+    if "effort" in params and params["effort"] is not None:
+        if not isinstance(params["effort"], str) or params["effort"].strip().lower() not in _ALLOWED_REASONING_EFFORTS:
+            raise ValueError(f"Invalid effort: {params['effort']!r}")
+        out["effort"] = params["effort"].strip().lower()
+    if "summary" in params and params["summary"] is not None:
+        if not isinstance(params["summary"], str) or params["summary"].strip().lower() not in _ALLOWED_REASONING_SUMMARIES:
+            raise ValueError(f"Invalid summary: {params['summary']!r}")
+        out["summary"] = params["summary"].strip().lower()
+    if "serviceTier" in params:
+        raw_tier = params["serviceTier"]
+        if raw_tier is None:
+            out["service_tier"] = None
+            out["has_service_tier"] = True
+        elif isinstance(raw_tier, str) and raw_tier.strip().lower() in _ALLOWED_SERVICE_TIERS:
+            out["service_tier"] = raw_tier.strip().lower()
+            out["has_service_tier"] = True
+        else:
+            raise ValueError(f"Invalid serviceTier: {raw_tier!r}")
+    if "serviceTierForTurn" in params:
+        raw_turn_tier = params["serviceTierForTurn"]
+        if raw_turn_tier is None:
+            out["service_tier_for_turn"] = None
+            out["has_service_tier_for_turn"] = True
+        elif isinstance(raw_turn_tier, str) and raw_turn_tier.strip().lower() in _ALLOWED_SERVICE_TIERS:
+            out["service_tier_for_turn"] = raw_turn_tier.strip().lower()
+            out["has_service_tier_for_turn"] = True
+        else:
+            raise ValueError(f"Invalid serviceTierForTurn: {raw_turn_tier!r}")
+    if "approvalsReviewer" in params and params["approvalsReviewer"] is not None:
+        raw_rev = params["approvalsReviewer"]
+        if not isinstance(raw_rev, str) or raw_rev.strip().lower() not in _ALLOWED_APPROVALS_REVIEWERS:
+            raise ValueError(f"Invalid approvalsReviewer: {raw_rev!r}")
+        out["approvals_reviewer"] = raw_rev.strip().lower()
+    if "personality" in params and params["personality"] is not None:
+        if not isinstance(params["personality"], str):
+            raise ValueError("personality must be a string")
+        out["personality"] = params["personality"].strip() or None
+    if "disabledPluginIds" in params and params["disabledPluginIds"] is not None:
+        raw_disabled = params["disabledPluginIds"]
+        if not isinstance(raw_disabled, list) or not all(isinstance(x, str) for x in raw_disabled):
+            raise ValueError("disabledPluginIds must be an array of strings")
+        out["disabled_plugin_ids"] = [str(x) for x in raw_disabled]
+    return out
+
+
+def response_item_to_llm_message_and_v2(
+    item: Mapping[str, Any],
+) -> tuple[Any, dict[str, Any] | None]:
+    """Convert one validated Responses API ResponseItem into an LLMMessage and optional v2 ThreadItem."""
+    from backend.llm.base import LLMMessage
+
+    itype = str(item.get("type") or "").strip()
+    raw_copy = copy.deepcopy(dict(item))
+    if itype == "message":
+        role = str(item.get("role") or "user").strip()
+        raw_content = item.get("content")
+        text_parts: list[str] = []
+        v2_content: list[dict[str, Any]] = []
+        if isinstance(raw_content, str):
+            text_parts.append(raw_content)
+            v2_content.append({"type": "text", "text": raw_content})
+        elif isinstance(raw_content, list):
+            for part in raw_content:
+                if not isinstance(part, Mapping):
+                    continue
+                ptype = str(part.get("type") or "").strip()
+                if ptype in {"input_text", "output_text", "text"}:
+                    t = str(part.get("text") or "")
+                    text_parts.append(t)
+                    v2_content.append({"type": "text", "text": t})
+                elif ptype in {"input_image", "image", "image_url"}:
+                    url = _extract_image_url_from_mapping(part)
+                    if url:
+                        v2_content.append({"type": "image", "url": url})
+        text_joined = "\n".join(p for p in text_parts if p)
+        msg = LLMMessage(
+            role=role,
+            content=text_joined,
+            provider_items=[raw_copy],
+            is_user_input=(role == "user"),
+            content_kind="client_injected" if role == "developer" else "",
+            content_metadata={"client_authored": True} if role == "developer" else {},
+        )
+        v2_item: dict[str, Any] | None = None
+        item_id = str(item.get("id") or f"item_{uuid.uuid4().hex[:12]}").strip()
+        if role == "user":
+            v2_item = {"id": item_id, "type": "userMessage", "content": v2_content or [{"type": "text", "text": text_joined}]}
+        elif role == "assistant":
+            v2_item = {"id": item_id, "type": "agentMessage", "text": text_joined}
+        return msg, v2_item
+
+    if itype in {"function_call", "custom_tool_call"}:
+        from backend.llm.base import ToolCallEvent
+
+        call_id = str(item.get("call_id") or item.get("callId") or f"call_{uuid.uuid4().hex[:12]}").strip()
+        name = str(item.get("name") or "").strip()
+        raw_args = item.get("arguments") if itype == "function_call" else item.get("input")
+        if isinstance(raw_args, Mapping):
+            parsed_args: dict[str, Any] = copy.deepcopy(dict(raw_args))
+        elif isinstance(raw_args, str):
+            try:
+                loaded = json.loads(raw_args)
+                parsed_args = loaded if isinstance(loaded, dict) else {"input": raw_args}
+            except Exception:
+                parsed_args = {"patch": raw_args} if name == "apply_patch" else {"input": raw_args}
+        else:
+            parsed_args = {}
+        msg = LLMMessage(
+            role="assistant",
+            content="",
+            tool_calls=[ToolCallEvent(id=call_id, name=name, arguments=parsed_args)],
+            provider_items=[raw_copy],
+        )
+        return msg, None
+
+    if itype in {"function_call_output", "custom_tool_call_output"}:
+        call_id = str(item.get("call_id") or item.get("callId") or "").strip()
+        raw_out = item.get("output")
+        if isinstance(raw_out, str):
+            out_text = raw_out
+        else:
+            out_text = json.dumps(raw_out, ensure_ascii=False)
+        msg = LLMMessage(
+            role="tool",
+            content=out_text,
+            tool_call_id=call_id,
+            provider_items=[raw_copy],
+        )
+        return msg, None
+
+    if itype == "reasoning":
+        summary_parts = []
+        raw_summary = item.get("summary")
+        if isinstance(raw_summary, list):
+            for s in raw_summary:
+                if isinstance(s, Mapping) and isinstance(s.get("text"), str):
+                    summary_parts.append(s["text"])
+                elif isinstance(s, str):
+                    summary_parts.append(s)
+        msg = LLMMessage(
+            role="assistant",
+            content="",
+            thinking="\n".join(summary_parts),
+            provider_items=[raw_copy],
+        )
+        return msg, None
+
+    msg = LLMMessage(
+        role="assistant",
+        content="",
+        provider_items=[raw_copy],
+    )
+    return msg, None
+
+
 def _parse_turn_input(
     raw_input: Any,
     *,
     cwd: Path | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, str]]]:
     """Convert Codex v2 turn/start or turn/steer `input` items into prompt text, attachments, and selected skills."""
+    if raw_input is None:
+        return "", [], []
     if isinstance(raw_input, str):
         return raw_input, [], []
     if not isinstance(raw_input, list):
         raise ValueError("turn input must be a list of input items")
+    validate_user_input_image_urls(raw_input)
     text_parts: list[str] = []
     attachments: list[dict[str, Any]] = []
     skills: list[dict[str, str]] = []
@@ -2087,6 +2572,7 @@ async def run_thread_turn(
     context_builder: Any | None = None
     owned_model_runtime: ModelRuntime | None = None
     owned_llm_adapter: Any | None = None
+    extra_owned_adapters: list[Any] = []
     llm_lease_count = 1
     llm_resources_released = False
     run_context: Any | None = None
@@ -2440,8 +2926,34 @@ async def run_thread_turn(
         cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or service.default_workspace)
         active_turn.cwd = cwd
         prompt, attachments, selected_skills = _parse_turn_input(params.get("input"), cwd=cwd)
+        has_non_empty_input = bool(prompt.strip() or attachments or selected_skills)
+        tool_output_spec = validate_and_normalize_tool_output(
+            params.get("toolOutput"),
+            has_non_empty_input=has_non_empty_input,
+        )
+        output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
+        additional_context_items = validate_and_normalize_additional_context(params.get("additionalContext"))
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
+        permissions_override = validate_and_normalize_permissions_profile(
+            params.get("permissions"),
+            has_sandbox_policy=has_sandbox_param,
+        )
+        environments_override = validate_and_normalize_environments(params.get("environments"))
+        runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+        validated_settings = validate_turn_settings_fields(params)
+        active_turn.output_schema = copy.deepcopy(output_schema)
+
         config = await to_thread_cancel_safe(load_config, cwd=cwd)
 
+        stored_snapshot_early = getattr(record, "context_snapshot", None)
+        stored_settings_early = (
+            dict(stored_snapshot_early.get("app_server_settings") or {})
+            if isinstance(stored_snapshot_early, dict) and isinstance(stored_snapshot_early.get("app_server_settings"), dict)
+            else {}
+        )
         selection = dict(getattr(record, "model_selection", None) or {})
         model_overrides = resolve_model_override_params(params)
         selected_model = model_overrides.get("model") or str(selection.get("model") or "").strip()
@@ -2456,6 +2968,62 @@ async def run_thread_turn(
             if selected_effort:
                 llm_updates["reasoning_effort"] = selected_effort
             config = replace(config, llm=replace(config.llm, **llm_updates))
+
+        effective_summary = (
+            validated_settings["summary"]
+            if "summary" in validated_settings
+            else stored_settings_early.get("summary")
+        )
+        if validated_settings.get("has_service_tier_for_turn"):
+            effective_service_tier = validated_settings.get("service_tier_for_turn")
+        elif validated_settings.get("has_service_tier"):
+            effective_service_tier = validated_settings.get("service_tier")
+        else:
+            effective_service_tier = stored_settings_early.get("service_tier")
+        effective_reviewer = (
+            validated_settings.get("approvals_reviewer")
+            or stored_settings_early.get("approvals_reviewer")
+            or "user"
+        )
+        if effective_reviewer == "guardian_subagent":
+            effective_reviewer = "auto_review"
+        effective_personality = (
+            validated_settings["personality"]
+            if "personality" in validated_settings
+            else stored_settings_early.get("personality")
+        )
+        effective_disabled_plugins = (
+            validated_settings["disabled_plugin_ids"]
+            if "disabled_plugin_ids" in validated_settings
+            else stored_settings_early.get("disabled_plugin_ids")
+        )
+        if effective_personality:
+            base_dev = str(getattr(config, "developer_instructions", "") or "")
+            personality_marker = f"<personality>\n{effective_personality}\n</personality>"
+            if personality_marker not in base_dev:
+                merged_dev = f"{base_dev}\n\n{personality_marker}".strip() if base_dev else personality_marker
+                config = replace(config, developer_instructions=merged_dev)
+
+        from backend.llm.model_request_policy import ModelRequestPolicy, resolve_model_request_policy
+
+        base_policy = config.model_request_policy
+        if base_policy is None:
+            base_policy = resolve_model_request_policy(
+                config,
+                model=config.llm.model,
+                root_service_tier=effective_service_tier,
+            )
+        policy_updates: dict[str, Any] = {}
+        if effective_summary is not None:
+            policy_updates["reasoning_summary"] = effective_summary
+        if effective_service_tier is not None or validated_settings.get("has_service_tier_for_turn") or validated_settings.get("has_service_tier"):
+            policy_updates["service_tier"] = effective_service_tier
+        if output_schema is not None:
+            policy_updates["final_output_json_schema"] = copy.deepcopy(output_schema)
+        if policy_updates:
+            config = replace(config, model_request_policy=replace(base_policy, **policy_updates))
+        elif config.model_request_policy is None:
+            config = replace(config, model_request_policy=base_policy)
 
         turn_model_runtime = getattr(service, "model_runtime", None)
         llm_adapter = service.llm_factory(config) if callable(service.llm_factory) else None
@@ -2507,6 +3075,13 @@ async def run_thread_turn(
             else:
                 llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
             owned_llm_adapter = llm_adapter
+
+        apply_policy_fn = getattr(llm_adapter, "apply_model_request_policy", None)
+        if callable(apply_policy_fn) and config.model_request_policy is not None:
+            try:
+                apply_policy_fn(config.model_request_policy)
+            except Exception:
+                pass
 
         model_execution = ModelExecutionSnapshot.capture(config, llm_adapter)
         if model_execution.model_runtime is None and turn_model_runtime is not None:
@@ -2560,6 +3135,38 @@ async def run_thread_turn(
             cwd=cwd,
             thread_id=thread_id,
         )
+        effective_runtime_ws_roots = (
+            runtime_ws_roots_override
+            if runtime_ws_roots_override is not None
+            else stored_settings_early.get("runtime_workspace_roots")
+        )
+        if isinstance(effective_runtime_ws_roots, list) and effective_runtime_ws_roots:
+            existing_roots = tuple(getattr(permission_context, "additional_writable_roots", ()) or ())
+            extra_roots = tuple(Path(r).expanduser().resolve() for r in effective_runtime_ws_roots if isinstance(r, str) and r.strip())
+            if hasattr(permission_context, "additional_writable_roots"):
+                permission_context = replace(
+                    permission_context,
+                    additional_writable_roots=tuple(dict.fromkeys([*existing_roots, *extra_roots])),
+                )
+        effective_permissions_profile = (
+            permissions_override
+            if permissions_override is not None
+            else stored_settings_early.get("active_permission_profile")
+        )
+        if isinstance(effective_permissions_profile, Mapping):
+            fs_prof = effective_permissions_profile.get("fileSystem") or effective_permissions_profile.get("file_system")
+            if isinstance(fs_prof, Mapping):
+                prof_write = fs_prof.get("write")
+                if isinstance(prof_write, list) and hasattr(permission_context, "additional_writable_roots"):
+                    existing_roots = tuple(getattr(permission_context, "additional_writable_roots", ()) or ())
+                    prof_roots = tuple(Path(str(r)).expanduser().resolve() for r in prof_write if isinstance(r, str) and r.strip())
+                    permission_context = replace(
+                        permission_context,
+                        additional_writable_roots=tuple(dict.fromkeys([*existing_roots, *prof_roots])),
+                    )
+
+        settings_persisted_dirty = False
+        updated_settings = copy.deepcopy(dict(stored_settings_early))
         if "sandboxPolicy" in params and params["sandboxPolicy"] is not None:
             resolved_mode, resolved_approval, resolved_sandbox = resolve_thread_policy(
                 params,
@@ -2582,54 +3189,64 @@ async def run_thread_turn(
                 existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
             record.context_snapshot["app_server_policy"] = existing_app_policy
             record.permission_mode = resolved_mode
-            await to_thread_cancel_safe(repo.save_conversation, record)
+            updated_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"])) if isinstance(params["sandboxPolicy"], Mapping) else updated_settings.get("sandbox_policy")
+            updated_settings.pop("active_permission_profile", None)
+            settings_persisted_dirty = True
+        if permissions_override is not None:
+            updated_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
+            settings_persisted_dirty = True
+        if environments_override is not None:
+            updated_settings["environments"] = copy.deepcopy(environments_override)
+            settings_persisted_dirty = True
+        if runtime_ws_roots_override is not None:
+            updated_settings["runtime_workspace_roots"] = list(runtime_ws_roots_override)
+            settings_persisted_dirty = True
+        if "summary" in validated_settings:
+            updated_settings["summary"] = validated_settings["summary"]
+            settings_persisted_dirty = True
+        if validated_settings.get("has_service_tier"):
+            updated_settings["service_tier"] = validated_settings["service_tier"]
+            settings_persisted_dirty = True
+        if "approvals_reviewer" in validated_settings:
+            updated_settings["approvals_reviewer"] = validated_settings["approvals_reviewer"]
+            settings_persisted_dirty = True
+        if "personality" in validated_settings:
+            updated_settings["personality"] = validated_settings["personality"]
+            settings_persisted_dirty = True
+        if "disabled_plugin_ids" in validated_settings:
+            updated_settings["disabled_plugin_ids"] = list(validated_settings["disabled_plugin_ids"])
+            settings_persisted_dirty = True
+        if model_overrides:
+            record.model_selection = {**dict(getattr(record, "model_selection", None) or {}), **model_overrides}
+            settings_persisted_dirty = True
+
         raw_collab = params.get("collaborationMode")
         stored_snapshot = getattr(record, "context_snapshot", None)
-        stored_settings = (
-            stored_snapshot.get("app_server_settings")
-            if isinstance(stored_snapshot, dict) and isinstance(stored_snapshot.get("app_server_settings"), dict)
-            else {}
-        )
+        stored_settings = updated_settings
         stored_collab = (
             stored_settings.get("collaboration_mode")
             if isinstance(stored_settings.get("collaboration_mode"), dict)
             else None
         )
         if isinstance(raw_collab, dict):
-            collab_mode = "plan" if str(raw_collab.get("mode") or "").strip().lower() == "plan" else "default"
-            raw_collab_settings = raw_collab.get("settings") if isinstance(raw_collab.get("settings"), dict) else {}
-            raw_collab_dev_inst = raw_collab_settings.get("developer_instructions")
-            collab_dev_inst = raw_collab_dev_inst if isinstance(raw_collab_dev_inst, str) and raw_collab_dev_inst else None
-            # Persist explicit turn/start collaborationMode onto thread settings (Codex turn_processor parity).
-            updated_settings = copy.deepcopy(dict(stored_settings))
-            updated_settings["collaboration_mode"] = {
-                "mode": collab_mode,
-                "settings": {
-                    "model": str(raw_collab_settings.get("model") or selected_model or ""),
-                    "reasoning_effort": (
-                        raw_collab_settings.get("reasoning_effort")
-                        if "reasoning_effort" in raw_collab_settings
-                        else (
-                            raw_collab_settings.get("reasoningEffort")
-                            if "reasoningEffort" in raw_collab_settings
-                            else (selected_effort or None)
-                        )
-                    ),
-                    "developer_instructions": collab_dev_inst,
-                },
-            }
-            if not isinstance(record.context_snapshot, dict):
-                record.context_snapshot = {}
-            record.context_snapshot["app_server_settings"] = updated_settings
-            record.agent_mode = "plan" if collab_mode == "plan" else "build"
-            await to_thread_cancel_safe(repo.save_conversation, record)
-        elif stored_collab is not None:
-            collab_mode = "plan" if str(stored_collab.get("mode") or "").strip().lower() == "plan" else "default"
-            stored_collab_settings = (
-                stored_collab.get("settings") if isinstance(stored_collab.get("settings"), dict) else {}
+            normalized_collab = normalize_collaboration_mode(
+                raw_collab,
+                selected_model=selected_model,
+                selected_effort=selected_effort or None,
             )
-            raw_collab_dev_inst = stored_collab_settings.get("developer_instructions")
-            collab_dev_inst = raw_collab_dev_inst if isinstance(raw_collab_dev_inst, str) and raw_collab_dev_inst else None
+            collab_mode = normalized_collab["mode"]
+            collab_dev_inst = normalized_collab["settings"]["developer_instructions"]
+            updated_settings["collaboration_mode"] = normalized_collab
+            record.agent_mode = "plan" if collab_mode == "plan" else "build"
+            settings_persisted_dirty = True
+        elif stored_collab is not None:
+            normalized_collab = normalize_collaboration_mode(
+                stored_collab,
+                selected_model=selected_model,
+                selected_effort=selected_effort or None,
+            )
+            collab_mode = normalized_collab["mode"]
+            collab_dev_inst = normalized_collab["settings"]["developer_instructions"]
         else:
             collab_mode = (
                 "plan"
@@ -2640,6 +3257,11 @@ async def run_thread_turn(
                 else "default"
             )
             collab_dev_inst = None
+        if settings_persisted_dirty:
+            if not isinstance(record.context_snapshot, dict):
+                record.context_snapshot = {}
+            record.context_snapshot["app_server_settings"] = updated_settings
+            await to_thread_cancel_safe(repo.save_conversation, record)
         is_plan_collaboration_mode = collab_mode == "plan"
 
         from backend.agent.environment_runtime import default_thread_environment_requests
@@ -2758,6 +3380,46 @@ async def run_thread_turn(
             skill_manager=turn_skill_manager,
             memory_manager=run_memory_manager,
         )
+        for ctx_entry in additional_context_items:
+            context_builder.append_developer_context(
+                ctx_entry["content"],
+                content_kind="additional_context",
+                content_metadata={"source": ctx_entry["source"]},
+            )
+        if tool_output_spec is not None:
+            from backend.llm.base import LLMMessage
+
+            raw_out_val = tool_output_spec["output"]
+            out_text = (
+                raw_out_val
+                if isinstance(raw_out_val, str)
+                else json.dumps(raw_out_val, ensure_ascii=False)
+            )
+            fco_item: dict[str, Any] = {
+                "type": "function_call_output",
+                "call_id": tool_output_spec.get("call_id"),
+                "name": tool_output_spec["name"],
+                "output": copy.deepcopy(raw_out_val),
+            }
+            if tool_output_spec.get("namespace"):
+                fco_item["namespace"] = tool_output_spec["namespace"]
+            if tool_output_spec.get("retain"):
+                fco_item["retain"] = True
+            rendered_tool_out = f'<function_call_output name="{tool_output_spec["name"]}">\n{out_text}\n</function_call_output>'
+            tool_out_msg = LLMMessage(
+                role="user",
+                content=rendered_tool_out,
+                name=tool_output_spec["name"],
+                provider_items=[fco_item],
+                is_user_input=False,
+                content_kind="turn.tool_output",
+                content_metadata={
+                    "tool_name": tool_output_spec["name"],
+                    "namespace": tool_output_spec.get("namespace"),
+                    "retain": bool(tool_output_spec.get("retain", False)),
+                },
+            )
+            context_builder._history_store.append(tool_out_msg, raw_content=rendered_tool_out)
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -2773,7 +3435,7 @@ async def run_thread_turn(
             else None
         )
 
-        if not is_goal_continuation:
+        if not is_goal_continuation and tool_output_spec is None:
             user_transcript_entry: dict[str, Any] = {
                 "id": raw_client_msg_id or f"usr_{uuid.uuid4().hex}",
                 "role": "user",
@@ -2917,8 +3579,14 @@ async def run_thread_turn(
                 "turn_id": turn_id,
                 "assistant_message_id": assistant_msg_id,
                 "collaboration_mode": collab_mode,
+                "approvals_reviewer": effective_reviewer,
                 "emit_hook_lifecycle_events": True,
                 "memory_settings": run_memory_policy,
+                **(
+                    {"disabled_plugin_ids": list(effective_disabled_plugins)}
+                    if isinstance(effective_disabled_plugins, list)
+                    else {}
+                ),
                 **(
                     {"_goal_continuation": goal_continuation_id}
                     if is_goal_continuation
@@ -2947,6 +3615,15 @@ async def run_thread_turn(
             except Exception:
                 pass
 
+        active_turn.context_builder = context_builder
+        active_turn.sdk_session = sdk_session
+        active_turn.live_settings = {
+            "model": config.llm.model,
+            "effort": config.llm.reasoning_effort,
+            "summary": effective_summary,
+            "service_tier": effective_service_tier,
+            "approvals_reviewer": effective_reviewer,
+        }
         active_turn.turn_input_queue.begin_turn(turn_id)
 
         async def _persist_steered_user(
@@ -2954,16 +3631,24 @@ async def run_thread_turn(
             steer_attachments: tuple[dict[str, Any], ...] | list[dict[str, Any]],
             user_msg_id: str,
             steer_skills: tuple[dict[str, str], ...] | list[dict[str, str]] = (),
+            steer_client_msg_id: str = "",
+            steer_responses_meta: Mapping[str, Any] | None = None,
         ) -> None:
             _pop_steer_mirror(active_turn.steer_queue, steer_content)
             steer_entry: dict[str, Any] = {
-                "id": user_msg_id or f"usr_{uuid.uuid4().hex}",
+                "id": steer_client_msg_id or user_msg_id or f"usr_{uuid.uuid4().hex}",
                 "role": "user",
                 "content": steer_content,
                 "attachments": [dict(a) for a in steer_attachments],
                 "turn_id": turn_id,
                 "steered": True,
             }
+            if steer_client_msg_id:
+                steer_entry["client_user_message_id"] = steer_client_msg_id
+            if isinstance(steer_responses_meta, Mapping) and steer_responses_meta:
+                steer_entry["responsesapi_client_metadata"] = {
+                    str(k): str(v) for k, v in steer_responses_meta.items()
+                }
             if steer_skills:
                 steer_entry["skills"] = [dict(s) for s in steer_skills]
             await to_thread_cancel_safe(
@@ -2975,11 +3660,15 @@ async def run_thread_turn(
         async def _on_steer_consumed(item: TurnInput) -> None:
             if isinstance(item.content, str) and item.content:
                 turn_input_messages.append(item.content)
+            raw_cmd_data = getattr(item.original_command, "data", None)
+            cmd_map = raw_cmd_data if isinstance(raw_cmd_data, Mapping) else {}
             await _persist_steered_user(
                 item.content,
                 item.attachments,
                 item.user_message_id,
                 item.selected_skills,
+                steer_client_msg_id=str(cmd_map.get("client_user_message_id") or "").strip(),
+                steer_responses_meta=cmd_map.get("responsesapi_client_metadata") if isinstance(cmd_map.get("responsesapi_client_metadata"), Mapping) else None,
             )
 
         goals_enabled = config.feature_flags.enabled("goals")
@@ -3120,6 +3809,111 @@ async def run_thread_turn(
             except Exception:
                 logger.debug("AppServer memory startup schedule skipped for thread %s", thread_id, exc_info=True)
 
+        async def _apply_pending_turn_settings() -> None:
+            nonlocal config, llm_adapter, model_execution, effective_summary, effective_service_tier, effective_reviewer
+            async with active_turn.turn_settings_lock:
+                if not active_turn.pending_settings_updates:
+                    return
+                updates = list(active_turn.pending_settings_updates)
+                active_turn.pending_settings_updates.clear()
+            merged_update: dict[str, Any] = {}
+            for item in updates:
+                if isinstance(item, Mapping):
+                    merged_update.update(item)
+            if not merged_update:
+                return
+            current_exec = run_context.model_execution or model_execution
+            current_cfg = current_exec.config if current_exec is not None else config
+            llm_patch: dict[str, Any] = {}
+            model_changed = False
+            if "model" in merged_update and merged_update["model"] and merged_update["model"] != current_cfg.llm.model:
+                llm_patch["model"] = str(merged_update["model"])
+                model_changed = True
+            if "effort" in merged_update and merged_update["effort"]:
+                llm_patch["reasoning_effort"] = str(merged_update["effort"])
+            if llm_patch:
+                current_cfg = replace(current_cfg, llm=replace(current_cfg.llm, **llm_patch))
+
+            pol = current_cfg.model_request_policy or resolve_model_request_policy(
+                current_cfg,
+                model=current_cfg.llm.model,
+                root_service_tier=effective_service_tier,
+            )
+            pol_patch: dict[str, Any] = {}
+            if "summary" in merged_update:
+                effective_summary = merged_update["summary"]
+                pol_patch["reasoning_summary"] = effective_summary
+            if merged_update.get("has_service_tier"):
+                effective_service_tier = merged_update.get("service_tier")
+                pol_patch["service_tier"] = effective_service_tier
+            if model_changed:
+                pol_patch["model"] = current_cfg.llm.model
+            if pol_patch:
+                current_cfg = replace(current_cfg, model_request_policy=replace(pol, **pol_patch))
+
+            if "approvals_reviewer" in merged_update and merged_update["approvals_reviewer"]:
+                rev = str(merged_update["approvals_reviewer"]).strip().lower()
+                effective_reviewer = "auto_review" if rev == "guardian_subagent" else rev
+                sdk_meta = getattr(sdk_session, "metadata", None)
+                if isinstance(sdk_meta, dict):
+                    sdk_meta["approvals_reviewer"] = effective_reviewer
+                turn_base_metadata["approvals_reviewer"] = effective_reviewer
+
+            next_adapter = current_exec.llm if current_exec is not None else llm_adapter
+            if model_changed:
+                candidate = service.llm_factory(current_cfg) if callable(service.llm_factory) else None
+                if candidate is None:
+                    if turn_model_runtime is not None and turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model) is not None:
+                        candidate = await to_thread_cancel_safe(
+                            create_session_llm,
+                            current_cfg,
+                            provider_override=current_cfg.llm.provider,
+                            model_override=current_cfg.llm.model,
+                            model_runtime=turn_model_runtime,
+                        )
+                    else:
+                        candidate = await to_thread_cancel_safe(create_session_llm, current_cfg)
+                    extra_owned_adapters.append(candidate)
+                next_adapter = candidate
+
+            apply_pol = getattr(next_adapter, "apply_model_request_policy", None)
+            if callable(apply_pol) and current_cfg.model_request_policy is not None:
+                try:
+                    apply_pol(current_cfg.model_request_policy)
+                except Exception:
+                    pass
+            if "effort" in llm_patch:
+                from backend.llm.model_selection import apply_model_thinking_level
+
+                definition = (
+                    turn_model_runtime.get_model(current_cfg.llm.provider, current_cfg.llm.model)
+                    if turn_model_runtime is not None
+                    else None
+                )
+                try:
+                    apply_model_thinking_level(next_adapter, definition, current_cfg.llm.reasoning_effort)
+                except Exception:
+                    pass
+
+            next_exec = ModelExecutionSnapshot.capture(current_cfg, next_adapter)
+            if next_exec.model_runtime is None and turn_model_runtime is not None:
+                resolved_info = next_exec.model_info or turn_model_runtime.get_model(
+                    next_exec.provider,
+                    next_exec.model,
+                )
+                next_exec = replace(next_exec, model_runtime=turn_model_runtime, model_info=resolved_info)
+            config = current_cfg
+            llm_adapter = next_adapter
+            model_execution = next_exec
+            run_context.model_execution = next_exec
+            active_turn.live_settings.update({
+                "model": current_cfg.llm.model,
+                "effort": current_cfg.llm.reasoning_effort,
+                "summary": effective_summary,
+                "service_tier": effective_service_tier,
+                "approvals_reviewer": effective_reviewer,
+            })
+
         run_context = RunContext(
             cancel_event=active_turn.cancel_event,
             agent_runtime=runtime,
@@ -3127,6 +3921,8 @@ async def run_thread_turn(
             turn_input_queue=active_turn.turn_input_queue,
             acknowledge_consumed_turn_input=_on_steer_consumed,
             model_execution=model_execution,
+            active_final_output_json_schema=copy.deepcopy(output_schema),
+            apply_pending_turn_settings=_apply_pending_turn_settings,
             conversation_repository=repo,
             environment_thread_runtime=thread_runtime,
             environment_requests=turn_environment_requests,
@@ -4182,11 +4978,42 @@ async def run_thread_turn(
             next_steer = active_turn.turn_input_queue.pop_steer()
             if next_steer is None:
                 break
+            raw_next_data = getattr(next_steer.original_command, "data", None)
+            next_cmd_map = raw_next_data if isinstance(raw_next_data, Mapping) else {}
+            next_additional = next_cmd_map.get("additional_context")
+            if isinstance(next_additional, list):
+                for ctx_entry in next_additional:
+                    if isinstance(ctx_entry, Mapping):
+                        ctx_text = str(ctx_entry.get("content") or ctx_entry.get("text") or "").strip()
+                        if ctx_text:
+                            context_builder.append_developer_context(
+                                ctx_text,
+                                content_kind="additional_context",
+                                content_metadata={"source": str(ctx_entry.get("source") or ctx_entry.get("type") or "application")},
+                            )
+            next_resp_meta = next_cmd_map.get("responsesapi_client_metadata")
+            if isinstance(next_resp_meta, Mapping) and next_resp_meta:
+                merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
+                merged_meta.update({str(k): str(v) for k, v in next_resp_meta.items()})
+                turn_base_metadata["_source_responses_metadata"] = merged_meta
+                turn_base_metadata["responsesapi_client_metadata"] = dict(merged_meta)
+            next_resp_patch = next_cmd_map.get("responsesapi_client_metadata_patch")
+            if isinstance(next_resp_patch, Mapping) and next_resp_patch:
+                merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
+                for k, v in next_resp_patch.items():
+                    if v is None:
+                        merged_meta.pop(str(k), None)
+                    else:
+                        merged_meta[str(k)] = str(v)
+                turn_base_metadata["_source_responses_metadata"] = merged_meta
+                turn_base_metadata["responsesapi_client_metadata"] = dict(merged_meta)
             await _persist_steered_user(
                 next_steer.content,
                 next_steer.attachments,
                 next_steer.user_message_id,
                 next_steer.selected_skills,
+                steer_client_msg_id=str(next_cmd_map.get("client_user_message_id") or "").strip(),
+                steer_responses_meta=next_resp_meta if isinstance(next_resp_meta, Mapping) else None,
             )
             if isinstance(next_steer.content, str) and next_steer.content:
                 turn_input_messages.append(next_steer.content)
@@ -4223,7 +5050,13 @@ async def run_thread_turn(
     finally:
         active_turn.finalizing = True
         active_turn.accepting_steer = False
-        active_turn.turn_input_queue.seal_and_drain_commands()
+        drained_final = active_turn.turn_input_queue.seal_and_drain_commands()
+        if drained_final:
+            seen_drained = {id(item) for item in active_turn.drained_pending_inputs}
+            for item in drained_final:
+                if id(item) not in seen_drained:
+                    active_turn.drained_pending_inputs.append(item)
+                    seen_drained.add(id(item))
         if active_turn.cancel_event.is_set() and status == "completed":
             status = "interrupted"
         if status == "interrupted":
@@ -4233,11 +5066,95 @@ async def run_thread_turn(
 
         async def _finalize_turn() -> None:
             nonlocal completed_emitted, last_notified_goal_key
+            staged_inputs = (
+                list(getattr(run_context, "staged_pending_turn_inputs", []) or [])
+                if run_context is not None
+                else []
+            )
+            if staged_inputs:
+                merged_pending: list[Any] = []
+                seen_pending_ids: set[int] = set()
+                for item in [*staged_inputs, *active_turn.drained_pending_inputs]:
+                    if id(item) not in seen_pending_ids:
+                        merged_pending.append(item)
+                        seen_pending_ids.add(id(item))
+                active_turn.drained_pending_inputs[:] = merged_pending
+                if run_context is not None:
+                    run_context.staged_pending_turn_inputs.clear()
+            if (
+                status == "interrupted"
+                and active_turn.termination_reason not in {"deleted", "archived"}
+                and active_turn.drained_pending_inputs
+            ):
+                # Codex admission.rs:80-133 parity: persist recordable pending inputs
+                # drained during interruption, excluding user prompts that still require
+                # a UserPromptSubmit hook.
+                has_submit_hook = False
+                try:
+                    from backend.hooks.manager import HookEvent
+
+                    hook_mgr_check = getattr(run_context, "hook_manager", None) if run_context is not None else None
+                    if hook_mgr_check is not None and hook_mgr_check.has_hooks(HookEvent.USER_PROMPT_SUBMIT):
+                        has_submit_hook = True
+                except Exception:
+                    has_submit_hook = False
+                live_cb = getattr(sdk_session, "context_builder", None) if sdk_session is not None else context_builder
+                for drained_cmd in list(active_turn.drained_pending_inputs):
+                    cmd_data = getattr(drained_cmd, "data", None)
+                    if not isinstance(cmd_data, Mapping):
+                        continue
+                    cmd_type = str(getattr(drained_cmd, "type", "user_message") or "user_message")
+                    if cmd_type == "user_message" and has_submit_hook:
+                        continue
+                    content = str(cmd_data.get("content") or "")
+                    cmd_attachments = [dict(a) for a in (cmd_data.get("attachments") or []) if isinstance(a, Mapping)]
+                    cmd_additional = cmd_data.get("additional_context")
+                    if isinstance(cmd_additional, list) and live_cb is not None:
+                        for ctx_entry in cmd_additional:
+                            if isinstance(ctx_entry, Mapping):
+                                ctx_text = str(ctx_entry.get("content") or ctx_entry.get("text") or "").strip()
+                                if ctx_text:
+                                    live_cb.append_developer_context(
+                                        ctx_text,
+                                        content_kind="additional_context",
+                                        content_metadata={"source": str(ctx_entry.get("source") or ctx_entry.get("type") or "application")},
+                                    )
+                    if not content.strip() and not cmd_attachments:
+                        continue
+                    if live_cb is not None and callable(getattr(live_cb, "append_user", None)):
+                        try:
+                            live_cb.append_user(content)
+                        except Exception:
+                            pass
+                    pending_entry: dict[str, Any] = {
+                        "id": str(cmd_data.get("client_user_message_id") or cmd_data.get("user_message_id") or f"usr_{uuid.uuid4().hex}"),
+                        "role": "user",
+                        "content": content,
+                        "attachments": cmd_attachments,
+                        "turn_id": turn_id,
+                        "steered": True,
+                        "pending_input_preserved": True,
+                    }
+                    if cmd_data.get("client_user_message_id"):
+                        pending_entry["client_user_message_id"] = str(cmd_data["client_user_message_id"])
+                    try:
+                        await to_thread_cancel_safe(repo.append_transcript_message, thread_id, pending_entry)
+                    except Exception:
+                        pass
+                active_turn.drained_pending_inputs.clear()
             if sdk_session is not None:
                 try:
                     await sdk_session.aclose()
                 except Exception:
                     pass
+            for extra_adapter in list(extra_owned_adapters):
+                close_extra = getattr(extra_adapter, "aclose", None)
+                if callable(close_extra):
+                    try:
+                        await close_extra()
+                    except Exception:
+                        pass
+            extra_owned_adapters.clear()
             if (
                 run_context is not None
                 and run_context.environment_thread_runtime is not None
@@ -4535,3 +5452,5 @@ async def run_thread_turn(
             finalizer_task.result()
         except Exception:
             logger.exception("Error while finalizing app-server turn %s/%s", thread_id, turn_id)
+        finally:
+            active_turn.completed_event.set()

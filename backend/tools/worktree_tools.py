@@ -192,7 +192,14 @@ def _is_source_project_trusted(source_cwd: Path, context: Any) -> bool:
     if _is_explicitly_untrusted_context(context):
         return False
     meta = getattr(context, "metadata", None) if context is not None else None
-    if isinstance(meta, dict) and meta.get("project_trusted") is True:
+    raw_ctx_ws = getattr(context, "workspace_root", None) if context is not None else None
+    same_workspace = False
+    if raw_ctx_ws is not None:
+        try:
+            same_workspace = Path(raw_ctx_ws).expanduser().resolve() == source_cwd.expanduser().resolve()
+        except OSError:
+            same_workspace = False
+    if same_workspace and isinstance(meta, dict) and meta.get("project_trusted") is True:
         return True
     from backend.workspace.trust import is_workspace_trusted
 
@@ -763,8 +770,9 @@ class CreateWorktreeTool(BaseTool):
                             conv_id,
                             path=str(checkout_path),
                             backend="git",
-                            workspace_root=str(checkout_path),
+                            workspace_root=str(manager.repo_root),
                             source_cwd=str(source_cwd),
+                            attachment_workspace_root=str(checkout_path),
                         )
                         if registered is None:
                             raise RuntimeError("Conversation not found while registering worktree attachment")

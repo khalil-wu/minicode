@@ -143,6 +143,8 @@ class TurnIterationRuntime:
         trace = turn_trace_shared(f"turn[{getattr(self.tool_context, 'conversation_id', '') or ''}]")
         prepare_started_ms = max(0.0, (time.monotonic() - trace.started) * 1000.0)
         trace.mark("iteration.prepare.start")
+        if callable(getattr(run_context, "apply_pending_turn_settings", None)):
+            await run_context.apply_pending_turn_settings()
         if run_context.refresh_model_auth is not None:
             while (snapshot := run_context.model_execution) is not None:
                 refreshed = await run_context.refresh_model_auth(snapshot, False, run_context.model_owner_task)
@@ -669,6 +671,34 @@ class TurnIterationRuntime:
                         if boundary_input.consumed_steer is not None else self.metadata)
                     if "_app_turn_input" in submitted_input:
                         self.state.prompt_context["app_turn_input"] = submitted_input["_app_turn_input"]
+                    if boundary_input.consumed_steer is not None:
+                        steer_additional = submitted_input.get("additional_context")
+                        if isinstance(steer_additional, list):
+                            for entry in steer_additional:
+                                if isinstance(entry, dict):
+                                    ctx_text = str(entry.get("content") or entry.get("text") or "").strip()
+                                    if ctx_text:
+                                        self.context.append_developer_context(
+                                            ctx_text,
+                                            content_kind="additional_context",
+                                            content_metadata={"source": str(entry.get("source") or entry.get("type") or "application")},
+                                        )
+                        steer_resp_meta = submitted_input.get("responsesapi_client_metadata")
+                        if isinstance(steer_resp_meta, dict) and steer_resp_meta:
+                            merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})
+                            merged_meta.update({str(k): str(v) for k, v in steer_resp_meta.items()})
+                            self.metadata["_source_responses_metadata"] = merged_meta
+                            self.metadata["responsesapi_client_metadata"] = dict(merged_meta)
+                        steer_resp_patch = submitted_input.get("responsesapi_client_metadata_patch")
+                        if isinstance(steer_resp_patch, dict) and steer_resp_patch:
+                            merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})
+                            for k, v in steer_resp_patch.items():
+                                if v is None:
+                                    merged_meta.pop(str(k), None)
+                                else:
+                                    merged_meta[str(k)] = str(v)
+                            self.metadata["_source_responses_metadata"] = merged_meta
+                            self.metadata["responsesapi_client_metadata"] = dict(merged_meta)
                     goal_steering = bool(self.metadata.get("_goal_continuation")) and boundary_input.consumed_steer is None
                     if goal_steering:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state, input_role="developer")
@@ -676,39 +706,40 @@ class TurnIterationRuntime:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state)
                 finally:
                     self.state.attachments = original_attachments
-                source = str(self.metadata.get("query_source") or "user")
-                if boundary_input.consumed_steer is not None:
-                    # A newly admitted input owns its provenance even when it
-                    # steers a turn originally started by a heartbeat/worker.
-                    origin = boundary_input.consumed_steer.input_origin
-                elif admitted_message.input_origin == "agent":
-                    origin = "agent"
-                elif "input_origin" in self.metadata:
-                    origin = self.metadata["input_origin"]
-                else:
-                    origin = "agent" if (
-                        self.turn_kernel.run_record.parent_run_id
-                        or source.startswith(("memory", "side_query", "extension", "guardian"))
-                        or source == "auto_followup" or goal_steering
-                    ) else "user"
-                admitted_message.input_origin = origin
-                accepted_id = (
-                    boundary_input.consumed_steer.original_command.data.get("user_message_id")
-                    if boundary_input.consumed_steer is not None
-                    else self.metadata.get("user_message_id")
-                )
-                evidence = self.context.guardian_evidence
-                accepted_input = (boundary_input.consumed_steer.original_command.data
-                    if boundary_input.consumed_steer is not None else self.metadata)
-                order = accepted_input.get("_guardian_acceptance_order")
-                if order is None:
-                    order = evidence.reserve_order()
-                # Native agent_message input has its own attribution. Other
-                # builders still commit admitted input with its actual origin.
-                if not goal_steering and not any(item.get("type") == "agent_message" for item in admitted_message.provider_items):
-                    self.context.record_admitted_user_input(admitted_message,
-                        text=boundary_input.content, turn_id=str(self.metadata["turn_id"]),
-                        message_id=accepted_id, acceptance_order=order)
+                if admitted_message is not None:
+                    source = str(self.metadata.get("query_source") or "user")
+                    if boundary_input.consumed_steer is not None:
+                        # A newly admitted input owns its provenance even when it
+                        # steers a turn originally started by a heartbeat/worker.
+                        origin = boundary_input.consumed_steer.input_origin
+                    elif admitted_message.input_origin == "agent":
+                        origin = "agent"
+                    elif "input_origin" in self.metadata:
+                        origin = self.metadata["input_origin"]
+                    else:
+                        origin = "agent" if (
+                            self.turn_kernel.run_record.parent_run_id
+                            or source.startswith(("memory", "side_query", "extension", "guardian"))
+                            or source == "auto_followup" or goal_steering
+                        ) else "user"
+                    admitted_message.input_origin = origin
+                    accepted_id = (
+                        boundary_input.consumed_steer.original_command.data.get("user_message_id")
+                        if boundary_input.consumed_steer is not None
+                        else self.metadata.get("user_message_id")
+                    )
+                    evidence = self.context.guardian_evidence
+                    accepted_input = (boundary_input.consumed_steer.original_command.data
+                        if boundary_input.consumed_steer is not None else self.metadata)
+                    order = accepted_input.get("_guardian_acceptance_order")
+                    if order is None:
+                        order = evidence.reserve_order()
+                    # Native agent_message input has its own attribution. Other
+                    # builders still commit admitted input with its actual origin.
+                    if not goal_steering and not any(item.get("type") == "agent_message" for item in admitted_message.provider_items):
+                        self.context.record_admitted_user_input(admitted_message,
+                            text=boundary_input.content, turn_id=str(self.metadata["turn_id"]),
+                            message_id=accepted_id, acceptance_order=order)
                 commit_turn_admission = self.metadata.get("commit_turn_admission")
                 if callable(commit_turn_admission):
                     committed = commit_turn_admission(

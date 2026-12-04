@@ -2021,6 +2021,7 @@ class ConversationRepository:
         backend: str,
         workspace_root: str,
         source_cwd: str | None = None,
+        attachment_workspace_root: str | None = None,
     ) -> ConversationRecord | None:
         from backend.atomic_io import canonical_file_path_key
         from backend.conversations.thread_resources import set_worktree_reference
@@ -2028,6 +2029,7 @@ class ConversationRepository:
         import time
 
         path_key = canonical_file_path_key(path)
+        att_workspace_root = attachment_workspace_root or workspace_root
         ref_holder: dict[str, Any] = {}
 
         def mutate(record: ConversationRecord) -> None:
@@ -2041,7 +2043,7 @@ class ConversationRepository:
             ref = set_worktree_reference(
                 record,
                 path,
-                workspace_root,
+                att_workspace_root,
                 backend=backend,
                 source_cwd=source_cwd,
             )
@@ -2075,7 +2077,7 @@ class ConversationRepository:
                 now_s = int(ref_holder.get("ref", {}).get("created_at") or int(time.time()))
                 att_payload: dict[str, Any] = {
                     "root": path,
-                    "workspaceRoot": workspace_root,
+                    "workspaceRoot": att_workspace_root,
                     "sourceCwd": source_cwd or workspace_root,
                 }
                 next_items = [dict(item) for item in existing if isinstance(item, dict)]

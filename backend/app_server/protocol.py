@@ -17,6 +17,15 @@ _AFTER_RESPONSE_HOOKS: ContextVar[list[Callable[[], Awaitable[None] | None]] | N
     "_after_response_hooks",
     default=None,
 )
+_CURRENT_REQUEST_ID: ContextVar[str | int | None] = ContextVar(
+    "_current_request_id",
+    default=None,
+)
+
+
+def current_request_id() -> str | int | None:
+    """Return the active JSON-RPC request id for the currently executing handler."""
+    return _CURRENT_REQUEST_ID.get()
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -351,6 +360,7 @@ class JsonRpcSession:
 
         hooks: list[Callable[[], Awaitable[None] | None]] = []
         token = _AFTER_RESPONSE_HOOKS.set(hooks)
+        req_id_token = _CURRENT_REQUEST_ID.set(req_id)
         try:
             outcome = handler(params, self)
             if inspect.isawaitable(outcome):
@@ -371,6 +381,7 @@ class JsonRpcSession:
             logger.exception("Unhandled error executing app-server method %s", method)
             await self._send_response(req_id, error=JsonRpcError(INTERNAL_ERROR, str(exc)))
         finally:
+            _CURRENT_REQUEST_ID.reset(req_id_token)
             _AFTER_RESPONSE_HOOKS.reset(token)
 
     async def _dispatch_notification(self, message: dict[str, Any]) -> None:

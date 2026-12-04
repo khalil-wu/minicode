@@ -58,7 +58,7 @@ def codex_collaboration_mode(
         text = supplied
     elif isinstance(developer_instructions, str) and developer_instructions:
         text = developer_instructions
-        is_custom_developer_instructions = True
+        is_custom_developer_instructions = developer_instructions != _COLLABORATION_MODES.get(mode)
     else:
         text = _COLLABORATION_MODES[mode]
     if not update_plan_enabled and not is_custom_developer_instructions:

@@ -17,6 +17,7 @@ from backend.app_server.protocol import (
     INVALID_REQUEST,
     JsonRpcError,
     JsonRpcSession,
+    current_request_id,
 )
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.config import get_active_provider_id, load_config
@@ -833,41 +834,73 @@ class AppServerExtendedHandlersMixin:
         return {"turn": turn_result.get("turn", turn_result)}
 
     async def handle_turn_settings_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Update per-turn/thread model, effort, summary, and reviewer overrides."""
+        """Update in-flight turn model, effort, summary, serviceTier, and approvalsReviewer (Codex turn_processor.rs:252-293)."""
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import validate_turn_settings_fields
+
         tid = await self._require_existing_thread(params)
         turn_id = _non_empty_str(params.get("turnId"), "turnId")
 
-        model = params.get("model")
-        effort = params.get("effort")
-        summary = params.get("summary")
-        reviewer = params.get("approvalsReviewer")
-        service_tier = params.get("serviceTier") if "serviceTier" in params else None
+        try:
+            validated = validate_turn_settings_fields(params)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
 
-        model_patch: dict[str, Any] = {}
-        if isinstance(model, str) and model.strip():
-            model_patch["model"] = model.strip()
-        if isinstance(effort, str) and effort.strip():
-            model_patch["reasoning_effort"] = effort.strip()
+        active = self._active_turns.get((tid, turn_id))
+        if active is None:
+            active = next(
+                (
+                    item
+                    for item in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid)
+                    if item.turn_id == turn_id
+                ),
+                None,
+            )
+        if (
+            active is None
+            or active.finalizing
+            or active.cancel_event.is_set()
+            or (active.task is not None and active.task.done())
+        ):
+            return {"status": "targetUnavailable"}
 
-        def _apply() -> None:
-            if model_patch:
-                existing = self.repository.get_conversation(tid)
-                merged_sel = {**dict(getattr(existing, "model_selection", {}) or {}), **model_patch}
-                self.repository.update_thread_overrides(tid, model_selection=merged_sel)
-            turn_settings: dict[str, Any] = {"turnId": turn_id}
-            if model is not None:
-                turn_settings["model"] = model
-            if effort is not None:
-                turn_settings["effort"] = effort
-            if summary is not None:
-                turn_settings["summary"] = summary
-            if reviewer is not None:
-                turn_settings["approvalsReviewer"] = reviewer
-            if "serviceTier" in params:
-                turn_settings["serviceTier"] = service_tier
-            self.repository.patch_context_snapshot(tid, {"turn_settings": turn_settings})
+        if validated:
+            active.pending_settings_updates.append(dict(validated))
+            rc = getattr(active, "run_context", None)
+            apply_fn = getattr(rc, "apply_pending_turn_settings", None) if rc is not None else None
+            if callable(apply_fn):
+                try:
+                    await apply_fn()
+                except Exception as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"Failed to apply turn settings update: {exc}") from exc
 
-        await to_thread_cancel_safe(_apply)
+            def _persist_applied() -> None:
+                model_patch: dict[str, Any] = {}
+                if "model" in validated:
+                    model_patch["model"] = validated["model"]
+                if "effort" in validated:
+                    model_patch["reasoning_effort"] = validated["effort"]
+                if model_patch:
+                    existing = self.repository.get_conversation(tid)
+                    merged_sel = {**dict(getattr(existing, "model_selection", {}) or {}), **model_patch}
+                    self.repository.update_thread_overrides(tid, model_selection=merged_sel)
+                existing_rec = self.repository.get_conversation(tid)
+                snap = getattr(existing_rec, "context_snapshot", None) if existing_rec is not None else None
+                app_settings = (
+                    copy.deepcopy(dict(snap.get("app_server_settings") or {}))
+                    if isinstance(snap, Mapping) and isinstance(snap.get("app_server_settings"), Mapping)
+                    else {}
+                )
+                if "summary" in validated:
+                    app_settings["summary"] = validated["summary"]
+                if validated.get("has_service_tier"):
+                    app_settings["service_tier"] = validated["service_tier"]
+                if "approvals_reviewer" in validated:
+                    app_settings["approvals_reviewer"] = validated["approvals_reviewer"]
+                self.repository.patch_context_snapshot(tid, {"app_server_settings": app_settings})
+
+            await to_thread_cancel_safe(_persist_applied)
+
         return {"status": "applied"}
 
     def _external_import_histories_path(self) -> Path:
@@ -2664,75 +2697,454 @@ class AppServerExtendedHandlersMixin:
         return {"compressedCount": compressed_count}
 
     async def handle_thread_inject_items(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        """Inject client-authored items into a thread's durable transcript."""
-        import time
+        """Inject validated Responses API ResponseItem[] into model history & rollout (turn_processor.rs:1030-1059)."""
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import (
+            build_restored_context_builder,
+            response_item_to_llm_message_and_v2,
+            validate_injected_response_item,
+            validate_response_item_image_urls,
+        )
 
         tid = await self._require_existing_thread(params)
         raw_items = params.get("items")
-        if not isinstance(raw_items, list) or not raw_items or not all(isinstance(x, Mapping) for x in raw_items):
-            raise JsonRpcError(INVALID_PARAMS, "items must be a non-empty array of objects")
+        if not isinstance(raw_items, list) or not raw_items:
+            raise JsonRpcError(INVALID_REQUEST, "items must not be empty")
 
+        validated_items: list[dict[str, Any]] = []
+        try:
+            for raw in raw_items:
+                validated_items.append(validate_injected_response_item(raw))
+            validate_response_item_image_urls(validated_items)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+        converted = [response_item_to_llm_message_and_v2(item) for item in validated_items]
         turn_id = str(params.get("turnId") or f"turn-inject-{uuid.uuid4().hex[:8]}").strip()
         now_ms = int(time.time() * 1000)
 
-        def _persist() -> list[dict[str, Any]]:
-            injected: list[dict[str, Any]] = []
-            for raw in raw_items:
-                item_id = str(raw.get("id") or f"item_{uuid.uuid4().hex[:12]}").strip()
-                role = str(raw.get("role") or "user").strip() or "user"
-                if role not in {"user", "assistant", "developer", "system"}:
-                    role = "user"
-                content = raw.get("content")
-                if content is None and isinstance(raw.get("text"), str):
-                    content = raw["text"]
-                msg = {
-                    "id": item_id,
-                    "role": role,
-                    "content": copy.deepcopy(content if content is not None else ""),
+        active = next(
+            (
+                item
+                for (k_tid, _), item in list(self._active_turns.items())
+                if k_tid == tid and not item.finalizing and not item.cancel_event.is_set()
+            ),
+            None,
+        )
+        if active is None:
+            active = next(
+                (
+                    item
+                    for item in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid)
+                    if not item.finalizing and not item.cancel_event.is_set()
+                ),
+                None,
+            )
+
+        if active is not None and active.context_builder is not None:
+            for llm_msg, _v2_item in converted:
+                active.context_builder._history_store.append(llm_msg, raw_content=str(llm_msg.content or ""))
+
+        def _persist_into_model_history() -> list[dict[str, Any]]:
+            record = self.repository.get_conversation(tid)
+            if record is None:
+                raise ValueError(f"Thread not found: {tid}")
+            cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+            cfg = load_config(cwd=cwd, resolve_credentials=False)
+            builder = build_restored_context_builder(record, llm=None, workspace_root=cwd, config=cfg)
+            for llm_msg, _v2_item in converted:
+                builder._history_store.append(llm_msg, raw_content=str(llm_msg.content or ""))
+            exported = builder.export_snapshot()
+            old_snap = getattr(record, "context_snapshot", None)
+            if isinstance(old_snap, Mapping):
+                for snap_key, snap_val in old_snap.items():
+                    if str(snap_key).startswith("app_server_") and snap_key not in exported:
+                        exported[snap_key] = copy.deepcopy(snap_val)
+            self.repository.save_context_snapshot(tid, exported)
+
+            emitted_v2: list[dict[str, Any]] = []
+            for llm_msg, v2_item in converted:
+                if v2_item is None:
+                    continue
+                emitted_v2.append(v2_item)
+                transcript_msg: dict[str, Any] = {
+                    "id": str(v2_item["id"]),
+                    "role": llm_msg.role,
+                    "content": str(llm_msg.content or ""),
                     "turn_id": turn_id,
                     "client_authored": True,
                     "created_at_ms": now_ms,
                 }
-                if "name" in raw:
-                    msg["name"] = raw["name"]
-                if "call_id" in raw:
-                    msg["call_id"] = raw["call_id"]
-                self.repository.append_transcript_message(tid, msg)
-                injected.append(copy.deepcopy(msg))
-            return injected
+                if llm_msg.role == "assistant":
+                    transcript_msg["terminal_status"] = "completed"
+                self.repository.append_transcript_message(tid, transcript_msg)
+            return emitted_v2
 
-        injected_items = await to_thread_cancel_safe(_persist)
-        for item in injected_items:
-            await session.notify("item/started", {"threadId": tid, "turnId": turn_id, "item": item})
-            await session.notify("item/completed", {"threadId": tid, "turnId": turn_id, "item": item})
-        return {"threadId": tid, "injectedCount": len(injected_items), "items": injected_items}
+        try:
+            v2_items = await to_thread_cancel_safe(_persist_into_model_history)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+        for v2_item in v2_items:
+            await session.notify("item/started", {"threadId": tid, "turnId": turn_id, "item": v2_item})
+            await session.notify("item/completed", {"threadId": tid, "turnId": turn_id, "item": v2_item})
+        return {}
 
     async def handle_thread_guardian_review(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return latest guardian assessment metadata recorded on a thread."""
+        """Execute a real, cancellable Guardian review on the final recorded tool call (codex_thread.rs:1000-1015)."""
+        from contextlib import AsyncExitStack
+        from dataclasses import replace as dataclass_replace
+        import hashlib
+        import json
+        import shlex
+
+        from backend.agent.conversation_query_guard import conversation_query_guards
+        from backend.agent.guardian.action import GuardianAction
+        from backend.agent.guardian.host import GuardianHostState
+        from backend.agent.guardian.runtime import GuardianRuntime
+        from backend.agent.guardian.service import GuardianReviewService
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.agent.run_context import RunContext
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import (
+            build_restored_context_builder,
+            build_thread_permission_context,
+        )
+        from backend.artifact.store import ArtifactStore
+        from backend.llm.model_registry import create_session_llm
+        from backend.permissions.checker import PermissionChecker
+        from backend.permissions.context import ToolExecutionContext
+        from backend.sandbox.policy import sandbox_policy_for_permission_context
+        from backend.tools.apply_patch_parser import patch_target_paths
+
         tid = await self._require_existing_thread(params)
+        store_id = self._store_id()
+        has_active = (
+            any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
+            or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))
+            or conversation_query_guards().active_claim(tid) is not None
+        )
+        if has_active:
+            raise JsonRpcError(INVALID_REQUEST, "thread has an active turn")
+
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        snap = getattr(record, "context_snapshot", None)
-        if isinstance(snap, Mapping):
-            reviews = snap.get("guardian_reviews")
-            if isinstance(reviews, list) and reviews:
-                latest = reviews[-1]
-                if isinstance(latest, Mapping):
-                    return {
-                        "callId": str(latest.get("callId") or latest.get("call_id") or ""),
-                        "assessment": copy.deepcopy(latest.get("assessment") or latest),
-                    }
-        for row in reversed(list(getattr(record, "transcript", []) or [])):
-            if not isinstance(row, Mapping):
+
+        cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
+        selection = dict(getattr(record, "model_selection", None) or {})
+        llm_updates: dict[str, Any] = {}
+        if selection.get("model"):
+            llm_updates["model"] = str(selection["model"])
+        if selection.get("provider"):
+            llm_updates["provider"] = str(selection["provider"])
+        if selection.get("reasoning_effort"):
+            llm_updates["reasoning_effort"] = str(selection["reasoning_effort"])
+        if llm_updates:
+            cfg = dataclass_replace(cfg, llm=dataclass_replace(cfg.llm, **llm_updates))
+
+        builder = build_restored_context_builder(record, llm=None, workspace_root=cwd, config=cfg)
+
+        # Extract ordered raw items from model history (Codex recorded_tool_call.rs:46-88).
+        raw_history_items: list[dict[str, Any]] = []
+        for msg in builder._history:
+            p_items = getattr(msg, "provider_items", None)
+            if isinstance(p_items, list) and p_items:
+                for p_item in p_items:
+                    if isinstance(p_item, Mapping):
+                        raw_history_items.append(copy.deepcopy(dict(p_item)))
                 continue
-            for call in list(row.get("tool_calls") or []):
-                if isinstance(call, Mapping) and isinstance(call.get("guardian"), Mapping):
-                    return {
-                        "callId": str(call.get("id") or ""),
-                        "assessment": copy.deepcopy(dict(call["guardian"])),
-                    }
-        return {"callId": "", "assessment": None}
+            t_calls = getattr(msg, "tool_calls", None)
+            if isinstance(t_calls, list) and t_calls:
+                for tc in t_calls:
+                    if isinstance(tc, Mapping):
+                        tc_name = str(tc.get("name") or "").strip()
+                        tc_id = str(tc.get("id") or "").strip()
+                        tc_args = tc.get("arguments")
+                    else:
+                        tc_name = str(getattr(tc, "name", "") or "").strip()
+                        tc_id = str(getattr(tc, "id", "") or "").strip()
+                        tc_args = getattr(tc, "arguments", None)
+                    if tc_name == "apply_patch" and isinstance(tc_args, Mapping) and isinstance(tc_args.get("patch"), str):
+                        raw_history_items.append({
+                            "type": "custom_tool_call",
+                            "call_id": tc_id,
+                            "name": "apply_patch",
+                            "input": tc_args["patch"],
+                            "status": "completed",
+                        })
+                    elif tc_name or tc_id:
+                        raw_history_items.append({
+                            "type": "function_call",
+                            "call_id": tc_id,
+                            "name": tc_name,
+                            "arguments": json.dumps(tc_args or {}, ensure_ascii=False) if isinstance(tc_args, Mapping) else str(tc_args or "{}"),
+                            "status": "completed",
+                        })
+                continue
+            raw_history_items.append({
+                "type": "message",
+                "role": msg.role,
+                "content": str(msg.content or ""),
+            })
+
+        if not raw_history_items:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "expected a completed plaintext exec_command, apply_patch, request_permissions, or MCP call with a nonempty call ID",
+            )
+
+        last_item = raw_history_items[-1]
+        last_type = str(last_item.get("type") or "").strip()
+        call_id = str(last_item.get("call_id") or last_item.get("callId") or "").strip()
+        tool_name = str(last_item.get("name") or "").strip()
+        item_status = last_item.get("status")
+        encrypted = last_item.get("encrypted_function_args")
+        is_mcp_tool = tool_name.startswith("mcp__")
+        supported_fn = (
+            last_type == "function_call"
+            and not encrypted
+            and bool(call_id)
+            and item_status in {None, "", "completed"}
+            and (tool_name in {"exec_command", "run_command", "request_permissions", "apply_patch", "write_file", "edit_file"} or is_mcp_tool)
+        )
+        supported_custom = (
+            last_type == "custom_tool_call"
+            and bool(call_id)
+            and item_status in {None, "", "completed"}
+            and tool_name == "apply_patch"
+        )
+        if not (supported_fn or supported_custom):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "expected a completed plaintext exec_command, apply_patch, request_permissions, or MCP call with a nonempty call ID",
+            )
+
+        # Reject replaying earlier request_permissions (recorded_tool_call.rs:80-88).
+        for earlier in raw_history_items[:-1]:
+            if (
+                earlier.get("type") == "function_call"
+                and str(earlier.get("name") or "").strip() == "request_permissions"
+            ):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "direct review does not support replaying request_permissions",
+                )
+
+        def _parse_json_args(raw: Any) -> dict[str, Any]:
+            if isinstance(raw, Mapping):
+                return copy.deepcopy(dict(raw))
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    loaded = json.loads(raw)
+                    if isinstance(loaded, dict):
+                        return loaded
+                except Exception as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"Invalid tool arguments JSON: {exc}") from exc
+            return {}
+
+        permission_checker = PermissionChecker(cfg.permissions, cwd)
+        permission_context = build_thread_permission_context(
+            record,
+            None,
+            permission_checker=permission_checker,
+            cwd=cwd,
+            thread_id=tid,
+        )
+
+        # Build canonical GuardianAction payload without executing the tool or granting permissions.
+        review_turn_id = f"guardian_review_{uuid.uuid4().hex[:12]}"
+        if tool_name == "request_permissions":
+            if permission_context.approval_policy == "never":
+                return {"callId": call_id, "assessment": None}
+            if isinstance(permission_context.approval_policy, Mapping):
+                if permission_context.approval_policy.get("request_permissions") is False:
+                    return {"callId": call_id, "assessment": None}
+            args = _parse_json_args(last_item.get("arguments"))
+            action_payload: dict[str, Any] = {
+                "tool": "request_permissions",
+                "turn_id": review_turn_id,
+                "permissions": args.get("permissions") if isinstance(args.get("permissions"), Mapping) else {},
+            }
+            if args.get("reason") is not None:
+                action_payload["reason"] = str(args["reason"])
+        elif tool_name in {"exec_command", "run_command"}:
+            args = _parse_json_args(last_item.get("arguments"))
+            raw_cmd = args.get("cmd") if "cmd" in args else args.get("command")
+            if isinstance(raw_cmd, list):
+                argv = [str(part) for part in raw_cmd]
+            elif isinstance(raw_cmd, str) and raw_cmd.strip():
+                argv = shlex.split(raw_cmd)
+            else:
+                raise JsonRpcError(INVALID_REQUEST, "exec_command requires a non-empty command")
+            cmd_cwd = str(args.get("workdir") or args.get("cwd") or cwd)
+            action_payload = {
+                "tool": "exec_command",
+                "command": argv,
+                "cwd": cmd_cwd,
+                "sandbox_permissions": str(args.get("sandbox_permissions") or "use_default"),
+                "tty": bool(args.get("tty", False)),
+            }
+            if args.get("justification") is not None:
+                action_payload["justification"] = str(args["justification"])
+        elif tool_name == "apply_patch":
+            patch_text = str(last_item.get("input") or "")
+            if not patch_text:
+                args = _parse_json_args(last_item.get("arguments"))
+                patch_text = str(args.get("patch") or args.get("input") or "")
+            if not patch_text.strip():
+                raise JsonRpcError(INVALID_REQUEST, "apply_patch requires non-empty patch content")
+            files = [
+                str(Path(p) if Path(p).is_absolute() else cwd / p)
+                for p in patch_target_paths(patch_text)
+            ]
+            action_payload = {
+                "tool": "apply_patch",
+                "cwd": str(cwd),
+                "files": files,
+                "patch": patch_text,
+            }
+        elif tool_name in {"write_file", "edit_file"}:
+            args = _parse_json_args(last_item.get("arguments"))
+            raw_target = str(args.get("file_path") or args.get("path") or "").strip()
+            target_path = Path(raw_target).expanduser() if raw_target else cwd
+            resolved_target = str(target_path if target_path.is_absolute() else cwd / target_path)
+            patch_body = (
+                f"*** Write File: {raw_target}\n{args.get('content', '')}"
+                if tool_name == "write_file"
+                else f"*** Edit File: {raw_target}\n-{args.get('old_string', '')}\n+{args.get('new_string', '')}"
+            )
+            action_payload = {
+                "tool": "apply_patch",
+                "cwd": str(cwd),
+                "files": [resolved_target],
+                "patch": patch_body,
+            }
+        else:
+            # MCP tool call (mcp__<server>__<tool>)
+            args = _parse_json_args(last_item.get("arguments"))
+            parts = tool_name.split("__", 2)
+            server_name = parts[1] if len(parts) >= 3 else "mcp"
+            leaf_name = parts[2] if len(parts) >= 3 else tool_name
+            action_payload = {
+                "tool": "mcp_tool_call",
+                "server": server_name,
+                "tool_name": leaf_name,
+                "arguments": args,
+            }
+
+        canonical_digest = hashlib.sha256(
+            json.dumps(action_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        policy_identity = f"direct_review:{tool_name}"
+        action = GuardianAction.freeze(
+            action_payload,
+            call_id=call_id,
+            turn_id=review_turn_id,
+            request_digest=canonical_digest,
+            policy_identity=policy_identity,
+            environment_id=None,
+        )
+
+        cancel_event = asyncio.Event()
+        async with AsyncExitStack() as scope:
+            artifacts = ArtifactStore()
+            scope.callback(artifacts.shutdown)
+            owned_adapter = None
+            adapter = self.llm_factory(cfg) if callable(self.llm_factory) else None
+            if adapter is None:
+                adapter = await to_thread_cancel_safe(
+                    create_session_llm,
+                    cfg,
+                    provider_override=cfg.llm.provider,
+                    model_override=cfg.llm.model,
+                    model_runtime=getattr(self, "model_runtime", None),
+                )
+                owned_adapter = adapter
+                if callable(getattr(owned_adapter, "aclose", None)):
+                    scope.push_async_callback(owned_adapter.aclose)
+
+            model_exec = ModelExecutionSnapshot.capture(cfg, adapter)
+            if model_exec.model_runtime is None and getattr(self, "model_runtime", None) is not None:
+                model_exec = dataclass_replace(
+                    model_exec,
+                    model_runtime=self.model_runtime,
+                    model_info=model_exec.model_info or self.model_runtime.get_model(model_exec.provider, model_exec.model),
+                )
+
+            host_state = GuardianHostState(tid)
+            host_state.bind(builder)
+
+            def _runtime_factory(**kw: Any) -> GuardianRuntime:
+                if callable(self.llm_factory):
+                    return GuardianRuntime(**kw, llm_factory=lambda c, **_unused: self.llm_factory(c))
+                return GuardianRuntime(**kw)
+
+            review_service = GuardianReviewService(
+                host_state.snapshot,
+                runtime_factory=_runtime_factory,
+                review_ledger_source=lambda: host_state.evidence.review_ledger,
+            )
+            scope.push_async_callback(review_service.aclose)
+
+            sandbox_policy = sandbox_policy_for_permission_context(
+                cwd,
+                permission_context,
+                config_stack=cfg.config_layer_stack,
+            )
+            review_run_ctx = RunContext(
+                cancel_event=cancel_event,
+                model_execution=model_exec,
+                active_model_execution=model_exec,
+                conversation_repository=self.repository,
+            )
+            tool_ctx = ToolExecutionContext(
+                permission=permission_context,
+                workspace_root=cwd,
+                conversation_id=tid,
+                turn_id=review_turn_id,
+                tool_call_id=call_id,
+                authorization_digest=canonical_digest,
+                authorization_policy_identity=policy_identity,
+                environment_id=None,
+                sandbox_policy=sandbox_policy,
+                artifact_store=artifacts,
+                llm=adapter,
+                model_execution=model_exec,
+                run_context=review_run_ctx,
+                cancel_event=cancel_event,
+                metadata={"conversation_id": tid, "turn_id": review_turn_id},
+            )
+            try:
+                receipt = await review_service.decide(
+                    action,
+                    tool_ctx,
+                    required=True,
+                    strict_auto_review=True,
+                    require_synchronous_review=True,
+                )
+            except asyncio.CancelledError:
+                cancel_event.set()
+                raise
+
+        if receipt is None:
+            return {"callId": call_id, "assessment": None}
+        if receipt.assessment is not None:
+            return {
+                "callId": call_id,
+                "assessment": {
+                    "outcome": receipt.assessment.outcome,
+                    "riskLevel": receipt.assessment.risk_level,
+                    "userAuthorization": receipt.assessment.user_authorization,
+                    "rationale": receipt.assessment.rationale,
+                },
+            }
+        if receipt.status == "approved":
+            return {"callId": call_id, "assessment": None}
+        if receipt.status == "aborted":
+            raise JsonRpcError(INVALID_REQUEST, receipt.rationale or "guardian review cancelled")
+        raise JsonRpcError(INTERNAL_ERROR, receipt.rationale or "guardian review failed")
 
     async def handle_thread_approve_guardian_denied_action(
         self, params: dict[str, Any], _session: JsonRpcSession
@@ -2917,51 +3329,310 @@ class AppServerExtendedHandlersMixin:
         return {"threadId": tid, "sourceTurnId": source_turn_id, "result": result}
 
     async def handle_thread_sample(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Execute one direct side-sample via configured llm_factory without fabricating responses."""
-        import asyncio
-        from backend.app_server.protocol import INVALID_REQUEST
-        from backend.llm.base import LLMMessage
+        """Execute one inherited ephemeral side-sample reusing backend.agent.thread_sample (thread_sample.rs parity)."""
+        from contextlib import AsyncExitStack
+        from dataclasses import replace as dataclass_replace
+        from tempfile import TemporaryDirectory
 
-        tid = await self._require_existing_thread(params)
-        expected_turn_id = _non_empty_str(params.get("expectedTurnId"), "expectedTurnId")
-        prompt = _non_empty_str(params.get("prompt"), "prompt")
-        if not callable(self.llm_factory):
-            raise JsonRpcError(INVALID_REQUEST, "No LLM adapter configured for thread/sample")
+        from backend.agent.conversation_query_guard import conversation_query_guards
+        from backend.agent.loop_session import AgentLoopSessionContext
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.agent.query_engine import AgentSession, QuerySubmission
+        from backend.agent.run_context import RunContext
+        from backend.agent.runtime import AgentRuntime
+        from backend.agent.state import AgentState
+        from backend.agent.thread_sample import (
+            SAMPLE_TIMEOUT,
+            SampleCapture,
+            SampleError,
+            SampleParams,
+            sample_turn,
+        )
+        from backend.agent.turn_input import user_input_origin_from_trigger
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import (
+            build_restored_context_builder,
+            build_thread_permission_context,
+        )
+        from backend.artifact.store import ArtifactStore
+        from backend.llm.model_metadata import source_guardian_model_metadata
+        from backend.llm.model_registry import create_session_llm
+        from backend.llm.model_selection import apply_model_thinking_level, config_with_model_budget
+        from backend.permissions.checker import PermissionChecker
+        from backend.services.tool_registry_factory import build_tool_registry
 
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        cwd_str = str(getattr(record, "execution_cwd", "") or getattr(record, "workspace_root", "") or self.default_workspace)
-        cfg = await to_thread_cancel_safe(load_config, cwd=Path(cwd_str), resolve_credentials=False)
-        adapter = self.llm_factory(cfg)
-        if adapter is None or not callable(getattr(adapter, "simple_chat", None)):
-            raise JsonRpcError(INVALID_REQUEST, "No LLM adapter configured for thread/sample")
-
-        request_key = str(params.get("requestId") or f"sample_{uuid.uuid4().hex[:12]}")
-        coro = adapter.simple_chat([LLMMessage(role="user", content=prompt)])
-        task = asyncio.create_task(coro)
-        self._sample_tasks[request_key] = task
         try:
-            text = await task
-        finally:
-            self._sample_tasks.pop(request_key, None)
+            sample_params = SampleParams.from_wire(params)
+        except SampleError as exc:
+            raise JsonRpcError(INVALID_REQUEST if exc.code == "invalid_request" else INTERNAL_ERROR, str(exc)) from exc
 
-        return {
-            "sourceTurnId": expected_turn_id,
-            "responseId": request_key,
-            "text": str(text or ""),
-            "inputTokens": None,
-            "cachedInputTokens": 0,
-            "outputTokens": None,
-        }
+        tid = sample_params.thread_id
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None or getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be an existing, unarchived thread")
+        if bool(getattr(record, "ephemeral", False)):
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be a persistent root thread")
+        conv_type = str(getattr(record, "conversation_type", "main") or "main").strip().lower()
+        thread_source = str(getattr(record, "thread_source", "") or "").strip().lower()
+        if conv_type != "main" or thread_source == "subagent":
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be a persistent root thread")
+
+        store_id = self._store_id()
+        is_busy = (
+            any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
+            or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))
+            or conversation_query_guards().active_claim(tid) is not None
+        )
+        if is_busy:
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be idle")
+
+        transcript = list(getattr(record, "transcript", []) or [])
+        last_turn_row = next(
+            (row for row in reversed(transcript) if isinstance(row, Mapping) and row.get("role") in {"assistant", "user"}),
+            None,
+        )
+        last_terminal = (
+            str(last_turn_row.get("terminal_status") or last_turn_row.get("turn_status") or "").strip().lower()
+            if isinstance(last_turn_row, Mapping)
+            else ""
+        )
+        last_turn_id = (
+            str(last_turn_row.get("turn_id") or last_turn_row.get("id") or "").strip()
+            if isinstance(last_turn_row, Mapping)
+            else ""
+        )
+        if (
+            not isinstance(last_turn_row, Mapping)
+            or last_turn_row.get("role") != "assistant"
+            or last_turn_id != sample_params.expected_turn_id
+            or last_terminal not in {"completed", "failed", "cancelled", "interrupted", "partial"}
+        ):
+            raise JsonRpcError(INVALID_REQUEST, "sample source turn must be the latest finished turn")
+
+        def _history_fingerprint(rec: Any) -> tuple[Any, Any]:
+            snap = getattr(rec, "context_snapshot", None)
+            history = copy.deepcopy(snap.get("history")) if isinstance(snap, Mapping) else None
+            return getattr(rec, "content_revision", None), history
+
+        before_fingerprint = _history_fingerprint(record)
+
+        rpc_req_id = current_request_id()
+        raw_req_id = rpc_req_id if rpc_req_id is not None else params.get("requestId")
+        if raw_req_id is None:
+            raw_req_id = f"sample_{uuid.uuid4().hex[:12]}"
+        if type(raw_req_id) not in {str, int}:
+            raise JsonRpcError(INVALID_REQUEST, "sample requestId must be a string or integer")
+        if type(raw_req_id) is int and not -(2 ** 63) <= raw_req_id < 2 ** 63:
+            raise JsonRpcError(INVALID_REQUEST, "sample integer requestId must fit a signed 64-bit integer")
+        req_key = f"{type(raw_req_id).__name__}:{raw_req_id}"
+        cancel_map = getattr(self, "_sample_cancels", None)
+        if cancel_map is None:
+            cancel_map = {}
+            self._sample_cancels = cancel_map
+        if req_key in cancel_map or req_key in self._sample_tasks:
+            raise JsonRpcError(INVALID_REQUEST, "sample requestId is already in use")
+
+        cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
+        selection = dict(getattr(record, "model_selection", None) or {})
+        provider = str(selection.get("provider") or cfg.llm.provider)
+        model = str(selection.get("model") or cfg.llm.model)
+        model_runtime = getattr(self, "model_runtime", None)
+        definition = model_runtime.get_model(provider, model) if model_runtime is not None else None
+        model_info = definition.extra if definition is not None else source_guardian_model_metadata(model)
+        effort = selection.get("reasoning_effort", cfg.llm.reasoning_effort)
+        if sample_params.effort is not None:
+            effort = "off" if sample_params.effort == "none" else sample_params.effort
+        cfg = dataclass_replace(
+            cfg,
+            llm=dataclass_replace(cfg.llm, provider=provider, model=model, reasoning_effort=effort),
+        )
+        cfg = config_with_model_budget(cfg, model_runtime=model_runtime, provider=provider, model=model)
+
+        cancel_event = asyncio.Event()
+        deadline = asyncio.get_running_loop().time() + SAMPLE_TIMEOUT
+        sample_id = f"sample-{uuid.uuid4().hex}"
+        interrupt_on_cancel = bool(params.get("interruptOnCancel", True))
+
+        async def _execute_sample() -> dict[str, Any]:
+            capture = SampleCapture()
+            run = RunContext(
+                session_source="thread_sample",
+                response_capture=capture,
+                cancel_event=asyncio.Event(),
+                responses_session_id=sample_id,
+                cost_session_id=sample_id,
+                mcp_owner_session_id=sample_id,
+                mcp_manager=None if sample_params.disable_mcp else getattr(self, "mcp_manager", None),
+                requires_explicit_workspace=True,
+            )
+            async with AsyncExitStack() as scope:
+                temp_dir = scope.enter_context(TemporaryDirectory(prefix="minicode-app-sample-"))
+                temp_root = Path(temp_dir)
+                runtime = await to_thread_cancel_safe(
+                    AgentRuntime,
+                    metrics_file=temp_root / "metrics.jsonl",
+                    swarm_store_dir=temp_root / "swarm",
+                    runtime_instance_id=sample_id,
+                )
+                scope.push_async_callback(runtime.aclose)
+                artifacts = ArtifactStore(storage_dir=temp_root / "artifacts")
+                scope.push_async_callback(artifacts.aclose)
+                adapter = self.llm_factory(cfg) if callable(self.llm_factory) else None
+                owned_adapter = False
+                if adapter is None:
+                    adapter = await to_thread_cancel_safe(
+                        create_session_llm,
+                        cfg,
+                        provider_override=cfg.llm.provider,
+                        model_override=cfg.llm.model,
+                        model_runtime=model_runtime,
+                    )
+                    owned_adapter = True
+                if owned_adapter and callable(getattr(adapter, "aclose", None)):
+                    scope.push_async_callback(adapter.aclose)
+                applied_effort = apply_model_thinking_level(adapter, definition, cfg.llm.reasoning_effort)
+                run.model_execution = ModelExecutionSnapshot(
+                    config=cfg,
+                    llm=adapter,
+                    provider=cfg.llm.provider,
+                    model=cfg.llm.model,
+                    thinking_level=applied_effort,
+                    model_runtime=model_runtime,
+                    model_info=definition,
+                )
+                run.agent_runtime = runtime
+
+                builder = build_restored_context_builder(
+                    record,
+                    llm=adapter,
+                    workspace_root=cwd,
+                    config=cfg,
+                )
+                builder.auto_compaction_disabled = True
+                if sample_params.disable_mcp:
+                    run.mcp_servers_disabled = True
+
+                tool_registry = build_tool_registry(
+                    artifacts,
+                    workspace_root=cwd,
+                    config=cfg,
+                    llm_provider=adapter,
+                    mcp_manager=None if sample_params.disable_mcp else getattr(self, "mcp_manager", None),
+                )
+                permission_checker = PermissionChecker(cfg.permissions, cwd)
+                permission_context = build_thread_permission_context(
+                    record,
+                    None,
+                    permission_checker=permission_checker,
+                    cwd=cwd,
+                    thread_id=sample_id,
+                )
+                agent = AgentSession(
+                    llm=adapter,
+                    tool_registry=tool_registry,
+                    artifact_store=artifacts,
+                    permission_checker=permission_checker,
+                    agent_settings=cfg.agent,
+                    token_budget=cfg.token_budget,
+                    context_builder=builder,
+                    approval_handler=capture.reject_interaction,
+                )
+                scope.push_async_callback(agent.aclose)
+                from backend.mcp.client import sample_interaction_handler
+
+                interaction_token = sample_interaction_handler.set(capture.reject_interaction)
+                scope.callback(sample_interaction_handler.reset, interaction_token)
+                metadata: dict[str, Any] = {
+                    "conversation_id": sample_id,
+                    "query_source": "thread_sample",
+                    "agent_mode": str(getattr(record, "agent_mode", "build") or "build"),
+                    "input_origin": user_input_origin_from_trigger(sample_params.turn_trigger),
+                    "interrupt_on_cancel": interrupt_on_cancel,
+                    "_source_responses_metadata": {
+                        **(sample_params.responsesapi_client_metadata or {}),
+                        "thread_source": sample_params.thread_source,
+                        **(
+                            {"turn_trigger": sample_params.turn_trigger}
+                            if sample_params.turn_trigger is not None
+                            else {}
+                        ),
+                    },
+                }
+                if cancel_event.is_set() or asyncio.get_running_loop().time() >= deadline:
+                    raise SampleError("sample canceled" if cancel_event.is_set() else "sample timed out")
+                result = await sample_turn(
+                    QuerySubmission(
+                        user_message=sample_params.prompt,
+                        session=agent,
+                        state=AgentState(
+                            user_message=sample_params.prompt,
+                            conversation_id=sample_id,
+                            workspace_root=cwd,
+                        ),
+                        runtime=AgentLoopSessionContext(
+                            run_context=run,
+                            metadata=metadata,
+                            session_id=sample_id,
+                            workspace_root=cwd,
+                            permission_context=permission_context,
+                            cancel_event=run.cancel_event,
+                            emit_event=capture.observe,
+                        ),
+                    ),
+                    cancel=cancel_event,
+                    deadline=deadline,
+                )
+            current_rec = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            still_busy = (
+                any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
+                or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))
+                or conversation_query_guards().active_claim(tid) is not None
+            )
+            if current_rec is None or still_busy or _history_fingerprint(current_rec) != before_fingerprint:
+                raise SampleError("sample source changed", invalid_request=True)
+            return {
+                "sourceTurnId": sample_params.expected_turn_id,
+                "responseId": result.get("responseId"),
+                "text": result.get("text"),
+                "inputTokens": result.get("inputTokens"),
+                "cachedInputTokens": result.get("cachedInputTokens") or 0,
+                "outputTokens": result.get("outputTokens"),
+            }
+
+        task = asyncio.create_task(_execute_sample(), name=f"app-thread-sample-{req_key}")
+        self._sample_tasks[req_key] = task
+        cancel_map[req_key] = cancel_event
+        try:
+            return await task
+        except SampleError as exc:
+            raise JsonRpcError(
+                INVALID_REQUEST if exc.code == "invalid_request" else INTERNAL_ERROR,
+                str(exc),
+            ) from exc
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
+        finally:
+            self._sample_tasks.pop(req_key, None)
+            cancel_map.pop(req_key, None)
 
     async def handle_thread_sample_cancel(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Cancel an in-flight thread/sample task by requestId."""
+        """Cancel an in-flight thread/sample task by JSON-RPC requestId and return {}."""
         raw_id = params.get("requestId")
-        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        if type(raw_id) not in {str, int}:
+            raise JsonRpcError(INVALID_PARAMS, "requestId must be a string or integer")
+        if isinstance(raw_id, str) and not raw_id.strip():
             raise JsonRpcError(INVALID_PARAMS, "requestId is required")
-        key = str(raw_id).strip()
-        task = self._sample_tasks.pop(key, None)
-        cancelled = False
-        if task is not None and not task.done():
+        if type(raw_id) is int and not -(2 ** 63) <= raw_id < 2 ** 63:
+            raise JsonRpcError(INVALID_PARAMS, "requestId must fit a signed 64-bit integer")
+
+        exact_key = f"{type(raw_id).__name__}:{raw_id}"
+        cancel_map = getattr(self, "_sample_cancels", None) or {}
+        ev = cancel_map.get(exact_key)
+        if ev is not None:
+            ev.set()
+        task = self._sample_tasks.get(exact_key)
+        if task is not None and not task.done() and ev is None:
             task.cancel()
-            cancelled = True
-        return {"cancelled": cancelled, "requestId": key}
+        return {}

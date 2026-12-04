@@ -531,7 +531,12 @@ class SessionApprovalRuntimeMixin:
             if str(request.get("subtype") or "").strip() != "can_use_tool":
                 continue
             tool_name = str(request.get("tool_name") or "").strip()
-            if tool_name == "exit_plan_mode" or request.get("strict_auto_review"):
+            if (
+                tool_name == "exit_plan_mode"
+                or request.get("strict_auto_review")
+                or request.get("requires_human_approval")
+                or request.get("is_retry")
+            ):
                 continue
             if not self._pending_tool_payload_is_auto_allowed(payload):
                 continue
@@ -562,7 +567,12 @@ class SessionApprovalRuntimeMixin:
             return False
         # Source pending_approvals hold the issuing StepContext's one-shot
         # response. Changing session defaults never reauthorizes that request.
-        if "available_decisions" in request or "mcp_approval" in request:
+        if (
+            "available_decisions" in request
+            or "mcp_approval" in request
+            or request.get("requires_human_approval")
+            or request.get("is_retry")
+        ):
             return False
         tool_name = str(request.get("tool_name") or "").strip()
         args = self.turn_wait_state.pending_approval_inputs.get(str(payload.get("request_id") or ""))
@@ -678,6 +688,8 @@ class SessionApprovalRuntimeMixin:
             is_diff_payload
             and tool_name != "exit_plan_mode"
             and not request.get("strict_auto_review")
+            and not request.get("requires_human_approval")
+            and not request.get("is_retry")
             and "mcp_approval" not in request
             and "available_decisions" not in request
         )
@@ -700,6 +712,8 @@ class SessionApprovalRuntimeMixin:
                 and subtype == "can_use_tool"
                 and tool_name != "exit_plan_mode"
                 and not request.get("strict_auto_review")
+                and not request.get("requires_human_approval")
+                and not request.get("is_retry")
                 and "mcp_approval" not in request
                 and "available_decisions" not in request
             )
@@ -1324,8 +1338,19 @@ class SessionApprovalRuntimeMixin:
             request["strict_auto_review"] = True
         if "mcp_approval" in event.data:
             request["mcp_approval"] = self._clone_json_dict(event.data["mcp_approval"])
-        for key in ("command", "cwd", "proposed_execpolicy_amendment", "available_decisions",
-                    "network_approval_context", "proposed_network_policy_amendments"):
+        for key in (
+            "command",
+            "cwd",
+            "proposed_execpolicy_amendment",
+            "available_decisions",
+            "network_approval_context",
+            "proposed_network_policy_amendments",
+            "approval_kind",
+            "requires_human_approval",
+            "approval_id",
+            "is_retry",
+            "retry_reason",
+        ):
             if key in event.data:
                 request[key] = event.data[key]
         if "command" in event.data:

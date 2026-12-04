@@ -49,7 +49,13 @@ def _signed_token_parts(token: str, ttl_seconds: int) -> tuple[int, str] | None:
 
 
 def _request_runtime_token(request: Request) -> str:
-    return request.headers.get("x-minicode-token", "").strip()
+    token = request.headers.get("x-minicode-token", "").strip()
+    if token:
+        return token
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
 
 
 def _is_runtime_authorized(request: Request) -> bool:

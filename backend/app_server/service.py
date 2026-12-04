@@ -85,6 +85,7 @@ from .turn_bridge import (
     _parse_turn_input,
     build_restored_context_builder,
     build_v2_tool_item,
+    normalize_collaboration_mode,
     normalize_dynamic_tools,
     normalize_sandbox_policy,
     resolve_model_override_params,
@@ -92,6 +93,13 @@ from .turn_bridge import (
     resolve_thread_policy,
     resolve_thread_sandbox_policy,
     run_thread_turn,
+    validate_and_normalize_additional_context,
+    validate_and_normalize_environments,
+    validate_and_normalize_output_schema,
+    validate_and_normalize_permissions_profile,
+    validate_and_normalize_runtime_workspace_roots,
+    validate_and_normalize_tool_output,
+    validate_turn_settings_fields,
 )
 
 _THREAD_TURNS_DEFAULT_LIMIT = 25
@@ -5019,13 +5027,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
         try:
+            permissions_override = validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            environments_override = validate_and_normalize_environments(params.get("environments"))
+            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_fields = validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if "cannot both be set" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
         raw_cwd = str(params.get("cwd") or "").strip()
         effective_cwd = Path(
             raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace
@@ -7596,14 +7618,88 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
         turn_cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
         try:
-            _parse_turn_input(params.get("input"), cwd=turn_cwd)
+            prompt_text, prompt_attachments, prompt_skills = _parse_turn_input(params.get("input"), cwd=turn_cwd)
+            has_non_empty_input = bool(prompt_text.strip() or prompt_attachments or prompt_skills)
+            tool_output_spec = validate_and_normalize_tool_output(
+                params.get("toolOutput"),
+                has_non_empty_input=has_non_empty_input,
+            )
+            output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
+            additional_context = validate_and_normalize_additional_context(params.get("additionalContext"))
+            validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            validate_and_normalize_environments(params.get("environments"))
+            validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_turn_settings = validate_turn_settings_fields(params)
+            if isinstance(params.get("collaborationMode"), Mapping):
+                normalize_collaboration_mode(params["collaborationMode"])
             resolve_thread_policy(params, existing_record=record)
             resolve_thread_sandbox_policy(params, existing_record=record)
             resolve_model_override_params(params)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if (
+                "Remote image URLs" in msg
+                or "cannot both be set" in msg
+                or "cannot be combined with non-empty input" in msg
+            ):
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+
+        existing_active = next(
+            (active for (k_tid, _), active in list(self._active_turns.items()) if k_tid == tid),
+            None,
+        )
+        if existing_active is None:
+            existing_active = next(iter(_THREAD_COORDINATOR.active_turns_for(store_id, tid)), None)
+
         guards = conversation_query_guards()
+        if existing_active is not None:
+            # Codex start_or_steer_turn parity (turn_processor.rs:687-738):
+            # When the thread already has a steerable active turn, turn/start steers it
+            # rather than rejecting with "Thread already has an active turn".
+            can_steer = (
+                existing_active.accepting_steer
+                and not existing_active.finalizing
+                and not existing_active.cancel_event.is_set()
+                and not existing_active.turn_input_queue.sealed
+                and tool_output_spec is None
+                and has_non_empty_input
+                and (output_schema is None or output_schema == existing_active.output_schema)
+            )
+            if can_steer:
+                client_msg_id = str(params.get("clientUserMessageId") or "").strip()
+                cmd_data: dict[str, Any] = {
+                    "content": prompt_text,
+                    "attachments": prompt_attachments,
+                    "user_message_id": client_msg_id or f"usr_{uuid.uuid4().hex}",
+                }
+                if client_msg_id:
+                    cmd_data["client_user_message_id"] = client_msg_id
+                if prompt_skills:
+                    cmd_data["skills"] = prompt_skills
+                if additional_context:
+                    cmd_data["additional_context"] = additional_context
+                raw_resp_meta = params.get("responsesapiClientMetadata")
+                if isinstance(raw_resp_meta, Mapping) and raw_resp_meta:
+                    cmd_data["responsesapi_client_metadata"] = {str(k): str(v) for k, v in raw_resp_meta.items()}
+                enqueued = existing_active.turn_input_queue.enqueue_command(
+                    UserCommand(type="user_message", data=cmd_data),
+                    expected_turn_id=existing_active.turn_id,
+                )
+                if enqueued is not None:
+                    existing_active.steer_queue.append(prompt_text)
+                    if validated_turn_settings:
+                        existing_active.pending_settings_updates.append(dict(validated_turn_settings))
+                    return {"turn": {"id": existing_active.turn_id, "status": "inProgress", "items": []}}
+            raise JsonRpcError(INVALID_REQUEST, f"Thread already has an active turn: {tid}")
         if guards.active_claim(tid) is not None or guards.has_transition(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
 
@@ -7635,6 +7731,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     active_turn=active,
                 )
             finally:
+                active.completed_event.set()
                 self._active_turns.pop(key, None)
                 _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
                 if (
@@ -7665,17 +7762,44 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 params.get("input"),
                 cwd=active.cwd or self.default_workspace,
             )
+            steer_additional = validate_and_normalize_additional_context(params.get("additionalContext"))
+            steer_settings = validate_turn_settings_fields(params)
+            if isinstance(params.get("collaborationMode"), Mapping):
+                normalize_collaboration_mode(params["collaborationMode"])
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        if not steer_text.strip() and not steer_attachments and not steer_skills:
+            msg = str(exc)
+            if "Remote image URLs" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        if not steer_text.strip() and not steer_attachments and not steer_skills and not steer_additional:
             raise JsonRpcError(INVALID_PARAMS, "Steer input cannot be empty")
+        client_msg_id = str(params.get("clientUserMessageId") or "").strip()
         cmd_data: dict[str, Any] = {
             "content": steer_text,
             "attachments": steer_attachments,
-            "user_message_id": f"usr_{uuid.uuid4().hex}",
+            "user_message_id": client_msg_id or f"usr_{uuid.uuid4().hex}",
         }
+        if client_msg_id:
+            cmd_data["client_user_message_id"] = client_msg_id
         if steer_skills:
             cmd_data["skills"] = steer_skills
+        if steer_additional:
+            cmd_data["additional_context"] = steer_additional
+        raw_resp_meta = params.get("responsesapiClientMetadata")
+        if raw_resp_meta is not None:
+            if not isinstance(raw_resp_meta, Mapping) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in raw_resp_meta.items()
+            ):
+                raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadata must be a string map")
+            cmd_data["responsesapi_client_metadata"] = dict(raw_resp_meta)
+        raw_resp_patch = params.get("responsesapiClientMetadataPatch")
+        if raw_resp_patch is not None:
+            if not isinstance(raw_resp_patch, Mapping) or any(
+                not isinstance(k, str) or (v is not None and not isinstance(v, str))
+                for k, v in raw_resp_patch.items()
+            ):
+                raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadataPatch must be a map of strings or nulls")
+            cmd_data["responsesapi_client_metadata_patch"] = dict(raw_resp_patch)
         cmd = UserCommand(
             type="user_message",
             data=cmd_data,
@@ -7684,24 +7808,37 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if enqueued is None:
             raise JsonRpcError(INVALID_PARAMS, f"Turn rejected steer: {tid}/{turn_id}")
         active.steer_queue.append(steer_text)
+        if steer_settings:
+            active.pending_settings_updates.append(dict(steer_settings))
         return {"turnId": turn_id}
 
     async def handle_turn_interrupt(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         turn_id = str(params.get("turnId") or "").strip()
-        if tid:
-            self._cancel_post_turn_dispatch(tid)
+        is_startup_interrupt = not turn_id
+        self._cancel_post_turn_dispatch(tid)
         by_id: dict[str, ActiveTurn] = {}
         for (k_tid, k_turn), active in list(self._active_turns.items()):
-            if k_tid == tid and (not turn_id or k_turn == turn_id):
+            if k_tid == tid and (is_startup_interrupt or k_turn == turn_id):
                 by_id[k_turn] = active
         for active in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid):
-            if not turn_id or active.turn_id == turn_id:
+            if is_startup_interrupt or active.turn_id == turn_id:
                 by_id.setdefault(active.turn_id, active)
+        if not is_startup_interrupt and not by_id:
+            raise JsonRpcError(INVALID_REQUEST, f"Active turn not found: {tid}/{turn_id}")
+        awaited_turns: list[ActiveTurn] = []
         for active in by_id.values():
             active.interrupt_requested = True
             active.accepting_steer = False
-            active.turn_input_queue.seal_and_drain_commands()
+            drained = active.turn_input_queue.seal_and_drain_commands()
+            if drained:
+                seen_drained = {id(item) for item in active.drained_pending_inputs}
+                for item in drained:
+                    if id(item) not in seen_drained:
+                        active.drained_pending_inputs.append(item)
+                        seen_drained.add(id(item))
             if active.run_context is not None:
                 active.run_context.cancel_reason = "user_interrupted"
             active.cancel_event.set()
@@ -7713,6 +7850,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ):
                 active.interrupt_dispatched = True
                 active.task.cancel()
+            awaited_turns.append(active)
+        # Codex turn_processor.rs:1475-1527 parity: await TurnAborted (turn/completed)
+        # completion before acknowledging turn/interrupt.
+        for active in awaited_turns:
+            if not active.completed_event.is_set() and active.task is not None and not active.task.done():
+                try:
+                    await asyncio.wait_for(active.completed_event.wait(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    pass
         return {}
 
     async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -8644,13 +8790,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
 
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
         try:
+            permissions_override = validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            environments_override = validate_and_normalize_environments(params.get("environments"))
+            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_fields = validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if "cannot both be set" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
 
         updated = copy.deepcopy(record)
         if model_updates:
@@ -8699,8 +8859,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if not isinstance(params["sandboxPolicy"], Mapping) or not params["sandboxPolicy"].get("type"):
                 raise JsonRpcError(INVALID_PARAMS, "sandboxPolicy must be an object with 'type'")
             existing_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"]))
+            existing_settings.pop("active_permission_profile", None)
         elif "sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "":
             existing_settings["sandbox_policy"] = _sandbox_mode_to_policy_wire(sandbox_mode)
+            existing_settings.pop("active_permission_profile", None)
+
+        if permissions_override is not None:
+            existing_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
+        if environments_override is not None:
+            existing_settings["environments"] = copy.deepcopy(environments_override)
+        if runtime_ws_roots_override is not None:
+            existing_settings["runtime_workspace_roots"] = list(runtime_ws_roots_override)
 
         if "serviceTier" in params:
             raw_tier = params["serviceTier"]
@@ -8722,31 +8891,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raw_collab = params["collaborationMode"]
             if not isinstance(raw_collab, Mapping):
                 raise JsonRpcError(INVALID_PARAMS, "collaborationMode must be an object")
-            raw_mode = str(raw_collab.get("mode") or "default").strip() or "default"
-            raw_collab_settings = raw_collab.get("settings")
-            if raw_collab_settings is not None and not isinstance(raw_collab_settings, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "collaborationMode.settings must be an object")
-            collab_settings_map = dict(raw_collab_settings or {})
-            existing_settings["collaboration_mode"] = {
-                "mode": raw_mode,
-                "settings": {
-                    "model": str(
-                        collab_settings_map.get("model")
-                        or (updated.model_selection or {}).get("model")
-                        or ""
-                    ),
-                    "reasoning_effort": (
-                        collab_settings_map.get("reasoning_effort")
-                        if "reasoning_effort" in collab_settings_map
-                        else (
-                            collab_settings_map.get("reasoningEffort")
-                            if "reasoningEffort" in collab_settings_map
-                            else (updated.model_selection or {}).get("reasoning_effort")
-                        )
-                    ),
-                    "developer_instructions": collab_settings_map.get("developer_instructions"),
-                },
-            }
+            try:
+                normalized_collab = normalize_collaboration_mode(
+                    raw_collab,
+                    selected_model=str((updated.model_selection or {}).get("model") or ""),
+                    selected_effort=(updated.model_selection or {}).get("reasoning_effort"),
+                )
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            existing_settings["collaboration_mode"] = normalized_collab
+            raw_mode = normalized_collab["mode"]
             if raw_mode.lower() == "plan":
                 updated.agent_mode = "plan"
             elif raw_mode.lower() == "default":
@@ -8774,6 +8928,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             updated.execution_cwd = str(candidate_cwd)
 
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
+        # Propagate live settings changes into any active turn on this thread.
+        if validated_fields:
+            for (k_tid, _), active in list(self._active_turns.items()):
+                if k_tid == tid and not active.finalizing and not active.cancel_event.is_set():
+                    active.pending_settings_updates.append(dict(validated_fields))
         effective_cwd = Path(saved.execution_cwd or saved.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
         thread_settings = _build_thread_settings_snapshot(

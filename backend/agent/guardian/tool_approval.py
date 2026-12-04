@@ -43,9 +43,17 @@ async def review_tool_request(
     requirements = parent.config.config_layer_stack.requirements if parent is not None and parent.config.config_layer_stack is not None else None
     model = parent.model_info.id if parent is not None and parent.model_info is not None else parent.model if parent is not None else ""
     require_guardian = requirements is not None and (requirements.auto_review_required_for_model(model) or not requirements.can_select_user_reviewer())
+    raw_meta_reviewer = (
+        context.metadata.get("approvals_reviewer")
+        if isinstance(getattr(context, "metadata", None), dict)
+        else None
+    )
+    effective_reviewer = str(raw_meta_reviewer or settings.get("approvals_reviewer", "user") or "user").strip()
+    if effective_reviewer == "guardian_subagent":
+        effective_reviewer = "auto_review"
     if not permission.strict_auto_review and not require_guardian and not (
         permission.approval_policy in {"on-request", "on-failure", "granular"}
-        and settings.get("approvals_reviewer", "user") == "auto_review"
+        and effective_reviewer == "auto_review"
     ):
         return None
     mcp_metadata = None
@@ -79,6 +87,7 @@ async def review_tool_request(
         required=native_review,
         strict_auto_review=owned.permission.strict_auto_review,
         retry_reason=retry_reason,
+        approvals_reviewer=effective_reviewer,
         require_synchronous_review=native_review or require_fresh_review,
     )
     return receipt.approval_response() if receipt is not None else None
