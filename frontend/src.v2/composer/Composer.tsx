@@ -25,6 +25,7 @@ import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComp
 import { appendPromptHistory, clearPromptHistory, readPromptHistory } from "./prompt-history";
 import { acceptAttachmentConversationOwner, deleteDraftUploadedAttachment, uploadComposerFiles } from "./uploads";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
+import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
 import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
 import {
@@ -1574,6 +1575,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   return (
     <>
       {!minimal && <TurnPlanProgress wide={wideMode} />}
+      {!minimal && <ComposerHooksReviewBanner wide={wideMode} />}
       <QueuedMessageList wide={wideMode} minimal={minimal} />
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
       {showFullAccessWarning && (

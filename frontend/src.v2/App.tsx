@@ -13,8 +13,11 @@ import { DesktopLanguageProvider, useI18n } from "./i18n";
 import { McpAppSurfaces } from "./chat/mcp-apps/app-surfaces";
 import { TipProvider } from "./components/Tooltip";
 import { AppshotsBridge } from "./desktop/AppshotsBridge";
+import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotlight-store";
+import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const SpotlightPage = lazy(() => import("./overlays/SpotlightPage").then((m) => ({ default: m.SpotlightPage })));
 const TaskRunnerModal = lazy(() => import("./overlays/TaskRunnerModal").then((m) => ({ default: m.TaskRunnerModal })));
 const TestExplorerModal = lazy(() => import("./overlays/TestExplorerModal").then((m) => ({ default: m.TestExplorerModal })));
 const PullRequestsModal = lazy(() => import("./overlays/PullRequestsModal").then((m) => ({ default: m.PullRequestsModal })));
@@ -62,6 +65,9 @@ const AppContent = () => {
   useNativeWindowAppearance();
 
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
+  const spotlightOpen = useSpotlightStore((s) => s.open);
+  const closeSpotlight = useSpotlightStore((s) => s.closeSpotlight);
+  const standaloneSpotlight = isStandaloneSpotlightRoute();
   const taskRunnerOpen = useAppStore((s) => s.taskRunnerOpen);
   const testExplorerOpen = useAppStore((s) => s.testExplorerOpen);
   const pullRequestsOpen = useAppStore((s) => s.pullRequestsOpen);
@@ -101,10 +107,32 @@ const AppContent = () => {
   useEffect(() => { if (settingsOpen) setSettingsVisited(true); }, [settingsOpen]);
   useEffect(() => { if (modelsOpen) setModelsVisited(true); }, [modelsOpen]);
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const path = window.location.pathname.replace(/\/+$/, "").toLowerCase();
+    const hash = window.location.hash.replace(/^#/, "").replace(/\/+$/, "").toLowerCase();
+    if (path === "/settings/gateways" || hash === "/settings/gateways") {
+      publishSettingsDeepLink({ section: "general", subpath: "gateways" });
+      openSettings("general");
+    }
+  }, []);
   const overlayRoute = [
-    commandPaletteOpen, quickOpenVisible, settingsOpen, modelsOpen, shortcutsHelpOpen,
+    commandPaletteOpen, spotlightOpen, quickOpenVisible, settingsOpen, modelsOpen, shortcutsHelpOpen,
     liveArtifactsOpen, agentEditorOpen && agentEditorEnabled, projectEditTarget,
   ].join(":");
+
+  if (standaloneSpotlight) {
+    return (
+      <>
+        <ChunkErrorBoundary key="standalone-spotlight">
+          <Suspense fallback={<RouteLoading />}>
+            <SpotlightPage standalone />
+          </Suspense>
+        </ChunkErrorBoundary>
+        <ToastContainer placement="bottom" />
+      </>
+    );
+  }
 
   return (
     <>
@@ -117,6 +145,7 @@ const AppContent = () => {
       <ChunkErrorBoundary key={overlayRoute}>
         <Suspense fallback={<RouteLoading />}>
           {commandPaletteOpen && <CommandPalette />}
+          {spotlightOpen && <SpotlightPage onClose={closeSpotlight} />}
           {quickOpenVisible && <QuickOpen />}
           {shortcutsHelpOpen && <KeyboardShortcutsHelp />}
           {liveArtifactsOpen && <LiveArtifacts />}

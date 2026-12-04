@@ -128,7 +128,7 @@
 
 .thread-navigation-preview {
   position: fixed;
-  z-index: 50;
+  z-index: var(--z-popover, 550);
   width: 320px;
   max-width: calc(100vw - 16px);
   box-sizing: border-box;

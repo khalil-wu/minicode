@@ -1880,4 +1880,59 @@ describe("Source ordinary Diff annotations", () => {
     expect(view.container.querySelector('.mc-diff-git-layout[data-expanded="true"]')).toBeNull();
     expect(view.container.querySelector(".mc-diff-git-layout")).toBeTruthy();
   });
+
+  it("W10FW7-06: supports LSP context menu and 5-filter References panel with Calls filter directly inside DiffPanel", async () => {
+    const pyPatch = [
+      "diff --git a/src/service.py b/src/service.py",
+      "@@ -1,2 +1,3 @@",
+      " def compute_total(items):",
+      "+    return compute_total(items)",
+      "     pass",
+    ].join("\n");
+    useAppStore.setState({
+      workingDirectory: "/workspace",
+      diffReview: {
+        requestId: "lsp-diff-1",
+        toolName: "edit_file",
+        workspaceRoot: "/workspace",
+        diff: pyPatch,
+        files: [{ path: "src/service.py", patch: pyPatch, additions: 1, deletions: 0 }],
+        selectedPath: "src/service.py",
+        status: "viewing",
+        mode: "view",
+        fileDecisions: {},
+        lineComments: [],
+      },
+    });
+
+    const apiMod = await import("../protocol/api");
+    const seenBindingTokens: Array<string | null> = [];
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/language")) {
+        seenBindingTokens.push(new Headers(init?.headers).get("x-minicode-window-binding-token"));
+        return new Response(JSON.stringify({
+          result: [
+            { uri: "file:///workspace/src/service.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+            { uri: "file:///workspace/src/service.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } } },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    try {
+      const view = render(<DiffPanel />);
+      const addedRow = view.container.querySelector<HTMLElement>('.mc-diff-code-row[data-diff-kind="add"] .mc-diff-code-content');
+      expect(addedRow).toBeTruthy();
+      fireEvent.contextMenu(addedRow!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+      const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+      expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      expect(seenBindingTokens[0]).toBeTruthy();
+      view.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

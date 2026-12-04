@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileDiff, GitCompare, Info, MessageCircle, Minus, Plus, RotateCcw, Rows3, X, XCircle } from "../lib/icons";
+import { ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Code2, ExternalLink, FileDiff, GitCompare, Info, MessageCircle, Minus, Plus, RotateCcw, Rows3, Search, X, XCircle } from "../lib/icons";
 import {
   commandResultSucceeded,
   sendClientCommand,
@@ -27,7 +27,9 @@ import { useDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { ChangesToolbarActions } from "../chat/diff/ChangesToolbarActions";
 import { copyGitApplyCommand, gitApplyCommand } from "../chat/diff/copy-git-apply-command";
 import { copyText } from "../lib/clipboard";
-import { readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, workspaceFileAbsolutePath, type FileWorkspaceComparison } from "../protocol/file-workspace";
+import { currentFileWorkspaceOwner, readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspacePreview, workspaceFileAbsolutePath, type FileWorkspaceComparison } from "../protocol/file-workspace";
+import { queryFileViewerLsp, resolveIdentifierFromMouseEvent, type LspLocationEntry, type LspNavMethod } from "./file-viewer-extras";
+import { FileViewerLspReferences } from "./FileViewerLspReferences";
 import { ChangesFileJump, ChangedFilesTree } from "../chat/diff/ChangesFileNavigation";
 import { readGitReviewOptions, type GitReviewOptions } from "../chat/diff/git-review-options";
 import { useGitReviewSelection } from "../chat/diff/git-review-selection";
@@ -719,11 +721,28 @@ interface DiffReadingProps extends DiffBodyProps {
   colorized: string[] | null;
   contextGaps: Map<DiffLine, DiffContextGap>;
   onExpandContext: (gap: DiffContextGap, direction: ContextDirection) => void;
+  onLineContextMenu?: (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => void;
 }
 
 const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unified", comments, filePath, workspaceRoot, conversationId, annotationMode, commentsEnabled = true, approvalComments, rawPatch, inline = false, fullContext, hunkActions }: DiffBodyProps) => {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
   const [contextExpansion, setContextExpansion] = useState<ContextExpansion>({});
   const [wideBody, setWideBody] = useState(false);
+  const [lspMenu, setLspMenu] = useState<{
+    x: number;
+    y: number;
+    lineNumber: number;
+    character: number;
+    symbolName: string;
+  } | null>(null);
+  const [lspPanel, setLspPanel] = useState<{
+    method: LspNavMethod;
+    symbolName: string;
+    loading: boolean;
+    error: string;
+    locations: LspLocationEntry[];
+  } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const readingAnchor = useRef<{ index: string; offset: number } | null>(null);
   const selectedRange = useRef<{ start: string; startOffset: number; end: string; endOffset: number } | null>(null);
@@ -772,6 +791,8 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
   useEffect(() => {
     readingAnchor.current = null;
     selectedRange.current = null;
+    setLspMenu(null);
+    setLspPanel(null);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [filePath, rawPatch]);
   useEffect(() => {
@@ -829,22 +850,161 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
       window.getSelection()?.addRange(range);
     }
   }, [actualMode]);
+  const resolvedDiffPath = filePath ?? extractFilePathFromDiff(lines);
+  const effectiveWorkspaceRoot = workspaceRoot || useAppStore.getState().workingDirectory || "";
+
+  const handleDiffLineContextMenu = (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => {
+    if (!resolvedDiffPath || line.kind === "hunk" || line.kind === "meta") return;
+    const lineNumber = side === "left" ? (line.oldLine ?? line.newLine) : (line.newLine ?? line.oldLine);
+    if (!lineNumber) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const identified = resolveIdentifierFromMouseEvent(event, line.text);
+    setLspMenu({
+      x: event.clientX,
+      y: event.clientY,
+      lineNumber,
+      character: identified?.character ?? 0,
+      symbolName: identified?.name ?? "",
+    });
+  };
+
+  const runDiffLspNavigation = async (
+    method: LspNavMethod,
+    lineNumber: number,
+    character: number,
+    symbolName: string,
+  ) => {
+    if (!resolvedDiffPath) return;
+    setLspPanel({ method, symbolName, loading: true, error: "", locations: [] });
+    let content = "";
+    const state = useAppStore.getState();
+    const targetRoot = effectiveWorkspaceRoot || state.workingDirectory;
+    const absPath = targetRoot && !resolvedDiffPath.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(resolvedDiffPath)
+      ? `${targetRoot.replace(/[\\/]+$/, "")}/${resolvedDiffPath.replace(/^[/\\]+/, "")}`
+      : resolvedDiffPath;
+    if (targetRoot) {
+      try {
+        const owner = currentFileWorkspaceOwner({
+          ...state,
+          workingDirectory: targetRoot,
+        });
+        const preview = await readFileWorkspacePreview(owner, resolvedDiffPath);
+        if (typeof preview.content === "string") content = preview.content;
+      } catch {
+        // Fallback to reconstructed diff lines below
+      }
+    }
+    if (!content) {
+      const reconstructed: string[] = [];
+      for (const candidate of (fullContext?.lines ?? originalLines)) {
+        const num = candidate.newLine ?? candidate.oldLine;
+        if (!num || candidate.kind === "hunk" || candidate.kind === "meta") continue;
+        while (reconstructed.length < num - 1) reconstructed.push("");
+        reconstructed[num - 1] = candidate.text;
+      }
+      content = reconstructed.join("\n");
+    }
+    const outcome = await queryFileViewerLsp({
+      workspaceRoot: targetRoot,
+      filePath: absPath,
+      content,
+      language: lang,
+      method,
+      line: lineNumber,
+      character,
+      symbolName,
+    });
+    if (!outcome.ok) {
+      setLspPanel({
+        method,
+        symbolName,
+        loading: false,
+        error: outcome.error || (isEn ? "Language server unavailable." : "语言服务器不可用。"),
+        locations: [],
+      });
+      return;
+    }
+    if (method !== "references" && outcome.locations.length === 1) {
+      const target = outcome.locations[0];
+      openDiffSourceFile(target.path, targetRoot || undefined, target.line);
+      setLspPanel(null);
+      return;
+    }
+    setLspPanel({ method, symbolName, loading: false, error: "", locations: outcome.locations });
+  };
+
+  const fixDiffLspInChat = () => {
+    const prompt = isEn
+      ? `Language server (${lang}) navigation failed in diff for \`${resolvedDiffPath || "file"}\`: ${lspPanel?.error || "unavailable"}. Please inspect and fix the LSP setup for this workspace.`
+      : `Diff 视图中文件 \`${resolvedDiffPath || "文件"}\` 的 ${lang} 语言服务器导航异常：${lspPanel?.error || "服务不可用"}。请帮我排查并修复当前工作区的 LSP 环境配置。`;
+    useAppStore.getState().setDraft(prompt);
+    pushToast(isEn ? "Diagnostic prompt added to chat composer." : "已将 LSP 修复提示词填入对话框。", "info", 2600);
+  };
+
   const props: DiffReadingProps = { lines: projectedLines, annotationSourceKey, language, comments, filePath, workspaceRoot, annotations, wordSpans: words.spansByLine,
     colorized, inline, hunkActions,
     contextGaps: displayContext?.gaps ?? new Map(),
     onExpandContext: (gap, direction) => setContextExpansion(current => expandDiffContext(current, gap.key, direction)),
+    onLineContextMenu: handleDiffLineContextMenu,
   };
-  return <div ref={scrollRef} data-wrap={wrap || undefined} className={`mc-diff-reading-surface flex-1 min-h-0 overflow-auto${inline ? " mc-diff-reading-inline" : ""}`} onScroll={() => {
-    const surface = scrollRef.current!;
-    const top = surface.getBoundingClientRect().top;
-    const row = [...surface.querySelectorAll<HTMLElement>("[data-diff-index]")].find((candidate) => candidate.getBoundingClientRect().bottom > top);
-    if (row) readingAnchor.current = { index: row.dataset.diffIndex!, offset: row.getBoundingClientRect().top - top };
-  }}>
-    {actualMode === "split" ? <SplitDiffBody {...props} /> : <UnifiedDiffBody {...props} />}
-  </div>;
+  return <>
+    <div ref={scrollRef} data-wrap={wrap || undefined} className={`mc-diff-reading-surface flex-1 min-h-0 overflow-auto${inline ? " mc-diff-reading-inline" : ""}`} onScroll={() => {
+      const surface = scrollRef.current!;
+      const top = surface.getBoundingClientRect().top;
+      const row = [...surface.querySelectorAll<HTMLElement>("[data-diff-index]")].find((candidate) => candidate.getBoundingClientRect().bottom > top);
+      if (row) readingAnchor.current = { index: row.dataset.diffIndex!, offset: row.getBoundingClientRect().top - top };
+    }}>
+      {actualMode === "split" ? <SplitDiffBody {...props} /> : <UnifiedDiffBody {...props} />}
+    </div>
+    {lspPanel && (
+      <FileViewerLspReferences
+        method={lspPanel.method}
+        symbolName={lspPanel.symbolName}
+        language={lang}
+        loading={lspPanel.loading}
+        error={lspPanel.error}
+        locations={lspPanel.locations}
+        onSelectLocation={(entry) => {
+          openDiffSourceFile(entry.path, effectiveWorkspaceRoot || undefined, entry.line);
+        }}
+        onFixInChat={fixDiffLspInChat}
+        onClose={() => setLspPanel(null)}
+      />
+    )}
+    {lspMenu && (
+      <ContextMenu
+        position={{ x: lspMenu.x, y: lspMenu.y }}
+        onClose={() => setLspMenu(null)}
+        ariaLabel={isEn ? "Diff code navigation actions" : "Diff 代码导航菜单"}
+        items={[
+          {
+            label: isEn ? "Go to Definition" : "转到定义",
+            icon: <Code2 size={15} />,
+            onClick: () => { void runDiffLspNavigation("definition", lspMenu.lineNumber, lspMenu.character, lspMenu.symbolName); },
+          },
+          {
+            label: isEn ? "Go to Type Definition" : "转到类型定义",
+            icon: <Code2 size={15} />,
+            onClick: () => { void runDiffLspNavigation("typeDefinition", lspMenu.lineNumber, lspMenu.character, lspMenu.symbolName); },
+          },
+          {
+            label: isEn ? "Go to Implementation" : "转到实现",
+            icon: <Code2 size={15} />,
+            onClick: () => { void runDiffLspNavigation("implementation", lspMenu.lineNumber, lspMenu.character, lspMenu.symbolName); },
+          },
+          {
+            label: isEn ? "Find References" : "查找所有引用",
+            icon: <Search size={15} />,
+            onClick: () => { void runDiffLspNavigation("references", lspMenu.lineNumber, lspMenu.character, lspMenu.symbolName); },
+          },
+        ]}
+      />
+    )}
+  </>;
 });
 
-const UnifiedDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, inline, contextGaps, onExpandContext, hunkActions }: DiffReadingProps) => {
+const UnifiedDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, inline, contextGaps, onExpandContext, hunkActions, onLineContextMenu }: DiffReadingProps) => {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const commentMap = useMemo(() => {
     if (!comments) return new Map<number, DiffLineCommentData>();
@@ -874,6 +1034,7 @@ const UnifiedDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations
             style={{
               color: !colorized?.[colorIndex] ? colorForKind(line.kind) : undefined,
             }}
+            onContextMenu={(event) => onLineContextMenu?.(event, line, line.newLine !== undefined ? "right" : "left")}
           >
             <span className="mc-diff-code-sign select-none" aria-hidden="true" style={{ color: line.kind === "add" ? "var(--diff-added-foreground)" : line.kind === "del" ? "var(--diff-removed-foreground)" : colorForKind(line.kind) }}>
               {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
@@ -980,7 +1141,7 @@ const DiffLineGutter = ({ line, filePath, workspaceRoot, side, annotations }: { 
   );
 };
 
-const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, contextGaps, onExpandContext, hunkActions }: DiffReadingProps) => {
+const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, contextGaps, onExpandContext, hunkActions, onLineContextMenu }: DiffReadingProps) => {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const rows = useMemo(() => {
     const result: SplitRow[] = [];
@@ -1046,7 +1207,7 @@ const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, 
         return (
           <div key={i}>
             <div className="grid grid-cols-2">
-              <SplitRowPair row={row} colorizedMap={colorizedMap} annotations={annotations} filePath={filePath} workspaceRoot={workspaceRoot} />
+              <SplitRowPair row={row} colorizedMap={colorizedMap} annotations={annotations} filePath={filePath} workspaceRoot={workspaceRoot} onLineContextMenu={onLineContextMenu} />
             </div>
             {commentLineIndices.map((lineIdx) => lineIdx != null && commentMap.has(lineIdx) && (
               <div key={lineIdx} className="py-1 px-2.5 pl-3.5" style={{ background: "color-mix(in oklch, var(--accent-primary) 8%, var(--surface-base))", borderLeft: "3px solid var(--accent-primary)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
@@ -1064,7 +1225,7 @@ const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, 
   );
 };
 
-const SplitRowPair = ({ row, colorizedMap, annotations, filePath, workspaceRoot }: { row: SplitRow; colorizedMap: Map<DiffLine, { html?: string; spans: DiffWordSpan[] }>; annotations: DiffAnnotations; filePath?: string; workspaceRoot?: string }) => {
+const SplitRowPair = ({ row, colorizedMap, annotations, filePath, workspaceRoot, onLineContextMenu }: { row: SplitRow; colorizedMap: Map<DiffLine, { html?: string; spans: DiffWordSpan[] }>; annotations: DiffAnnotations; filePath?: string; workspaceRoot?: string; onLineContextMenu?: (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => void }) => {
   const renderCell = (line: DiffLine | null, side: "left" | "right", lineIndex?: number) => {
     if (!line) {
       return <div className="mc-diff-empty-code-cell px-2" style={{ background: "var(--surface-soft)" }} />;
@@ -1093,6 +1254,7 @@ const SplitRowPair = ({ row, colorizedMap, annotations, filePath, workspaceRoot 
       <div className="mc-diff-gutter-cell"><DiffLineGutter line={line} filePath={filePath} workspaceRoot={workspaceRoot} annotations={annotations} side={side === "left" ? "old" : "new"} /></div>
       <div
         className="mc-diff-code-content px-2 whitespace-pre-wrap break-words"
+        onContextMenu={(event) => onLineContextMenu?.(event, line, side)}
       >
         <DiffLineText textKey={`${readingIndex}:${side === "left" ? "old" : "new"}`}
           text={line.text} html={presentation.html} spans={presentation.spans} />

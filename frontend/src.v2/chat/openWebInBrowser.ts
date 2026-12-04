@@ -208,6 +208,25 @@ export function returnToBrowserPage(target: { conversationId: string; targetId: 
   listeners.forEach((listener) => listener(request));
 }
 
+export function resumeBrowserTab(targetId: string, url = "", conversationId?: string): boolean {
+  const cleanTargetId = targetId.trim();
+  if (!cleanTargetId) return false;
+  const state = useAppStore.getState();
+  const owner = conversationId ?? browserOwnerId(state);
+  if (!owner || owner !== browserOwnerId(state)) return false;
+  state.setRightStackTab("browser");
+  const request: BrowserRequest = {
+    kind: "resume",
+    id: ++requestSequence,
+    conversationId: owner,
+    targetId: cleanTargetId,
+    url,
+  };
+  pendingRequests.set(request.id, request);
+  listeners.forEach((listener) => listener(request));
+  return true;
+}
+
 /** Present the exact native target that an authorized browser tool navigated. */
 export function presentExistingBrowserPage(target: EmbeddedBrowserState): void {
   const state = useAppStore.getState();

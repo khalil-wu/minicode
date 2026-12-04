@@ -638,3 +638,53 @@ it("FE-PROJECTS-HEADER-SCROLLS-AWAY: keeps title, search, create action, and col
   expect(sortNameBtn.getAttribute("aria-pressed")).toBe("true");
   expect(useAppStore.getState().draft).toBe("keep sticky draft");
 });
+
+it("supports start-from-scratch blank project creation with empty source_folders and remote host device picker (W11UI-17)", async () => {
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  const openConn = vi.fn().mockResolvedValue(undefined);
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      platformInfo: { isDesktop: true },
+      connections: {
+        list: vi.fn().mockResolvedValue([
+          { id: "ssh:prod", displayName: "Prod SSH", kind: "ssh", target: "dev@prod", status: "connected" },
+        ]),
+        connect: vi.fn().mockResolvedValue(undefined),
+        open: openConn,
+        onChanged: vi.fn(() => () => {}),
+      },
+    } as never,
+  };
+  try {
+    mocks.fetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(String(init.body));
+      expect(body).toEqual({ name: "Blank Starter", source_folders: [], appearance: null });
+      return new Response(
+        JSON.stringify({
+          projects: [{ path: "/managed/projects/uuid/workspace", name: "Blank Starter", project_type: "project", last_opened: 2, source_folders: [], pinned: true, named: true }],
+          project: { path: "/managed/projects/uuid/workspace", name: "Blank Starter", project_type: "project", last_opened: 2, source_folders: [], pinned: true, named: true },
+        }),
+        { status: 200 },
+      );
+    });
+    render(<><ProjectsPage /><ProjectDialogHost /></>);
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const dialog = screen.getByRole("dialog", { name: "创建项目" });
+
+    // Remote host pill appears from desktop connections
+    const sshPill = await within(dialog).findByRole("radio", { name: /Prod SSH/ });
+    fireEvent.click(sshPill);
+    expect(within(dialog).getByRole("button", { name: "在远程窗口中打开" })).toBeTruthy();
+
+    // Switch back to local computer & Start from scratch
+    fireEvent.click(within(dialog).getByRole("radio", { name: "本机" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "从零开始创建" }));
+    expect(within(dialog).getByText(/初始化 Git 仓库/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Blank Starter" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).toBeNull());
+    expect(useAppStore.getState().recentWorkspaces).toMatchObject([{ name: "Blank Starter" }]);
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});

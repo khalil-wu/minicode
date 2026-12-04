@@ -18,12 +18,13 @@ import { cancelPendingCodeCopy } from "../chat/copyLastCodeBlock";
 import { focusBrowserAddressBar } from "../chat/openWebInBrowser";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { currentNewConversationOptions } from "../lib/new-conversation";
+import { useSpotlightStore } from "../overlays/spotlight-store";
 
 const announceViewMode = (mode: string) => {
   pushToast(`View mode: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, "info", 1200);
 };
 const MODAL_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
-  "commandPalette", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings",
+  "commandPalette", "spotlightSearch", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings",
 ]);
 
 export const useKeyboardShortcuts = () => {
@@ -109,6 +110,7 @@ export const useKeyboardShortcuts = () => {
       // search field is focused; workspace mutations stay blocked.
       if (modalOpen || isModalTarget(e.target)) {
         if (match("commandPalette")) { e.preventDefault(); s.toggleCommandPalette(); return; }
+        if (match("spotlightSearch")) { e.preventDefault(); useSpotlightStore.getState().toggleSpotlight(); return; }
         if (match("settings")) { e.preventDefault(); s.toggleSettings(); return; }
         if (match("shortcutHelp")) { e.preventDefault(); s.toggleShortcutsHelp(); return; }
         if (match("globalSearch")) {
@@ -251,6 +253,7 @@ export const useKeyboardShortcuts = () => {
         return;
       }
       if (match("commandPalette")) { e.preventDefault(); s.toggleCommandPalette(); return; }
+      if (match("spotlightSearch")) { e.preventDefault(); useSpotlightStore.getState().toggleSpotlight(); return; }
       if (match("newConversation")) { e.preventDefault(); s.startConversationDraft(currentNewConversationOptions(s)); return; }
       if (match("newProjectlessTask")) { e.preventDefault(); s.startConversationDraft({ appMode: "cowork", bindWorkspace: false }); return; }
       if (match("settings")) { e.preventDefault(); s.toggleSettings(); return; }

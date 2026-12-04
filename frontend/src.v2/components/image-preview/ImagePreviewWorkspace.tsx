@@ -11,6 +11,8 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
+import { Columns2, Layers, ListChecks, Sparkles } from "../../lib/icons";
+import { useI18n } from "../../i18n";
 import { useImagePreviewI18n } from "./image-preview-i18n";
 import {
   imagePreviewAllowsKeyboardNavigation,
@@ -22,15 +24,26 @@ import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
 import { ImagePreviewHeader } from "./ImagePreviewHeader";
 import { ImagePreviewToolbar, type ImageEditingMode } from "./ImagePreviewToolbar";
+import { uploadComposerFiles } from "../../composer/uploads";
 import {
   captureImagePreviewOwner,
+  fetchPreviewImageBlobForItem,
   submitImageCommentsToConversation,
+  suggestedImageFilename,
   type ImageCommentEntry,
 } from "./image-preview-composer-bridge";
 import type {
   ImageEditingCapabilities,
   ImagePreviewItem,
 } from "./image-preview-state";
+import {
+  formatBatchPlaygroundPrompt,
+  resolveAnimationVariants,
+  selectPlaygroundTargetItems,
+  type AnimationDisplayVariant,
+  type PlaygroundViewMode,
+  type SpatialLayerAction,
+} from "./image-playground-model";
 
 function resolveImageEditingCapabilities(): ImageEditingCapabilities {
   return {
@@ -60,9 +73,20 @@ const LazyImageEraseLayer = lazy(() =>
 const LazyImageMarkupEditor = lazy(() =>
   import("./ImageMarkupEditor").then((mod) => ({ default: mod.ImageMarkupEditor })),
 );
+const LazyImagePlaygroundCanvas = lazy(() =>
+  import("./ImagePlaygroundCanvas").then((mod) => ({ default: mod.ImagePlaygroundCanvasView })),
+);
+const LazyImageSpatialLayerPanel = lazy(() =>
+  import("./ImagePlaygroundCanvas").then((mod) => ({ default: mod.ImageSpatialLayerPanel })),
+);
+const LazyImageSpritesheetPreview = lazy(() =>
+  import("./ImagePlaygroundCanvas").then((mod) => ({ default: mod.ImageSpritesheetPreview })),
+);
 
 export interface ImagePreviewWorkspaceProps {
   item: ImagePreviewItem;
+  items?: ImagePreviewItem[];
+  onSelectItem?: (index: number) => void;
   presentation: "overlay" | "panel";
   className?: string;
   hideToolbar?: boolean;
@@ -104,6 +128,8 @@ function readElementDimensions(node: HTMLElement | null): ImageDimensions | null
 
 export function ImagePreviewWorkspace({
   item,
+  items,
+  onSelectItem,
   presentation,
   className = "",
   hideToolbar = false,
@@ -118,9 +144,106 @@ export function ImagePreviewWorkspace({
   errorFallback,
   registerEscapeCancel,
 }: ImagePreviewWorkspaceProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
   const { t: tr } = useImagePreviewI18n();
   const isConnected = useAppStore((s) => s.isConnected);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
+  const playgroundItems = useMemo(() => (items && items.length > 0 ? items : [item]), [items, item]);
+  const animationInfo = useMemo(() => resolveAnimationVariants(item), [item]);
+  const [viewMode, setViewMode] = useState<PlaygroundViewMode>("focused");
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([item.id]);
+  const [batchAnnotations, setBatchAnnotations] = useState<Record<string, string>>({});
+  const [layerPanelOpen, setLayerPanelOpen] = useState(false);
+  const [spatialActions, setSpatialActions] = useState<SpatialLayerAction[]>([]);
+  const [animationVariant, setAnimationVariant] = useState<AnimationDisplayVariant>("original");
+
+  const validPlaygroundIdsKey = useMemo(
+    () => playgroundItems.map((entry) => entry.id).join("\0"),
+    [playgroundItems],
+  );
+
+  useEffect(() => {
+    setAnimationVariant("original");
+  }, [item.id, item.src]);
+
+  useEffect(() => {
+    const validIds = new Set(playgroundItems.map((entry) => entry.id));
+    setSelectedItemIds((current) => {
+      const cleaned = current.filter((id) => validIds.has(id));
+      return cleaned.length > 0 ? cleaned : [item.id];
+    });
+  }, [validPlaygroundIdsKey, item.id, playgroundItems]);
+
+  const toggleSelectedItem = useCallback((id: string) => {
+    setSelectedItemIds((current) =>
+      current.includes(id) ? current.filter((itemId) => itemId !== id) : [...current, id],
+    );
+  }, []);
+
+  const applyPlaygroundToComposer = useCallback(() => {
+    const validIds = new Set(playgroundItems.map((entry) => entry.id));
+    const effectiveSelectedIds = multiSelectMode
+      ? selectedItemIds.filter((id) => validIds.has(id))
+      : [item.id];
+    const prompt = formatBatchPlaygroundPrompt({
+      items: playgroundItems,
+      selectedIds: effectiveSelectedIds.length > 0 ? effectiveSelectedIds : [item.id],
+      annotationsByItem: batchAnnotations,
+      spatialActions,
+    });
+    if (!prompt) return;
+    const state = useAppStore.getState();
+    const nextDraft = state.draft.trim() ? `${state.draft.trimEnd()}\n\n${prompt}` : prompt;
+    state.setDraft(nextDraft);
+
+    const targetItems = selectPlaygroundTargetItems({
+      items: playgroundItems,
+      selectedIds: effectiveSelectedIds.length > 0 ? effectiveSelectedIds : [item.id],
+      annotationsByItem: batchAnnotations,
+      spatialActions,
+    });
+    const owner = captureImagePreviewOwner(item);
+    if (targetItems.length > 0) {
+      void Promise.all(
+        targetItems.map(async (target) => {
+          try {
+            const blob = await fetchPreviewImageBlobForItem(target, {
+              conversationId: owner.composerOwner.conversationId,
+            });
+            if (!blob) return null;
+            const mime = blob.type || target.mediaType || "image/png";
+            if (!mime.startsWith("image/")) return null;
+            return new File([blob], suggestedImageFilename(target), { type: mime });
+          } catch {
+            return null;
+          }
+        }),
+      ).then((resolved) => {
+        const files = resolved.filter((file): file is File => file !== null);
+        if (files.length > 0) {
+          uploadComposerFiles(files, owner.sideConversationId, owner.composerOwner);
+        }
+      });
+    }
+
+    pushToast(
+      isEn ? "Structured image edit instructions added to composer." : "已将结构化图像编辑指令填入对话框。",
+      "info",
+      2600,
+    );
+    if (presentation === "overlay") {
+      onClose?.();
+    }
+  }, [playgroundItems, multiSelectMode, selectedItemIds, item, batchAnnotations, spatialActions, isEn, presentation, onClose]);
+
+  const displayedSrc =
+    animationVariant === "gif"
+      ? animationInfo.gifSrc
+      : animationVariant === "spritesheet"
+        ? animationInfo.spritesheetSrc
+        : item.src;
 
   const capabilities = useMemo(
     () => resolveImageEditingCapabilities(),
@@ -763,9 +886,112 @@ export function ImagePreviewWorkspace({
         extraTrailing={extraTrailing}
       />
 
-      <div className="mc-image-preview-stage">
+      {!hideToolbar && !loadFailed && Boolean(item.src) && (
+        <div className="mc-playground-strip" data-testid="image-playground-strip">
+          <div className="mc-playground-strip-group" role="tablist" aria-label={isEn ? "Playground view mode" : "图像工作区视图模式"}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "focused"}
+              className="mc-playground-tab-btn"
+              data-active={viewMode === "focused" ? "true" : undefined}
+              onClick={() => setViewMode("focused")}
+            >
+              <span>{isEn ? "Focused" : "专注视图"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "canvas"}
+              className="mc-playground-tab-btn"
+              data-active={viewMode === "canvas" ? "true" : undefined}
+              onClick={() => setViewMode("canvas")}
+            >
+              <Columns2 size={13} aria-hidden="true" />
+              <span>{isEn ? "Canvas" : "画布视图"}</span>
+            </button>
+          </div>
+
+          <div className="mc-playground-strip-group">
+            {viewMode === "canvas" && (
+              <button
+                type="button"
+                className="mc-playground-tab-btn"
+                aria-pressed={multiSelectMode}
+                data-active={multiSelectMode ? "true" : undefined}
+                onClick={() => setMultiSelectMode((value) => !value)}
+              >
+                <ListChecks size={13} aria-hidden="true" />
+                <span>{isEn ? "Multi-select annotate" : "多选批注"}</span>
+              </button>
+            )}
+            {viewMode === "focused" && (
+              <button
+                type="button"
+                className="mc-playground-tab-btn"
+                aria-pressed={layerPanelOpen}
+                data-active={layerPanelOpen ? "true" : undefined}
+                onClick={() => setLayerPanelOpen((value) => !value)}
+              >
+                <Layers size={13} aria-hidden="true" />
+                <span>{isEn ? "Spatial layers" : "空间图层"}</span>
+              </button>
+            )}
+            {animationInfo.hasAnimation && viewMode === "focused" && (
+              <div className="mc-playground-strip-group" role="tablist" aria-label={isEn ? "Animation variant" : "动图变体切换"}>
+                {([
+                  ["original", isEn ? "Original" : "原图"],
+                  ["gif", "GIF"],
+                  ["spritesheet", isEn ? "Spritesheet" : "精灵图"],
+                ] as const).map(([variant, label]) => (
+                  <button
+                    key={variant}
+                    type="button"
+                    role="tab"
+                    aria-selected={animationVariant === variant}
+                    className="mc-playground-tab-btn"
+                    data-active={animationVariant === variant ? "true" : undefined}
+                    onClick={() => setAnimationVariant(variant)}
+                  >
+                    {variant === "spritesheet" && <Sparkles size={12} aria-hidden="true" />}
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="mc-image-preview-stage" style={layerPanelOpen && viewMode === "focused" ? { display: "flex", flexDirection: "row" } : undefined}>
         {loadFailed && errorFallback ? (
           errorFallback
+        ) : viewMode === "canvas" ? (
+          <Suspense fallback={null}>
+            <LazyImagePlaygroundCanvas
+              items={playgroundItems}
+              activeItemId={item.id}
+              multiSelectMode={multiSelectMode}
+              selectedIds={selectedItemIds}
+              annotationsByItem={batchAnnotations}
+              onToggleSelect={toggleSelectedItem}
+              onUpdateAnnotation={(id, note) =>
+                setBatchAnnotations((current) => ({ ...current, [id]: note }))
+              }
+              onFocusItem={(index) => {
+                onSelectItem?.(index);
+                setViewMode("focused");
+              }}
+              onSubmitBatch={applyPlaygroundToComposer}
+            />
+          </Suspense>
+        ) : animationInfo.hasAnimation && animationVariant === "spritesheet" ? (
+          <Suspense fallback={null}>
+            <LazyImageSpritesheetPreview
+              title={item.title || item.alt || "animation"}
+              animation={animationInfo}
+            />
+          </Suspense>
         ) : (
           <div
             ref={viewportRef}
@@ -780,7 +1006,7 @@ export function ImagePreviewWorkspace({
             <img
               ref={imageRef}
               className="mc-image-preview-image user-image-preview-image"
-              src={item.src}
+              src={displayedSrc}
               alt={item.alt || item.title || tr("图片预览")}
               referrerPolicy={item.referrerPolicy}
               draggable={false}
@@ -855,7 +1081,20 @@ export function ImagePreviewWorkspace({
           </div>
         )}
 
-        {showToolbar && (
+        {layerPanelOpen && viewMode === "focused" && !loadFailed && (
+          <Suspense fallback={null}>
+            <LazyImageSpatialLayerPanel
+              imageId={item.id}
+              imageTitle={item.title || item.alt || item.id}
+              actions={spatialActions}
+              onAddAction={(action) => setSpatialActions((current) => [...current, action])}
+              onRemoveAction={(id) => setSpatialActions((current) => current.filter((entry) => entry.id !== id))}
+              onSendToComposer={applyPlaygroundToComposer}
+            />
+          </Suspense>
+        )}
+
+        {showToolbar && viewMode === "focused" && animationVariant !== "spritesheet" && (
           <ImagePreviewToolbar
             mode={mode}
             capabilities={capabilities}

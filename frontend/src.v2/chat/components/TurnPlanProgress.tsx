@@ -97,6 +97,7 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
         <div
           id={listId}
           className="turn-plan-popover"
+          data-composer-overlay="true"
           role="dialog"
           aria-label="当前计划"
         >

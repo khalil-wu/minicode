@@ -1059,3 +1059,160 @@ it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selec
     window.getSelection()?.removeAllRanges();
   }
 });
+
+it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to Line, CSV table, GitHub URL without .git/config 403, LSP binding header + caret column + Calls filter + status pill, and TS/JS non-422 routing", async () => {
+  const {
+    buildGitHubBlobUrl,
+    classifyReferenceKind,
+    parseDelimitedTable,
+    resolveGitHubRemoteFromDelivery,
+  } = await import("./file-viewer-extras");
+  expect(buildGitHubBlobUrl({
+    remoteUrl: "git@github.com:acme/minicode.git",
+    branch: "main",
+    relativePath: "src/app.ts",
+    line: 42,
+  })).toBe("https://github.com/acme/minicode/blob/main/src/app.ts#L42");
+  expect(resolveGitHubRemoteFromDelivery({
+    branch: "feat/demo",
+    pull_request: { url: "https://github.com/acme/minicode/pull/99" },
+  })).toBe("https://github.com/acme/minicode");
+  expect(classifyReferenceKind("return computeScore(user)", "computeScore")).toBe("calls");
+  expect(classifyReferenceKind("def computeScore(user):", "computeScore")).toBe("definition");
+  expect(parseDelimitedTable("name,score\nBob,10\nAlice,25\n")).toEqual({
+    headers: ["name", "score"],
+    rows: [["Bob", "10"], ["Alice", "25"]],
+  });
+
+  // 1. CSV structured preview with sort, filter, and raw toggle
+  const csvOwner = { scopeId: "conversation:csv-1", conversationId: "csv-1", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "csv-1", draft: "" });
+  mocks.preview.mockResolvedValue({
+    path: "data/metrics.csv",
+    file_name: "metrics.csv",
+    content: "name,score\nBob,10\nAlice,25\n",
+    media_type: "text/csv",
+    kind: "text",
+    truncated: false,
+  });
+  const csvTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "data/metrics.csv");
+  const csvView = render(<FileViewerPanel tabId={csvTabId} />);
+  const tablePreview = await screen.findByTestId("file-viewer-csv-preview");
+  expect(within(tablePreview).getByText("Alice")).toBeTruthy();
+  fireEvent.change(within(tablePreview).getByRole("textbox", { name: "筛选表格行" }), { target: { value: "Alice" } });
+  expect(within(tablePreview).queryByText("Bob")).toBeNull();
+  fireEvent.click(within(tablePreview).getByRole("button", { name: "查看原文" }));
+  expect(screen.queryByTestId("file-viewer-csv-preview")).toBeNull();
+  csvView.unmount();
+
+  // 2. Python code file: change hunk stepper, Ctrl+G Go to line, LSP status pill, binding token header, non-keyword column, Calls filter, and Open on GitHub without reading .git/config
+  mocks.guessLanguage.mockImplementation((path: string) =>
+    path.endsWith(".py") ? "python" : path.endsWith(".ts") ? "typescript" : "plaintext",
+  );
+  mocks.branches.mockResolvedValue({ is_git_repo: true, default_base_branch: "HEAD", current_branch: "main", branches: ["main"] });
+  mocks.diff.mockResolvedValue({ diff: "@@ -1,2 +1,3 @@\n def compute_score(x):\n+    return compute_score(x)\n compute_score = 2\n" });
+  mocks.preview.mockClear();
+  mocks.preview.mockResolvedValue({
+    path: "src/calc.py",
+    file_name: "calc.py",
+    content: "def compute_score(x):\n    return compute_score(x)\ncompute_score = 2\nprint(compute_score)\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+  const apiMod = await import("../protocol/api");
+  const seenLspRequests: Array<{ bindingToken: string | null; body: Record<string, unknown> }> = [];
+  const lspFetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/git/delivery")) {
+      return new Response(JSON.stringify({
+        is_git_repo: true,
+        repo_root: "/proj",
+        branch: "main",
+        github: { host: "github.com", repository: "acme/minicode", branch: "main" },
+      }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/language")) {
+      const bindingToken = new Headers(init?.headers).get("x-minicode-window-binding-token");
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seenLspRequests.push({ bindingToken, body });
+      return new Response(JSON.stringify({
+        result: [
+          { uri: "file:///proj/src/calc.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+          { uri: "file:///proj/src/calc.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } } },
+          { uri: "file:///proj/src/calc.py", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 13 } } },
+        ],
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const codeTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "src/calc.py");
+    const codeView = render(<FileViewerPanel tabId={codeTabId} />);
+    const stepper = await screen.findByTestId("file-viewer-change-stepper");
+    expect(within(stepper).getByText("1/1")).toBeTruthy();
+    expect(screen.getByTestId("file-viewer-lsp-status").getAttribute("data-lsp-status")).toBe("ready");
+    fireEvent.click(within(stepper).getByRole("button", { name: "隐藏变更" }));
+    expect(within(stepper).getByRole("button", { name: "显示变更" })).toBeTruthy();
+
+    // Ctrl+G opens Go to Line dialog and jumps to line 3
+    const panel = screen.getByRole("region", { name: "文件查看器：calc.py" });
+    fireEvent.keyDown(panel, { key: "g", ctrlKey: true });
+    const gotoDialog = screen.getByRole("dialog", { name: "转到行" });
+    fireEvent.change(within(gotoDialog).getByRole("textbox", { name: "行号" }), { target: { value: "3" } });
+    fireEvent.click(within(gotoDialog).getByRole("button", { name: "跳转" }));
+    expect(screen.queryByRole("dialog", { name: "转到行" })).toBeNull();
+
+    // Right-click `    return compute_score(x)` -> skips `return` keyword -> sends compute_score column + non-empty binding token
+    const lines = fileBody(codeView.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(within(lspPanel).getAllByRole("tab")).toHaveLength(5);
+    expect(within(lspPanel).getByRole("tab", { name: /全部 \(3\)/ })).toBeTruthy();
+    expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(seenLspRequests[0]?.bindingToken).toBeTruthy();
+    expect(seenLspRequests[0]?.body.character).toBe(11);
+
+    // Open line on GitHub resolves from delivery metadata and NEVER attempts to read `.git/config`
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "在 GitHub 上打开此行" }));
+    await waitFor(() => {
+      const requestedGitConfig = mocks.preview.mock.calls.some((call) => String(call[1]).includes(".git/config"));
+      expect(requestedGitConfig).toBe(false);
+    });
+
+    // When LSP fails, Fix in chat populates composer draft
+    lspFetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ disabled: true, disabled_reason: "pyright not installed" }), { status: 200 }));
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    const fixBtn = await within(screen.getByTestId("file-viewer-lsp-panel")).findByRole("button", { name: "在聊天中修复" });
+    fireEvent.click(fixBtn);
+    expect(useAppStore.getState().draft).toContain("pyright not installed");
+    codeView.unmount();
+
+    // 3. TypeScript file uses frontend TS symbol navigation and NEVER hits `/api/workspace/language` (no 422)
+    const callsBeforeTs = seenLspRequests.length;
+    mocks.preview.mockResolvedValue({
+      path: "src/helper.ts",
+      file_name: "helper.ts",
+      content: "export function formatUser(name: string) { return name; }\nconst out = formatUser('ada');\n",
+      media_type: "text/plain",
+      kind: "text",
+      truncated: false,
+    });
+    const tsTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "src/helper.ts");
+    const tsView = render(<FileViewerPanel tabId={tsTabId} />);
+    await waitFor(() => expect(fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line").length).toBe(2));
+    const tsLines = fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(tsLines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const tsLspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(within(tsLspPanel).getByRole("tab", { name: /调用/ })).toBeTruthy();
+    expect(seenLspRequests.length).toBe(callsBeforeTs);
+    tsView.unmount();
+  } finally {
+    lspFetchSpy.mockRestore();
+  }
+});

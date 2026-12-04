@@ -41,6 +41,9 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     const { workspace_root } = (payload as { workspace_root?: string } | undefined) ?? {};
     url.searchParams.set("host_id", hostId);
     if (workspace_root) url.searchParams.set("workspace_root", workspace_root);
+  } else if (action === "read-hooks") {
+    const { workspace_root } = (payload as { workspace_root?: string } | undefined) ?? {};
+    if (workspace_root) url.searchParams.set("workspace_root", workspace_root);
   }
   const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server")
     ? { ...(payload && typeof payload === "object" ? payload as Record<string, unknown> : {}), host_id: "local" }

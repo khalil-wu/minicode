@@ -981,4 +981,45 @@ describe('ConversationsTab project navigation', () => {
     expect(progressEl?.style.transform).toMatch(/^scaleX\(0\.\d+\)$/)
     expect(container.querySelectorAll('svg.mc-session-status-error').length).toBe(1)
   })
+
+  it('requires permission-widening confirmation before moving a conversation into another project (W11UI-17)', async () => {
+    useAppStore.setState({
+      isConnected: true,
+      conversationId: 'conv-free',
+      recentWorkspaces: [
+        { path: 'C:\\TargetProject', name: 'TargetProject', projectType: 'project', lastOpened: 100, sourceFolders: ['C:\\TargetProject'], pinned: true, named: true },
+      ],
+      conversations: [
+        { id: 'conv-free', title: 'Loose chat', updatedAt: '2026-08-15T00:00:00.000Z' },
+      ],
+    })
+    render(<ConversationsTab conversationId="conv-free" onSetConfirmDialog={vi.fn()} />)
+    const row = screen.getByRole('button', { name: 'Loose chat' }).closest('[data-session-row="true"]') as HTMLElement
+    fireEvent.contextMenu(row)
+    const moveMenu = await screen.findByRole('menuitem', { name: '项目' })
+    fireEvent.mouseEnter(moveMenu)
+    fireEvent.click(moveMenu)
+    const targetOption = await screen.findByRole('menuitem', { name: 'TargetProject' })
+
+    // Cancel confirmation -> must NOT send conversation.project.set
+    showConfirmMock.mockResolvedValueOnce(false)
+    fireEvent.click(targetOption)
+    await waitFor(() => expect(showConfirmMock).toHaveBeenCalledTimes(1))
+    expect(showConfirmMock.mock.calls[0][0].message).toContain('读写与配置访问权限')
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.project.set' }), expect.anything(), expect.anything())
+
+    // Confirm -> sends conversation.project.set
+    fireEvent.contextMenu(row)
+    const moveMenu2 = await screen.findByRole('menuitem', { name: '项目' })
+    fireEvent.mouseEnter(moveMenu2)
+    fireEvent.click(moveMenu2)
+    const targetOption2 = await screen.findByRole('menuitem', { name: 'TargetProject' })
+    showConfirmMock.mockResolvedValueOnce(true)
+    fireEvent.click(targetOption2)
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+      { type: 'conversation.project.set', conversation_id: 'conv-free', project_id: 'c:/targetproject' },
+      'conversation.project.set',
+      expect.objectContaining({ silent: true }),
+    ))
+  })
 })

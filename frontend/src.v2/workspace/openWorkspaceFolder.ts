@@ -1,10 +1,11 @@
-import { isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
+import { desktop, isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
 import { showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
+import { showFolderTrustDialog } from "./FolderTrustDialog";
 
 export const openWorkspaceFolder = async (mode: "code" | "cowork" = "code"): Promise<string | null> => {
   try {
@@ -25,17 +26,41 @@ export const openWorkspaceFolder = async (mode: "code" | "cowork" = "code"): Pro
   }
 };
 
-export const activateWorkspaceFolder = async (workspacePath: string, mode: "code" | "cowork" = "code", onActivated?: () => void): Promise<string | null> => {
+export const activateWorkspaceFolder = async (
+  workspacePath: string,
+  mode: "code" | "cowork" = "code",
+  onActivated?: () => void,
+  retriedAfterTrust = false,
+): Promise<string | null> => {
   try {
     const result = await sendClientCommandAwaitResult(
       { type: "workspace.set", path: workspacePath, permission_mode: toBackendPermissionMode(useAppStore.getState().permissionMode) },
       "workspace.set",
     );
     if (!commandResultSucceeded(result)) {
-      const message = result.data?.error_code === "workspace_untrusted"
-        ? "此项目尚未授权。请先在桌面端打开并信任该目录，然后在浏览器中重试。"
-        : result.message || "无法打开工作区。";
-      pushToast(message, "error", 5000);
+      if (result.data?.error_code === "workspace_untrusted") {
+        const trustHandler = desktop()?.trustWorkspace;
+        if (isDesktop() && typeof trustHandler === "function" && !retriedAfterTrust) {
+          const decision = await showFolderTrustDialog({ folderPath: workspacePath });
+          if (decision === "trust") {
+            const trusted = await trustHandler(workspacePath);
+            if (!trusted) {
+              pushToast(`无法信任工作区 ${workspacePath}：桌面端拒绝了授权请求。`, "error", 5000);
+              return null;
+            }
+            return activateWorkspaceFolder(trusted, mode, onActivated, true);
+          }
+          if (decision === "restricted") {
+            useAppStore.getState().setPermissionMode("plan");
+            pushToast(`已保持受限只读模式：${workspacePath} 未被加入信任列表，不会自动加载项目钩子或脚本。`, "info", 5000);
+            return null;
+          }
+          return null;
+        }
+        pushToast("此项目尚未授权。请先在桌面端打开并信任该目录，然后在浏览器中重试。", "error", 5000);
+        return null;
+      }
+      pushToast(result.message || "无法打开工作区。", "error", 5000);
       return null;
     }
     const activatedPath = typeof result.data?.workspace_root === "string" ? result.data.workspace_root : workspacePath;

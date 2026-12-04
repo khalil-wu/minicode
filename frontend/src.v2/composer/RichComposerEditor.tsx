@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EditorState, Plugin, PluginKey, TextSelection, type Command } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
@@ -9,9 +9,22 @@ import { keydownHandler } from "prosemirror-keymap";
 import { InputRule, inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule } from "prosemirror-inputrules";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { goToNextCell, tableEditing } from "prosemirror-tables";
+import { Bold, Check, ChevronDown, Code2, ExternalLink, Italic, Link as LinkIcon, List, ListOrdered, Search, Unlink, X } from "../lib/icons";
 import type { ComposerSelection } from "./inputSelection";
 import { convertComposerReferenceLinks, documentPosition, literalComposerDocument, markdownOffset, parseComposerMarkdown, restoreComposerDocument,
   richComposerSchema as schema, richDocumentState, serializeComposerDocument, type RichComposerDocument } from "./rich-composer-document";
+import {
+  detectCodeBlockLanguage,
+  filterCodeLanguages,
+  findLinkRangeAtPos,
+  normalizeAndValidateLinkHref,
+  readSelectionFormatState,
+  resolveCodeLanguageOption,
+  SAFE_LINK_PROTOCOL_RE,
+  toggleBlockHeading,
+  toggleListKind,
+  type SelectionFormatState,
+} from "./rich-composer-format";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { registerComposerEditHistory } from "./composer-edit-history";
 import { composerReferenceKey, composerReferenceLabel, conversationIdFromReference, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
@@ -277,7 +290,66 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
   const referenceViews = useRef(new Map<HTMLElement, { id: number; reference: InlineComposerReference }>());
   const referenceViewId = useRef(0);
   const [, updateReferenceViews] = useState(0);
+  const codeBlockViews = useRef(new Map<HTMLElement, {
+    id: number;
+    getPos: () => number | undefined;
+    params: string;
+    text: string;
+  }>());
+  const codeBlockViewId = useRef(0);
+  const [, updateCodeBlockViews] = useState(0);
+  const [openCodeLangId, setOpenCodeLangId] = useState<number | null>(null);
+  const [codeLangQuery, setCodeLangQuery] = useState("");
+  const [selectionToolbar, setSelectionToolbar] = useState<{
+    from: number;
+    to: number;
+    top: number;
+    left: number;
+    format: SelectionFormatState;
+  } | null>(null);
+  const [toolbarLinkDraft, setToolbarLinkDraft] = useState<{
+    from: number;
+    to: number;
+    href: string;
+    error: string;
+  } | null>(null);
+  const toolbarLinkDraftRef = useRef(toolbarLinkDraft);
+  toolbarLinkDraftRef.current = toolbarLinkDraft;
+  const [linkPopover, setLinkPopover] = useState<{
+    from: number;
+    to: number;
+    href: string;
+    text: string;
+    top: number;
+    left: number;
+    error: string;
+  } | null>(null);
   const previousReferences = useRef<InlineComposerReference[]>([]);
+  const syncSelectionToolbar = (view: EditorView) => {
+    if (plainTextMode.current || latest.current.disabled || composing.current) {
+      setSelectionToolbar(null);
+      return;
+    }
+    const { selection } = view.state;
+    if (selection.empty || selection.$from.parent.type.spec.code || selection.$to.parent.type.spec.code) {
+      if (!toolbarLinkDraftRef.current) setSelectionToolbar(null);
+      return;
+    }
+    const format = readSelectionFormatState(view.state);
+    let top = 12;
+    let left = 16;
+    try {
+      const startCoords = view.coordsAtPos(selection.from);
+      const endCoords = view.coordsAtPos(selection.to);
+      top = Math.max(8, Math.min(startCoords.top, endCoords.top) - 44);
+      left = Math.max(12, Math.min(window.innerWidth - 360, (startCoords.left + endCoords.left) / 2 - 140));
+    } catch {
+      const rect = view.dom.getBoundingClientRect();
+      top = Math.max(8, rect.top - 44);
+      left = Math.max(12, rect.left);
+    }
+    setSelectionToolbar({ from: selection.from, to: selection.to, top, left, format });
+  };
   const readSelection = (): ComposerSelection => {
     const view = viewRef.current!;
     return { start: markdownOffset(view.state.doc, view.state.selection.from, plainTextMode.current),
@@ -476,6 +548,9 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         publishContextSuggestion();
         if (transaction.docChanged) publishDocument();
         else if (transaction.selectionSet) latest.current.onSelectionChange(committed.current, readSelection());
+        if (transaction.docChanged || transaction.selectionSet) {
+          syncSelectionToolbar(view);
+        }
       },
       handleKeyDown(view, event) {
         if (event.isComposing || view.composing || composing.current || event.keyCode === 229) return false;
@@ -539,12 +614,38 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           compositionEndTimer.current = setTimeout(synchronizeView, 0);
           return false;
         },
-        click(_view, event) {
-          const anchor = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
+        click(view, event) {
+          const anchor = (event.target as Element)?.closest?.<HTMLAnchorElement>("a[href]");
           if (!anchor) return false;
           event.preventDefault();
-          if ((event.ctrlKey || event.metaKey) && /^(https?:|mailto:)/i.test(anchor.href)) void openPreferredWebLink(anchor.href);
-          return false;
+          const rawHref = anchor.getAttribute("href") || anchor.href;
+          if ((event.ctrlKey || event.metaKey) && SAFE_LINK_PROTOCOL_RE.test(rawHref)) {
+            void openPreferredWebLink(rawHref);
+            return true;
+          }
+          if (plainTextMode.current || latest.current.disabled) return false;
+          let pos: number | null = null;
+          try {
+            pos = view.posAtDOM(anchor, 0);
+          } catch {
+            pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
+          }
+          if (pos === null) return false;
+          const match = findLinkRangeAtPos(view.state.doc, pos) ?? findLinkRangeAtPos(view.state.doc, pos + 1);
+          if (!match) return false;
+          const rect = anchor.getBoundingClientRect();
+          setSelectionToolbar(null);
+          setToolbarLinkDraft(null);
+          setLinkPopover({
+            from: match.from,
+            to: match.to,
+            href: match.href,
+            text: match.text,
+            top: Math.max(8, rect.bottom + 8),
+            left: Math.max(12, Math.min(window.innerWidth - 320, rect.left)),
+            error: "",
+          });
+          return true;
         },
       },
       handleClickOn(view, _position, node, nodePosition, event) {
@@ -576,6 +677,52 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
             destroy() { referenceViews.current.delete(dom); if (!disposed) updateReferenceViews(value => value + 1); },
           };
         },
+        code_block(node, _view, getPos) {
+          const dom = document.createElement("div");
+          dom.className = "composer-code-block";
+          const header = document.createElement("div");
+          header.className = "composer-code-block-header";
+          header.setAttribute("contenteditable", "false");
+          const pre = document.createElement("pre");
+          const code = document.createElement("code");
+          pre.appendChild(code);
+          dom.appendChild(header);
+          dom.appendChild(pre);
+          const entry = {
+            id: codeBlockViewId.current++,
+            getPos,
+            params: typeof node.attrs.params === "string" ? node.attrs.params : "",
+            text: node.textContent,
+          };
+          const syncEntry = () => {
+            codeBlockViews.current.set(header, entry);
+            if (!disposed) updateCodeBlockViews(value => value + 1);
+          };
+          syncEntry();
+          return {
+            dom,
+            contentDOM: code,
+            ignoreMutation(mutation) {
+              if (mutation.target === header || header.contains(mutation.target)) return true;
+              return false;
+            },
+            update(next) {
+              if (next.type !== schema.nodes.code_block) return false;
+              const nextParams = typeof next.attrs.params === "string" ? next.attrs.params : "";
+              const nextText = next.textContent;
+              if (entry.params !== nextParams || entry.text !== nextText) {
+                entry.params = nextParams;
+                entry.text = nextText;
+                syncEntry();
+              }
+              return true;
+            },
+            destroy() {
+              codeBlockViews.current.delete(header);
+              if (!disposed) updateCodeBlockViews(value => value + 1);
+            },
+          };
+        },
       },
     });
     viewRef.current = view;
@@ -604,9 +751,423 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     view.dispatch(transaction.replaceSelectionWith(schema.nodes.context_mention.create({ reference })).insertText(" ").scrollIntoView());
     view.focus();
   }, [props.referenceInsertion]);
+  useEffect(() => {
+    if (props.plainTextMode || props.disabled) {
+      setSelectionToolbar(null);
+      setToolbarLinkDraft(null);
+      setLinkPopover(null);
+      setOpenCodeLangId(null);
+    }
+  }, [props.plainTextMode, props.disabled]);
+  useEffect(() => {
+    if (!linkPopover && openCodeLangId === null && !toolbarLinkDraft) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (!target) return;
+      if (linkPopover && !target.closest(".composer-link-popover") && !target.closest("a[href]")) {
+        setLinkPopover(null);
+      }
+      if (openCodeLangId !== null && !target.closest(".composer-code-lang-picker")) {
+        setOpenCodeLangId(null);
+        setCodeLangQuery("");
+      }
+      if (toolbarLinkDraft && !target.closest(".composer-format-toolbar")) {
+        setToolbarLinkDraft(null);
+        setSelectionToolbar(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (linkPopover) {
+        event.preventDefault();
+        setLinkPopover(null);
+      } else if (openCodeLangId !== null) {
+        event.preventDefault();
+        setOpenCodeLangId(null);
+        setCodeLangQuery("");
+      } else if (toolbarLinkDraft) {
+        event.preventDefault();
+        setToolbarLinkDraft(null);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [linkPopover, openCodeLangId, toolbarLinkDraft]);
+  const applyFormatCommand = (command: Command) => {
+    const view = viewRef.current;
+    if (!view || plainTextMode.current || latest.current.disabled) return;
+    command(view.state, view.dispatch);
+    view.focus();
+    syncSelectionToolbar(view);
+  };
+  const submitToolbarLink = () => {
+    const view = viewRef.current;
+    if (!view || !toolbarLinkDraft) return;
+    const validated = normalizeAndValidateLinkHref(toolbarLinkDraft.href);
+    if (!validated.ok) {
+      setToolbarLinkDraft(current => current ? { ...current, error: validated.error } : null);
+      return;
+    }
+    const maxPos = view.state.doc.content.size;
+    const from = Math.max(0, Math.min(toolbarLinkDraft.from, maxPos));
+    const to = Math.max(from, Math.min(toolbarLinkDraft.to, maxPos));
+    if (to > from) {
+      const tr = view.state.tr
+        .removeMark(from, to, schema.marks.link)
+        .addMark(from, to, schema.marks.link.create({ href: validated.href, automatic: false }));
+      view.dispatch(tr);
+    }
+    setToolbarLinkDraft(null);
+    view.focus();
+    syncSelectionToolbar(view);
+  };
+  const saveLinkPopover = () => {
+    const view = viewRef.current;
+    if (!view || !linkPopover) return;
+    const validated = normalizeAndValidateLinkHref(linkPopover.href);
+    if (!validated.ok) {
+      setLinkPopover(current => current ? { ...current, error: validated.error } : null);
+      return;
+    }
+    const nextText = linkPopover.text.trim() || validated.href;
+    const maxPos = view.state.doc.content.size;
+    const from = Math.max(0, Math.min(linkPopover.from, maxPos));
+    const to = Math.max(from, Math.min(linkPopover.to, maxPos));
+    const existingMarks = view.state.doc.resolve(Math.min(from + 1, maxPos)).marks().filter(mark => mark.type !== schema.marks.link);
+    const linkMark = schema.marks.link.create({ href: validated.href, automatic: false });
+    const replacement = schema.text(nextText, [...existingMarks, linkMark]);
+    view.dispatch(view.state.tr.replaceWith(from, to, replacement));
+    setLinkPopover(null);
+    view.focus();
+  };
+  const removeLinkFromPopover = () => {
+    const view = viewRef.current;
+    if (!view || !linkPopover) return;
+    const maxPos = view.state.doc.content.size;
+    const from = Math.max(0, Math.min(linkPopover.from, maxPos));
+    const to = Math.max(from, Math.min(linkPopover.to, maxPos));
+    view.dispatch(view.state.tr.removeMark(from, to, schema.marks.link));
+    setLinkPopover(null);
+    view.focus();
+  };
+  const setCodeBlockLanguage = (getPos: () => number | undefined, langId: string) => {
+    const view = viewRef.current;
+    if (!view || latest.current.disabled) return;
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const targetNode = view.state.doc.nodeAt(pos);
+    if (!targetNode || targetNode.type !== schema.nodes.code_block) return;
+    view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...targetNode.attrs, params: langId }));
+    setOpenCodeLangId(null);
+    setCodeLangQuery("");
+    view.focus();
+  };
   return <><div ref={host} className="composer-rich-host" />{[...referenceViews.current].map(([dom, { id, reference }]) => createPortal(<>
     <span className="composer-inline-reference-icon"><ComposerReferenceIcon reference={reference} workspaceRoot={props.workspaceRoot ?? ""} /></span>
     <span className="composer-inline-reference-label" title={reference.kind === "skill" ? reference.description || reference.path : reference.path}>{composerReferenceLabel(reference)}</span>
-  </>, dom, String(id)))}</>;
+  </>, dom, String(id)))}{!props.plainTextMode && [...codeBlockViews.current].map(([headerDom, entry]) => {
+    const explicitOption = resolveCodeLanguageOption(entry.params);
+    const detectedId = detectCodeBlockLanguage(entry.text);
+    const detectedOption = resolveCodeLanguageOption(detectedId);
+    const isOpen = openCodeLangId === entry.id;
+    const filteredLanguages = isOpen ? filterCodeLanguages(codeLangQuery) : [];
+    const buttonLabel = explicitOption
+      ? explicitOption.label
+      : entry.text.trim() && detectedOption && detectedId !== "plaintext"
+        ? `自动检测：${detectedOption.label}`
+        : "纯文本";
+    return createPortal(
+      <div className="composer-code-lang-picker" data-open={isOpen ? "true" : undefined}>
+        <button
+          type="button"
+          className="composer-code-lang-trigger"
+          disabled={props.disabled}
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          aria-label={`代码块语言：${buttonLabel}`}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            setOpenCodeLangId(current => current === entry.id ? null : entry.id);
+            setCodeLangQuery("");
+          }}
+        >
+          <Code2 size={12} aria-hidden="true" />
+          <span>{buttonLabel}</span>
+          <ChevronDown size={12} aria-hidden="true" />
+        </button>
+        {isOpen && (
+          <div className="composer-code-lang-popover" role="dialog" aria-label="选择代码块语言">
+            <div className="composer-code-lang-search">
+              <Search size={13} aria-hidden="true" />
+              <input
+                type="search"
+                role="searchbox"
+                aria-label="搜索编程语言"
+                placeholder="搜索语言…"
+                value={codeLangQuery}
+                autoFocus
+                onChange={event => setCodeLangQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setOpenCodeLangId(null);
+                    setCodeLangQuery("");
+                  } else if (event.key === "Enter" && filteredLanguages.length > 0) {
+                    event.preventDefault();
+                    setCodeBlockLanguage(entry.getPos, filteredLanguages[0].id);
+                  }
+                }}
+              />
+            </div>
+            <div className="composer-code-lang-list" role="listbox" aria-label="编程语言列表">
+              {!codeLangQuery.trim() && (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={!explicitOption}
+                  className="composer-code-lang-option"
+                  data-selected={!explicitOption ? "true" : undefined}
+                  onClick={() => setCodeBlockLanguage(entry.getPos, "")}
+                >
+                  <span>自动检测{detectedOption ? `（${detectedOption.label}）` : ""}</span>
+                  {!explicitOption && <Check size={12} aria-hidden="true" />}
+                </button>
+              )}
+              {filteredLanguages.map(option => {
+                const selected = explicitOption?.id === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className="composer-code-lang-option"
+                    data-selected={selected ? "true" : undefined}
+                    onClick={() => setCodeBlockLanguage(entry.getPos, option.id)}
+                  >
+                    <span>{option.label}</span>
+                    {selected && <Check size={12} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+              {filteredLanguages.length === 0 && (
+                <div className="composer-code-lang-empty">未找到匹配语言</div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>,
+      headerDom,
+      `code-block-${entry.id}`,
+    );
+  })}{selectionToolbar && !props.plainTextMode && !props.disabled && createPortal(
+    <div
+      className="composer-format-toolbar"
+      role="toolbar"
+      aria-label="富文本格式工具栏"
+      style={{ top: `${selectionToolbar.top}px`, left: `${selectionToolbar.left}px` }}
+    >
+      <div className="composer-format-toolbar-row">
+        <button
+          type="button"
+          className="composer-format-btn"
+          aria-label="正文"
+          aria-pressed={selectionToolbar.format.blockType === "paragraph"}
+          data-active={selectionToolbar.format.blockType === "paragraph" ? "true" : undefined}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => applyFormatCommand(toggleBlockHeading(0))}
+        >
+          正文
+        </button>
+        {([1, 2, 3] as const).map(level => {
+          const active = selectionToolbar.format.blockType === `h${level}`;
+          return (
+            <button
+              key={level}
+              type="button"
+              className="composer-format-btn"
+              aria-label={`标题 ${level}`}
+              aria-pressed={active}
+              data-active={active ? "true" : undefined}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => applyFormatCommand(toggleBlockHeading(level))}
+            >
+              {`H${level}`}
+            </button>
+          );
+        })}
+        <span className="composer-format-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="composer-format-btn"
+          aria-label="加粗"
+          aria-pressed={selectionToolbar.format.strong}
+          data-active={selectionToolbar.format.strong ? "true" : undefined}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => applyFormatCommand(toggleMark(schema.marks.strong))}
+        >
+          <Bold size={13} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="composer-format-btn"
+          aria-label="斜体"
+          aria-pressed={selectionToolbar.format.em}
+          data-active={selectionToolbar.format.em ? "true" : undefined}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => applyFormatCommand(toggleMark(schema.marks.em))}
+        >
+          <Italic size={13} aria-hidden="true" />
+        </button>
+        <span className="composer-format-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="composer-format-btn"
+          aria-label="无序列表"
+          aria-pressed={selectionToolbar.format.bulletList}
+          data-active={selectionToolbar.format.bulletList ? "true" : undefined}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => applyFormatCommand(toggleListKind("bullet_list"))}
+        >
+          <List size={13} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="composer-format-btn"
+          aria-label="有序列表"
+          aria-pressed={selectionToolbar.format.orderedList}
+          data-active={selectionToolbar.format.orderedList ? "true" : undefined}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => applyFormatCommand(toggleListKind("ordered_list"))}
+        >
+          <ListOrdered size={13} aria-hidden="true" />
+        </button>
+        <span className="composer-format-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="composer-format-btn"
+          aria-label="插入链接"
+          aria-pressed={Boolean(selectionToolbar.format.linkHref || toolbarLinkDraft)}
+          data-active={Boolean(selectionToolbar.format.linkHref || toolbarLinkDraft) ? "true" : undefined}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            if (toolbarLinkDraft) {
+              setToolbarLinkDraft(null);
+            } else {
+              setToolbarLinkDraft({
+                from: selectionToolbar.from,
+                to: selectionToolbar.to,
+                href: selectionToolbar.format.linkHref ?? "",
+                error: "",
+              });
+            }
+          }}
+        >
+          <LinkIcon size={13} aria-hidden="true" />
+        </button>
+      </div>
+      {toolbarLinkDraft && (
+        <form
+          className="composer-format-link-form"
+          onSubmit={event => {
+            event.preventDefault();
+            submitToolbarLink();
+          }}
+        >
+          <input
+            type="text"
+            aria-label="链接地址"
+            placeholder="https://example.com 或 mailto:user@example.com"
+            value={toolbarLinkDraft.href}
+            autoFocus
+            onChange={event => setToolbarLinkDraft(current => current ? { ...current, href: event.target.value, error: "" } : null)}
+          />
+          <button type="submit" className="composer-format-link-apply">应用</button>
+          <button type="button" className="composer-format-link-cancel" aria-label="取消插入链接" onClick={() => setToolbarLinkDraft(null)}>
+            <X size={12} aria-hidden="true" />
+          </button>
+          {toolbarLinkDraft.error && <p role="alert" className="composer-format-link-error">{toolbarLinkDraft.error}</p>}
+        </form>
+      )}
+    </div>,
+    document.body,
+  )}{linkPopover && !props.plainTextMode && !props.disabled && createPortal(
+    <div
+      className="composer-link-popover"
+      role="dialog"
+      aria-label="编辑链接"
+      style={{ top: `${linkPopover.top}px`, left: `${linkPopover.left}px` }}
+    >
+      <div className="composer-link-popover-header">
+        <span className="composer-link-popover-title">链接详情</span>
+        <div className="composer-link-popover-actions">
+          {SAFE_LINK_PROTOCOL_RE.test(linkPopover.href) && (
+            <button
+              type="button"
+              className="composer-link-popover-icon-btn"
+              aria-label="打开链接"
+              title={linkPopover.href}
+              onClick={() => { void openPreferredWebLink(linkPopover.href); }}
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="composer-link-popover-icon-btn"
+            aria-label="移除链接"
+            onClick={removeLinkFromPopover}
+          >
+            <Unlink size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="composer-link-popover-icon-btn"
+            aria-label="关闭链接编辑"
+            onClick={() => setLinkPopover(null)}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <form
+        className="composer-link-popover-form"
+        onSubmit={event => {
+          event.preventDefault();
+          saveLinkPopover();
+        }}
+      >
+        <label className="composer-link-popover-field">
+          <span>显示文本</span>
+          <input
+            type="text"
+            aria-label="链接文本"
+            value={linkPopover.text}
+            onChange={event => setLinkPopover(current => current ? { ...current, text: event.target.value } : null)}
+          />
+        </label>
+        <label className="composer-link-popover-field">
+          <span>链接地址</span>
+          <input
+            type="text"
+            aria-label="编辑链接地址"
+            value={linkPopover.href}
+            onChange={event => setLinkPopover(current => current ? { ...current, href: event.target.value, error: "" } : null)}
+          />
+        </label>
+        {linkPopover.error && <p role="alert" className="composer-format-link-error">{linkPopover.error}</p>}
+        <div className="composer-link-popover-footer">
+          <button type="button" className="composer-link-popover-btn" onClick={() => setLinkPopover(null)}>取消</button>
+          <button type="submit" className="composer-link-popover-btn" data-primary="true">保存链接</button>
+        </div>
+      </form>
+    </div>,
+    document.body,
+  )}</>;
 });
 RichComposerEditor.displayName = "RichComposerEditor";

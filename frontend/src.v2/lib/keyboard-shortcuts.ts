@@ -5,6 +5,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "undoAppAction", group: "app", label: "撤销上一操作", description: "撤销最近的应用操作", action: "Undo last action", defaultBinding: "Mod+Z" },
   { id: "redoAppAction", group: "app", label: "重做上一操作", description: "重做最近的应用操作", action: "Redo last action", defaultBinding: "Mod+Y" },
   { id: "commandPalette", nativeId: "openCommandMenu", label: "命令面板", description: "查找并运行应用命令。", action: "Command Palette", defaultBinding: "Mod+K" },
+  { id: "spotlightSearch", group: "navigation", label: "全局 Spotlight 搜索", description: "打开跨作用域全局 Spotlight 搜索窗口。", action: "Open Spotlight search", defaultBinding: "Alt+K" },
   { id: "settings", group: "app", label: "设置", description: "打开或关闭设置页面。", action: "Settings", defaultBinding: "Mod+Comma" },
   { id: "shortcutHelp", nativeId: "showKeyboardShortcuts", label: "快捷键", description: "查看当前快捷键与消息发送方式。", action: "Keyboard Shortcuts", defaultBinding: "Mod+Slash" },
   { id: "promptHistory", label: "提示词历史", description: "在输入框中查找历史提示词。", action: "Prompt history", defaultBinding: "", codeOnly: true },
@@ -78,6 +79,7 @@ export type ShortcutActionId = typeof SHORTCUT_DEFINITIONS[number]["id"];
 export type ShortcutBindings = Record<ShortcutActionId, string[]>;
 
 const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string>> = {
+  spotlightSearch: "Open Spotlight search across chats, actions, files, text, browser tabs, and skills.",
   togglePlanMode: "Toggle plan mode in the composer (Shift+Tab inside composer).",
   toggleFastMode: "Toggle Fast speed tier for the active model.",
   increaseReasoningEffort: "Increase reasoning effort by one step.",
