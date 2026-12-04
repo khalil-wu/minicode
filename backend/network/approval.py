@@ -196,7 +196,7 @@ class NetworkApprovalRegistration:
                     if key in self.service._session_denied:
                         self.record_outcome(blocked, explicit=True)
                     else:
-                        if decision == "approved_for_session":
+                        if decision == "approved_for_session" or response.get("persist") is True:
                             self.service._session_approved.add(key)
                         return {"type": "allow"}
                 elif isinstance(decision, dict) and "network_policy_amendment" in decision:

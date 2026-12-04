@@ -71,6 +71,7 @@ _SANDBOX_ALIASES = {
     "external-sandbox": "external-sandbox",
     "externalsandbox": "external-sandbox",
 }
+_PENDING_TURN_CLOSE_TASKS: set[asyncio.Task[Any]] = set()
 
 
 @dataclass
@@ -204,16 +205,30 @@ def normalize_sandbox_policy(raw: Any) -> tuple[str, dict[str, Any] | None]:
     return normalized, structured
 
 
+_ALLOWED_READ_ONLY_ACCESS_TYPES: frozenset[str] = frozenset(
+    {"fullAccess", "full-access", "full_access", "restricted"}
+)
+
+
 def _normalize_read_only_access_payload(raw_ro: Any) -> Any:
     if raw_ro is None:
         return None
     if isinstance(raw_ro, str):
-        return raw_ro
+        stripped = raw_ro.strip()
+        if stripped not in _ALLOWED_READ_ONLY_ACCESS_TYPES:
+            raise ValueError(
+                f"sandboxPolicy.readOnlyAccess must be one of {sorted(_ALLOWED_READ_ONLY_ACCESS_TYPES)}"
+            )
+        return stripped
     if not isinstance(raw_ro, Mapping):
         raise ValueError("sandboxPolicy.readOnlyAccess must be a string or object")
     normalized: dict[str, Any] = {}
     raw_type = str(raw_ro.get("type") or raw_ro.get("mode") or "").strip()
     if raw_type:
+        if raw_type not in _ALLOWED_READ_ONLY_ACCESS_TYPES:
+            raise ValueError(
+                f"sandboxPolicy.readOnlyAccess.type must be one of {sorted(_ALLOWED_READ_ONLY_ACCESS_TYPES)}"
+            )
         normalized["type"] = raw_type
     if "includePlatformDefaults" in raw_ro or "include_platform_defaults" in raw_ro:
         val = (
@@ -1304,7 +1319,12 @@ def _parse_mcp_tool_identity(tool_name: str, args: Mapping[str, Any]) -> tuple[s
     return server_name or "mcp", leaf_name or tool_name
 
 
-def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]:
+def _approval_decision_to_minicode(
+    method: str,
+    response: Any,
+    *,
+    tool_name: str = "",
+) -> dict[str, Any]:
     if not isinstance(response, dict):
         return {"action": "reject"}
     if method == "item/tool/requestUserInput":
@@ -1414,7 +1434,7 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
                 inner = raw_decision.get("accept_with_execpolicy_amendment")
             tokens = _extract_execpolicy_amendment(inner)
             if tokens is None:
-                return {"action": "reject", "decision": "abort"}
+                return {"action": "reject"}
             return {
                 "action": "approve",
                 "decision": {
@@ -1430,7 +1450,7 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
                 inner = raw_decision.get("apply_network_policy_amendment")
             parsed_net = _extract_network_amendment(inner)
             if parsed_net is None:
-                return {"action": "reject", "decision": "abort"}
+                return {"action": "reject"}
             net_host, net_action = parsed_net
             amendment_obj = {"host": net_host, "action": net_action}
             return {
@@ -1442,12 +1462,19 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
                 },
                 "network_policy_amendment": dict(amendment_obj),
             }
-        return {"action": "reject", "decision": "abort"}
+        return {"action": "reject"}
     decision = str(raw_decision or "").strip()
     if decision in {"accept", "acceptForSession"}:
+        # Codex parity: `network_access` expects "approved_for_session" whereas
+        # `ExecPolicyDecision.available_decisions()` only accepts "approved".
+        resolved_decision = (
+            "approved_for_session"
+            if decision == "acceptForSession" and tool_name == "network_access"
+            else "approved"
+        )
         return {
             "action": "approve",
-            "decision": "approved_for_session" if decision == "acceptForSession" else "approved",
+            "decision": resolved_decision,
             **({"persist": True} if decision == "acceptForSession" else {}),
         }
     if decision == "acceptWithExecpolicyAmendment":
@@ -1458,7 +1485,7 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
         )
         tokens = _extract_execpolicy_amendment(raw_exec)
         if tokens is None:
-            return {"action": "reject", "decision": "abort"}
+            return {"action": "reject"}
         return {
             "action": "approve",
             "decision": {
@@ -1476,7 +1503,7 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
         )
         parsed_net = _extract_network_amendment(raw_net)
         if parsed_net is None:
-            return {"action": "reject", "decision": "abort"}
+            return {"action": "reject"}
         net_host, net_action = parsed_net
         amendment_obj = {"host": net_host, "action": net_action}
         return {
@@ -1490,7 +1517,9 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
         }
     if decision == "cancel":
         return {"action": "reject", "decision": "abort", "abort_turn": True}
-    return {"action": "reject", "decision": "abort"}
+    # Codex parity: `decline` denies only this single tool call and allows the
+    # agent to continue the turn (never inject `"decision": "abort"`).
+    return {"action": "reject"}
 
 
 def _minicode_approval_to_codex_request(
@@ -1992,7 +2021,18 @@ async def run_thread_turn(
                 if not schedule_close:
                     return close_fn
                 try:
-                    asyncio.get_running_loop().create_task(close_fn())
+                    close_task = asyncio.get_running_loop().create_task(close_fn())
+                    _PENDING_TURN_CLOSE_TASKS.add(close_task)
+
+                    def _finish_close_task(done_task: asyncio.Task[Any]) -> None:
+                        _PENDING_TURN_CLOSE_TASKS.discard(done_task)
+                        if not done_task.cancelled():
+                            try:
+                                done_task.exception()
+                            except Exception:
+                                pass
+
+                    close_task.add_done_callback(_finish_close_task)
                 except Exception:
                     pass
         return None
@@ -2735,7 +2775,7 @@ async def run_thread_turn(
                 else:
                     try:
                         reply = req_task.result()
-                        decision = _approval_decision_to_minicode(method, reply)
+                        decision = _approval_decision_to_minicode(method, reply, tool_name=spec[0])
                     except asyncio.CancelledError:
                         raise
                     except Exception:

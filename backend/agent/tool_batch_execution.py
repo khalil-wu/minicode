@@ -2286,7 +2286,7 @@ async def execute_serial(
                             workspace_root=tool_ctx.workspace_root,
                             tool_ctx=tool_ctx,
                         )
-                        if _tool_supports_diff(tc.name, tool_registry)
+                        if _tool_supports_diff(tc.name, tool_registry) or perm == PermissionLevel.DIFF_REVIEW
                         else None
                     )
                     approved_prompts = tc.arguments.get("command_prompts")

@@ -441,7 +441,7 @@ async def _detached_tool_diff(
         diff = await generate_executor_tool_diff(tc.name, args, tool_ctx)
     else:
         diff = generate_diff(tc.name, args, workspace_root=workspace_root, tool_ctx=tool_ctx)
-    if tc.name == "apply_patch" and diff is not None:
+    if tc.name in {"apply_patch", "run_command"} and diff is not None and "_expected_hashes" in args:
         tc._apply_patch_review_hashes = args["_expected_hashes"]
     return diff
 
@@ -486,6 +486,19 @@ def _execution_arguments_for_tool(
         reviewed_hashes = getattr(tc, "_apply_patch_review_hashes", None)
         if reviewed_hashes is not None:
             execution_args["_expected_hashes"] = deepcopy(reviewed_hashes)
+    elif tc.name == "run_command":
+        reviewed_hashes = getattr(tc, "_apply_patch_review_hashes", None)
+        if (
+            reviewed_hashes is not None
+            and tool_ctx is not None
+            and isinstance(tool_ctx.metadata, dict)
+            and tool_ctx.authorization_digest
+        ):
+            # Pass review hashes via runtime metadata so canonical_tool_request_digest
+            # over frozen run_command args stays byte-identical.
+            tool_ctx.metadata.setdefault("_intercepted_apply_patch_review_hashes", {})[
+                tool_ctx.authorization_digest
+            ] = deepcopy(reviewed_hashes)
     return execution_args
 
 
@@ -2698,6 +2711,43 @@ def generate_diff(
             if payload is not None:
                 args["_expected_hashes"] = expected_hashes
             return payload
+    elif tool_name == "run_command":
+        command = str(args.get("command") or "")
+        if command:
+            from backend.tools.apply_patch import build_apply_patch_diff_payload
+            from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
+            from backend.tools.command_tool import _rebase_intercepted_patch_for_context
+
+            try:
+                intercepted = extract_intercepted_apply_patch(command)
+            except ApplyPatchError:
+                intercepted = None
+            if intercepted is not None:
+                patch_text, cd_dir = intercepted
+                native = getattr(tool_ctx, "exec_policy_decision", None) if tool_ctx is not None else None
+                effective_cwd = str(
+                    native.command.cwd
+                    if native is not None
+                    else (args.get("cwd") or workspace_root or ".")
+                )
+                try:
+                    rebased = _rebase_intercepted_patch_for_context(
+                        patch_text,
+                        cd_dir=cd_dir,
+                        effective_cwd=effective_cwd,
+                        context=tool_ctx,
+                    )
+                except (ApplyPatchError, ValueError):
+                    return None
+                expected_hashes = {}
+                payload = build_apply_patch_diff_payload(
+                    rebased,
+                    tool_ctx,
+                    expected_hashes=expected_hashes,
+                )
+                if payload is not None:
+                    args["_expected_hashes"] = expected_hashes
+                return payload
     return None
 
 

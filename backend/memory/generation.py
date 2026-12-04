@@ -270,7 +270,7 @@ def schedule_memory_forgetting(
     workspace_root: Path | str | None,
     conversation_id: str,
     token_budget: int | None = None,
-    settings: MemoriesConfig | None = None,
+    settings: MemorySettings | None = None,
 ) -> asyncio.Task[Any] | None:
     if not workspace_root or not conversation_id or _memory_scheduling_paused():
         return None

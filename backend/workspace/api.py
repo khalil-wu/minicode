@@ -1279,39 +1279,109 @@ def create_workspace_router() -> APIRouter:
             ))
         )
 
+    async def _request_worktree_snapshot_service(request: Request):
+        """Resolve worktree snapshot/restore target even when the managed worktree dir was deleted,
+        while strictly enforcing `is_workspace_trusted` via `_service(...)` on every local root/repo_root."""
+        from backend.api import _state
+        from backend.environments.errors import ExecutorError, ExecutorRpcError
+        from backend.sandbox.runner import SandboxUnavailableError
+        from backend.services.workspace_api_service import capture_workspace_execution
+        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
+        from backend.workspace.executor_editor import ExecutorEditorService
+        from backend.workspace.executor_paths import ExecutorPath
+
+        params = request.query_params
+        session_id = params.get("session_id", "")
+        conversation_id = params.get("conversation_id", "")
+        root = str(params.get("workspace_root") or params.get("execution_cwd") or "").strip()
+        worktree_path = str(params.get("worktree_path") or "").strip()
+        explicit_repo_root = str(params.get("repo_root") or "").strip()
+        if not root:
+            raise HTTPException(status_code=422, detail="workspace_root is required")
+
+        conversation = None
+        if session_id or conversation_id:
+            if not session_id or not conversation_id:
+                raise HTTPException(422, "session_id and conversation_id are required together.")
+            session = _state.ws_manager.get_session(session_id)
+            if session is None:
+                raise HTTPException(404, "Session is not connected.")
+            if conversation_id != session.active_conversation_id:
+                raise HTTPException(409, "Workspace conversation owner is stale.")
+            conversation = await asyncio.to_thread(session.conversation_repo.get_conversation_summary, conversation_id)
+            if conversation is None or conversation.archived:
+                raise HTTPException(404, "The target conversation is not available.")
+            env_param = str(params.get("environment_id") or "").strip()
+            conv_env = str(getattr(conversation, "environment_id", "") or "").strip()
+            needs_remote_capture = (
+                root.startswith("file:")
+                or (bool(env_param) and env_param != "local")
+                or (bool(conv_env) and conv_env != "local")
+            )
+            if needs_remote_capture:
+                try:
+                    async with capture_workspace_execution(session, conversation_id, environment_id=params.get("environment_id")) as context:
+                        if context is not None and context.turn_environment.is_remote:
+                            scope = context.permission.environment_scope
+                            if root.startswith("file:") and ExecutorPath.parse(root) != ExecutorPath.parse(scope.cwd_uri):
+                                raise HTTPException(409, "Workspace execution owner is stale.")
+                            async with ExecutorEditorService(context, application_config=session.config) as service:
+                                yield service
+                            return
+                except (ExecutorError, ExecutorRpcError, SandboxUnavailableError) as error:
+                    raise HTTPException(409, str(error)) from error
+        else:
+            configured = _state.bootstrap.environment_manager if _state.bootstrap is not None else None
+            if root.startswith("file:") or params.get("environment_id") or configured is not None and configured.default_environment_id != "local":
+                raise HTTPException(409, "A connected session and conversation owner are required for executor workspace access.")
+
+        if root.startswith("file:") or params.get("environment_id"):
+            raise HTTPException(409, "No usable execution environment is attached to this workspace URI.")
+
+        effective_root = ""
+        if explicit_repo_root:
+            effective_root = str(Path(explicit_repo_root).expanduser().resolve(strict=False))
+        else:
+            derived = resolve_managed_worktree_repo_root(worktree_path or root)
+            if not derived and worktree_path:
+                derived = resolve_managed_worktree_repo_root(root)
+            if derived:
+                effective_root = derived
+            elif not Path(root).expanduser().resolve(strict=False).is_dir() and conversation is not None:
+                fallback = (
+                    getattr(conversation, "worktree_repo_root", None)
+                    or resolve_managed_worktree_repo_root(
+                        str(getattr(conversation, "worktree_path", "") or getattr(conversation, "execution_cwd", "") or "")
+                    )
+                    or getattr(conversation, "workspace_root", None)
+                )
+                if fallback and not str(fallback).startswith("file:"):
+                    effective_root = str(fallback)
+            if not effective_root:
+                effective_root = root
+        # Always enforce existence + `is_workspace_trusted` on the final target root.
+        yield _service(effective_root)
+
     @router.get("/git/worktree/snapshots", response_model=WorkspaceGitWorktreeSnapshotsResponse)
     async def git_worktree_snapshots_api(
         conversation_id: str | None = Query(None),
         workspace_root: str = Query(..., min_length=1),
         worktree_path: str | None = Query(None),
         repo_root: str | None = Query(None),
-        service=Depends(_request_service),
+        service=Depends(_request_worktree_snapshot_service),
     ) -> WorkspaceGitWorktreeSnapshotsResponse:
         """List pre-deletion worktree snapshots, newest first."""
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_worktree import executor_worktree_action
             return WorkspaceGitWorktreeSnapshotsResponse(**(await executor_worktree_action(service, "snapshots", conversation_id=conversation_id)))
-        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
-
-        resolved_repo = (
-            Path(repo_root).expanduser().resolve(strict=False)
-            if repo_root and repo_root.strip()
-            else None
-        )
-        if resolved_repo is None:
-            derived = resolve_managed_worktree_repo_root(worktree_path or workspace_root)
-            if derived:
-                resolved_repo = Path(derived)
-        if resolved_repo is not None:
-            root = resolved_repo
-        else:
-            root = await asyncio.to_thread(_local_service(service).workspace_root_path)
+        root = await asyncio.to_thread(_local_service(service).workspace_root_path)
         payload = await asyncio.to_thread(
             workspace_git_worktree_snapshots_payload,
             root,
             conversation_id,
             worktree_path=worktree_path,
-            repo_root=repo_root,
+            repo_root=str(root),
         )
         return WorkspaceGitWorktreeSnapshotsResponse(**payload)
 
@@ -1321,26 +1391,16 @@ def create_workspace_router() -> APIRouter:
         http_request: Request,
         workspace_root: str = Query(..., min_length=1),
         repo_root: str | None = Query(None),
-        service=Depends(_request_service),
+        service=Depends(_request_worktree_snapshot_service),
     ) -> WorkspaceGitWorktreeRestoreResponse:
         """Restore a worktree snapshot to a detached worktree."""
+        del workspace_root, repo_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_worktree import executor_worktree_action
             from .executor_commands import workbench_http_request
             return WorkspaceGitWorktreeRestoreResponse(**(await workbench_http_request(http_request,
                 executor_worktree_action(service, "restore", snapshot_id=request.snapshot_id, dest=request.dest))))
-        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
-
-        derived = (
-            str(Path(repo_root).expanduser().resolve(strict=False))
-            if repo_root and repo_root.strip()
-            else resolve_managed_worktree_repo_root(workspace_root)
-        )
-        effective_root = (
-            Path(derived)
-            if derived
-            else await asyncio.to_thread(_local_service(service).workspace_root_path)
-        )
+        effective_root = await asyncio.to_thread(_local_service(service).workspace_root_path)
         return WorkspaceGitWorktreeRestoreResponse(
             **(await to_thread_cancel_safe(
                 restore_workspace_git_worktree_snapshot_payload,

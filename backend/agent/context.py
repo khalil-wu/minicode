@@ -4885,6 +4885,9 @@ class ContextBuilder:
                 or getattr(usage, "cached_input_tokens", 0)
                 or 0
             ),
+            "cache_creation_input_tokens": int(
+                getattr(usage, "cache_creation_input_tokens", 0) or 0
+            ),
             "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
             "reasoning_output_tokens": int(
                 getattr(usage, "reasoning_tokens", 0)

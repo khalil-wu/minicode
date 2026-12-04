@@ -232,12 +232,43 @@ async def executor_edit_file(tool, args: dict, context) -> ToolResult:
 
 async def generate_executor_tool_diff(tool_name: str, args: dict, context) -> dict | None:
     """The caller supplies its detached args copy; review never records a read hash."""
-    if tool_name not in {"write_file", "edit_file", "apply_patch"}:
+    if tool_name not in {"write_file", "edit_file", "apply_patch", "run_command"}:
         return None
+    rebased_shell_patch: str | None = None
+    if tool_name == "run_command":
+        command = str(args.get("command") or "")
+        if not command:
+            return None
+        from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
+        from backend.tools.command_tool import _rebase_intercepted_patch_for_context
+
+        try:
+            intercepted = extract_intercepted_apply_patch(command)
+        except ApplyPatchError:
+            return None
+        if intercepted is None:
+            return None
+        patch_text, cd_dir = intercepted
+        native = getattr(context, "exec_policy_decision", None)
+        effective_cwd = str(
+            native.command.cwd
+            if native is not None
+            else (args.get("cwd") or getattr(context, "workspace_root", None) or ".")
+        )
+        try:
+            rebased_shell_patch = _rebase_intercepted_patch_for_context(
+                patch_text,
+                cd_dir=cd_dir,
+                effective_cwd=effective_cwd,
+                context=context,
+            )
+        except (ApplyPatchError, ValueError):
+            return None
     async with ExecutorWorkspaceService(context) as service:
         try:
-            if tool_name == "apply_patch":
-                plans, expected = await plan_executor_patch(service, args["patch"])
+            if tool_name == "apply_patch" or rebased_shell_patch is not None:
+                patch_source = rebased_shell_patch if rebased_shell_patch is not None else args["patch"]
+                plans, expected = await plan_executor_patch(service, patch_source)
                 args["_expected_hashes"] = expected
                 return executor_changes_diff(service, plans)
             path = service.resolve(args.get("file_path") or args.get("path") or "")

@@ -17,6 +17,7 @@ class ConversationRequest:
     authorization: object
     reset_token_limit: int
     ready: asyncio.Future
+    pending_score: object | None = None
 
 
 class Reservation:
@@ -79,17 +80,52 @@ class ConversationBackend:
                         self.history, self.cursor, self.reuse_key = [], None, None
                         self._superseded(request)
                         continue
+                    pending = request.pending_score
+                    if request.ready.cancelled() or (pending is not None and pending.is_expired()):
+                        self._superseded(request)
+                        continue
                     key = request.authorization, request.instructions, request.checkpoint
                     if key != self.reuse_key:
                         self.history, self.cursor = [], None
                     prepared = prepare_retained(request.evidence, self.history, self.cursor,
                         sampler=self.sampler, instructions=request.instructions, checkpoint=request.checkpoint,
                         reset_token_limit=request.reset_token_limit)
+                    if request.ready.cancelled() or (pending is not None and pending.is_expired()):
+                        self._superseded(request)
+                        continue
                     # An in-flight prepared request exclusively owns this prefix.
                     self.history, self.cursor, self.reuse_key = [], None, None
-                    history = await self.sampler.sample_retained(prepared, ready=request.ready,
-                        instructions=request.instructions, context=request.context, reasoning_effort=request.evidence.config.reasoning_effort)
-                    if history is not None and self.valid and self.is_current(request.authorization):
+                    if pending is not None:
+                        sample_task = asyncio.create_task(
+                            self.sampler.sample_retained(
+                                prepared,
+                                ready=request.ready,
+                                instructions=request.instructions,
+                                context=request.context,
+                                reasoning_effort=request.evidence.config.reasoning_effort,
+                            )
+                        )
+                        expiry_task = asyncio.create_task(pending.expired())
+                        try:
+                            done, _ = await asyncio.wait(
+                                {sample_task, expiry_task},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if expiry_task in done and not sample_task.done():
+                                sample_task.cancel()
+                                await asyncio.gather(sample_task, return_exceptions=True)
+                                history = None
+                            else:
+                                history = await sample_task
+                        finally:
+                            if not expiry_task.done():
+                                expiry_task.cancel()
+                                await asyncio.gather(expiry_task, return_exceptions=True)
+                    else:
+                        history = await self.sampler.sample_retained(prepared, ready=request.ready,
+                            instructions=request.instructions, context=request.context, reasoning_effort=request.evidence.config.reasoning_effort)
+                    expired_after = request.ready.cancelled() or (pending is not None and pending.is_expired())
+                    if history is not None and not expired_after and self.valid and self.is_current(request.authorization):
                         self.history, self.cursor, self.reuse_key = history, prepared.cursor, key
                         self.completed_reviews += 1
                         self.audit.append({"status": "committed", "input_tokens": prepared.input_tokens,

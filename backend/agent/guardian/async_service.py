@@ -439,7 +439,8 @@ class GuardianAsyncService:
                 ready = asyncio.get_running_loop().create_future()
                 reservation.submit(ConversationRequest(
                     CollectedAsyncEvidence(evidence, action, permissions, config, reviews, images, checkpoint is not None),
-                    instructions, checkpoint, context, authorization, config.conversation_token_limit, ready))
+                    instructions, checkpoint, context, authorization, config.conversation_token_limit, ready,
+                    pending_score=pending))
                 expiry_task = asyncio.create_task(pending.expired())
                 try:
                     done, _ = await asyncio.wait({ready, expiry_task}, return_when=asyncio.FIRST_COMPLETED)

@@ -90,6 +90,20 @@ async def _git_execution(session, scope, data, identity):
     environment_id = data.get("environment_id")
     if environment_id is not None:
         identity["environment_id"] = environment_id
+    # Standalone workspace Git operations intentionally carry no conversation
+    # owner; never call capture_workspace_execution("") which 404s when
+    # session.environment_manager is initialized in production.
+    if not scope.conversation_id and environment_id is None and not scope.workspace_root.startswith("file:"):
+        from pathlib import Path
+        from backend.workspace.trust import is_workspace_trusted
+
+        local_root = Path(scope.workspace_root).expanduser().resolve()
+        if not local_root.is_dir():
+            raise ValueError("Workspace folder does not exist.")
+        if not is_workspace_trusted(local_root):
+            raise PermissionError("Workspace folder is not trusted")
+        yield None
+        return
     async with capture_workspace_execution(session, scope.conversation_id, environment_id=environment_id) as context:
         if context is None:
             if scope.workspace_root.startswith("file:"):

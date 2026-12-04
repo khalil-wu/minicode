@@ -677,6 +677,18 @@ class RunCommandTool(BaseTool):
             return self._error_result(f"apply_patch verification failed: {exc}")
         if intercepted is not None:
             patch_text, cd_dir = intercepted
+            reviewed_hashes_map = (
+                context.metadata.get("_intercepted_apply_patch_review_hashes")
+                if context is not None and isinstance(context.metadata, dict)
+                else None
+            )
+            reviewed_hashes = (
+                reviewed_hashes_map.pop(context.authorization_digest, None)
+                if isinstance(reviewed_hashes_map, dict) and context is not None and context.authorization_digest
+                else None
+            )
+            if not isinstance(reviewed_hashes, dict) and isinstance(args.get("_expected_hashes"), dict):
+                reviewed_hashes = args.get("_expected_hashes")
             return await self._execute_intercepted_apply_patch(
                 patch_text=patch_text,
                 cd_dir=cd_dir,
@@ -685,7 +697,7 @@ class RunCommandTool(BaseTool):
                 resolved_profile=native.command.resolved_profile,
                 escalated=escalated,
                 approved=approved,
-                expected_hashes=args.get("_expected_hashes") if isinstance(args.get("_expected_hashes"), dict) else None,
+                expected_hashes=reviewed_hashes if isinstance(reviewed_hashes, dict) else None,
                 context=context,
             )
         background_manager = self._resolve_background_manager(context)

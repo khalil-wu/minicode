@@ -161,7 +161,16 @@ def resolve_command_scope(
     has_bound_workspace = bool(
         bound_workspace or session_root_value or session_workspace or current_root_value
     )
-    if has_bound_workspace or requested_workspace:
+    if allow_standalone_workspace and not conversation_id and requested_workspace:
+        from backend.workspace.trust import is_workspace_trusted
+
+        candidate = Path(requested_workspace).expanduser().resolve()
+        if not candidate.is_dir():
+            raise ValueError("Workspace folder does not exist")
+        if not is_workspace_trusted(candidate):
+            raise PermissionError("Workspace folder is not trusted")
+        workspace = candidate
+    elif has_bound_workspace or requested_workspace:
         workspace = Path(resolve_requested(requested_workspace or None)).expanduser().resolve()
     else:
         root_value = (

@@ -1197,6 +1197,45 @@ class PermissionChecker:
         """
         return self._evaluate_level(tool_name, args, context=context, tool=tool)[0]
 
+    def _intercepted_apply_patch_paths(
+        self,
+        args: dict[str, Any] | None,
+        context: PermissionContext | None,
+    ) -> tuple[bool, list[str], str]:
+        command = str((args or {}).get("command") or "")
+        if not command:
+            return False, [], ""
+        from backend.tools.apply_patch_parser import (
+            ApplyPatchError,
+            extract_intercepted_apply_patch,
+            patch_target_paths,
+        )
+        from backend.tools.command_tool import _rebase_intercepted_patch_for_context
+
+        try:
+            intercepted = extract_intercepted_apply_patch(command)
+        except ApplyPatchError as exc:
+            return True, [], f"apply_patch verification failed: {exc}"
+        if intercepted is None:
+            return False, [], ""
+        patch_text, cd_dir = intercepted
+        effective_cwd = str(
+            context.captured_exec_policy.command.cwd
+            if context is not None and getattr(context, "captured_exec_policy", None) is not None
+            else ((args or {}).get("cwd") or (context.workspace_root if context is not None else None) or ".")
+        )
+        try:
+            rebased = _rebase_intercepted_patch_for_context(
+                patch_text,
+                cd_dir=cd_dir,
+                effective_cwd=effective_cwd,
+                context=context,
+            )
+            paths = patch_target_paths(rebased)
+        except (ApplyPatchError, ValueError) as exc:
+            return True, [], f"apply_patch verification failed: {exc}"
+        return True, paths, ""
+
     def _evaluate_level(
         self,
         tool_name: str,
@@ -1257,6 +1296,47 @@ class PermissionChecker:
                 ask = (PermissionLevel.CONFIRM, "exec_policy", "env_override")
             else:
                 ask = None
+
+            # Intercepted shell `apply_patch` must route through file-edit
+            # approval (DIFF_REVIEW / plan deny) instead of letting native
+            # sandboxed command exec_policy auto-skip it.
+            is_intercepted_patch, _patch_paths, patch_err = self._intercepted_apply_patch_paths(args, context)
+            if is_intercepted_patch:
+                if patch_err:
+                    return PermissionLevel.ALWAYS_DENY, "capability_boundary", patch_err
+                if context.mode == "plan":
+                    return PermissionLevel.ALWAYS_DENY, "plan_mode", "apply_patch is not allowed in plan mode."
+                patch_level = tool.check_permission(args, context) if tool is not None else None
+                if patch_level == PermissionLevel.ALWAYS_DENY:
+                    return PermissionLevel.ALWAYS_DENY, "tool", "intercepted_apply_patch"
+                if patch_level == PermissionLevel.DIFF_REVIEW:
+                    candidate: tuple[PermissionLevel, str, str] = (
+                        PermissionLevel.DIFF_REVIEW,
+                        "tool",
+                        "intercepted_apply_patch",
+                    )
+                elif ask is not None:
+                    candidate = ask
+                elif context.strict_auto_review:
+                    candidate = (PermissionLevel.CONFIRM, "tool", "strict_auto_review")
+                elif patch_level == PermissionLevel.CONFIRM:
+                    candidate = (PermissionLevel.CONFIRM, "tool", "intercepted_apply_patch")
+                elif native.kind == "needs_approval":
+                    candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy", native.reason or "needs_approval")
+                else:
+                    candidate = (PermissionLevel.AUTO, "tool", "intercepted_apply_patch")
+                if (
+                    candidate[0] in {PermissionLevel.CONFIRM, PermissionLevel.DIFF_REVIEW}
+                    and context.approval_policy in {"never", "granular"}
+                    and candidate[1:] != ("tool", "strict_auto_review")
+                ):
+                    flow = self._approval_flow(tool, candidate[1], candidate[2])
+                    reason = rejected_approval_reason(context, flow)
+                    if reason is not None:
+                        source = "managed_requirements" if context.requirements_source else "approval_policy"
+                        return PermissionLevel.ALWAYS_DENY, source, reason
+                return candidate
+
             if ask is not None:
                 if context.approval_policy in {"never", "granular"}:
                     reason = rejected_approval_reason(context, "rules")
@@ -2061,8 +2141,22 @@ class PermissionChecker:
         tool: "BaseTool | None" = None,
     ) -> str:
         if tool_name == "run_command" and context is not None and context.captured_exec_policy is not None:
-            # Actual shell paths are enforced by the captured Source sandbox,
-            # rather than guessing a command's writes from its cwd argument.
+            # Intercepted shell `apply_patch` runs host-side via ApplyPatchTool,
+            # so enforce path_denylist and file-write capability boundaries here.
+            is_intercepted_patch, patch_paths, patch_err = self._intercepted_apply_patch_paths(args, context)
+            if not is_intercepted_patch:
+                # Actual shell paths are enforced by the captured Source sandbox,
+                # rather than guessing a command's writes from its cwd argument.
+                return ""
+            if patch_err:
+                return patch_err
+            path_allowed = self.prepare_path_check(context=context)
+            for raw_path in patch_paths:
+                if not path_allowed(str(raw_path)):
+                    return f"路径 '{raw_path}' 不在允许范围内。禁止的路径模式: {self._settings.path_denylist}。"
+                allowed, reason = self.validate_file_operation(str(raw_path), "write", context=context)
+                if not allowed:
+                    return reason
             return ""
         if context is not None and context.environment_scope is not None and tool is not None and tool.requires_execution_environment:
             operation = "write" if tool.get_side_effect_kind(args) in {"workspace", "destructive"} else "read"

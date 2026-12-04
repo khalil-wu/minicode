@@ -164,6 +164,7 @@ class GuardianScoreProgress:
 
     def clear_score(self) -> None:
         self.score = None
+        self.sampled_at = None
 
     def inspect(self, call_id=None):
         start = (
