@@ -149,6 +149,7 @@ def reduce_hook_executions(
             {
                 "key": execution.entry.entry_id,
                 "event": _canonical_hook_event_label(event_key, expected_event_name),
+                "handler_type": getattr(execution.entry, "hook_type", "command"),
                 "source": execution.entry.source,
                 "source_path": execution.entry.source_path,
                 "display_order": execution.entry.display_order,
@@ -550,6 +551,7 @@ def _reduce_model_observers(
         summary = {
             "key": execution.entry.entry_id,
             "event": event_label,
+            "handler_type": getattr(execution.entry, "hook_type", "command"),
             "source": execution.entry.source,
             "source_path": execution.entry.source_path, "display_order": execution.entry.display_order,
             "configured_order": execution.configured_order, "completion_order": execution.completion_order,
@@ -590,7 +592,9 @@ def _reduce_codex_executions(
         semantic_stdout = (execution.semantic_stdout if execution.semantic_stdout is not None else stdout).strip()
         stderr = execution.stderr.strip()
         summary = {
-            "key": execution.entry.entry_id, "event": resolved_label, "source": execution.entry.source,
+            "key": execution.entry.entry_id, "event": resolved_label,
+            "handler_type": getattr(execution.entry, "hook_type", "command"),
+            "source": execution.entry.source,
             "source_path": execution.entry.source_path, "display_order": execution.entry.display_order,
             "configured_order": execution.configured_order, "completion_order": execution.completion_order,
             "duration_ms": execution.duration_ms, "exit_code": execution.exit_code,

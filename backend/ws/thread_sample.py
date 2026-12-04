@@ -98,7 +98,9 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
     )
     sample_tool_registry = memory_tools_for_run(
         request.tool_registry,
-        sample_memory_manager.file_memory if sample_memory_manager is not None else None,
+        sample_memory_manager.file_memory
+        if (sample_memory_manager is not None and config.memories.dedicated_tools)
+        else None,
     )
     sample_id = "sample-" + uuid4().hex
     capture = SampleCapture()

@@ -791,6 +791,7 @@ class MCPToolProxy(BaseTool):
             content=typed_content,
             mcp_result=public_result,
             is_error=result.is_error,
+            external_context=True,
             images=images,
             audios=audios,
             artifact_id=first_artifact["artifact_id"] if first_artifact else None,

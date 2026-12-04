@@ -118,6 +118,7 @@ class RunContext:
     captured_turn_context_item: dict[str, Any] | None = None
     turn_environments: TurnEnvironmentSnapshot | None = None
     context_builder: ContextBuilder | None = None
+    on_external_context_pollution: Callable[[list[str]], Awaitable[None]] | None = None
     capture_context_snapshot: Callable[[], dict[str, Any]] | None = None
     inject_passive_context: Callable[[Any], Awaitable[None]] | None = None
     passive_context_key_to_commit: str | None = None

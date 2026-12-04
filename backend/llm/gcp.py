@@ -106,17 +106,83 @@ def _model_settings(model):
 
 
 @asynccontextmanager
-async def memory_consolidation_adapter(llm):
+async def memory_consolidation_adapter(
+    llm,
+    *,
+    model_override: str | None = None,
+    service_tier: str | None = None,
+):
+    from backend.llm.anthropic_adapter import AnthropicAdapter
+    from backend.llm.model_request_policy import ModelRequestPolicy, source_model_request_capabilities
     from backend.llm.openai_adapter import OpenAIAdapter
 
-    if not isinstance(llm, OpenAIAdapter) or llm._settings.provider != "gcp":
-        yield llm
+    requested_model = str(model_override or "").strip() or None
+    requested_tier = str(service_tier or "").strip() or None
+
+    def _apply_consolidation_policy(adapter, target_model: str) -> None:
+        if requested_tier is None:
+            return
+        existing = adapter.model_request_policy()
+        capability = source_model_request_capabilities(target_model)
+        declared_tiers = tuple(entry["id"] for entry in capability.get("service_tiers") or () if isinstance(entry, dict) and entry.get("id"))
+        if requested_tier not in {"default", "flex"} and requested_tier not in declared_tiers:
+            declared_tiers = (*declared_tiers, requested_tier)
+        policy = ModelRequestPolicy(
+            model=target_model,
+            reasoning_summary=existing.reasoning_summary,
+            verbosity=existing.verbosity,
+            service_tier=requested_tier,
+            service_tiers=declared_tiers or existing.service_tiers,
+            supports_reasoning_summary_parameter=existing.supports_reasoning_summary_parameter,
+            final_output_json_schema=existing.final_output_json_schema,
+            final_output_json_schema_strict=existing.final_output_json_schema_strict,
+            prompt_cache_key_override=existing.prompt_cache_key_override,
+        )
+        adapter.apply_model_request_policy(policy, service_tier_provider=lambda tier=requested_tier: tier)
+
+    if isinstance(llm, OpenAIAdapter):
+        target_model = requested_model
+        settings = llm._settings
+        needs_clone = False
+        if llm._settings.provider == "gcp":
+            gcp_model_id = target_model or "gpt-6.1-sol"
+            provider = base_provider({"model_providers": {"gcp": {"base_url": llm._settings.base_url}}})
+            matched = next((m for m in provider["models"] if m.id == gcp_model_id), None)
+            if matched is not None:
+                settings = replace(llm._settings, **_model_settings(matched), model=matched.id, input_modalities=matched.input)
+            else:
+                settings = replace(llm._settings, model=gcp_model_id)
+            needs_clone = True
+        elif target_model and target_model != llm._settings.model:
+            settings = replace(llm._settings, model=target_model)
+            needs_clone = True
+        elif requested_tier is not None and requested_tier != (llm.current_service_tier() or "default"):
+            needs_clone = True
+
+        if not needs_clone:
+            yield llm
+            return
+        adapter = OpenAIAdapter(settings, request_auth=llm._provider_request_auth, network_policy=llm._application_network)
+        _apply_consolidation_policy(adapter, settings.model)
+        try:
+            yield adapter
+        finally:
+            await adapter.aclose()
         return
-    provider = base_provider({"model_providers": {"gcp": {"base_url": llm._settings.base_url}}})
-    model = next(model for model in provider["models"] if model.id == "gpt-6.1-sol")
-    settings = replace(llm._settings, **_model_settings(model), model=model.id, input_modalities=model.input)
-    adapter = OpenAIAdapter(settings, request_auth=llm._provider_request_auth, network_policy=llm._application_network)
-    try:
-        yield adapter
-    finally:
-        await adapter.aclose()
+
+    if isinstance(llm, AnthropicAdapter) and requested_model and requested_model != getattr(llm, "_model", ""):
+        existing_settings = getattr(llm, "_settings", None)
+        if existing_settings is not None:
+            settings = replace(existing_settings, model=requested_model)
+            adapter = AnthropicAdapter(
+                settings,
+                network_policy=getattr(llm, "_application_network", None),
+            )
+            _apply_consolidation_policy(adapter, requested_model)
+            try:
+                yield adapter
+            finally:
+                await adapter.aclose()
+            return
+
+    yield llm

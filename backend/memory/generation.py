@@ -363,9 +363,11 @@ class MemoryGenerationCoordinator:
             if current_conversation_id else None)
         await self._wait_for_foreground()
         now = self._now()
+        max_unused_days = max(0, int(getattr(self.settings, "max_unused_days", PHASE2_UNUSED_RETENTION_DAYS)))
+        max_rollouts = max(1, int(getattr(self.settings, "max_rollouts_per_startup", MAX_STAGE1_ROLLOUTS)))
         await _to_thread_cancel_safe(
             self.store.prune_unselected_outputs,
-            older_than=now - PHASE2_UNUSED_RETENTION_DAYS * 86_400,
+            older_than=now - max_unused_days * 86_400,
             limit=512,
         )
         scoped = await _to_thread_cancel_safe(self._scoped_conversations)
@@ -384,7 +386,7 @@ class MemoryGenerationCoordinator:
         candidates.sort(key=lambda item: item[0], reverse=True)
         await asyncio.gather(
             *(self._run_phase1(conversation, startup_source=startup_source)
-              for _, conversation in candidates[:MAX_STAGE1_ROLLOUTS])
+              for _, conversation in candidates[:max_rollouts])
         )
         await self._run_phase2()
 
@@ -443,9 +445,11 @@ class MemoryGenerationCoordinator:
         if not (getattr(conversation, "message_count", 0) or getattr(conversation, "transcript", [])):
             return False
         updated_at = self._source_updated_at(conversation)
+        max_age_days = max(0, int(getattr(self.settings, "max_rollout_age_days", MAX_ROLLOUT_AGE_DAYS)))
+        min_idle_hours = max(1, int(getattr(self.settings, "min_rollout_idle_hours", MIN_ROLLOUT_IDLE_SECONDS // 3600)))
         return (
-            now - MAX_ROLLOUT_AGE_DAYS * 86_400 <= updated_at
-            and updated_at <= now - MIN_ROLLOUT_IDLE_SECONDS
+            now - max_age_days * 86_400 <= updated_at
+            and updated_at <= now - min_idle_hours * 3600
         )
 
     @staticmethod
@@ -683,11 +687,13 @@ class MemoryGenerationCoordinator:
                 },
             }
         side_query = getattr(self.llm, "side_query", None)
+        extract_model = getattr(self.settings, "extract_model", None)
         response = await (
             side_query(
                 messages,
                 options=SideQueryOptions(
                     operation="memory_phase1_extraction",
+                    model_override=extract_model,
                     query_source="background",
                     enable_prompt_cache=True,
                     output_schema=PHASE1_OUTPUT_SCHEMA if self.version is MemoryVersion.V1 else PHASE1_OUTPUT_SCHEMA_V2,
@@ -741,13 +747,18 @@ class MemoryGenerationCoordinator:
 
         heartbeat = asyncio.create_task(self._heartbeat_phase2(claim, asyncio.current_task()))
         try:
+            max_unused_days = max(0, int(getattr(self.settings, "max_unused_days", PHASE2_UNUSED_RETENTION_DAYS)))
+            max_raw_memories = max(
+                1,
+                int(getattr(self.settings, "max_raw_memories_for_consolidation", PHASE2_MAX_OUTPUTS)),
+            )
             outputs = await _to_thread_cancel_safe(
                 self.store.list_stage1_outputs,
                 limit=None,
-                max_unused_days=PHASE2_UNUSED_RETENTION_DAYS,
+                max_unused_days=max_unused_days,
             )
             outputs = await _to_thread_cancel_safe(self._eligible_phase2_outputs, outputs)
-            outputs = outputs[:PHASE2_MAX_OUTPUTS]
+            outputs = outputs[:max_raw_memories]
             outputs.sort(key=lambda output: output.thread_id)
             # The editing workspace is temporary content, outside the live
             # application state protected from generic model file tools.
@@ -1049,7 +1060,11 @@ class MemoryGenerationCoordinator:
 
     async def _consolidate_phase2(self, memory_root: Path) -> None:
         from backend.llm.gcp import memory_consolidation_adapter
-        async with memory_consolidation_adapter(self.llm) as llm:
+        async with memory_consolidation_adapter(
+            self.llm,
+            model_override=getattr(self.settings, "consolidation_model", None),
+            service_tier=getattr(self.settings, "consolidation_service_tier", None),
+        ) as llm:
             await run_memory_consolidation_agent(
                 llm=llm,
                 memory_root=memory_root,

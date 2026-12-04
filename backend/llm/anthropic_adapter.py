@@ -343,10 +343,15 @@ class AnthropicAdapter(LLMAdapter):
         prompt_cache_enabled = (
             side_options is None or side_options.enable_prompt_cache
         )
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._model
+            )
         )
         requested_max_tokens = (
             max_tokens
@@ -1530,10 +1535,15 @@ class AnthropicAdapter(LLMAdapter):
         context: LLMSideCallContext | None,
     ) -> str:
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._model
+            )
         )
         self.annotate_side_call(
             context,

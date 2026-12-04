@@ -1064,6 +1064,7 @@ def build_restored_context_builder(
     workspace_root: Path,
     config: Any,
     skill_manager: Any | None = None,
+    memory_manager: Any | None = None,
 ) -> Any:
     """Create a ContextBuilder hydrated from persisted context_snapshot or transcript."""
     from backend.agent.context import ContextBuilder
@@ -1098,6 +1099,7 @@ def build_restored_context_builder(
         token_budget=config.token_budget,
         agent_settings=config.agent,
         llm=llm,
+        memory_manager=memory_manager,
         conversation_id=str(getattr(record, "id", "") or ""),
         workspace_root=workspace_root,
         developer_instructions=developer_instructions,
@@ -2400,6 +2402,29 @@ async def run_thread_turn(
                     aliases=thread_aliases,
                 )
 
+        from backend.memory.manager import MemoryManager
+        from backend.memory.pollution import pollution_sources_from_tool_calls
+        from backend.memory.settings import memory_policy_snapshot
+        from backend.tools.memory_tools import memory_tools_for_run
+
+        config = replace(config, memories=thread_runtime.capture_memory_settings(config.memories))
+        run_memory_policy = memory_policy_snapshot(config)
+        run_memory_manager = (
+            await to_thread_cancel_safe(
+                MemoryManager.for_workspace,
+                cwd,
+                version=config.memories.version,
+            )
+            if run_memory_policy["enabled"] and run_memory_policy["use_memories"]
+            else None
+        )
+        tool_registry = memory_tools_for_run(
+            tool_registry,
+            run_memory_manager.file_memory
+            if (run_memory_manager is not None and config.memories.dedicated_tools)
+            else None,
+        )
+
         # Hydrate prior context strictly before appending the new user turn to transcript.
         context_builder = build_restored_context_builder(
             record,
@@ -2407,6 +2432,7 @@ async def run_thread_turn(
             workspace_root=cwd,
             config=config,
             skill_manager=turn_skill_manager,
+            memory_manager=run_memory_manager,
         )
 
         if active_turn.cancel_event.is_set():
@@ -2542,6 +2568,7 @@ async def run_thread_turn(
                 "assistant_message_id": assistant_msg_id,
                 "collaboration_mode": collab_mode,
                 "emit_hook_lifecycle_events": True,
+                "memory_settings": run_memory_policy,
                 **(
                     {"collaboration_mode_developer_instructions": collab_dev_inst}
                     if collab_dev_inst is not None
@@ -2646,6 +2673,82 @@ async def run_thread_turn(
             except Exception:
                 pass
 
+        memory_forgetting_scheduled = False
+        memory_pollution_lock = asyncio.Lock()
+
+        async def _persist_memory_pollution(sources: list[str]) -> None:
+            nonlocal memory_forgetting_scheduled
+            if not run_memory_policy["disable_on_external_context"] or not sources:
+                return
+            normalized = [str(s or "").strip().lower() for s in sources if str(s or "").strip()]
+            if not normalized:
+                return
+            async with memory_pollution_lock:
+                mark_polluted = getattr(repo, "mark_memory_polluted", None)
+                if callable(mark_polluted):
+                    try:
+                        await to_thread_cancel_safe(mark_polluted, thread_id, normalized)
+                    except Exception:
+                        logger.exception("AppServer failed to persist memory isolation for thread %s", thread_id)
+                if run_memory_policy["enabled"] and not memory_forgetting_scheduled:
+                    memory_forgetting_scheduled = True
+                    try:
+                        from backend.memory.generation import (
+                            evict_thread_memory_outputs,
+                            schedule_memory_forgetting,
+                        )
+
+                        await to_thread_cancel_safe(evict_thread_memory_outputs, cwd, thread_id)
+                        schedule_memory_forgetting(
+                            repository=repo,
+                            llm=llm_adapter,
+                            workspace_root=cwd,
+                            conversation_id=thread_id,
+                            token_budget=int(getattr(getattr(config, "token_budget", None), "total", 0) or 0),
+                        )
+                    except Exception:
+                        logger.exception("AppServer failed to schedule memory forgetting for thread %s", thread_id)
+
+        if (
+            run_memory_policy["enabled"]
+            and str(getattr(record, "conversation_type", "main") or "main") == "main"
+            and not bool(getattr(record, "ephemeral", False))
+        ):
+            try:
+                from backend.memory.generation import schedule_memory_startup
+                from backend.sandbox.policy import SandboxEnforcement, sandbox_policy_for_permission_context
+
+                startup_policy = sandbox_policy_for_permission_context(
+                    cwd,
+                    permission_context,
+                    config_stack=config.config_layer_stack,
+                ).resolve(cwd=cwd)
+                startup_sandbox_mode = (
+                    "external-sandbox"
+                    if startup_policy.enforcement is SandboxEnforcement.EXTERNAL
+                    else "danger-full-access"
+                    if startup_policy.full_disk_write
+                    else "workspace-write"
+                    if startup_policy.writable_roots
+                    else "read-only"
+                )
+                schedule_memory_startup(
+                    repository=repo,
+                    llm=llm_adapter,
+                    workspace_root=cwd,
+                    current_conversation_id=thread_id,
+                    startup_sandbox_mode=startup_sandbox_mode,
+                    token_budget=int(getattr(getattr(config, "token_budget", None), "total", 0) or 0),
+                    foreground_tasks=lambda: tuple(
+                        t.task
+                        for t in getattr(service, "_active_turns", {}).values()
+                        if getattr(t, "task", None) is not None
+                    ),
+                    settings=config.memories,
+                )
+            except Exception:
+                logger.debug("AppServer memory startup schedule skipped for thread %s", thread_id, exc_info=True)
+
         run_context = RunContext(
             cancel_event=active_turn.cancel_event,
             agent_runtime=runtime,
@@ -2664,6 +2767,7 @@ async def run_thread_turn(
             ),
             goal_accounting=goal_accounting,
             skill_manager=turn_skill_manager,
+            on_external_context_pollution=_persist_memory_pollution,
         )
 
         async def _persist_compaction_item(cid: str, source_label: str = "automatic") -> None:
@@ -3439,7 +3543,12 @@ async def run_thread_turn(
                         call_record["private_model_only"] = True
                     if isinstance(exit_code, int):
                         call_record["exitCode"] = exit_code
+                    if data.get("external_context") is True or data.get("externalContext") is True:
+                        call_record["external_context"] = True
                     _record_turn_tool_call(call_record)
+                    immediate_pollution = pollution_sources_from_tool_calls([call_record])
+                    if immediate_pollution:
+                        await _persist_memory_pollution(immediate_pollution)
                     if not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms") or item_started_at_ms.get(call_id)
                         tool_duration_ms = (

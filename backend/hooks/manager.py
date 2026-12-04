@@ -192,12 +192,81 @@ def _to_v2_hook_run_summary(
     }
 
 
+async def _maybe_mark_mcp_tool_hook_pollution(
+    run_summary: dict[str, Any],
+    *,
+    tool_context: Any | None,
+) -> None:
+    """Codex parity (hook_runtime.rs:941-961): mark thread memory polluted on mcp_tool hook completion."""
+    if tool_context is None:
+        return
+    if str(run_summary.get("handlerType") or "") != "mcpTool":
+        return
+    if str(run_summary.get("status") or "").strip().lower() not in {"completed", "blocked", "stopped"}:
+        return
+
+    metadata = getattr(tool_context, "metadata", None)
+    run_context = getattr(tool_context, "run_context", None)
+
+    disable_on_external: bool | None = None
+    if isinstance(metadata, dict):
+        mem_settings = metadata.get("memory_settings")
+        if isinstance(mem_settings, dict) and "disable_on_external_context" in mem_settings:
+            disable_on_external = bool(mem_settings.get("disable_on_external_context"))
+    if disable_on_external is None and run_context is not None:
+        model_exec = getattr(run_context, "active_model_execution", None) or getattr(run_context, "model_execution", None)
+        cfg = getattr(model_exec, "config", None)
+        memories_cfg = getattr(cfg, "memories", None)
+        if memories_cfg is not None:
+            disable_on_external = bool(getattr(memories_cfg, "disable_on_external_context", False))
+    if disable_on_external is None:
+        workspace_root = getattr(tool_context, "workspace_root", None)
+        if workspace_root:
+            try:
+                from backend.memory.settings import memory_settings_for_workspace
+
+                disable_on_external = bool(memory_settings_for_workspace(workspace_root).disable_on_external_context)
+            except Exception:
+                disable_on_external = False
+    if not disable_on_external:
+        return
+
+    callback = getattr(run_context, "on_external_context_pollution", None) if run_context is not None else None
+    if callable(callback):
+        try:
+            await callback(["mcp_tool_hook"])
+            return
+        except Exception as exc:
+            logger.debug("MCP tool hook pollution callback failed: %s", exc)
+
+    repo = getattr(run_context, "conversation_repository", None) if run_context is not None else None
+    conversation_id = str(
+        getattr(tool_context, "conversation_id", "")
+        or (metadata.get("conversation_id") if isinstance(metadata, dict) else "")
+        or ""
+    ).strip()
+    if repo is not None and conversation_id and callable(getattr(repo, "mark_memory_polluted", None)):
+        try:
+            from backend.async_cleanup import to_thread_cancel_safe
+
+            await to_thread_cancel_safe(repo.mark_memory_polluted, conversation_id, ["mcp_tool_hook"])
+            workspace_root = getattr(tool_context, "workspace_root", None)
+            if workspace_root:
+                from backend.memory.generation import evict_thread_memory_outputs
+
+                await to_thread_cancel_safe(evict_thread_memory_outputs, workspace_root, conversation_id)
+        except Exception as exc:
+            logger.debug("MCP tool hook direct memory pollution failed: %s", exc)
+
+
 async def _emit_hook_lifecycle_event(
     event_type: str,
     run_summary: dict[str, Any],
     *,
     tool_context: Any | None,
 ) -> None:
+    if event_type == "hook.completed":
+        await _maybe_mark_mcp_tool_hook_pollution(run_summary, tool_context=tool_context)
     if tool_context is None:
         return
     metadata = getattr(tool_context, "metadata", None)

@@ -558,6 +558,7 @@ class SideQueryOptions:
     thread_id: str = ""
     turn_id: str = ""
     max_tokens: int | None = None
+    model_override: str | None = None
     use_small_fast_model: bool = False
     disable_reasoning: bool = False
     enable_prompt_cache: bool = True

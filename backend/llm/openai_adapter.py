@@ -2848,10 +2848,15 @@ class OpenAIAdapter(LLMAdapter):
     ) -> str:
         self.validate_context(messages)
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         side_model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
         _reject_dedicated_image_agent_model(side_model)
         self.annotate_side_call(
@@ -5627,12 +5632,17 @@ class OpenAIAdapter(LLMAdapter):
         api_input = self._build_responses_input(input_messages)
 
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
-        if self._settings.provider == "gcp" and side_options is not None and side_options.operation == "memory_phase1_extraction":
+        if not explicit_side_model and self._settings.provider == "gcp" and side_options is not None and side_options.operation == "memory_phase1_extraction":
             model = "gpt-6-luna"
         client_metadata = _responses_side_client_metadata(side_options)
         prompt_cache_enabled = side_options is None or side_options.enable_prompt_cache
@@ -6584,10 +6594,15 @@ class OpenAIAdapter(LLMAdapter):
         openai_messages = _openai_chat_messages(messages)
         request_metadata = sanitize_llm_request_metadata(metadata)
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
         prompt_cache_enabled = side_options is None or side_options.enable_prompt_cache
         cache_identity = (
@@ -6701,10 +6716,15 @@ class OpenAIAdapter(LLMAdapter):
     ) -> str:
         """Consume the normal Chat Completions stream to its terminal event."""
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
         text_parts: list[str] = []
         usage: UsageInfo | None = None

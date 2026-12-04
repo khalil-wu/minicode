@@ -3797,7 +3797,12 @@ class SessionAgentRunnerMixin:
 
             run_memory_manager = await to_thread_cancel_safe(MemoryManager.for_workspace,
                 workspace_root, version=config.memories.version)
-        tool_registry = memory_tools_for_run(tool_registry, run_memory_manager.file_memory if run_memory_manager is not None else None)
+        tool_registry = memory_tools_for_run(
+            tool_registry,
+            run_memory_manager.file_memory
+            if (run_memory_manager is not None and config.memories.dedicated_tools)
+            else None,
+        )
         context_builder = ContextBuilder(
             token_budget=config.token_budget,
             agent_settings=config.agent,
@@ -5082,7 +5087,12 @@ class SessionAgentRunnerMixin:
 
             run_memory_manager = await to_thread_cancel_safe(MemoryManager.for_workspace,
                 run_workspace_root, version=run_config.memories.version)
-        run_tool_registry = memory_tools_for_run(run_tool_registry, run_memory_manager.file_memory if run_memory_manager is not None else None)
+        run_tool_registry = memory_tools_for_run(
+            run_tool_registry,
+            run_memory_manager.file_memory
+            if (run_memory_manager is not None and run_config.memories.dedicated_tools)
+            else None,
+        )
 
         # Decode durable history while the transport and extension runtime are
         # prepared. Bind the final selected runtime only after that work joins.
@@ -6208,6 +6218,11 @@ class SessionAgentRunnerMixin:
                             "Failed to schedule memory forgetting for conversation %s",
                             conversation.id,
                         )
+
+        async def _on_external_context_pollution(sources: list[str]) -> None:
+            await _persist_memory_pollution(sources, allow_without_terminal_owner=True)
+
+        run_context.on_external_context_pollution = _on_external_context_pollution
 
         def _remember_turn_diff(payload: dict[str, Any]) -> None:
             nonlocal latest_turn_diff

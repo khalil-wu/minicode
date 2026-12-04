@@ -55,10 +55,11 @@ def test_host_master_saves_three_fields_without_changing_threads_memories_or_ins
     handbook.write_text("Keep existing memory", encoding="utf-8")
     instructions = host_settings.home / "INSTRUCTIONS.md"
     instructions.write_text("Keep authored instructions", encoding="utf-8")
+    from dataclasses import asdict
+
     before = host_settings.client.get("/api/settings/memory").json()
     assert before["feature_enabled"] is False
-    assert before["memories"] == {"generate_memories": True, "use_memories": True, "disable_on_external_context": False,
-        "version": "v1", "dual_write": False}
+    assert before["memories"] == asdict(MemorySettings())
     response = host_settings.client.put("/api/settings/memory", json={"enabled": True})
     assert response.status_code == 200, response.text
     saved = json.loads(host_settings.user.read_text(encoding="utf-8"))
@@ -68,8 +69,9 @@ def test_host_master_saves_three_fields_without_changing_threads_memories_or_ins
     saved["feature_flags"] = {"plugins": False}
     host_settings.user.write_text(json.dumps(saved), encoding="utf-8")
     assert memory_policy_snapshot(load_config(cwd=None, resolve_credentials=False)) == {
-        "enabled": True, "generate_memories": True, "use_memories": True, "disable_on_external_context": False,
-        "version": "v1", "dual_write": False}
+        "enabled": True,
+        **asdict(MemorySettings()),
+    }
     assert repository.get_conversation(disabled.id).memory_mode == "disabled"
     assert repository.get_conversation(polluted.id).memory_mode == "polluted"
     assert handbook.read_text(encoding="utf-8") == "Keep existing memory"
@@ -115,7 +117,7 @@ def test_real_run_captures_host_policy_for_injection_tools_startup_and_external_
     memory = FileMemory.for_workspace(workspace)
     (memory.memory_dir / "memory_summary.md").write_text("v1\nExisting memory summary", encoding="utf-8")
     config = AppConfig(llm=LLMSettings(api_key="fixture", provider="openai", base_url="https://unused.invalid/v1", model="gpt-test"),
-        feature_flags=FeatureFlags({"memories": feature}), memories=MemorySettings(generate, use, external))
+        feature_flags=FeatureFlags({"memories": feature}), memories=MemorySettings(generate, use, external, dedicated_tools=True))
     observations, startup, forgetting = [], [], []
     live_config = [config]
     next_config = replace(config, feature_flags=FeatureFlags({"memories": False}), memories=replace(config.memories, use_memories=False, disable_on_external_context=False))

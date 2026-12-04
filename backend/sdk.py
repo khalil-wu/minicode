@@ -598,6 +598,7 @@ async def _query_unclaimed(
             from backend.llm.model_registry import create_session_llm
 
             llm = create_session_llm(config)
+    tool_registry_built = tool_registry is None
     if tool_registry is None:
         from backend.services.tool_registry_factory import build_tool_registry
 
@@ -608,6 +609,32 @@ async def _query_unclaimed(
         )
     for sdk_tool in tools or ():
         tool_registry.register(sdk_tool)
+    from backend.memory.manager import MemoryManager
+    from backend.memory.settings import memory_policy_snapshot
+    from backend.tools.memory_tools import memory_tools_for_run
+
+    if run_context.environment_thread_runtime is not None:
+        config = replace(
+            config,
+            memories=run_context.environment_thread_runtime.capture_memory_settings(config.memories),
+        )
+    sdk_memory_policy = memory_policy_snapshot(config)
+    sdk_memory_manager = (
+        await asyncio.to_thread(
+            MemoryManager.for_workspace,
+            resolved_workspace_root,
+            version=config.memories.version,
+        )
+        if sdk_memory_policy["enabled"] and sdk_memory_policy["use_memories"]
+        else None
+    )
+    if tool_registry_built:
+        tool_registry = memory_tools_for_run(
+            tool_registry,
+            sdk_memory_manager.file_memory
+            if (sdk_memory_manager is not None and config.memories.dedicated_tools)
+            else None,
+        )
     permission_checker = permission_checker or PermissionChecker(
         config.permissions,
         resolved_workspace_root,
@@ -635,13 +662,20 @@ async def _query_unclaimed(
     if state.conversation_id:
         effective_metadata["conversation_id"] = state.conversation_id
     effective_metadata["workspace_root"] = str(resolved_workspace_root)
-    context_builder = context_builder or ContextBuilder(
-        token_budget=token_budget,
-        agent_settings=agent_settings,
-        llm=llm,
-        base_instructions=config.base_instructions,
-        developer_instructions=config.developer_instructions,
-    )
+    effective_metadata.setdefault("memory_settings", sdk_memory_policy)
+    if context_builder is None:
+        context_builder = ContextBuilder(
+            token_budget=token_budget,
+            agent_settings=agent_settings,
+            memory_manager=sdk_memory_manager,
+            llm=llm,
+            conversation_id=state.conversation_id,
+            workspace_root=resolved_workspace_root,
+            base_instructions=config.base_instructions,
+            developer_instructions=config.developer_instructions,
+        )
+    elif getattr(context_builder, "_memory_manager", None) is None and sdk_memory_manager is not None:
+        context_builder._memory_manager = sdk_memory_manager
 
     # Route through the same QueryEngine the WS path uses so both entry points
     # share one lifecycle: workspace-root rebinding on the permission checker

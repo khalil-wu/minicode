@@ -4793,13 +4793,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         workspace = Path(record.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=workspace, resolve_credentials=False)
-        if not cfg.feature_flags.enabled("memories") or not cfg.memories.use_memories:
-            return {"summary": None}
-        if str(getattr(record, "memory_mode", "enabled")).strip().lower() == "disabled":
+        store_id = await to_thread_cancel_safe(self.repository.store_instance_id)
+        thread_rt = self.thread_runtime(store_id, tid)
+        mem_settings = thread_rt.capture_memory_settings(cfg.memories)
+        if not cfg.feature_flags.enabled("memories") or not mem_settings.use_memories:
             return {"summary": None}
 
         summary = await to_thread_cancel_safe(
-            lambda: FileMemory.for_workspace(workspace, version=cfg.memories.version, initialize=False).read_summary()
+            lambda: FileMemory.for_workspace(workspace, version=mem_settings.version, initialize=False).read_summary()
         )
         return {"summary": summary if summary and summary.strip() else None}
 
@@ -4810,9 +4811,55 @@ class AppServerService(AppServerExtendedHandlersMixin):
         raw_mode = params.get("mode")
         if not isinstance(raw_mode, str) or raw_mode.strip().lower() not in {"enabled", "disabled"}:
             raise JsonRpcError(INVALID_PARAMS, "mode must be 'enabled' or 'disabled'")
-        updated = await to_thread_cancel_safe(self.repository.update_memory_mode, tid, raw_mode.strip().lower())
+        normalized_mode = raw_mode.strip().lower()
+        updated = await to_thread_cancel_safe(self.repository.update_memory_mode, tid, normalized_mode)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if normalized_mode == "disabled":
+            from backend.memory.file_memory import FileMemory
+            from backend.memory.generation import evict_thread_memory_outputs, schedule_memory_forgetting
+
+            workspace = Path(updated.workspace_root or self.default_workspace)
+            authoritative_workspace = FileMemory.resolve_workspace_identity(workspace) or workspace
+            await to_thread_cancel_safe(evict_thread_memory_outputs, authoritative_workspace, tid)
+            try:
+                config_cwd = authoritative_workspace if not workspace.exists() else workspace
+                cfg = await to_thread_cancel_safe(load_config, cwd=config_cwd, resolve_credentials=False)
+                if cfg.feature_flags.enabled("memories") and cfg.memories.generate_memories:
+                    memory_llm = None
+                    owns_llm = False
+                    if callable(self.llm_factory):
+                        try:
+                            memory_llm = self.llm_factory(cfg)
+                        except Exception:
+                            memory_llm = None
+                    if memory_llm is None:
+                        try:
+                            cfg_with_creds = await to_thread_cancel_safe(load_config, cwd=config_cwd, resolve_credentials=True)
+                            memory_llm = await to_thread_cancel_safe(create_session_llm, cfg_with_creds)
+                            owns_llm = True
+                        except Exception:
+                            memory_llm = None
+                    forget_task = schedule_memory_forgetting(
+                        repository=self.repository,
+                        llm=memory_llm,
+                        workspace_root=authoritative_workspace,
+                        conversation_id=tid,
+                        token_budget=int(getattr(getattr(cfg, "token_budget", None), "total", 0) or 0),
+                    )
+                    if owns_llm and memory_llm is not None:
+                        close_fn = getattr(memory_llm, "aclose", None)
+                        if forget_task is not None and callable(close_fn):
+                            def _close_owned(_done: Any, _close: Any = close_fn) -> None:
+                                try:
+                                    asyncio.get_running_loop().create_task(_close())
+                                except Exception:
+                                    pass
+                            forget_task.add_done_callback(_close_owned)
+                        elif callable(close_fn):
+                            await close_fn()
+            except Exception:
+                logger.debug("AppServer memory forgetting schedule skipped for thread %s", tid, exc_info=True)
         return {}
 
     async def handle_memory_status(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -4860,7 +4907,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             def _do_reset() -> None:
                 manager = MemoryManager(
-                    FileMemory.for_workspace(self.default_workspace, version=MemoryVersion.V2, initialize=False)
+                    FileMemory(
+                        FileMemory.version_root(MemoryVersion.V1),
+                        version=MemoryVersion.V1,
+                        initialize=False,
+                    )
                 )
                 manager.reset()
                 self.repository.reset_memory_state()
@@ -5454,11 +5505,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
             llm_adapter = self.llm_factory(config) if callable(self.llm_factory) else None
             if llm_adapter is None:
                 llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
+            compact_memory_manager = None
+            thread_rt_for_compact = self.thread_runtime(store_id, tid)
+            compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
+            config = replace(config, memories=compact_mem_settings)
+            if config.feature_flags.enabled("memories") and compact_mem_settings.use_memories:
+                from backend.memory.manager import MemoryManager
+
+                compact_memory_manager = await to_thread_cancel_safe(
+                    MemoryManager.for_workspace,
+                    cwd,
+                    version=compact_mem_settings.version,
+                )
             context_builder = build_restored_context_builder(
                 record,
                 llm=llm_adapter,
                 workspace_root=cwd,
                 config=config,
+                memory_manager=compact_memory_manager,
             )
             if context_builder.history_length == 0:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
