@@ -115,19 +115,31 @@ function categoryDescription(
 function formatClearError(
   reason: unknown,
   t: (key: TranslationKey, values?: Record<string, string | number>) => string,
+  locale: string,
 ): string {
   const message = reason instanceof Error ? reason.message : String(reason || "");
-  if (/policy|permission|prohibit|denied|not allowed|restricted|eacces|eperm|unavailable/i.test(message) && message.trim()) {
-    return t("无法清除浏览数据：{error}", { error: message.trim() });
+  const trimmed = message.trim();
+  if (/policy|permission|prohibit|denied|not allowed|restricted|eacces|eperm|unavailable/i.test(trimmed) && trimmed) {
+    return locale === "en-US"
+      ? `Unable to clear browsing data due to permission or policy restriction: ${trimmed}`
+      : `无法清除浏览数据（权限或策略限制）：${trimmed}`;
   }
-  return message.trim() ? t("无法清除浏览数据：{error}", { error: message.trim() }) : t("无法清除浏览数据");
+  return trimmed ? t("无法清除浏览数据：{error}", { error: trimmed }) : t("无法清除浏览数据");
+}
+
+function formatSummaryWarning(locale: string): string {
+  return locale === "en-US"
+    ? "Could not load browsing data summary. You can still clear the selected categories or retry."
+    : "无法加载浏览数据摘要，你仍可直接清除所选数据类型或点击重试。";
 }
 
 export function ClearBrowsingDataDialog({
   initialSummary,
+  initialSummaryFailed = false,
   onResult,
 }: {
   initialSummary?: BrowserDataSummary;
+  initialSummaryFailed?: boolean;
   onResult: (cleared: boolean) => void;
 }) {
   const { t, locale } = useI18n();
@@ -135,18 +147,25 @@ export function ClearBrowsingDataDialog({
   const dialogRef = useRef<HTMLFormElement>(null);
   const trapRef = useFocusTrap(true);
   const summarySeq = useRef(0);
-  const initialSummaryConsumed = useRef(Boolean(initialSummary));
+  const initialSummaryConsumed = useRef(Boolean(initialSummary) || initialSummaryFailed);
   const [timeRange, setTimeRange] = useState<BrowserDataTimeRange>("lastHour");
   const [selected, setSelected] = useState<Set<ClearCategoryId>>(() => new Set(DEFAULT_SELECTED));
   const [summary, setSummary] = useState<BrowserDataSummary | undefined>(initialSummary);
   const [summaryState, setSummaryState] = useState<"loading" | "ready" | "error">(
-    initialSummary ? "ready" : "loading",
+    initialSummary ? "ready" : initialSummaryFailed ? "error" : "loading",
   );
   const [summaryRetryCount, setSummaryRetryCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [clearError, setClearError] = useState("");
+  const [summaryWarning, setSummaryWarning] = useState(() => initialSummaryFailed ? formatSummaryWarning(locale) : "");
 
   useEscapeKey(() => { if (!submitting) onResult(false); }, true, trapRef);
+
+  useEffect(() => {
+    if (summaryState === "error") {
+      setSummaryWarning(formatSummaryWarning(locale));
+    }
+  }, [locale, summaryState]);
 
   useEffect(() => {
     if (initialSummaryConsumed.current && timeRange === "lastHour" && summaryRetryCount === 0) {
@@ -156,34 +175,32 @@ export function ClearBrowsingDataDialog({
     const seq = ++summarySeq.current;
     let cancelled = false;
     setSummaryState("loading");
-    setError("");
+    setSummaryWarning("");
     void Promise.resolve(embeddedBrowserGetBrowsingDataSummary(timeRange)).then(next => {
       if (cancelled || summarySeq.current !== seq) return;
       if (!next) {
         console.error("[browser-data] load_summary_empty", { timeRange });
         setSummary(undefined);
         setSummaryState("error");
-        setError(t("无法清除浏览数据"));
+        setSummaryWarning(formatSummaryWarning(locale));
         return;
       }
       setSummary(next);
       setSummaryState("ready");
+      setSummaryWarning("");
     }).catch(reason => {
       if (cancelled || summarySeq.current !== seq) return;
       console.error("[browser-data] load_summary_failed", { timeRange, error: reason });
       setSummary(undefined);
       setSummaryState("error");
-      setError(t("无法清除浏览数据"));
+      setSummaryWarning(formatSummaryWarning(locale));
     });
     return () => { cancelled = true; };
-  }, [timeRange, summaryRetryCount]);
+  }, [timeRange, summaryRetryCount, locale]);
 
-  const summaryReady = summaryState === "ready" && Boolean(summary);
-  const activeCategories = summaryReady
-    ? CLEAR_CATEGORIES.filter(id => selected.has(id) && isCategoryEnabled(id, summary))
-    : [];
+  const activeCategories = CLEAR_CATEGORIES.filter(id => selected.has(id) && isCategoryEnabled(id, summary));
   const toggleCategory = (category: ClearCategoryId, checked: boolean) => {
-    setError("");
+    setClearError("");
     setSelected(current => {
       const next = new Set(current);
       if (checked) next.add(category);
@@ -193,9 +210,9 @@ export function ClearBrowsingDataDialog({
   };
 
   const submit = async () => {
-    if (submitting || !summaryReady || activeCategories.length === 0) return;
+    if (submitting || activeCategories.length === 0) return;
     setSubmitting(true);
-    setError("");
+    setClearError("");
     const dataTypes: BrowserDataType[] = Array.from(new Set(
       activeCategories.flatMap((category): BrowserDataType[] => category === "siteData" ? ["cookies", "siteData"] : [category]),
     ));
@@ -205,7 +222,7 @@ export function ClearBrowsingDataDialog({
       pushToast(t("已清除所选浏览数据"), "success");
       onResult(true);
     } catch (reason) {
-      setError(formatClearError(reason, t));
+      setClearError(formatClearError(reason, t, locale));
     } finally {
       setSubmitting(false);
     }
@@ -250,7 +267,7 @@ export function ClearBrowsingDataDialog({
                 aria-pressed={timeRange === range.id}
                 data-selected={timeRange === range.id ? "true" : undefined}
                 disabled={submitting}
-                onClick={() => { setError(""); setTimeRange(range.id); }}
+                onClick={() => { setClearError(""); setTimeRange(range.id); }}
               >
                 {t(range.labelKey)}
               </button>
@@ -259,9 +276,9 @@ export function ClearBrowsingDataDialog({
 
           <div className="settings-card mc-clear-data-categories" role="group" aria-label={t("数据类型")} aria-busy={summaryState === "loading" || undefined}>
             {CLEAR_CATEGORIES.map(category => {
-              const enabled = summaryReady && isCategoryEnabled(category, summary);
+              const enabled = isCategoryEnabled(category, summary);
               const checked = enabled && selected.has(category);
-              const description = summaryReady ? categoryDescription(category, summary, t, locale) : undefined;
+              const description = categoryDescription(category, summary, t, locale);
               const inputId = `browser-clear-browsing-data-${category}`;
               return (
                 <label
@@ -290,20 +307,24 @@ export function ClearBrowsingDataDialog({
             })}
           </div>
 
-          {error && (
+          {summaryWarning && (
+            <div className="mc-clear-data-error-row" data-summary-warning="true">
+              <p className="mc-clear-data-error" role="status">{summaryWarning}</p>
+              <button
+                type="button"
+                className="mc-dialog-btn mc-clear-data-retry-btn"
+                data-variant="ghost"
+                disabled={submitting}
+                onClick={() => setSummaryRetryCount(count => count + 1)}
+              >
+                {t("重试")}
+              </button>
+            </div>
+          )}
+
+          {clearError && (
             <div className="mc-clear-data-error-row">
-              <p className="mc-clear-data-error" role="alert">{error}</p>
-              {summaryState === "error" && (
-                <button
-                  type="button"
-                  className="mc-dialog-btn mc-clear-data-retry-btn"
-                  data-variant="ghost"
-                  disabled={submitting}
-                  onClick={() => setSummaryRetryCount(count => count + 1)}
-                >
-                  {t("重试")}
-                </button>
-              )}
+              <p className="mc-clear-data-error" role="alert">{clearError}</p>
             </div>
           )}
         </div>
@@ -322,7 +343,7 @@ export function ClearBrowsingDataDialog({
             type="submit"
             className="mc-dialog-btn"
             data-variant="danger"
-            disabled={submitting || !summaryReady || activeCategories.length === 0}
+            disabled={submitting || activeCategories.length === 0}
             aria-busy={submitting || undefined}
           >
             {submitting ? t("正在清除…") : t("删除数据")}

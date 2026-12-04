@@ -344,9 +344,10 @@ describe("hydrateMessages", () => {
       content: "",
       blocks: [{
         type: "progress",
-        id: `progress-${phase}`,
+        id: phase === "cache" ? "provider:cache" : "subagent-progress",
         stage: "status",
         phase,
+        ...(phase === "subagent" ? { subagent_id: "sub-1" } : {}),
         status: "completed",
         message: `${phase} complete`,
         visibility: "timeline",
@@ -564,8 +565,8 @@ describe("hydrateMessages", () => {
       blocks: [
         {
           type: "progress",
-          id: "progress-1",
-          stage: "tool",
+          id: "provider:retry-1",
+          stage: "provider",
           status: "partial",
           message: "Running tool",
         },
@@ -896,5 +897,85 @@ describe("hydrateMessages", () => {
     } as BackendTranscriptMessage & { memory_citation: typeof citation }]);
 
     expect((messages[0] as unknown as { memory_citation?: unknown }).memory_citation).toEqual(citation);
+  });
+
+  it("WSSTREAM-09: filters non-projected progress blocks on reload identically to Live and preserves system notice metadata", () => {
+    const messages = hydrateMessages([
+      {
+        id: "assistant-filtered-progress",
+        role: "assistant",
+        content: "Done.",
+        blocks: [
+          { type: "progress", id: "budget:max_turns", stage: "budget", status: "completed", message: "Budget limit", visibility: "timeline" },
+          { type: "progress", id: "max-output-recovery", stage: "recovery", status: "running", message: "Recovering", visibility: "timeline" },
+          { type: "progress", id: "tool:read-1", stage: "tool", tool_call_id: "call-1", status: "running", message: "Reading", visibility: "timeline" },
+          { type: "progress", id: "provider:retry-1", stage: "provider", status: "running", message: "Reconnecting 1/3", visibility: "timeline" },
+          { type: "progress", id: "image-gen-1", stage: "image_generation", tool_call_id: "img-1", status: "completed", message: "Generated image", visibility: "timeline" },
+        ],
+        timestamp: 200,
+      },
+      {
+        id: "sys-compact-failed",
+        role: "system",
+        content: "上下文压缩失败：token 超限",
+        system_notice_title: "上下文压缩失败",
+        system_notice_processing: false,
+        metadata: { failure_message: "token 超限" },
+        timestamp: 201,
+      },
+    ]);
+
+    expect(messages[0]?.blocks?.map((b) => b.type === "progress" ? b.id : b.type)).toEqual([
+      "provider:retry-1",
+      "image-gen-1",
+    ]);
+    expect(messages[1]).toMatchObject({
+      role: "system",
+      systemNoticeTitle: "上下文压缩失败",
+      systemNoticeProcessing: false,
+      failureMessage: "token 超限",
+    });
+  });
+
+  it("WSSTREAM-10: hydrates plan blocks, structured turn_error into turnErrorRegistry, and usage.cache_deleted_input_tokens", async () => {
+    const { getTurnError, clearTurnErrorsForTests } = await import("./turnErrorRegistry");
+    clearTurnErrorsForTests();
+    const messages = hydrateMessages([{
+      id: "assistant-wsstream-10",
+      role: "assistant",
+      content: "Failed after plan",
+      blocks: [
+        { type: "plan", itemId: "plan-item-1", content: "1. Read files\n2. Patch tests", status: "completed", timestamp: 300 },
+      ],
+      turn_error: {
+        message: "Model temporarily overloaded",
+        codexErrorInfo: "serviceOverloaded",
+        additionalDetails: "Retry-After: 5s",
+      },
+      usage: {
+        input_tokens: 1200,
+        output_tokens: 300,
+        cache_read_input_tokens: 400,
+        cache_creation_input_tokens: 100,
+        cache_deleted_input_tokens: 250,
+      },
+      timestamp: 300,
+    }]);
+
+    expect(messages[0]?.blocks?.[0]).toMatchObject({
+      type: "process",
+      id: "plan-item-1",
+      itemKind: "plan",
+      content: "1. Read files\n2. Patch tests",
+      source: "plan",
+      visibility: "timeline",
+    });
+    expect(messages[0]?.failureMessage).toBe("Model temporarily overloaded");
+    expect(getTurnError("assistant-wsstream-10")).toEqual({
+      message: "Model temporarily overloaded",
+      codexErrorInfo: "serviceOverloaded",
+      additionalDetails: "Retry-After: 5s",
+    });
+    expect((messages[0]?.usage as { cacheDeleted?: number } | undefined)?.cacheDeleted).toBe(250);
   });
 });

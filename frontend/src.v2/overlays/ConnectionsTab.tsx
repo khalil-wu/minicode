@@ -8,6 +8,7 @@ import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { copyText } from "../lib/clipboard";
+import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import "./ConnectionsTab.css";
 
@@ -68,7 +69,15 @@ const connectionStatusText = (
   return tr("未连接");
 };
 
-export const ConnectionsTab = ({ active }: { active: boolean }) => {
+export const ConnectionsTab = ({
+  active,
+  deepLinkIntent,
+  onDeepLinkHandled,
+}: {
+  active: boolean;
+  deepLinkIntent?: SettingsDeepLinkIntent | null;
+  onDeepLinkHandled?: () => void;
+}) => {
   const { t: tr, locale } = useI18n();
   const api = desktop()?.connections;
   const [connections, setConnections] = useState<RemoteDesktopConnection[]>([]);
@@ -112,6 +121,50 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
       (reason: Error) => { if (!cancelled) setError(reason.message); });
     return () => { cancelled = true; };
   }, [active, kind, api]);
+  useEffect(() => {
+    if (!active) return;
+    const applyDeepLink = (intent: SettingsDeepLinkIntent | null | undefined) => {
+      if (!intent || intent.section !== "connections") return;
+      const subpath = (intent.subpath || "").trim().toLowerCase();
+      if (subpath.startsWith("wsl")) {
+        setKind("wsl");
+        onDeepLinkHandled?.();
+        return;
+      }
+      if (subpath.startsWith("ssh")) {
+        setKind("ssh");
+        if (subpath === "ssh/add" || intent.params?.name) {
+          setDiscoveryOpen(false);
+          setError("");
+          setEditor({
+            mode: "add",
+            draft: {
+              id: crypto.randomUUID(),
+              displayName: intent.params?.name || "",
+              kind: "ssh",
+              source: "manual",
+              sshHost: intent.params?.name || "",
+              sshPort: null,
+              identity: "",
+            },
+          });
+        }
+        onDeepLinkHandled?.();
+      }
+    };
+    if (deepLinkIntent?.section === "connections") {
+      applyDeepLink(deepLinkIntent);
+    } else {
+      const pending = consumePendingSettingsDeepLink();
+      if (pending?.section === "connections") applyDeepLink(pending);
+    }
+    const onDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<SettingsDeepLinkIntent>).detail ?? null;
+      if (detail?.section === "connections") applyDeepLink(detail);
+    };
+    window.addEventListener("settings:deep-link", onDeepLink);
+    return () => window.removeEventListener("settings:deep-link", onDeepLink);
+  }, [active, deepLinkIntent, onDeepLinkHandled]);
   const operate = async (id: string, operation: () => Promise<unknown>, formatError?: (reason: unknown) => string) => {
     setBusy(id); setError("");
     try { await operation(); }

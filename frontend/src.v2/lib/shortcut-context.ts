@@ -22,6 +22,46 @@ export const hasOpenModalDialogInDom = (): boolean => {
 export const isEditorTextFocused = (): boolean =>
   Boolean(document.activeElement?.closest(".monaco-editor, .live-markdown-editor .cm-content"));
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+export const isTextInputFocused = (target?: EventTarget | null): boolean => {
+  const activeElement = typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null;
+  const element = target instanceof HTMLElement ? target : activeElement;
+  if (!element) return false;
+  if (element.classList.contains("xterm-helper-textarea") || element.closest(TERMINAL_SHORTCUT_TARGET)) {
+    return false;
+  }
+  if (element.closest(".monaco-editor, .live-markdown-editor .cm-content")) {
+    return false;
+  }
+  if (element.isContentEditable || Boolean(element.closest("[contenteditable='true'], [contenteditable='']"))) {
+    return true;
+  }
+  const tag = element.tagName;
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = ((element as HTMLInputElement).type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
+};
+
+export const isEditableElementFocused = (target?: EventTarget | null): boolean =>
+  isEditorTextFocused() || isTextInputFocused(target);
+
 export const shortcutEventWithin = (event: Event, selector: string): boolean =>
   event.target instanceof Element && event.target.closest(selector) !== null
   || event.composedPath().some(target => target instanceof Element && target.closest(selector) !== null);

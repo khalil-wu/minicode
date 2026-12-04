@@ -11,6 +11,7 @@ import { userMessageAttachmentsForTransport as transportAttachments } from "../c
 import { pushToast } from "../overlays/ToastContainer";
 import { getDiffCommentScope, readDiffCommentState, setDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
 import { recordQueuedMessageUndo } from "./queued-message-undo";
+import { deleteDraftUploadedAttachment } from "./uploads";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { saveLocalUserMessageFormat } from "../chat/localUserMessageFormats";
 import { restoreComposerDocument, richDocumentState } from "./rich-composer-document";
@@ -128,8 +129,31 @@ export const deleteQueuedMessage = async (ownerId: string, message: ChatMessage)
     nextMessageId: messages[index + 1]?.queueMessageId };
   try {
     await removeQueuedMessage(ownerId, message);
-    recordQueuedMessageUndo({ ownerId, expiresAfterMs: 60_000,
-      undo: () => restoreQueuedMessage(edit), redo: () => removeQueuedMessage(ownerId, message) });
+    let restoredByUndo = false;
+    recordQueuedMessageUndo({
+      ownerId,
+      expiresAfterMs: 60_000,
+      undo: async () => {
+        restoredByUndo = true;
+        await restoreQueuedMessage(edit);
+      },
+      redo: async () => {
+        restoredByUndo = false;
+        await removeQueuedMessage(ownerId, message);
+      },
+      onFinalize: () => {
+        if (restoredByUndo) return;
+        for (const ref of message.attachmentRefs ?? []) {
+          if (ref.artifactId) {
+            deleteDraftUploadedAttachment({
+              artifactId: ref.artifactId,
+              conversationId: ownerId,
+              workspaceRoot: edit.workspaceRoot,
+            });
+          }
+        }
+      },
+    });
   } catch (error) { pushToast(error instanceof Error ? error.message : String(error), "error"); }
 };
 
@@ -269,6 +293,20 @@ export const submitQueuedMessageEdit = async (options: SendChatMessageOptions): 
       ...((options.codeReview ?? edit.original.codeReview) ? { code_review: options.codeReview ?? edit.original.codeReview } : {}) },
     "user_message.queue.add", { silent: true });
     if (!commandResultSucceeded(result) || result.data?.queued !== true) throw new Error(result.message);
+    const retainedArtifactIds = new Set(
+      (options.attachments ?? [])
+        .map((item) => String((item as Record<string, unknown>)?.artifact_id ?? (item as Record<string, unknown>)?.artifactId ?? "").trim())
+        .filter(Boolean),
+    );
+    for (const ref of edit.original.attachmentRefs ?? []) {
+      if (ref.artifactId && !retainedArtifactIds.has(ref.artifactId)) {
+        deleteDraftUploadedAttachment({
+          artifactId: ref.artifactId,
+          conversationId: edit.ownerId,
+          workspaceRoot: edit.workspaceRoot,
+        });
+      }
+    }
     cancelModifiedOwners.delete(edit.original);
     editUndoActions.get(edit.original)?.invalidate();
     options.onAdmission?.(result);

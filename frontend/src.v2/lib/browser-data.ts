@@ -23,20 +23,20 @@ const DATA_LABEL_KEYS: Record<BrowserDataType, TranslationKey> = {
 export async function clearBrowserData(dataType?: BrowserDataType): Promise<boolean> {
   if (!dataType) {
     let initialSummary: BrowserDataSummary | undefined;
+    let initialSummaryFailed = false;
     try {
       initialSummary = await embeddedBrowserGetBrowsingDataSummary("lastHour");
+      if (!initialSummary) {
+        console.error("[browser-data] load_summary_empty");
+        initialSummaryFailed = true;
+      }
     } catch (error) {
       console.error("[browser-data] load_summary_failed", error);
-      pushToast(translateApp("无法清除浏览数据"), "error");
-      return false;
-    }
-    if (!initialSummary) {
-      console.error("[browser-data] load_summary_empty");
-      pushToast(translateApp("无法清除浏览数据"), "error");
-      return false;
+      initialSummaryFailed = true;
     }
     return mountDialog<boolean>((finish) => createElement(ClearBrowsingDataDialog, {
       initialSummary,
+      initialSummaryFailed,
       onResult: finish,
     }));
   }

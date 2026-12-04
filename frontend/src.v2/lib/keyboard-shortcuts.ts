@@ -134,15 +134,22 @@ const SECONDARY_SHORTCUTS: Partial<Record<ShortcutActionId, string[]>> = {
   previousTab: ["Mod+PageUp"], nextTab: ["Mod+PageDown"],
   zoomIn: ["Mod+Equal"],
 };
-const defaultFindPreviousBinding = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? "Mod+Shift+G" : "Shift+F3";
+const isMacNavigatorPlatform = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+const defaultFindPreviousBinding = () => isMacNavigatorPlatform() ? "Mod+Shift+G" : "Shift+F3";
+export const defaultBrowserBackBinding = () => isMacNavigatorPlatform() ? "Mod+ArrowLeft" : "Alt+ArrowLeft";
+export const defaultBrowserForwardBinding = () => isMacNavigatorPlatform() ? "Mod+ArrowRight" : "Alt+ArrowRight";
 
-export const DEFAULT_SHORTCUT_BINDINGS = Object.fromEntries(
+export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEntries(
   SHORTCUT_DEFINITIONS.map((definition) => [definition.id,
     definition.id === "redoAppAction"
-      ? typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? ["Mod+Shift+Z"] : ["Mod+Y", "Mod+Shift+Z"]
+      ? isMacNavigatorPlatform() ? ["Mod+Shift+Z"] : ["Mod+Y", "Mod+Shift+Z"]
       : definition.id === "findPrevious" ? [defaultFindPreviousBinding()]
+      : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
+      : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
       : [...(definition.defaultBinding ? [definition.defaultBinding] : []), ...(SECONDARY_SHORTCUTS[definition.id] || [])]]),
 ) as ShortcutBindings;
+
+export const DEFAULT_SHORTCUT_BINDINGS = getDefaultShortcutBindings();
 
 export const isCodeShortcut = (action: ShortcutActionId): boolean => {
   const definition = SHORTCUT_DEFINITIONS.find(definition => definition.id === action)!;

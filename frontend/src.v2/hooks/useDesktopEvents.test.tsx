@@ -913,4 +913,144 @@ describe("useDesktopEvents open actions", () => {
     });
     expect(consumePendingReviewDeepLink()).toMatchObject({ path: "src/app.ts", line: 42, side: "left" });
   });
+
+  it("A11Y-01: reports terminalFocused, textInputFocused, and editableFocused to desktop menu.setState on focus changes", async () => {
+    const setMenuState = vi.fn(async () => undefined);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: setMenuState },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    const view = render(
+      <>
+        <Harness />
+        <textarea data-testid="composer-text" />
+        <div className="mc-terminal-panel" data-terminal-visible="true">
+          <div className="xterm" tabIndex={0} data-testid="term-focus" />
+        </div>
+        <button type="button" data-testid="neutral-btn">Neutral</button>
+      </>,
+    );
+
+    act(() => view.getByTestId("composer-text").focus());
+    expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminalFocused: false,
+      textInputFocused: true,
+      editableFocused: true,
+    }));
+
+    act(() => view.getByTestId("term-focus").focus());
+    expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminalFocused: true,
+      textInputFocused: false,
+      editableFocused: false,
+    }));
+
+    act(() => view.getByTestId("neutral-btn").focus());
+    expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminalFocused: false,
+      textInputFocused: false,
+      editableFocused: false,
+    }));
+    view.unmount();
+  });
+
+  it("W11DESK-06: consumes wake_thread, apply_config, connector_oauth_callback, mcp_app, extended settings, and conversation browserTabId/threadAccess deep links", async () => {
+    const {
+      consumePendingConnectorOAuthCallback,
+      consumePendingMcpAppDeepLink,
+      consumePendingSettingsDeepLink,
+    } = await import("../lib/settings-navigation");
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    const ackDeepLink = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    const wakeEvents: CustomEvent[] = [];
+    const applyConfigEvents: Event[] = [];
+    const accessEvents: CustomEvent[] = [];
+    const onWake = (e: Event) => wakeEvents.push(e as CustomEvent);
+    const onApply = (e: Event) => applyConfigEvents.push(e);
+    const onAccess = (e: Event) => accessEvents.push(e as CustomEvent);
+    window.addEventListener("conversation:wake", onWake);
+    window.addEventListener("settings:apply-config", onApply);
+    window.addEventListener("conversation:deep-link-access", onAccess);
+    try {
+      render(<Harness />);
+
+      await act(async () => {
+        await emitDeepLink!({ id: "dl-wake", target: { kind: "wake_thread", conversationId: "thread-wake-1" } });
+      });
+      expect(wakeEvents.at(-1)?.detail).toEqual({ conversationId: "thread-wake-1" });
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-wake");
+
+      await act(async () => {
+        await emitDeepLink!({ id: "dl-apply-config", target: { kind: "apply_config" } });
+      });
+      expect(applyConfigEvents.length).toBe(1);
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-apply-config");
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-oauth",
+          target: { kind: "connector_oauth_callback", connectorId: "github", code: "abc", state: "xyz" },
+        });
+      });
+      expect(consumePendingConnectorOAuthCallback()).toMatchObject({ connectorId: "github", code: "abc", state: "xyz" });
+      expect(useAppStore.getState().settingsTab).toBe("connectors");
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-mcp-app",
+          target: { kind: "mcp_app", server: "sheets", toolName: "open_sheet", view: "table" },
+        });
+      });
+      expect(consumePendingMcpAppDeepLink()).toMatchObject({ server: "sheets", toolName: "open_sheet", view: "table" });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-vault",
+          target: { kind: "settings", section: "local-environments", params: { view: "personal-vault", name: "prod" } },
+        });
+      });
+      expect(useAppStore.getState().settingsTab).toBe("worktrees");
+      expect(consumePendingSettingsDeepLink()).toMatchObject({ section: "worktrees", params: { view: "personal-vault", name: "prod" } });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-conv-ext",
+          target: { kind: "conversation", conversationId: "native-current", threadAccess: "read_only" },
+        });
+      });
+      expect(accessEvents.at(-1)?.detail).toEqual({ conversationId: "native-current", threadAccess: "read_only" });
+    } finally {
+      window.removeEventListener("conversation:wake", onWake);
+      window.removeEventListener("settings:apply-config", onApply);
+      window.removeEventListener("conversation:deep-link-access", onAccess);
+    }
+  });
 });

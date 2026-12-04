@@ -765,6 +765,38 @@ export const uploadAttachment = async (
   return (await res.json()) as UploadResponse;
 };
 
+export interface DeleteUploadOptions {
+  workspaceRoot?: string;
+}
+
+export const deleteUploadedAttachment = async (
+  sessionId: string,
+  conversationId: string,
+  artifactId: string,
+  options: DeleteUploadOptions = {},
+): Promise<{ deleted?: boolean; artifact_id?: string }> => {
+  const cleanSession = sessionId.trim();
+  const cleanConversation = conversationId.trim();
+  const cleanArtifact = artifactId.trim();
+  if (!cleanSession || !cleanConversation || !cleanArtifact) return { deleted: false };
+  const url = safeURL(`${apiBase()}/api/uploads/${encodeURIComponent(cleanArtifact)}`, currentHttpOrigin());
+  if (!url) throw new ApiError(400, "Invalid attachment delete URL");
+  url.searchParams.set("session_id", cleanSession);
+  url.searchParams.set("conversation_id", cleanConversation);
+  if (options.workspaceRoot?.trim()) url.searchParams.set("workspace_root", options.workspaceRoot.trim());
+  const res = await fetchWithTimeout(
+    url.toString(),
+    { method: "DELETE", headers: authHeaders() },
+    { timeoutMs: 15_000, timeoutMessage: "删除附件超时。" },
+  );
+  if (!res.ok) {
+    if (res.status === 404) return { deleted: false, artifact_id: cleanArtifact };
+    const text = await res.text().catch(() => "");
+    throw new ApiError(res.status, errorMessageFromResponseText(text, res.statusText));
+  }
+  return (await res.json().catch(() => ({ deleted: true }))) as { deleted?: boolean; artifact_id?: string };
+};
+
 export interface GoalImageAttachmentInput {
   artifact_id?: string;
   filename?: string;

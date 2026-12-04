@@ -18,6 +18,7 @@ import {
   isAgentProgressPhase,
   isAgentProgressProviderState,
 } from "../protocol/streaming-types";
+import { normalizeStructuredTurnError, recordTurnError } from "./turnErrorRegistry";
 import type {
   ArtifactPreview,
   ChatMessage,
@@ -73,6 +74,13 @@ export type BackendTranscriptMessage = {
   failure_message?: unknown;
   failureRecoverable?: unknown;
   failure_recoverable?: unknown;
+  turn_error?: unknown;
+  turnError?: unknown;
+  title?: unknown;
+  systemNoticeTitle?: unknown;
+  system_notice_title?: unknown;
+  systemNoticeProcessing?: unknown;
+  system_notice_processing?: unknown;
   steered?: unknown;
   steer_target_message_id?: unknown;
   metadata?: unknown;
@@ -161,6 +169,7 @@ const toUsage = (value: unknown): MessageUsage | undefined => {
     output?: unknown;
     cacheRead?: unknown;
     cacheWrite?: unknown;
+    cacheDeleted?: unknown;
     promptCacheTotal?: unknown;
     promptCacheHitRate?: unknown;
     reasoning?: unknown;
@@ -171,6 +180,7 @@ const toUsage = (value: unknown): MessageUsage | undefined => {
     output_tokens?: unknown;
     cache_read_input_tokens?: unknown;
     cache_creation_input_tokens?: unknown;
+    cache_deleted_input_tokens?: unknown;
     prompt_cache_total_tokens?: unknown;
     prompt_cache_hit_rate?: unknown;
     reasoning_output_tokens?: unknown;
@@ -182,6 +192,7 @@ const toUsage = (value: unknown): MessageUsage | undefined => {
   const output = Number(usage.output ?? usage.output_tokens ?? 0);
   const cacheRead = Number(usage.cacheRead ?? usage.cache_read_input_tokens ?? 0);
   const cacheWrite = Number(usage.cacheWrite ?? usage.cache_creation_input_tokens ?? 0);
+  const cacheDeleted = Number(usage.cacheDeleted ?? usage.cache_deleted_input_tokens ?? 0);
   const promptCacheTotal = Number(usage.promptCacheTotal ?? usage.prompt_cache_total_tokens);
   const promptCacheHitRate = Number(usage.promptCacheHitRate ?? usage.prompt_cache_hit_rate);
   const reasoning = Number(usage.reasoning ?? usage.reasoning_output_tokens ?? 0);
@@ -191,16 +202,18 @@ const toUsage = (value: unknown): MessageUsage | undefined => {
     && !(Number.isFinite(ordinaryInput) && ordinaryInput > 0)
     && !(cacheRead > 0)
     && !(cacheWrite > 0)
+    && !(cacheDeleted > 0)
     && !(reasoning > 0)
     && !(Number.isFinite(promptCacheTotal) && promptCacheTotal > 0)
   ) return undefined;
-  const normalized: MessageUsage = {
+  const normalized: MessageUsage & { cacheDeleted?: number } = {
     input,
     output,
     cacheRead,
     cacheWrite,
     reasoning,
   };
+  if (Number.isFinite(cacheDeleted) && cacheDeleted > 0) normalized.cacheDeleted = cacheDeleted;
   if (Number.isFinite(ordinaryInput)) normalized.ordinaryInput = ordinaryInput;
   const inputIncludesCacheRead = usage.inputIncludesCacheRead ?? usage.input_includes_cache_read;
   const inputIncludesCacheWrite = usage.inputIncludesCacheWrite ?? usage.input_includes_cache_write;
@@ -221,6 +234,28 @@ const isProgressStatus = (value: unknown): value is "running" | "completed" | "p
 
 const isProgressVisibility = (value: unknown): value is "timeline" | "compact" | "debug" =>
   value === "timeline" || value === "compact" || value === "debug";
+
+/**
+ * Mirrors backend `agent_runner.py:_should_persist_progress_block` so Live
+ * projection (`runtimeEvents.ts`) and Reload hydration (`transcriptHydration.ts`)
+ * agree 1:1 on which progress blocks render in the assistant timeline.
+ */
+export const shouldProjectProgressBlock = (item: {
+  id?: unknown;
+  stage?: unknown;
+  visibility?: unknown;
+  toolCallId?: unknown;
+  tool_call_id?: unknown;
+  subagentId?: unknown;
+  subagent_id?: unknown;
+}): boolean => {
+  if (String(item.visibility ?? "").trim().toLowerCase() === "debug") return false;
+  if (String(item.stage ?? "").trim().toLowerCase() === "image_generation") return true;
+  if (String(item.toolCallId ?? item.tool_call_id ?? "").trim()) return false;
+  if (String(item.id ?? "").trim().startsWith("provider:")) return true;
+  if (String(item.subagentId ?? item.subagent_id ?? "").trim()) return true;
+  return false;
+};
 
 const stringValue = (value: unknown): string | undefined =>
   typeof value === "string" && value ? value : undefined;
@@ -599,6 +634,27 @@ export const normalizeContentBlocks = (value: unknown): ContentBlock[] | undefin
       });
       continue;
     }
+    if (type === "plan") {
+      const content = typeof item.content === "string"
+        ? item.content
+        : typeof item.text === "string"
+          ? item.text
+          : "";
+      if (!content.trim()) continue;
+      const itemId = stringValue(item.itemId ?? item.item_id ?? item.id) || `plan-${blocks.length}`;
+      pushBlock({
+        type: "process",
+        id: itemId,
+        itemKind: "plan",
+        title: "计划",
+        content,
+        source: "plan",
+        status: stringValue(item.status) || "completed",
+        visibility: "timeline",
+        timestamp: toTimestamp(item.timestamp),
+      });
+      continue;
+    }
     if (type === "process") {
       const id = String(item.id ?? item.item_id ?? "").trim();
       const itemKind = String(item.itemKind ?? item.item_kind ?? item.kind ?? "").trim();
@@ -669,6 +725,7 @@ export const normalizeContentBlocks = (value: unknown): ContentBlock[] | undefin
       const id = String(item.id ?? "").trim();
       const message = String(item.message ?? "").trim();
       if (!id || !message) continue;
+      if (!shouldProjectProgressBlock(item)) continue;
       const statusCode = item.statusCode ?? item.status_code;
       const rawProviderState = item.providerState ?? item.provider_state;
       const providerState = isAgentProgressProviderState(rawProviderState)
@@ -946,6 +1003,28 @@ export const hydrateMessages = (
     const memoryCitation = rawMemoryCitation && typeof rawMemoryCitation === "object" && !Array.isArray(rawMemoryCitation)
       ? rawMemoryCitation as Record<string, unknown>
       : undefined;
+    const structuredTurnError = normalizeStructuredTurnError(message.turn_error ?? message.turnError);
+    if (structuredTurnError) {
+      recordTurnError(id, structuredTurnError);
+    }
+    const rawMetadata = message.metadata && typeof message.metadata === "object" && !Array.isArray(message.metadata)
+      ? message.metadata as Record<string, unknown>
+      : undefined;
+    const explicitFailureMessage = typeof (message.failureMessage ?? message.failure_message) === "string"
+      ? String(message.failureMessage ?? message.failure_message)
+      : typeof rawMetadata?.failure_message === "string"
+        ? rawMetadata.failure_message
+        : structuredTurnError?.message;
+    const resolvedSystemNoticeTitle = role === "system"
+      ? (
+        stringValue(message.systemNoticeTitle ?? message.system_notice_title ?? message.title)
+        ?? stringValue(rawMetadata?.title ?? rawMetadata?.system_notice_title)
+        ?? transcriptNoticeTitle(message)
+      )
+      : undefined;
+    const resolvedSystemNoticeProcessing = role === "system"
+      ? booleanValue(message.systemNoticeProcessing ?? message.system_notice_processing ?? rawMetadata?.processing)
+      : undefined;
     return {
       toolPage,
       id,
@@ -960,6 +1039,7 @@ export const hydrateMessages = (
       ...(role === "user" && typeof message.submitted_content === "string" ? { submittedContent: message.submitted_content } : {}),
       ...(message.code_review ? { codeReview: message.code_review } : {}),
       ...(memoryCitation ? ({ memory_citation: memoryCitation } as Record<string, unknown>) : {}),
+      ...(structuredTurnError ? ({ turnError: structuredTurnError } as Record<string, unknown>) : {}),
       ...(role === "user" ? { quotedMessage: normalizeQuotedMessage(message.quoted_message) } : {}),
       messageSource: role === "user" ? normalizeMessageSource(message.metadata) : undefined,
       blocks,
@@ -986,18 +1066,15 @@ export const hydrateMessages = (
       terminationReason: typeof (message.terminationReason ?? message.termination_reason) === "string"
         ? String(message.terminationReason ?? message.termination_reason)
         : undefined,
-      failureMessage: typeof (message.failureMessage ?? message.failure_message) === "string"
-        ? String(message.failureMessage ?? message.failure_message)
-        : undefined,
+      failureMessage: explicitFailureMessage,
       failureRecoverable: typeof (message.failureRecoverable ?? message.failure_recoverable) === "boolean"
         ? Boolean(message.failureRecoverable ?? message.failure_recoverable)
         : undefined,
       steeredIntoMessageId: message.steered === true && typeof message.steer_target_message_id === "string"
         ? message.steer_target_message_id
         : undefined,
-      ...(role === "system" && transcriptNoticeTitle(message)
-        ? { systemNoticeTitle: transcriptNoticeTitle(message) }
-        : {}),
+      ...(resolvedSystemNoticeTitle ? { systemNoticeTitle: resolvedSystemNoticeTitle } : {}),
+      ...(resolvedSystemNoticeProcessing !== undefined ? { systemNoticeProcessing: resolvedSystemNoticeProcessing } : {}),
     };
   });
 

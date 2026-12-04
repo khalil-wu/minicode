@@ -22,6 +22,7 @@ import { reportCommandFailure } from "./commandFeedback";
 import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { subscribeWebSocketEvents } from "../hooks/useWebSocket";
+import { consumePendingConnectorOAuthCallback, type ConnectorOAuthCallbackIntent } from "../lib/settings-navigation";
 import type { McpOAuthLoginCompletedEvent } from "../protocol/events";
 import "./ConnectorsTab.css";
 
@@ -296,6 +297,21 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
   editorChangeCallback.current = onEditorChange;
   useEffect(() => { editorChangeCallback.current?.(editorOpen); }, [editorOpen]);
   const handledEditorRequest = useRef(0);
+  useEffect(() => {
+    if (!active) return;
+    const handleCallback = (intent: ConnectorOAuthCallbackIntent | null) => {
+      if (!intent) return;
+      wsOutbox.sendClientCommand({ type: "mcp.list" }, { silent: true });
+    };
+    handleCallback(consumePendingConnectorOAuthCallback());
+    const onCallback = (event: Event) => {
+      const detail = (event as CustomEvent<ConnectorOAuthCallbackIntent>).detail ?? null;
+      consumePendingConnectorOAuthCallback();
+      handleCallback(detail);
+    };
+    window.addEventListener("connector:oauth-callback", onCallback);
+    return () => window.removeEventListener("connector:oauth-callback", onCallback);
+  }, [active]);
   useEffect(() => {
     if (!active || editorRequest === handledEditorRequest.current) return;
     handledEditorRequest.current = editorRequest;

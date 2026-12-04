@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   sessionId: "session-1" as string | null,
   uploadAttachment: vi.fn(),
+  deleteUploadedAttachment: vi.fn(async () => ({ deleted: true })),
   importRemoteFile: vi.fn(),
   pushToast: vi.fn(),
   command: vi.fn(), send: vi.fn(), createdOwner: "conv-upload-1", ownerRoots: new Map<string, string>(), listeners: new Set<(data: unknown) => void>(),
@@ -38,6 +39,7 @@ vi.mock("../hooks/useWebSocket", () => ({
 
 vi.mock("../protocol/api", () => ({
   uploadAttachment: mocks.uploadAttachment,
+  deleteUploadedAttachment: mocks.deleteUploadedAttachment,
   fetchDraftModelSelection: vi.fn(async (root: string) => ({ provider: "custom", current_model: "fixture", model: "fixture",
     available_models: ["fixture"], models_source: "configured", config_version: "fixture", config_cwd: root, effective_reasoning_effort: "off", available_permission_modes: ["confirm", "auto", "bypass"],
     feature_flags: {}, composer_commands: [], default_model_selection: { provider: "custom", model: "fixture", reasoning_effort: "off", conversation_id: "", working_directory: root } })),
@@ -292,6 +294,7 @@ describe("composer uploads", () => {
   beforeEach(() => {
     mocks.sessionId = "session-1";
     mocks.uploadAttachment.mockReset();
+    mocks.deleteUploadedAttachment.mockReset().mockResolvedValue({ deleted: true });
     mocks.importRemoteFile.mockReset();
     mocks.pushToast.mockReset();
     mocks.createdOwner = "conv-upload-1"; mocks.ownerRoots.clear();
@@ -626,5 +629,53 @@ describe("composer uploads", () => {
     );
     expect(useAppStore.getState().attachments).toEqual([]);
     expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("WSSTREAM-08: deletes server-side uploaded attachment when draft attachment is cancelled or late upload completes after cancel", async () => {
+    useAppStore.setState({
+      conversationId: "conv-delete-attach",
+      workingDirectory: "/repo/delete-attach",
+      attachments: [],
+      messages: [],
+    });
+    mocks.uploadAttachment.mockResolvedValueOnce({
+      conversation_id: "conv-delete-attach",
+      file_name: "secret.png",
+      artifact_id: "art-secret-1",
+      doc_id: "doc-secret-1",
+      attachment: { artifact_id: "art-secret-1", file_name: "secret.png", kind: "image", media_type: "image/png" },
+    });
+    uploadComposerFiles([new File(["png"], "secret.png", { type: "image/png" })]);
+    await waitFor(() => expect(useAppStore.getState().attachments[0]?.status).toBe("ready"));
+    const readyAttachment = useAppStore.getState().attachments[0];
+
+    cancelComposerUpload(readyAttachment.id);
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "conv-delete-attach",
+      "art-secret-1",
+      { workspaceRoot: "/repo/delete-attach" },
+    ));
+
+    // Late-settling upload after cancel also cleans up its server artifact
+    mocks.deleteUploadedAttachment.mockClear();
+    let resolveLate!: (value: unknown) => void;
+    mocks.uploadAttachment.mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve; }));
+    uploadComposerFiles([new File(["late"], "late.txt", { type: "text/plain" })]);
+    await waitFor(() => expect(useAppStore.getState().attachments.length).toBe(2));
+    const lateAttachment = useAppStore.getState().attachments[1];
+    cancelComposerUpload(lateAttachment.id);
+    resolveLate({
+      conversation_id: "conv-delete-attach",
+      file_name: "late.txt",
+      artifact_id: "art-late-2",
+      attachment: { artifact_id: "art-late-2", file_name: "late.txt", kind: "document" },
+    });
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "conv-delete-attach",
+      "art-late-2",
+      { workspaceRoot: "/repo/delete-attach" },
+    ));
   });
 });
