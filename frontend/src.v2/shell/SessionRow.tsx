@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Ref } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
@@ -177,10 +177,13 @@ const SessionRowComponent = ({
   const [cardRenameValue, setCardRenameValue] = useState(c.title);
   const [cardRenameBusy, setCardRenameBusy] = useState(false);
   const cardInputRef = useRef<HTMLInputElement | null>(null);
+  const hoverCardRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef(false);
   const cardRenamingRef = useRef(false);
   cardRenamingRef.current = cardRenaming;
+  const hoverCardOpen = hoverCardPosition !== null;
   const presentationId = rowId || c.id;
   const menuId = `conversation-actions-${presentationId}`;
 
@@ -197,42 +200,57 @@ const SessionRowComponent = ({
 
   const closeHoverCardImmediately = useCallback(() => {
     clearHoverTimers();
+    pointerInsideRef.current = false;
+    cardRenamingRef.current = false;
     setHoverCardPosition(null);
     setCardRenaming(false);
     setCardRenameBusy(false);
   }, [clearHoverTimers]);
 
-  const computeHoverCardPosition = useCallback(() => {
+  const computeHoverCardPosition = useCallback((
+    measuredWidth?: number,
+    measuredHeight?: number,
+    requireRowVisible = false,
+  ) => {
     const node = rowRef.current;
     if (!node) return null;
     const rect = node.getBoundingClientRect();
     const viewportWidth = window.innerWidth || 1280;
     const viewportHeight = window.innerHeight || 800;
-    const cardWidth = Math.min(HOVER_CARD_WIDTH, Math.max(200, viewportWidth - HOVER_CARD_MARGIN * 2));
+    if (requireRowVisible && (rect.bottom <= 0 || rect.top >= viewportHeight || rect.right <= 0 || rect.left >= viewportWidth)) {
+      return null;
+    }
+    const cardWidth = measuredWidth && measuredWidth > 0
+      ? Math.min(measuredWidth, Math.max(200, viewportWidth - HOVER_CARD_MARGIN * 2))
+      : Math.min(HOVER_CARD_WIDTH, Math.max(200, viewportWidth - HOVER_CARD_MARGIN * 2));
+    const cardHeight = measuredHeight && measuredHeight > 0 ? measuredHeight : 200;
     const preferRight = rect.right + HOVER_CARD_MARGIN;
-    const left = preferRight + cardWidth <= viewportWidth - HOVER_CARD_MARGIN
+    const rawLeft = preferRight + cardWidth <= viewportWidth - HOVER_CARD_MARGIN
       ? preferRight
-      : Math.max(HOVER_CARD_MARGIN, rect.left - cardWidth - HOVER_CARD_MARGIN);
-    const top = Math.max(HOVER_CARD_MARGIN, Math.min(rect.top - 4, viewportHeight - 200));
+      : rect.left - cardWidth - HOVER_CARD_MARGIN;
+    const left = Math.max(HOVER_CARD_MARGIN, Math.min(rawLeft, viewportWidth - cardWidth - HOVER_CARD_MARGIN));
+    const top = Math.max(HOVER_CARD_MARGIN, Math.min(rect.top - 4, viewportHeight - cardHeight - HOVER_CARD_MARGIN));
     return { left, top };
   }, []);
 
   const scheduleHoverOpen = useCallback(() => {
+    pointerInsideRef.current = true;
     if (renaming || menuOpen || deleting) return;
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
-    if (hoverCardPosition) return;
+    if (hoverCardOpen) return;
     if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = null;
       const pos = computeHoverCardPosition();
       if (pos) setHoverCardPosition(pos);
     }, HOVER_CARD_OPEN_DELAY_MS);
-  }, [computeHoverCardPosition, deleting, hoverCardPosition, menuOpen, renaming]);
+  }, [computeHoverCardPosition, deleting, hoverCardOpen, menuOpen, renaming]);
 
   const scheduleHoverClose = useCallback(() => {
+    pointerInsideRef.current = false;
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
@@ -241,13 +259,14 @@ const SessionRowComponent = ({
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
-      if (!cardRenamingRef.current) {
+      if (!cardRenamingRef.current && !pointerInsideRef.current) {
         setHoverCardPosition(null);
       }
     }, HOVER_CARD_CLOSE_DELAY_MS);
   }, []);
 
   const keepHoverOpen = useCallback(() => {
+    pointerInsideRef.current = true;
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
@@ -259,20 +278,55 @@ const SessionRowComponent = ({
     if (renaming || menuOpen || deleting) closeHoverCardImmediately();
   }, [closeHoverCardImmediately, deleting, menuOpen, renaming]);
   useEffect(() => {
-    if (!hoverCardPosition) return;
+    if (!hoverCardOpen) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || cardRenamingRef.current) return;
       closeHoverCardImmediately();
     };
+    const onViewportChange = (event: Event) => {
+      if (event.type === "scroll" && event.target instanceof Node && hoverCardRef.current?.contains(event.target)) {
+        return;
+      }
+      if (!cardRenamingRef.current) {
+        closeHoverCardImmediately();
+        return;
+      }
+      const cardRect = hoverCardRef.current?.getBoundingClientRect();
+      const nextPos = computeHoverCardPosition(cardRect?.width, cardRect?.height, true);
+      if (!nextPos) {
+        closeHoverCardImmediately();
+        return;
+      }
+      setHoverCardPosition((current) => (
+        current && Math.abs(current.left - nextPos.left) < 0.5 && Math.abs(current.top - nextPos.top) < 0.5
+          ? current
+          : nextPos
+      ));
+    };
     document.addEventListener("keydown", onEscape);
-    return () => document.removeEventListener("keydown", onEscape);
-  }, [closeHoverCardImmediately, hoverCardPosition]);
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      document.removeEventListener("keydown", onEscape);
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [closeHoverCardImmediately, computeHoverCardPosition, hoverCardOpen]);
   useEffect(() => {
     if (cardRenaming) {
       cardInputRef.current?.focus({ preventScroll: true });
       cardInputRef.current?.select();
     }
   }, [cardRenaming]);
+
+  const finishCardInlineRename = useCallback((blurredOutside = false) => {
+    cardRenamingRef.current = false;
+    setCardRenaming(false);
+    setCardRenameBusy(false);
+    if (blurredOutside || !pointerInsideRef.current) {
+      closeHoverCardImmediately();
+    }
+  }, [closeHoverCardImmediately]);
 
   const startCardInlineRename = useCallback(() => {
     if (deleting) return;
@@ -283,67 +337,98 @@ const SessionRowComponent = ({
     }
     keepHoverOpen();
     setCardRenameValue(c.title);
+    cardRenamingRef.current = true;
     setCardRenaming(true);
   }, [c.id, c.title, closeHoverCardImmediately, deleting, keepHoverOpen, onInlineRename, onStartRename, presentationId]);
 
   const cancelCardInlineRename = useCallback(() => {
     setCardRenameValue(c.title);
-    setCardRenaming(false);
-    setCardRenameBusy(false);
-  }, [c.title]);
+    finishCardInlineRename(false);
+  }, [c.title, finishCardInlineRename]);
 
-  const commitCardInlineRename = useCallback(() => {
-    if (cardRenameBusy) return;
+  const commitCardInlineRename = useCallback((blurredOutside = false) => {
+    if (!cardRenamingRef.current || cardRenameBusy) return;
     const nextTitle = cardRenameValue.trim();
     if (!nextTitle || nextTitle === c.title || !onInlineRename) {
-      cancelCardInlineRename();
+      setCardRenameValue(c.title);
+      finishCardInlineRename(blurredOutside);
       return;
     }
+    cardRenamingRef.current = false;
     const pending = onInlineRename(c.id, nextTitle);
     if (pending && typeof (pending as Promise<void>).then === "function") {
       setCardRenameBusy(true);
       void (pending as Promise<void>).then(
         () => {
-          setCardRenameBusy(false);
-          setCardRenaming(false);
+          finishCardInlineRename(blurredOutside);
         },
         () => {
           setCardRenameBusy(false);
+          if (blurredOutside || !pointerInsideRef.current) {
+            closeHoverCardImmediately();
+          } else {
+            cardRenamingRef.current = true;
+          }
         },
       );
     } else {
-      setCardRenaming(false);
+      finishCardInlineRename(blurredOutside);
     }
-  }, [c.id, c.title, cancelCardInlineRename, cardRenameBusy, cardRenameValue, onInlineRename]);
+  }, [c.id, c.title, cardRenameBusy, cardRenameValue, closeHoverCardImmediately, finishCardInlineRename, onInlineRename]);
 
   const hoverTimestamp = useMemo(
-    () => (hoverCardPosition ? formatHoverCardTimestamp(c.updatedAt || c.createdAt, locale) : null),
-    [c.createdAt, c.updatedAt, hoverCardPosition, locale],
+    () => (hoverCardOpen ? formatHoverCardTimestamp(c.updatedAt || c.createdAt, locale) : null),
+    [c.createdAt, c.updatedAt, hoverCardOpen, locale],
   );
   const resolvedProjectName = projectName
     || projectOptions.find((item) => item.id === currentProject)?.name
     || hoverPathBasename(c.workspaceRoot);
   const hoverPath = c.executionCwd || c.worktreePath || c.workspaceRoot;
   const hoverEnvLabel = useMemo(() => {
-    if (!hoverCardPosition) return "";
+    if (!hoverCardOpen) return "";
     const parts: string[] = [];
     if (c.environment === "ssh") parts.push("SSH");
     else if (c.environment === "remote") parts.push(isEn ? "Remote" : "远程");
     const shortPath = compactHoverPath(hoverPath);
     if (shortPath) parts.push(shortPath);
     return parts.join(" · ");
-  }, [c.environment, hoverCardPosition, hoverPath, isEn]);
+  }, [c.environment, hoverCardOpen, hoverPath, isEn]);
   const hoverSummary = useMemo(
-    () => (hoverCardPosition ? compactHoverSummary(c.summary || c.compactionSummary) : ""),
-    [c.compactionSummary, c.summary, hoverCardPosition],
+    () => (hoverCardOpen ? compactHoverSummary(c.summary || c.compactionSummary) : ""),
+    [c.compactionSummary, c.summary, hoverCardOpen],
   );
   const hoverStatusInfo = useMemo(() => {
-    if (!hoverCardPosition) return null;
+    if (!hoverCardOpen) return null;
     if (showErrorIndicator) return { label: isEn ? "Run failed" : "执行失败", tone: "danger" as const };
     if (sessionStatus === "waiting") return { label: waitingLabel || waitingPillLabel, tone: "warning" as const };
     if (sessionStatus === "running") return { label: tr("任务运行中"), tone: "accent" as const };
     return null;
-  }, [hoverCardPosition, isEn, sessionStatus, showErrorIndicator, tr, waitingLabel, waitingPillLabel]);
+  }, [hoverCardOpen, isEn, sessionStatus, showErrorIndicator, tr, waitingLabel, waitingPillLabel]);
+
+  useLayoutEffect(() => {
+    if (!hoverCardOpen) return;
+    const cardNode = hoverCardRef.current;
+    if (!cardNode) return;
+    const cardRect = cardNode.getBoundingClientRect();
+    if (cardRect.height <= 0 && cardRect.width <= 0) return;
+    const clamped = computeHoverCardPosition(cardRect.width, cardRect.height);
+    if (!clamped) return;
+    setHoverCardPosition((current) => (
+      current && Math.abs(current.left - clamped.left) < 0.5 && Math.abs(current.top - clamped.top) < 0.5
+        ? current
+        : clamped
+    ));
+  }, [
+    computeHoverCardPosition,
+    hoverCardOpen,
+    cardRenaming,
+    c.title,
+    resolvedProjectName,
+    c.gitBranch,
+    hoverEnvLabel,
+    hoverSummary,
+    hoverStatusInfo,
+  ]);
   return (
     <div
       ref={rowRef}
@@ -418,6 +503,7 @@ const SessionRowComponent = ({
           {...dragAttributes}
           disabled={c.archived || deleting}
           onClick={event => {
+            closeHoverCardImmediately();
             if (canOpenThreadWindow(c) && threadWindowModifier(event)) {
               event.preventDefault(); event.stopPropagation();
               void openThreadWindow(c.id);
@@ -551,6 +637,7 @@ const SessionRowComponent = ({
       )}
       {!deleting && !renaming && !menuOpen && hoverCardPosition && typeof document !== "undefined" && createPortal(
         <div
+          ref={hoverCardRef}
           className="mc-task-hover-card"
           data-testid="session-row-hover-card"
           data-session-id={c.id}
@@ -574,14 +661,18 @@ const SessionRowComponent = ({
                   value={cardRenameValue}
                   readOnly={cardRenameBusy}
                   onChange={(event) => setCardRenameValue(event.target.value)}
-                  onBlur={commitCardInlineRename}
+                  onBlur={(event) => {
+                    const nextTarget = event.relatedTarget as Node | null;
+                    const stayedInsideCard = Boolean(nextTarget && hoverCardRef.current?.contains(nextTarget));
+                    commitCardInlineRename(!stayedInsideCard);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === " ") event.stopPropagation();
                     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                     if (event.key === "Enter") {
                       event.preventDefault();
                       event.stopPropagation();
-                      commitCardInlineRename();
+                      commitCardInlineRename(false);
                     } else if (event.key === "Escape") {
                       event.preventDefault();
                       event.stopPropagation();
