@@ -509,6 +509,11 @@ class TurnKernel:
         except TerminalCommitError as exc:
             logger.warning("Runtime suspend bookkeeping failed for %s: %s", self.run_record.run_id, exc)
             return
+        finally:
+            try:
+                self._flush_turn_critical_path_trace(session_id=session_id, state=self.state)
+            except Exception as exc:
+                logger.debug("Turn critical path export skipped on suspend: %s", exc)
         if record is not None:
             self.run_record = record
 

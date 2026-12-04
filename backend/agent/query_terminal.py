@@ -266,6 +266,14 @@ class QueryTerminalTransaction:
 
         if not commit_failed and not journal_errors:
             await self._finalize_completed_checkpoint(status)
+        elif self.turn_ctx.turn_kernel is not None:
+            try:
+                self.turn_ctx.turn_kernel._flush_turn_critical_path_trace(
+                    session_id=self.turn_ctx.session_id,
+                    state=self.turn_ctx.state,
+                )
+            except Exception:
+                pass
 
         if journal_errors:
             evidence_events.append(terminal_journal_failure_event(journal_errors[0]))

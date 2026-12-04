@@ -118,9 +118,11 @@ class ConversationBackend:
                             else:
                                 history = await sample_task
                         finally:
-                            if not expiry_task.done():
-                                expiry_task.cancel()
-                                await asyncio.gather(expiry_task, return_exceptions=True)
+                            pending_tasks = [t for t in (sample_task, expiry_task) if not t.done()]
+                            for task in pending_tasks:
+                                task.cancel()
+                            if pending_tasks:
+                                await asyncio.gather(*pending_tasks, return_exceptions=True)
                     else:
                         history = await self.sampler.sample_retained(prepared, ready=request.ready,
                             instructions=request.instructions, context=request.context, reasoning_effort=request.evidence.config.reasoning_effort)

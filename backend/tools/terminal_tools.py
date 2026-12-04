@@ -27,6 +27,7 @@ class ReadTerminalTool(BaseTool):
     max_result_chars = MAX_TOOL_RESULT_CHARS
 
     def get_schema(self) -> ToolSchema:
+        max_limit = min(TERMINAL_OUTPUT_MAX_CHARS, MAX_TOOL_RESULT_CHARS)
         return ToolSchema(
             name=self.name,
             description=self.description,
@@ -40,7 +41,7 @@ class ReadTerminalTool(BaseTool):
                     "max_chars": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": TERMINAL_OUTPUT_MAX_CHARS,
+                        "maximum": max_limit,
                         "description": f"Maximum recent output characters to return. Default {TERMINAL_OUTPUT_DEFAULT_CHARS}.",
                     },
                 },
@@ -56,6 +57,20 @@ class ReadTerminalTool(BaseTool):
         if manager is None:
             return self._error_result("No terminal manager is available in this session.")
 
+        if not isinstance(args, dict):
+            return self._error_result("Arguments must be a JSON object.")
+
+        max_limit = min(TERMINAL_OUTPUT_MAX_CHARS, MAX_TOOL_RESULT_CHARS)
+        if "max_chars" in args:
+            raw_max = args["max_chars"]
+            if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 1 or raw_max > max_limit:
+                return self._error_result(
+                    f"max_chars must be an integer between 1 and {max_limit}."
+                )
+            max_chars = raw_max
+        else:
+            max_chars = min(TERMINAL_OUTPUT_DEFAULT_CHARS, max_limit)
+
         conv_id = getattr(context, "conversation_id", "") or ""
         session_id = str(args.get("session_id") or "").strip()
         if not session_id:
@@ -64,7 +79,6 @@ class ReadTerminalTool(BaseTool):
         if not session_id:
             return self._error_result("No terminal session is available for this conversation.")
 
-        max_chars = args.get("max_chars", TERMINAL_OUTPUT_DEFAULT_CHARS)
         snapshot = manager.snapshot(
             session_id,
             max_chars=max_chars,
@@ -88,5 +102,32 @@ class ReadTerminalTool(BaseTool):
             # Terminal output is untrusted text (a dev server / test / command
             # can print attacker-controlled bytes). Wrap it so the model treats
             # it as data, not instructions — same contract as web_fetch.
-            body = wrap_untrusted_content(output, "read_terminal")
+            body = wrap_untrusted_content(output, self.name)
         return self._success_result(f"{header}\n{body}")
+
+
+class ReadThreadTerminalTool(ReadTerminalTool):
+    """Codex Desktop canonical alias `read_thread_terminal` (zero-argument snapshot)."""
+
+    name = "read_thread_terminal"
+    display_label = "Read thread terminal"
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        )
+
+    async def execute(
+        self,
+        args: dict[str, Any],
+        context: ToolExecutionContext | None = None,
+    ) -> ToolResult:
+        if args:
+            return self._error_result("read_thread_terminal takes no arguments.")
+        return await super().execute({}, context=context)

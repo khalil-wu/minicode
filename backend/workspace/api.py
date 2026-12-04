@@ -1300,6 +1300,8 @@ def create_workspace_router() -> APIRouter:
             raise HTTPException(status_code=422, detail="workspace_root is required")
 
         conversation = None
+        env_param = str(params.get("environment_id") or "").strip()
+        is_remote_env_param = bool(env_param) and env_param != "local"
         if session_id or conversation_id:
             if not session_id or not conversation_id:
                 raise HTTPException(422, "session_id and conversation_id are required together.")
@@ -1311,11 +1313,10 @@ def create_workspace_router() -> APIRouter:
             conversation = await asyncio.to_thread(session.conversation_repo.get_conversation_summary, conversation_id)
             if conversation is None or conversation.archived:
                 raise HTTPException(404, "The target conversation is not available.")
-            env_param = str(params.get("environment_id") or "").strip()
             conv_env = str(getattr(conversation, "environment_id", "") or "").strip()
             needs_remote_capture = (
                 root.startswith("file:")
-                or (bool(env_param) and env_param != "local")
+                or is_remote_env_param
                 or (bool(conv_env) and conv_env != "local")
             )
             if needs_remote_capture:
@@ -1332,10 +1333,10 @@ def create_workspace_router() -> APIRouter:
                     raise HTTPException(409, str(error)) from error
         else:
             configured = _state.bootstrap.environment_manager if _state.bootstrap is not None else None
-            if root.startswith("file:") or params.get("environment_id") or configured is not None and configured.default_environment_id != "local":
+            if root.startswith("file:") or is_remote_env_param or configured is not None and configured.default_environment_id != "local":
                 raise HTTPException(409, "A connected session and conversation owner are required for executor workspace access.")
 
-        if root.startswith("file:") or params.get("environment_id"):
+        if root.startswith("file:") or is_remote_env_param:
             raise HTTPException(409, "No usable execution environment is attached to this workspace URI.")
 
         effective_root = ""

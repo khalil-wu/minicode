@@ -400,7 +400,7 @@ class TurnIterationRuntime:
             base_policy=base_policy,
             tool_registry=self.tool_registry,
             disabled_tools=(
-                self.state.disabled_tools | {"read_terminal"}
+                self.state.disabled_tools | {"read_terminal", "read_thread_terminal"}
                 if self.tool_context.terminal_manager is None
                 else self.state.disabled_tools
             ),

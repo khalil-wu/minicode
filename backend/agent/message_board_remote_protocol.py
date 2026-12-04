@@ -10,7 +10,7 @@ import httpx
 from httpx_sse import EventSource
 from pydantic import AwareDatetime, BaseModel, ConfigDict, NonNegativeInt, computed_field, field_validator
 
-from backend.agent.agent_identity import AgentPath
+from backend.agent.agent_identity import AgentPath, validate_absolute_agent_path
 from backend.agent.message_board import MessageBoardError
 
 MAX_BODY = 512 * 1024
@@ -32,9 +32,7 @@ class WireRecord(BaseModel):
     @field_validator("author", "created_by", "target_agent", check_fields=False)
     @classmethod
     def agent_path(cls, value: str) -> str:
-        if not value.startswith("/root") or AgentPath.parse(value).logical_name != value:
-            raise ValueError("invalid absolute agent path")
-        return value
+        return validate_absolute_agent_path(value)
 
     @field_validator("created_at", "last_activity_at", check_fields=False)
     @classmethod

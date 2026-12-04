@@ -3677,7 +3677,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await asyncio.gather(*spawned_tasks, return_exceptions=True)
         self._spawned_tasks.clear()
         self._spawned_processes.clear()
-        self._save_persisted_queues()
+        await self._save_persisted_queues_async()
         self._queued_messages.clear()
         self._elicitation_counts.clear()
         self._realtime_sessions.clear()
@@ -4229,7 +4229,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         cursor[seg] = nxt
                     cursor = nxt
                 leaf = segments[-1]
-                if strategy == "replace" and value is None:
+                if value is None:
                     cursor.pop(leaf, None)
                 elif strategy == "upsert" and isinstance(value, Mapping) and isinstance(cursor.get(leaf), dict):
                     cursor[leaf] = _deep_merge(cursor[leaf], value)
@@ -5576,19 +5576,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 guards = conversation_query_guards()
                 if guards.active_claim(tid) is not None or guards.has_transition(tid):
                     return
-                dispatch_session = session
-                if dispatch_session is None or (self._sessions and dispatch_session not in self._sessions):
+                def _session_live(candidate: JsonRpcSession | None) -> bool:
+                    if candidate is None or bool(getattr(candidate, "_closed", False)):
+                        return False
+                    return (not self._sessions) or (candidate in self._sessions)
+
+                dispatch_session = session if _session_live(session) else None
+                if dispatch_session is None:
                     subscribers = self._thread_subscribers.get(tid) or set()
-                    live_sub = next(
-                        (s for s in subscribers if not self._sessions or s in self._sessions),
-                        None,
-                    )
-                    dispatch_session = live_sub or (next(iter(self._sessions)) if self._sessions else None)
+                    live_sub = next((s for s in subscribers if _session_live(s)), None)
+                    dispatch_session = live_sub or next((s for s in self._sessions if _session_live(s)), None)
                 if dispatch_session is None:
                     return
 
                 # 1. User-queued follow-up messages take precedence over automatic goal continuation.
                 await self._merge_shared_durable_queue_for_thread_async(tid)
+                if (
+                    _THREAD_COORDINATOR.closing_operation(store_id, tid) is not None
+                    or self._active_turn_for_thread(tid) is not None
+                    or not _session_live(dispatch_session)
+                ):
+                    return
                 queue = self._queued_messages.get(tid, [])
                 if queue:
                     removed = queue.pop(0)
@@ -5598,10 +5606,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         turn_params = self._build_turn_start_params_from_queue_entry(tid, removed)
                         await self.handle_turn_start(turn_params, dispatch_session)
                     except Exception:
-                        restored = self._queued_messages.setdefault(tid, [])
-                        restored.insert(0, removed)
-                        await self._save_persisted_queues_async()
-                        await self._sync_thread_queue_to_shared_durable_async(tid)
+                        still_exists = (
+                            _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
+                            and await to_thread_cancel_safe(self.repository.get_conversation, tid) is not None
+                        )
+                        if still_exists:
+                            restored = self._queued_messages.setdefault(tid, [])
+                            restored.insert(0, removed)
+                            await self._save_persisted_queues_async()
+                            await self._sync_thread_queue_to_shared_durable_async(tid)
                         return
                     await self._save_persisted_queues_async()
                     await self._sync_thread_queue_to_shared_durable_async(tid)
@@ -6441,8 +6454,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             logger.debug("Ignoring error closing thread environments on delete", exc_info=True)
                         popped_rt.thread_environments = None
                 if self._queued_messages.pop(tid, None) is not None:
-                    self._save_persisted_queues()
-                self._sync_thread_queue_to_shared_durable(tid)
+                    await self._save_persisted_queues_async()
+                await self._sync_thread_queue_to_shared_durable_async(tid)
                 self._elicitation_counts.pop(tid, None)
                 self._realtime_sessions.pop(tid, None)
                 for sid in [k for k, v in self._mcp_event_streams.items() if v.get("threadId") == tid]:

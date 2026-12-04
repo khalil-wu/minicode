@@ -129,7 +129,9 @@ def build_tool_registry(
     if utility_gates["sleep"]:
         registry.register(SleepTool())
     registry.register(MonitorTool())
+    from backend.tools.terminal_tools import ReadThreadTerminalTool
     registry.register(ReadTerminalTool())
+    registry.register(ReadThreadTerminalTool())
 
     if utility_gates["request_user_input"]:
         registry.register(RequestUserInputTool(default_mode_enabled=config_snapshot.feature_flags.enabled("default_mode_request_user_input")))
@@ -162,7 +164,14 @@ def build_tool_registry(
     registry.register(CaptureScreenContextTool())
     registry.register(TransferVoiceCallTool())
     from backend.tools.thread_resource_tools import ThreadResourceTool
-    for name in ("list_artifacts", "attach_artifact", "remove_artifact"):
+    for name in (
+        "list_artifacts",
+        "attach_artifact",
+        "remove_artifact",
+        "list_attachments",
+        "create_attachment",
+        "remove_attachment",
+    ):
         registry.register(ThreadResourceTool(name))
     task_tool = TaskTool(
         config_snapshot=config_snapshot,
