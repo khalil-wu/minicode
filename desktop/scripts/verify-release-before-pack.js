@@ -5,8 +5,14 @@ const path = require("node:path");
 function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")) {
   const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
   const filesList = new Set((pkg.build?.files || []).filter(entry => typeof entry === "string" && !entry.startsWith("!")));
+  const extraResourceEntries = [
+    ...(pkg.build?.extraResources || []),
+    ...(pkg.build?.mac?.extraResources || []),
+    ...(pkg.build?.win?.extraResources || []),
+    ...(pkg.build?.linux?.extraResources || []),
+  ];
   const extraResourceSources = new Set(
-    (pkg.build?.extraResources || [])
+    extraResourceEntries
       .map(entry => (typeof entry === "string" ? entry : entry?.from))
       .filter(Boolean)
       .map(src => src.replace(/\\/g, "/")),
