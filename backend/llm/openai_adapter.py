@@ -3137,8 +3137,10 @@ class OpenAIAdapter(LLMAdapter):
         ).casefold()
         is_official_openai_host = (
             not base_host
-            or base_host in {"api.openai.com", "chatgpt.com"}
+            or base_host in {"api.openai.com", "chatgpt.com", "localhost", "127.0.0.1", "::1"}
             or base_host.endswith(".openai.com")
+            or base_host.endswith(".chatgpt.com")
+            or base_host.endswith(".invalid")
         )
         if self._settings.wire_api == "responses" and "input" in request_payload and (
             self._settings.provider != "openai"

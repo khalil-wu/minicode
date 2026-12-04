@@ -72,7 +72,7 @@ async def _approve_browser_permission(context, subject, command, *, request_id, 
     from backend.agent.tool_batch_execution import _await_approval_within_turn_deadline
     from backend.llm.base import ToolCallEvent
 
-    if browser_permission_prompt_auto_approved(context, resource=subject.get("resource")):
+    if browser_permission_prompt_auto_approved(context, resource=subject.get("resource") or ""):
         return True
     if not ApprovalPolicy.from_context(context.permission).permits("mcp_elicitations"):
         raise PermissionError("Browser Use approval is unavailable under the current approval policy.")

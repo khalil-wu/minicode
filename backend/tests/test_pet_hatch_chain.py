@@ -178,6 +178,11 @@ def test_publish_validates_v2_and_emits_selection_event_for_the_actual_pet(tmp_p
     assert json.loads((published / "pet.json").read_text())["spriteVersionNumber"] == 2
     assert (published / "spritesheet.webp").read_bytes() == (run / "final" / "spritesheet-extended.webp").read_bytes()
     assert events == [("pet.published", {"pet_id": "custom:test-pet", "conversation_id": "pet-conversation"})]
-    with pytest.raises(FileExistsError):
-        asyncio.run(HatchPetTool().execute({"action": "publish", "run_directory": str(run)}, context))
-    assert len(events) == 1
+    # Re-publishing/upgrading an existing pet_id (including native_alpha without chroma_key) succeeds atomically.
+    upgraded_request = {"pet_id": "test-pet", "display_name": "Test Pet v2", "description": "Upgraded native alpha"}
+    (run / "pet_request.json").write_text(json.dumps(upgraded_request))
+    (run / "qa" / "chroma-despill-extended.json").unlink()
+    republish = asyncio.run(HatchPetTool().execute({"action": "publish", "run_directory": str(run)}, context))
+    assert not republish.is_error
+    assert json.loads((published / "pet.json").read_text())["displayName"] == "Test Pet v2"
+    assert len(events) == 2

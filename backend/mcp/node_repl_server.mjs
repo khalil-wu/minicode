@@ -184,24 +184,32 @@ const context = vm.createContext(globals, { name: 'MiniCode Node REPL' });
 // Wrap injected host functions/constructors in VM-realm proxies so user code
 // cannot reach the host Worker Function constructor (e.g. Buffer.constructor('return process')()).
 const wrapHost = vm.runInContext(
-  '(() => { const seen = new WeakMap(); function wrap(value) {'
+  '(() => { const wrapped = new WeakMap(), raw = new WeakMap();'
+  + ' const unwrap = v => { if (raw.has(v)) return raw.get(v); if (Array.isArray(v)) return v.map(unwrap);'
+  + ' if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) { const out = {}; for (const k of Object.keys(v)) out[k] = unwrap(v[k]); return out; } return v; };'
+  + ' function wrap(value) {'
+  + ' if (value === null || (typeof value !== "function" && typeof value !== "object")) return value;'
+  + ' if (raw.has(value)) return value;'
+  + ' if (wrapped.has(value)) return wrapped.get(value);'
+  + ' if (typeof value.then === "function") return Promise.resolve(value).then(wrap);'
   + ' if (typeof value === "function") {'
-  + ' if (seen.has(value)) return seen.get(value);'
   + ' const proxy = new Proxy(function() {}, {'
-  + ' apply(_t, thisArg, args) { return Reflect.apply(value, thisArg, args); },'
-  + ' construct(_t, args) { return Reflect.construct(value, args); },'
-  + ' get(_t, prop) { if (prop === "constructor") return Function; const v = Reflect.get(value, prop); return typeof v === "function" ? wrap(v.bind(value)) : v; },'
+  + ' apply(_t, thisArg, args) { return wrap(Reflect.apply(value, unwrap(thisArg), args.map(unwrap))); },'
+  + ' construct(_t, args) { return wrap(Reflect.construct(value, args.map(unwrap))); },'
+  + ' get(_t, prop) { if (prop === "constructor") return Function; const v = Reflect.get(value, prop); return typeof v === "function" ? wrap(v.bind(value)) : wrap(v); },'
+  + ' getPrototypeOf() { return Function.prototype; },'
   + ' has(_t, prop) { return prop in value; },'
   + ' ownKeys() { return Reflect.ownKeys(value); },'
-  + ' }); seen.set(value, proxy); return proxy; }'
-  + ' if (value && typeof value === "object") {'
-  + ' if (seen.has(value)) return seen.get(value);'
-  + ' const proxy = new Proxy({}, {'
-  + ' get(_t, prop) { if (prop === "constructor") return Object; const v = Reflect.get(value, prop); return typeof v === "function" ? wrap(v.bind(value)) : v; },'
+  + ' }); wrapped.set(value, proxy); raw.set(proxy, value); return proxy; }'
+  + ' const target = Array.isArray(value) ? [] : {};'
+  + ' const proxy = new Proxy(target, {'
+  + ' get(_t, prop) { if (prop === "constructor") return Array.isArray(value) ? Array : Object; const v = Reflect.get(value, prop); return typeof v === "function" ? wrap(v.bind(value)) : wrap(v); },'
+  + ' set(_t, prop, v) { return Reflect.set(value, prop, unwrap(v)); },'
+  + ' getPrototypeOf() { return Array.isArray(value) ? Array.prototype : Object.prototype; },'
   + ' has(_t, prop) { return prop in value; },'
   + ' ownKeys() { return Reflect.ownKeys(value); },'
-  + ' }); seen.set(value, proxy); return proxy; }'
-  + ' return value; } return wrap; })()',
+  + ' getOwnPropertyDescriptor(_t, prop) { const d = Reflect.getOwnPropertyDescriptor(value, prop); if (!d) return undefined; return { configurable: true, enumerable: d.enumerable, writable: d.writable, value: typeof d.value === "function" ? wrap(d.value.bind(value)) : wrap(Reflect.get(value, prop)) }; },'
+  + ' }); wrapped.set(value, proxy); raw.set(proxy, value); return proxy; } return wrap; })()',
   context,
 );
 for (const [k, v] of Object.entries(rawGlobals)) globals[k] = wrapHost(v);

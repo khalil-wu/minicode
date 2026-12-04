@@ -368,9 +368,12 @@ async def _authorize_final_tool_request(
                 and bound_request.environment_identity == environment_identity and bound_request.matches_arguments(tc.arguments)):
             request = bound_request
         else:
+            from backend.async_cleanup import to_thread_cancel_safe
             from backend.permissions.native_execpolicy import NativeExecPolicyError, NativeExecPolicyProcessError
             try:
-                native_decision = tool.capture_exec_policy(request, tool_ctx, permission_context)
+                native_decision = await to_thread_cancel_safe(
+                    tool.capture_exec_policy, request, tool_ctx, permission_context
+                )
             except (NativeExecPolicyError, NativeExecPolicyProcessError, ValueError, OSError) as error:
                 return FinalToolAuthorization(request=request, error=str(error), error_kind="exec_policy")
             request = request.with_exec_policy(native_decision)

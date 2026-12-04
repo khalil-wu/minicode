@@ -24,6 +24,7 @@ from backend.workspace.executor_paths import ExecutorPath
 _TOOL_SCOPED_HOOK_EVENTS = frozenset({
     HookEvent.PRE_TOOL_USE,
     HookEvent.POST_TOOL_USE,
+    HookEvent.POST_TOOL_USE_FAILURE,
 })
 
 
@@ -149,6 +150,7 @@ def _assemble_environment_hooks(
     environments: Iterable[Any],
     *,
     parent: HookManager | None = None,
+    include_events: frozenset[HookEvent] | None = None,
     exclude_events: frozenset[HookEvent] = frozenset(),
     replace_env_events: frozenset[HookEvent] = frozenset(),
 ) -> HookManager | None:
@@ -160,6 +162,11 @@ def _assemble_environment_hooks(
     sources = _deduplicate_environments(environments)
     if not sources:
         return parent
+    def _event_allowed(event: HookEvent) -> bool:
+        if include_events is not None and event not in include_events:
+            return False
+        return event not in exclude_events
+
     admitted_by_env: list[tuple[Any, HookManager]] = []
     for environment in sources:
         filtered = _normalize_environment_hooks(
@@ -170,7 +177,7 @@ def _assemble_environment_hooks(
             continue
         admitted = HookManager.from_settings({"hooks": filtered})
         if any(
-            event not in exclude_events and entries
+            _event_allowed(event) and entries
             for event, entries in admitted.hooks.items()
         ):
             admitted_by_env.append((environment, admitted))
@@ -188,7 +195,7 @@ def _assemble_environment_hooks(
     for environment, admitted in admitted_by_env:
         env_id = environment.selection.environment_id
         for event, entries in admitted.hooks.items():
-            if event in exclude_events:
+            if not _event_allowed(event):
                 continue
             manager.hooks.setdefault(event, []).extend(
                 replace(
@@ -230,11 +237,13 @@ def with_tool_environment_hooks(
     parent: HookManager | None = None,
 ) -> HookManager | None:
     """Attach tool-scoped command hooks strictly for the selected tool environment(s)."""
+    tool_events = _TOOL_SCOPED_HOOK_EVENTS | {HookEvent.PERMISSION_REQUEST}
     return _assemble_environment_hooks(
         context,
         environments,
         parent=parent,
-        replace_env_events=_TOOL_SCOPED_HOOK_EVENTS | {HookEvent.PERMISSION_REQUEST},
+        include_events=tool_events,
+        replace_env_events=tool_events,
     )
 
 

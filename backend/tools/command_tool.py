@@ -616,8 +616,13 @@ class RunCommandTool(BaseTool):
         import ntpath
         if ntpath.splitext(ntpath.basename(raw[0]))[0].lower() in {"pwsh", "powershell"}:
             argv[-1] = powershell_script(raw[-1])
+        configured_shell = (
+            str(environment.shell["path"])
+            if environment is not None and isinstance(environment.shell, dict) and environment.shell.get("path")
+            else str(context.run_context.capture_user_shell()["path"])
+        )
         capture = FrozenExecCommand.capture(request, argv=argv, policy_argv=raw, cwd=cwd_path,
-            configured_shell=raw[0], permission=permission, profile=policy.permission_profile,
+            configured_shell=configured_shell, permission=permission, profile=policy.permission_profile,
             resolved_profile=None if environment is not None else policy.resolve(cwd=cwd_path),
             environment_scope=policy.scope if environment is not None else None,
             windows_sandbox_level=(policy.scope.windows_sandbox_level if environment is not None

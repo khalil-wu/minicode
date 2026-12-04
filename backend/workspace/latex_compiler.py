@@ -181,7 +181,11 @@ async def compile_latex_file(
         staged_pdf = staging_path / f"{target.stem}.pdf"
         produced_pdf = False
         if process.returncode == 0:
+            if staged_pdf.is_symlink():
+                raise ValueError("Refusing to copy symlinked PDF output.")
             if staged_pdf.is_file():
+                if pdf_target.is_symlink():
+                    raise ValueError("Refusing to overwrite symlinked PDF output.")
                 tmp_fd, tmp_name = tempfile.mkstemp(
                     prefix=f".{target.stem}.",
                     suffix=".pdf.tmp",
@@ -191,6 +195,8 @@ async def compile_latex_file(
                 try:
                     with os.fdopen(tmp_fd, "wb") as out_fh, staged_pdf.open("rb") as in_fh:
                         shutil.copyfileobj(in_fh, out_fh)
+                    if pdf_target.is_symlink():
+                        raise ValueError("Refusing to overwrite symlinked PDF output.")
                     os.replace(tmp_pdf, pdf_target)
                 except Exception:
                     try:
@@ -199,7 +205,7 @@ async def compile_latex_file(
                         pass
                     raise
                 produced_pdf = True
-            elif pdf_target.is_file() and pdf_target.stat().st_mtime_ns != pre_mtime:
+            elif not pdf_target.is_symlink() and pdf_target.is_file() and pdf_target.stat().st_mtime_ns != pre_mtime:
                 produced_pdf = True
 
         if process.returncode != 0 or not produced_pdf:
