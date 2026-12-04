@@ -7,7 +7,8 @@ import type { DictationPreferences } from "../lib/workbench-preferences";
 import { buildVoiceLanguageOptions, createVoiceLanguageMatcher, normalizeVoiceLanguageSelection, voiceLanguageToPreferenceValue } from "../lib/voice-languages";
 import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
-import { desktop, type DictationHotkeyState } from "../desktop/runtime";
+import { desktop, isDesktop, type DictationHotkeyState } from "../desktop/runtime";
+import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { isMacDesktop } from "../desktop/platform";
 import { fetchVoiceService, fetchDictationRecordingAudio, listDictationRecordings, deleteDictationRecording, downloadDictationRecording, transcribeDictationRecording, type DictationRecording } from "../protocol/voice";
 import { useVoiceService } from "../hooks/useVoiceService";
@@ -29,6 +30,9 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   }), [tr, voiceLanguages]);
   const selectedVoiceLanguage = normalizeVoiceLanguageSelection(settings.speechLanguage);
   const hasSelectedVoiceLanguage = voiceLanguages.some((option) => option.code === selectedVoiceLanguage);
+  const { preferences: desktopPrefs, update: updateDesktopPrefs } = useDesktopPreferences();
+  const screenContextEnabled = desktopPrefs?.screenContextEnabled ?? true;
+  const [savingScreenContext, setSavingScreenContext] = useState(false);
   const realtime = useAppStore((state) => state.runtimeCapabilities?.realtime);
   const update = (patch: Partial<DictationPreferences>) => {
     void saveDictationPreferences(patch).catch(reason => {
@@ -226,6 +230,41 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             <div className="voice-realtime-copy">
               <div className="settings-row-title">{locale === "en-US" ? "Voice chat isn't available" : "语音聊天不可用"}</div>
               <div className="settings-row-description">{locale === "en-US" ? "Voice chat isn't available for your account or workspace." : "当前账户或工作区无法使用语音聊天。"}</div>
+            </div>
+          </div>
+        )}
+        {isDesktop() && (
+          <div className="settings-row" data-voice-screen-context="true">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{locale === "en-US" ? "Share screen context" : "共享屏幕上下文"}</div>
+              <div className="settings-row-description">
+                {locale === "en-US"
+                  ? "Allow voice sessions to read active screen context when responding."
+                  : "允许实时语音会话在回复时读取当前页面上下文。"}
+              </div>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="settings-toggle"
+                role="switch"
+                aria-label={locale === "en-US" ? "Share screen context" : "共享屏幕上下文"}
+                aria-checked={screenContextEnabled}
+                data-active={screenContextEnabled}
+                disabled={!active || savingScreenContext}
+                onClick={async () => {
+                  setSavingScreenContext(true);
+                  try {
+                    await updateDesktopPrefs({ screenContextEnabled: !screenContextEnabled });
+                  } catch (reason) {
+                    pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+                  } finally {
+                    setSavingScreenContext(false);
+                  }
+                }}
+              >
+                <span />
+              </button>
             </div>
           </div>
         )}

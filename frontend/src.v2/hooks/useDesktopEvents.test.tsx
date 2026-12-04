@@ -1129,4 +1129,73 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("send-feedback", onFeedback);
     }
   });
+
+  it("W11DESK-08 & W11DESK-09: consumes embeddedBrowser.onAttachImage into Composer uploads and help.onTraceStateChanged notifications", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    let emitAttachImage: ((payload: Record<string, unknown>) => void) | null = null;
+    let emitTraceState: ((state: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    const traceEvents: CustomEvent[] = [];
+    const onTraceEvent = (event: Event) => traceEvents.push(event as CustomEvent);
+    window.addEventListener("composer:focus", focusSpy);
+    window.addEventListener("desktop:trace-state", onTraceEvent);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        embeddedBrowser: {
+          onAttachImage: (cb: (payload: Record<string, unknown>) => void) => {
+            emitAttachImage = cb;
+            return () => { emitAttachImage = null; };
+          },
+        },
+        help: {
+          onTraceStateChanged: (cb: (state: Record<string, unknown>) => void) => {
+            emitTraceState = cb;
+            return () => { emitTraceState = null; };
+          },
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      const view = render(<Harness />);
+      expect(emitAttachImage).toBeTypeOf("function");
+      expect(emitTraceState).toBeTypeOf("function");
+
+      act(() => {
+        emitAttachImage!({
+          url: "https://example.com/chart.png",
+          alt: "Revenue chart",
+          mimeType: "image/png",
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        });
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      const uploadedFiles = uploadSpy.mock.calls[0][0] as File[];
+      expect(uploadedFiles).toHaveLength(1);
+      expect(uploadedFiles[0].name).toBe("Revenue chart.png");
+      expect(uploadedFiles[0].type).toBe("image/png");
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emitTraceState!({ state: "recording", startup: true });
+      });
+      expect(traceEvents.at(-1)?.detail).toEqual({ state: "recording", startup: true });
+      expect(settingsMocks.toast).toHaveBeenCalledWith(expect.stringContaining("Trace"), "info", 5000);
+      view.unmount();
+    } finally {
+      uploadSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+      window.removeEventListener("desktop:trace-state", onTraceEvent);
+    }
+  });
 });

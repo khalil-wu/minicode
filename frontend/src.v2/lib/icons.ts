@@ -58,6 +58,7 @@ export {
   Bug,
   CalendarClock,
   Cable,
+  Camera,
   CheckCircle,
   CheckCircle2,
   Circle,

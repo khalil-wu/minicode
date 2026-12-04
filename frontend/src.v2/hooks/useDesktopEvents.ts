@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type ManagedSettingsTarget } from "../desktop/runtime";
+import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget } from "../desktop/runtime";
+import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
@@ -526,6 +527,47 @@ export const useDesktopEvents = () => {
       timerId = window.setTimeout(cleanup, timeoutMs);
       cancelPendingDeepLinkSwitch = cleanup;
     };
+    const removeTraceListener = desktopRuntime?.help?.onTraceStateChanged?.((trace: DesktopHelpTraceState) => {
+      window.dispatchEvent(new CustomEvent("desktop:trace-state", { detail: trace }));
+      if (trace.state === "recording") {
+        pushToast(
+          getAppLocale() === "en-US"
+            ? (trace.startup ? "Recording startup performance trace…" : "Recording performance trace…")
+            : (trace.startup ? "正在录制启动性能 Trace…" : "正在录制性能 Trace…"),
+          "info",
+          5000,
+        );
+      } else if (trace.state === "awaitingDetails") {
+        pushToast(
+          getAppLocale() === "en-US"
+            ? "Performance trace saved. Open Help or Settings to reveal."
+            : "性能 Trace 已保存，可在帮助或设置中导出查看。",
+          "success",
+          5000,
+        );
+      } else if (trace.lastError) {
+        pushToast(trace.lastError, "error", 6000);
+      }
+    });
+    const removeAttachImageListener = desktopRuntime?.embeddedBrowser?.onAttachImage?.((payload: BrowserAttachImagePayload) => {
+      if (!payload?.dataUrl || typeof payload.dataUrl !== "string") return;
+      const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(payload.dataUrl);
+      if (!match) return;
+      const mimeType = payload.mimeType || match[1] || "image/png";
+      const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+      const rawName = (payload.fileName || payload.alt || "browser-image").replace(/[\\/:*?"<>|]/g, "_").trim() || "browser-image";
+      const fileName = /\.[a-z0-9]{2,5}$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+      try {
+        const binary = atob(match[2]);
+        const bytes = new Uint8Array(binary.length);
+        for (let idx = 0; idx < binary.length; idx += 1) bytes[idx] = binary.charCodeAt(idx);
+        const file = new File([bytes], fileName, { type: mimeType });
+        uploadComposerFiles([file]);
+        window.dispatchEvent(new Event("composer:focus"));
+      } catch (reason) {
+        pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+      }
+    });
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
       const target = payload.target;
@@ -734,6 +776,8 @@ export const useDesktopEvents = () => {
         window.removeEventListener(event, listener);
       }
       removeDeepLinkListener?.();
+      removeTraceListener?.();
+      removeAttachImageListener?.();
       cancelPendingDeepLinkSwitch?.();
       removeMenuState();
       removeImagePreviewContext();

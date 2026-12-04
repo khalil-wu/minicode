@@ -7,6 +7,7 @@ import { toBackendPermissionMode } from "../protocol/permissions";
 import { buildRuntimeSlashPaletteItems, executeRuntimeSlashCommand } from "../lib/runtime-commands";
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { openSettings } from "../lib/settings-navigation";
+import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
@@ -151,7 +152,7 @@ const CommandPaletteActions = ({
   onOpenTestExplorer?: () => void;
   onOpenPullRequests?: () => void;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const commandPaletteInitialQuery = useAppStore((s) => s.commandPaletteInitialQuery);
   const appMode = useAppStore((s) => s.appMode);
@@ -432,6 +433,36 @@ const CommandPaletteActions = ({
       group: "导航",
       run: () => openSettings(),
     },
+    ...(desktop()?.help ? [
+      {
+        id: "help.about",
+        label: locale === "en-US" ? "About MiniCode" : "关于 MiniCode",
+        hint: locale === "en-US" ? "Help" : "帮助",
+        group: "导航" as const,
+        run: () => { void desktop()?.help?.openAbout(); },
+      },
+      {
+        id: "help.taskManager",
+        label: locale === "en-US" ? "Open Process Task Manager" : "打开进程任务管理器",
+        hint: locale === "en-US" ? "Help" : "帮助",
+        group: "导航" as const,
+        run: () => { void desktop()?.help?.openTaskManager(); },
+      },
+      {
+        id: "help.toggleTrace",
+        label: locale === "en-US" ? "Toggle Performance Trace Recording" : "切换性能 Trace 录制",
+        hint: locale === "en-US" ? "Help" : "帮助",
+        group: "导航" as const,
+        run: () => { void desktop()?.help?.toggleTrace(); },
+      },
+      {
+        id: "help.restartRecordStartup",
+        label: locale === "en-US" ? "Restart and Record Startup Trace" : "重启并录制启动 Trace",
+        hint: locale === "en-US" ? "Help" : "帮助",
+        group: "导航" as const,
+        run: () => { void desktop()?.help?.restartRecordStartup(); },
+      },
+    ] : []),
     {
       id: "panel.editor",
       codeOnly: true,

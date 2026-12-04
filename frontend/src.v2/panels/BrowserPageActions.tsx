@@ -256,8 +256,14 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
       .then(result => { if (active && zoomRevision.current === revision) setZoom(result.zoomFactor!); }).catch(error => pushToast(String(error), "error"));
     return () => { active = false; unsubscribe?.(); };
   }, [conversationId, tabId, url]);
-  const command = (action: "print" | "screenshot") => {
-    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action }).catch(error => pushToast(String(error), "error"));
+  const command = (action: "print" | "screenshot" | "copy-screenshot") => {
+    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action })
+      .then((res) => {
+        if (action === "copy-screenshot" && res?.copied !== false) {
+          pushToast(t("已复制到剪贴板"), "success");
+        }
+      })
+      .catch(error => pushToast(String(error), "error"));
   };
   const toggleDevTools = () => {
     void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "devtools", toggle: true }).catch(error => pushToast(String(error), "error"));
@@ -294,6 +300,7 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
       } },
     ] },
     { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("screenshot") },
+    { label: t("复制") + " " + t("截取屏幕截图"), disabled: !url, onClick: () => command("copy-screenshot") },
     { label: t("开发者工具"), disabled: !url, onClick: toggleDevTools },
     { label: "", separator: true },
     { label: t("密码和自动填充"), submenu: [

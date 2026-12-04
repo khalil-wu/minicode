@@ -3,10 +3,15 @@ import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GeneralTab } from "./GeneralTab";
+import { OpenSourceLicenses } from "./OpenSourceLicenses";
 import { useAppStore } from "../stores";
 import type { DesktopPreferenceTargets } from "../desktop/runtime";
 
-const fixture = vi.hoisted(() => ({ update: vi.fn(), updates: vi.fn(), platform: "linux", preferences: {
+const fixture = vi.hoisted(() => ({ update: vi.fn(), updates: vi.fn(), platform: "linux",
+  quickChat: null as Record<string, unknown> | null,
+  help: null as Record<string, unknown> | null,
+  getOpenSourceLicenses: vi.fn(async () => ""),
+  preferences: {
   defaultTaskDirectory: "C:/AuthoredTasks", taskDirectoryOverride: "C:/AuthoredTasks",
   fileOpenTarget: "minicode", terminalShell: "system",
   localeOverride: "zh-CN", confirmBeforeClose: "keyboardOnly", showFullAccess: true, showBottomPanel: true,
@@ -14,18 +19,25 @@ const fixture = vi.hoisted(() => ({ update: vi.fn(), updates: vi.fn(), platform:
   permissionNotifications: false, questionNotifications: false, showContextWindowUsage: false,
   enabledReasoningEfforts: ["low", "medium", "high", "xhigh", "ultra", "persistent"],
   defaultWorkspaceFullView: false, popoutWindowShortcut: null as string | null, popoutWindowProjectlessDefault: false, confettiEnabled: false,
+  autoInstallUpdatesWhenIdle: false,
   defaultTerminalLocation: "bottom", macMenuBarEnabled: true, preventSleepWhileRunning: false,
 }, targets: null as DesktopPreferenceTargets | null, targetsError: "" }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: fixture.preferences, error: "", update: fixture.update }) }));
 vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: fixture.targets, error: fixture.targetsError }) }));
 vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ enabled: false, locked: false, error: "" }), setPluginsFeatureEnabled: vi.fn() }));
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => true, desktop: () => ({ platformInfo: { platform: fixture.platform },
-  preferences: { ...sidebarWidthHost, getStartupStatus: async () => false }, updates: { getStatus: fixture.updates } }) }));
+  ...(fixture.quickChat ? { quickChat: fixture.quickChat } : {}),
+  ...(fixture.help ? { help: fixture.help } : {}),
+  preferences: { ...sidebarWidthHost, getStartupStatus: async () => false, getOpenSourceLicenses: fixture.getOpenSourceLicenses }, updates: { getStatus: fixture.updates } }) }));
 beforeEach(() => {
   vi.clearAllMocks(); fixture.update.mockResolvedValue(undefined);
+  fixture.quickChat = null;
+  fixture.help = null;
+  fixture.getOpenSourceLicenses.mockReset().mockResolvedValue("");
   fixture.targets = { fileOpenTargets: [{ id: "minicode", label: "MiniCode", kind: "editor" }], terminalShellTargets: [] };
   fixture.targetsError = "";
   fixture.preferences.popoutWindowShortcut = null;
+  fixture.preferences.autoInstallUpdatesWhenIdle = false;
   fixture.platform = "linux";
   fixture.preferences.defaultTerminalLocation = "bottom";
   fixture.preferences.macMenuBarEnabled = true;
@@ -119,4 +131,93 @@ it("writes composer behaviors through the desktop owner without changing the loc
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
   expect(useAppStore.getState()).toMatchObject({ sendShortcut: "enter", followUpBehavior: "queue", draft: "Original unsent draft" });
+});
+
+it("W10APP-11, W11DESK-11, W11DESK-09: persists autoInstallUpdatesWhenIdle, configures Quick Chat hotkey with conflict display, and triggers Help diagnostics IPC", async () => {
+  const toggleQuickChat = vi.fn(async () => ({ state: "opened", visible: true, focused: true }));
+  const setQuickChatHotkey = vi.fn(async (hotkey: string | null) => ({
+    enabled: true,
+    configuredHotkey: hotkey,
+    registeredAccelerator: hotkey,
+    conflict: null,
+  }));
+  const getHotkeyState = vi.fn(async () => ({
+    enabled: true,
+    configuredHotkey: "Alt+Space",
+    registeredAccelerator: "Alt+Shift+Space",
+    conflict: { desired: "Alt+Space", reason: "launcher-conflict" },
+  }));
+  fixture.quickChat = { open: vi.fn(async () => true), toggle: toggleQuickChat, getHotkeyState, setHotkey: setQuickChatHotkey };
+
+  let emitTrace: ((state: { state: string }) => void) | null = null;
+  const openAbout = vi.fn(async () => true);
+  const openTaskManager = vi.fn(async () => true);
+  const toggleTrace = vi.fn(async () => ({ state: "recording" }));
+  const restartRecordStartup = vi.fn(async () => ({ scheduled: true }));
+  fixture.help = {
+    openAbout,
+    openTaskManager,
+    getTaskMetrics: vi.fn(async () => ({ capturedAt: "", mainPid: 1, processes: [] })),
+    toggleTrace,
+    getTraceState: vi.fn(async () => ({ state: "idle" })),
+    restartRecordStartup,
+    onTraceStateChanged: (cb: (state: { state: string }) => void) => { emitTrace = cb; return () => { emitTrace = null; }; },
+  };
+
+  render(<GeneralTab />);
+
+  // W10APP-11: autoInstallUpdatesWhenIdle toggle
+  fireEvent.click(screen.getByRole("switch", { name: "空闲时自动安装更新" }));
+  expect(fixture.update).toHaveBeenCalledWith({ autoInstallUpdatesWhenIdle: true });
+
+  // W11DESK-11: Quick Chat hotkey state + conflict banner + recording + toggle
+  expect(await screen.findByText(/热键 Alt\+Space 存在冲突/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "唤起" }));
+  expect(toggleQuickChat).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "设置快速聊天全局热键" }));
+  await act(async () => { fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true, altKey: true }); });
+  expect(setQuickChatHotkey).toHaveBeenCalledWith("CommandOrControl+Alt+K");
+
+  // W11DESK-09: Help About, Task Manager, Trace toggle + state update, Restart & Record Startup
+  fireEvent.click(screen.getByRole("button", { name: "关于 MiniCode" }));
+  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
+  expect(openAbout).toHaveBeenCalledOnce();
+  expect(openTaskManager).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "开始录制 Trace" }));
+  expect(toggleTrace).toHaveBeenCalledOnce();
+  await act(async () => { emitTrace?.({ state: "recording" }); });
+  expect(await screen.findByRole("button", { name: "停止 Trace" })).toBeTruthy();
+  await act(async () => { emitTrace?.({ state: "idle" }); });
+  fireEvent.click(screen.getByRole("button", { name: "重启并录制启动 Trace" }));
+  expect(restartRecordStartup).toHaveBeenCalledOnce();
+});
+
+it("DTX-10: paginates OpenSourceLicenses via offset/limit instead of blocking on a single full read", async () => {
+  fixture.getOpenSourceLicenses
+    .mockResolvedValueOnce({
+      text: "PAGE-1-NOTICES\n",
+      offset: 0,
+      limit: 65536,
+      bytesRead: 65536,
+      totalBytes: 131072,
+      hasMore: true,
+      nextOffset: 65536,
+    } as never)
+    .mockResolvedValueOnce({
+      text: "PAGE-2-NOTICES\n",
+      offset: 65536,
+      limit: 65536,
+      bytesRead: 65536,
+      totalBytes: 131072,
+      hasMore: false,
+      nextOffset: 131072,
+    } as never);
+
+  render(<OpenSourceLicenses onBack={vi.fn()} />);
+  expect(await screen.findByText(/PAGE-1-NOTICES/)).toBeTruthy();
+  expect(fixture.getOpenSourceLicenses).toHaveBeenNthCalledWith(1, { offset: 0, limit: 65536 });
+  fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+  expect(await screen.findByText(/PAGE-2-NOTICES/)).toBeTruthy();
+  expect(fixture.getOpenSourceLicenses).toHaveBeenNthCalledWith(2, { offset: 65536, limit: 65536 });
+  expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
 });
