@@ -3845,11 +3845,21 @@ async def run_thread_turn(
 
                 turn_skill_manager.attach_cloud_skill_state(cloud_state)
                 selected_plugins_getter = getattr(service, "get_selected_plugin_snapshot", None)
-                selected_plugins = (
-                    selected_plugins_getter(thread_id)
-                    if callable(selected_plugins_getter)
-                    else SelectedPluginSnapshot()
-                )
+                if callable(selected_plugins_getter):
+                    try:
+                        selected_plugins = await to_thread_cancel_safe(
+                            selected_plugins_getter,
+                            thread_id,
+                            workspace_root=cwd,
+                            config_stack=config.config_layer_stack,
+                        )
+                    except TypeError:
+                        selected_plugins = await to_thread_cancel_safe(
+                            selected_plugins_getter,
+                            thread_id,
+                        )
+                else:
+                    selected_plugins = SelectedPluginSnapshot()
                 await turn_skill_manager.prepare_step_skill_catalog(
                     turn_id=turn_id,
                     discovery_v2=bool(config.feature_flags.enabled("skill_discovery_v2", False)),

@@ -3541,6 +3541,78 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._thread_skill_aliases[thread_id] = aliases
         return state, aliases
 
+    def get_selected_plugin_snapshot(
+        self,
+        thread_id: str,
+        *,
+        workspace_root: Path | None = None,
+        config_stack: Any | None = None,
+    ) -> Any:
+        """Build the current ``SelectedPluginSnapshot`` for cloud/executor skill filtering."""
+        from backend.plugins.manager import PluginManager
+        from backend.skills.cloud_catalog import SelectedPluginInfo, SelectedPluginSnapshot
+
+        resolved_workspace = workspace_root if workspace_root is not None else self.default_workspace
+        manager = PluginManager(
+            workspace_root=resolved_workspace,
+            config_stack=config_stack,
+        )
+        snap = manager.snapshot(force_refresh=False)
+        selected: list[SelectedPluginInfo] = []
+        disabled_ids: set[str] = set()
+        seen: set[tuple[str, str | None]] = set()
+
+        plugins_globally_enabled = snap.get("plugins_enabled") is not False
+        env_ids: list[str] = ["local"]
+        try:
+            store_id = self.repository.store_instance_id()
+        except Exception:
+            store_id = ""
+        rt = self._thread_runtimes.get((store_id, thread_id)) if store_id else None
+        thread_envs = getattr(rt, "thread_environments", None) if rt is not None else None
+        if thread_envs is not None:
+            for sel in thread_envs.selections():
+                eid = str(getattr(sel, "environment_id", "") or "").strip()
+                if eid and eid not in env_ids:
+                    env_ids.append(eid)
+
+        for item in snap.plugins:
+            pid = str(item.get("id") or item.get("name") or "").strip()
+            rpid = str(item.get("remote_plugin_id") or item.get("remotePluginId") or "").strip()
+            enabled = plugins_globally_enabled and bool(item.get("enabled"))
+            if not enabled:
+                if pid:
+                    disabled_ids.add(pid)
+                if rpid:
+                    disabled_ids.add(rpid)
+                continue
+            if pid:
+                for eid in env_ids:
+                    exec_root_id = f"{eid}:{pid}"
+                    if (pid, exec_root_id) not in seen:
+                        seen.add((pid, exec_root_id))
+                        selected.append(SelectedPluginInfo(plugin_id=pid, selected_root_id=exec_root_id))
+                if (pid, None) not in seen:
+                    seen.add((pid, None))
+                    selected.append(SelectedPluginInfo(plugin_id=pid, selected_root_id=None))
+            if rpid and (rpid, None) not in seen:
+                seen.add((rpid, None))
+                selected.append(SelectedPluginInfo(plugin_id=rpid, selected_root_id=None))
+
+        if config_stack is not None:
+            requirements = getattr(config_stack, "requirements", None)
+            req_enabled = getattr(requirements, "enabled_plugins", None)
+            if isinstance(req_enabled, Mapping):
+                for raw_pid, raw_flag in req_enabled.items():
+                    clean_pid = str(raw_pid or "").strip()
+                    if clean_pid and raw_flag is False:
+                        disabled_ids.add(clean_pid)
+
+        return SelectedPluginSnapshot(
+            plugins=tuple(selected),
+            disabled_plugin_ids=frozenset(disabled_ids),
+        )
+
     def environment_manager(self) -> Any:
         if self._environment_manager is None:
             from backend.agent.environment_selection import EnvironmentManagerLease

@@ -191,6 +191,54 @@ def callback_id_from_server_url(server_url: str) -> str:
     ).decode("ascii").rstrip("=")
 
 
+def append_callback_id_to_redirect_uri(redirect_uri: str, callback_id: str) -> str:
+    """Append a server-specific callback ID path segment unless already present (1:1 with oauth_callback.rs)."""
+    parsed = urlsplit(str(redirect_uri or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"invalid redirect URI {redirect_uri!r}")
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if segments and segments[-1] == callback_id:
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, parsed.fragment))
+    base_path = parsed.path or "/"
+    new_path = f"{base_path}{callback_id}" if base_path.endswith("/") else f"{base_path}/{callback_id}"
+    return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment))
+
+
+def resolve_mcp_oauth_callback_url(
+    server_url: str,
+    callback_url: str | None = None,
+    *,
+    issuer_bound: bool = False,
+) -> str:
+    """Resolve the registered callback URL matching Codex `resolve_mcp_oauth_callback_url`."""
+    effective = str(callback_url or "").strip() or "http://127.0.0.1/callback"
+    parsed = urlsplit(effective)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"invalid redirect URI {effective!r}")
+    if issuer_bound:
+        return effective
+    callback_id = callback_id_from_server_url(server_url)
+    return append_callback_id_to_redirect_uri(effective, callback_id)
+
+
+def validate_callback_redirect(
+    redirect_uri: str,
+    callback_id: str,
+    *,
+    issuer_bound: bool,
+) -> None:
+    """Enforce Codex `validate_callback_redirect` RFC 9700 mix-up defense."""
+    from mcp.client.auth import OAuthFlowError
+
+    parsed = urlsplit(str(redirect_uri or "").strip())
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    has_expected_callback_id = bool(segments) and segments[-1] == callback_id
+    if not has_expected_callback_id and not issuer_bound:
+        raise OAuthFlowError(
+            "OAuth callback requires its expected callback ID or authorization response issuer support"
+        )
+
+
 def _credential_lock_path(service: str, server: str, path: Path) -> Path:
     identity = hashlib.sha256(f"{service}:{server}".encode()).hexdigest()
     return path.parent / f".mcp-oauth-{identity}.lock"
@@ -595,6 +643,7 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
         self._refresh_http_client_factory = refresh_http_client_factory
         self._callback_owner = callback_owner
         self._expected_callback_id = str(expected_callback_id or "").strip()
+        self._oauth_metadata_supports_iss: bool = False
         self.context.storage.context = self.context
         if self._configured_oauth_resource:
             self.context.get_resource_url = lambda: self._configured_oauth_resource
@@ -805,8 +854,34 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
             self._force_authorization = False
 
     async def _handle_oauth_metadata_response(self, response: httpx.Response) -> None:
+        from mcp.client.auth import OAuthFlowError
+
+        raw_supports_iss = False
+        try:
+            raw_payload = response.json()
+            if isinstance(raw_payload, Mapping):
+                raw_supports_iss = raw_payload.get("authorization_response_iss_parameter_supported") is True
+        except Exception:
+            raw_supports_iss = False
         await super()._handle_oauth_metadata_response(response)
-        validate_authorization_server_endpoints(self.context.oauth_metadata)
+        metadata = self.context.oauth_metadata
+        validate_authorization_server_endpoints(metadata)
+        supports_iss = bool(raw_supports_iss or _metadata_supports_iss_param(metadata))
+        self._oauth_metadata_supports_iss = supports_iss
+        if supports_iss and not _metadata_issuer(metadata):
+            raise OAuthFlowError(
+                "OAuth authorization server advertises issuer support without a metadata issuer"
+            )
+        if not supports_iss and self._expected_callback_id:
+            if self._configured_client_info is None and self._callback_owner is not None:
+                updated_uri = self._callback_owner.activate_callback_id(self._expected_callback_id)
+                self.context.client_metadata.redirect_uris = [updated_uri]
+            elif self.context.client_metadata.redirect_uris:
+                validate_callback_redirect(
+                    str(self.context.client_metadata.redirect_uris[0]),
+                    self._expected_callback_id,
+                    issuer_bound=False,
+                )
 
     async def _refresh_token(self) -> httpx.Request:
         storage = self.context.storage
@@ -824,15 +899,18 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
 
         metadata = self.context.oauth_metadata
         validate_authorization_server_endpoints(metadata)
-        supports_iss = _metadata_supports_iss_param(metadata)
+        supports_iss = bool(self._oauth_metadata_supports_iss or _metadata_supports_iss_param(metadata))
         expected_issuer = _metadata_issuer(metadata)
-        if not supports_iss and self._expected_callback_id and self.context.client_metadata.redirect_uris:
-            redirect_uri = str(self.context.client_metadata.redirect_uris[0])
-            segments = [seg for seg in urlsplit(redirect_uri).path.split("/") if seg]
-            if not segments or segments[-1] != self._expected_callback_id:
-                raise OAuthFlowError(
-                    "OAuth callback requires its server-specific callback ID when authorization_response_iss_parameter_supported is not advertised"
-                )
+        if supports_iss and not expected_issuer:
+            raise OAuthFlowError(
+                "OAuth authorization server advertises issuer support without a metadata issuer"
+            )
+        if self._expected_callback_id and self.context.client_metadata.redirect_uris:
+            validate_callback_redirect(
+                str(self.context.client_metadata.redirect_uris[0]),
+                self._expected_callback_id,
+                issuer_bound=supports_iss,
+            )
         auth_code, code_verifier = await super()._perform_authorization_code_grant()
         received_iss = getattr(self._callback_owner, "received_iss", None) if self._callback_owner is not None else None
         if supports_iss:
@@ -996,16 +1074,27 @@ class LoopbackOAuthCallback:
         handler_tasks: set[asyncio.Task[None]],
         redirect_host: str = "127.0.0.1",
         received_iss_box: list[str | None] | None = None,
+        callback_path_box: list[str] | None = None,
     ) -> None:
         self.server = server
         self.future = future
         self._oauth_login = oauth_login
-        self.callback_path = callback_path
+        self._callback_path_box = callback_path_box if callback_path_box is not None else [callback_path]
+        self.callback_path = self._callback_path_box[0]
         self._handler_tasks = handler_tasks
         self._received_iss_box = received_iss_box if received_iss_box is not None else [None]
         socket = server.sockets[0]
-        host_authority = f"[{redirect_host}]" if ":" in redirect_host else redirect_host
-        self.redirect_uri = f"http://{host_authority}:{socket.getsockname()[1]}{callback_path}"
+        self._redirect_origin = f"http://{f'[{redirect_host}]' if ':' in redirect_host else redirect_host}:{socket.getsockname()[1]}"
+        self.redirect_uri = f"{self._redirect_origin}{self.callback_path}"
+
+    def activate_callback_id(self, callback_id: str) -> str:
+        """Append callback_id to the active callback path/URI unless already present."""
+        updated = append_callback_id_to_redirect_uri(self.redirect_uri, callback_id)
+        updated_path = urlsplit(updated).path
+        self._callback_path_box[0] = updated_path
+        self.callback_path = updated_path
+        self.redirect_uri = updated
+        return updated
 
     @property
     def received_iss(self) -> str | None:
@@ -1222,6 +1311,7 @@ async def create_loopback_callback(
     result: asyncio.Future[tuple[str, str | None]] = loop.create_future()
     handler_tasks: set[asyncio.Task[None]] = set()
     received_iss_box: list[str | None] = [None]
+    callback_path_box: list[str] = [callback_path]
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -1249,7 +1339,7 @@ async def create_loopback_callback(
             valid_route = (
                 len(request_parts) == 3
                 and request_parts[0] == "GET"
-                and parsed_target.path == callback_path
+                and parsed_target.path == callback_path_box[0]
             )
             if not valid_route or not (error or (code and state)):
                 status = b"400 Bad Request"
@@ -1300,6 +1390,7 @@ async def create_loopback_callback(
         handler_tasks=handler_tasks,
         redirect_host=redirect_host,
         received_iss_box=received_iss_box,
+        callback_path_box=callback_path_box,
     )
 
 
@@ -1352,9 +1443,7 @@ async def create_sdk_oauth_provider(
             if normalized_client_id
             else None
         )
-        expected_callback_id = ""
-        if server_url and not str(callback_url or "").strip():
-            expected_callback_id = callback_id_from_server_url(server_url)
+        expected_callback_id = callback_id_from_server_url(server_url) if server_url else ""
         provider = CredentialOAuthProvider(
             server_url,
             metadata,

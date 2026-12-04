@@ -245,6 +245,37 @@ def _marketplace_policy_rule_error(rule: Any) -> str:
             re.compile(value)
         except re.error as exc:
             return f"invalid regular expression: {exc}"
+    elif kind in {"url", "github", "git", "npm", "file", "directory"}:
+        stripped = value.strip()
+        if "\x00" in stripped:
+            return f"invalid {kind} source: contains NUL byte"
+        try:
+            from backend.plugins.materializer import (
+                _looks_like_github_shorthand,
+                _looks_like_npm_package,
+                parse_marketplace_source,
+            )
+
+            parse_marketplace_source(rule)
+        except Exception as exc:
+            return f"invalid {kind} source: {exc}"
+        if kind == "url":
+            parsed = urlsplit(stripped)
+            if parsed.scheme.casefold() not in {"http", "https"} or not parsed.hostname:
+                return f"invalid url: {stripped!r}"
+        elif kind == "git":
+            if _canonical_git_repository(stripped) is None:
+                return f"invalid git url: {stripped!r}"
+        elif kind == "github":
+            cleaned_repo = stripped.rstrip("/")
+            canon = _canonical_git_repository(stripped)
+            if not _looks_like_github_shorthand(cleaned_repo) and (
+                canon is None or canon[0] != "github.com"
+            ):
+                return f"invalid github repository: {stripped!r}"
+        elif kind == "npm":
+            if not _looks_like_npm_package(stripped):
+                return f"invalid npm package: {stripped!r}"
     return ""
 
 def _plugin_policy_from_stack(config_stack: Any | None = None) -> ManagedPluginPolicy:
@@ -493,6 +524,9 @@ def _marketplace_requirements_errors(requirements: Any) -> list[str]:
                 parse_marketplace_source({"source": "git", "url": url, **({"ref": ref} if ref is not None else {})})
             except Exception as exc:
                 errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid git source: {exc}")
+                continue
+            if _canonical_git_repository(url) is None:
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid git url: {url!r}")
         else:
             errors.append(f"marketplace_requirements.allowed_sources[{key!r}] unsupported source type: {kind or '<missing>'}")
     return errors
