@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, StrictInt, StrictStr, ValidationError, field_validator
 
 from backend.async_cleanup import to_thread_cancel_safe
-from backend.environments.errors import ExecutorProtocolError
+from backend.environments.errors import ExecutorProtocolError, ExecutorRpcError
 from backend.permissions.environment_scope import EnvironmentPermissionScope
 from backend.sandbox.policy import (
     FileSystemAccessMode,
@@ -34,6 +34,7 @@ from backend.security.sensitive_files import _is_dangerous_path
 from backend.workspace.executor_editor import ExecutorEditorService
 from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 from backend.workspace.executor_paths import ExecutorPath
+from backend.workspace.executor_service import not_found
 from backend.workspace.trust import is_workspace_trusted
 
 logger = logging.getLogger(__name__)
@@ -53,9 +54,11 @@ _SENSITIVE_SEARCH_FILE_GLOBS = (
     "!**/.gitmodules",
     "!**/.mcp.json",
     "!**/.zshrc",
+    "!**/.zprofile",
     "!**/.bashrc",
     "!**/.bash_profile",
     "!**/.profile",
+    "!**/.ripgreprc",
 )
 
 
@@ -110,12 +113,13 @@ async def _admit_file_search_path(service, value: str) -> ExecutorPath:
         try:
             canonical_uri = await service.filesystem.canonicalize(resolved.uri, sandbox=service.sandbox)
             canonical = service.resolve(canonical_uri)
-        except FileNotFoundError:
-            canonical = resolved
-        except Exception as exc:
-            if isinstance(exc, PermissionError):
+        except (OSError, ExecutorRpcError) as exc:
+            if not_found(exc):
+                canonical = resolved
+            else:
                 raise HTTPException(403, f"Executor read permission denied: {resolved.uri}") from exc
-            canonical = resolved
+        except Exception as exc:
+            raise HTTPException(403, f"Executor read permission denied: {resolved.uri}") from exc
         if _is_sensitive_search_path(canonical):
             raise HTTPException(403, "Refusing to search protected path.")
         if not service.scope.resolve_access(canonical).can_read:

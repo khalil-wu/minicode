@@ -479,3 +479,35 @@ async def test_shared_installer_outlives_one_cancelled_query_and_closes_its_orig
         release.set(); first.cancel(); second.cancel()
         await asyncio.gather(first, second, return_exceptions=True)
         await resolver.aclose()
+
+
+@pytest.mark.asyncio
+async def test_remote_executor_canonicalize_rpc_error_fails_closed():
+    from fastapi import HTTPException
+    from backend.environments.errors import ExecutorRpcError
+    from backend.workspace.executor_editor import ExecutorEditorService
+
+    root = ExecutorPath.parse("file:///remote/repo")
+    service = object.__new__(ExecutorEditorService)
+    service.cwd = root
+    service.sandbox = {"mode": "restricted"}
+    service.scope = SimpleNamespace(
+        resolve_access=lambda _p: SimpleNamespace(can_read=True),
+        platform_os="linux",
+    )
+    service.resolve = lambda value: ExecutorPath.resolve(value, cwd_uri=root.uri, platform_os="linux")
+
+    async def fail_rpc(uri, *, sandbox=None):
+        raise ExecutorRpcError(-32001, "Permission denied / ELOOP")
+
+    service.filesystem = SimpleNamespace(canonicalize=fail_rpc)
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_file_search_roots(service, ["/remote/repo/link"])
+    assert exc_info.value.status_code == 403
+
+    async def missing_rpc(uri, *, sandbox=None):
+        raise ExecutorRpcError(-32004, "Not found")
+
+    service.filesystem = SimpleNamespace(canonicalize=missing_rpc)
+    resolved = await resolve_file_search_roots(service, ["/remote/repo/missing"])
+    assert resolved == [ExecutorPath.parse("file:///remote/repo/missing")]

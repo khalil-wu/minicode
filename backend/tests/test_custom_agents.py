@@ -150,6 +150,9 @@ def test_worktree_fallback_agent_keeps_project_source_identity(
         "_get_managed_minicode_dir",
         lambda: tmp_path / "managed",
     )
+    from backend.workspace.trust import trust_created_task_directory
+
+    trust_created_task_directory(main)
 
     definitions = agents_loader.discover_agent_definitions(worktree)
 

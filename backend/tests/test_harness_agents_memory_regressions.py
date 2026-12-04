@@ -315,6 +315,9 @@ def test_agent_editor_preserves_policy_frontmatter(tmp_path, monkeypatch):
     original = loader.AgentDefinition(name="fixture", description="fixture", prompt="Inspect", source="project", source_path=source, base_dir=tmp_path, permission_mode="plan", background=True, has_output_schema=True)
     source.write_text(loader._render_agent_markdown(original), encoding="utf-8")
     monkeypatch.setattr(loader, "discover_agent_definitions", lambda *_: [original])
+    from backend.workspace.trust import trust_created_task_directory
+
+    trust_created_task_directory(tmp_path)
     loader.save_custom_agent("fixture", description="updated", prompt="New prompt", workspace_root=tmp_path, source="project", source_path=source)
     loaded = loader._parse_agent_file(source)
     assert (loaded.permission_mode, loaded.background, loaded.has_output_schema) == ("plan", True, True)

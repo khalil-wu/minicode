@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol
+from urllib.parse import urlsplit
 
 from backend.managed_settings import (
     default_minicode_managed_dir as _default_minicode_managed_dir,
@@ -75,29 +76,23 @@ class MCPRequirement:
 class MCPPolicy:
     allowed: tuple[Mapping[str, Any], ...] | None = None
     denied: tuple[Mapping[str, Any], ...] = ()
+    allow_managed_mcp_servers_only: bool = False
     strict_plugin_only: bool = False
     requirements: Mapping[str, MCPRequirement] | None = None
     plugin_requirements: Mapping[str, Mapping[str, MCPRequirement]] | None = None
     source: str = ""
+    plugin_source: str = ""
 
     def allows(self, config: MCPPolicyConfig) -> bool:
         if _policy_entry_matches(self.denied, config, deny=True):
             return False
+        if self.allow_managed_mcp_servers_only and self.allowed is None:
+            return config.source == "enterprise"
         if self.allowed is None:
             return True
         if not self.allowed:
             return False
-        command_entries = tuple(entry for entry in self.allowed if "command" in entry)
-        url_entries = tuple(entry for entry in self.allowed if "url" in entry)
-        if config.transport == "stdio":
-            if command_entries:
-                return _policy_entry_matches(command_entries, config)
-            return _name_matches(self.allowed, config.name)
-        if config.transport in {"sse", "http", "ws"}:
-            if url_entries:
-                return _policy_entry_matches(url_entries, config)
-            return _name_matches(self.allowed, config.name)
-        return _name_matches(self.allowed, config.name)
+        return _policy_entry_matches(self.allowed, config, deny=False, allow_name=True)
 
     def disabled_reason(self, config: MCPPolicyConfig) -> str | None:
         plugin_identity = _plugin_config_identity(config)
@@ -107,13 +102,15 @@ class MCPPolicy:
             plugin_name, server_name = plugin_identity
             plugin_rules = self.plugin_requirements.get(plugin_name)
             requirement = plugin_rules.get(server_name) if plugin_rules is not None else None
+            provenance = self.plugin_source or self.source
         else:
             if self.requirements is None:
                 return None
             requirement = self.requirements.get(config.name)
+            provenance = self.source
         if requirement is not None and requirement.matches(config):
             return None
-        return f"Disabled by MiniCode MCP requirements ({self.source})"
+        return f"Disabled by MiniCode MCP requirements ({provenance})"
 
 
 def default_minicode_managed_dir() -> Path:
@@ -129,6 +126,7 @@ def load_mcp_policy(
     settings_snapshot: Mapping[str, Any] = {}
     requirements_payload: Mapping[str, Any] = {}
     requirements_source = ""
+    plugin_requirements_source = ""
     if config_stack is not None:
         policy_config = getattr(config_stack, "policy_config", None)
         candidate = policy_config() if callable(policy_config) else None
@@ -145,21 +143,30 @@ def load_mcp_policy(
         if isinstance(raw_requirements, Mapping):
             requirements_payload = raw_requirements
         source_for = getattr(requirements, "source_for", None)
-        source = source_for("mcp_servers") if callable(source_for) else None
-        requirements_source = str(source or "managed requirements snapshot")
+        mcp_source = source_for("mcp_servers") if callable(source_for) else None
+        plugin_source = source_for("plugins") if callable(source_for) else None
+        requirements_source = str(mcp_source or plugin_source or "managed requirements snapshot")
+        plugin_requirements_source = str(plugin_source or mcp_source or "managed requirements snapshot")
     elif managed_settings_dir is not None:
         managed_settings = load_minicode_managed_settings(
             Path(managed_settings_dir)
         ).settings
 
     managed = _validate_policy_settings(managed_settings)
-    merged: dict[str, Any] = {}
-    _merge_policy_settings(merged, _validate_policy_settings(settings_snapshot))
-    _merge_policy_settings(merged, managed)
+    snapshot = _validate_policy_settings(settings_snapshot)
     managed_only = managed.get("allow_managed_mcp_servers_only") is True
-    allow_source = managed if managed_only else merged
-    allowed = allow_source.get("allowed_mcp_servers")
-    denied = merged.get("denied_mcp_servers")
+    # Managed allowlists are authoritative and must never be widened by
+    # unioning user or project `allowed_mcp_servers`.
+    if managed_only or "allowed_mcp_servers" in managed:
+        allowed = managed.get("allowed_mcp_servers")
+    else:
+        allowed = snapshot.get("allowed_mcp_servers")
+    merged_denied: list[dict[str, Any]] = []
+    for source_map in (snapshot, managed):
+        entries = source_map.get("denied_mcp_servers")
+        if isinstance(entries, list):
+            merged_denied.extend(entries)
+    denied = merged_denied
     strict_values = (
         managed.get("strict_plugin_only_customization"),
         requirements_payload.get("strict_plugin_only_customization"),
@@ -171,14 +178,17 @@ def load_mcp_policy(
     identity = mcp_policy_from_requirements(
         requirements_payload,
         source=requirements_source,
+        plugin_source=plugin_requirements_source,
     )
     return MCPPolicy(
         allowed=tuple(allowed) if isinstance(allowed, list) else None,
-        denied=tuple(denied) if isinstance(denied, list) else (),
+        denied=tuple(denied),
+        allow_managed_mcp_servers_only=managed_only,
         strict_plugin_only=strict_plugin_only,
         requirements=identity.requirements,
         plugin_requirements=identity.plugin_requirements,
         source=identity.source,
+        plugin_source=identity.plugin_source,
     )
 
 
@@ -186,6 +196,7 @@ def mcp_policy_from_requirements(
     payload: Mapping[str, Any],
     *,
     source: str,
+    plugin_source: str = "",
 ) -> MCPPolicy:
     requirements = _parse_requirement_map(payload.get("mcp_servers"), field="mcp_servers")
     plugin_payload = payload.get("plugins")
@@ -193,7 +204,7 @@ def mcp_policy_from_requirements(
     if plugin_payload is not None:
         if not isinstance(plugin_payload, Mapping):
             raise MCPPolicyError("MiniCode requirements plugins must be a table")
-        plugin_requirements = {}
+        parsed_plugins: dict[str, Mapping[str, MCPRequirement]] = {}
         for plugin_name, raw_plugin in plugin_payload.items():
             if not isinstance(raw_plugin, Mapping):
                 raise MCPPolicyError(
@@ -205,7 +216,12 @@ def mcp_policy_from_requirements(
                 field=f"plugins.{plugin_name}.mcp_servers",
             )
             if parsed is not None:
-                plugin_requirements[str(plugin_name)] = parsed
+                parsed_plugins[str(plugin_name)] = parsed
+        # Match Codex `filter_plugin_mcp_servers_by_requirements`: only activate
+        # plugin MCP allowlisting when at least one plugin explicitly defines
+        # `mcp_servers`.
+        if parsed_plugins:
+            plugin_requirements = parsed_plugins
     strict = payload.get("strict_plugin_only_customization")
     strict_plugin_only = strict is True or (
         isinstance(strict, list) and "mcp" in strict
@@ -215,6 +231,7 @@ def mcp_policy_from_requirements(
         requirements=requirements,
         plugin_requirements=plugin_requirements,
         source=source,
+        plugin_source=plugin_source or source,
     )
 
 
@@ -319,8 +336,9 @@ def _policy_entry_matches(
     config: MCPPolicyConfig,
     *,
     deny: bool = False,
+    allow_name: bool = False,
 ) -> bool:
-    if deny and _name_matches(entries, config.name):
+    if (deny or allow_name) and _name_matches(entries, config.name):
         return True
     if config.transport == "stdio":
         command = [config.command, *config.args]
@@ -335,9 +353,84 @@ def _policy_entry_matches(
     return False
 
 
+def _wildcard_segment_matches(candidate: str, pattern: str, *, disallowed_chars: str) -> bool:
+    escaped = re.escape(pattern).replace(r"\*", f"[^{re.escape(disallowed_chars)}]*")
+    return re.fullmatch(escaped, candidate) is not None
+
+
+def _split_authority_host_port(authority: str) -> tuple[str | None, str, str | None]:
+    userinfo: str | None = None
+    hostport = authority
+    if "@" in hostport:
+        userinfo, hostport = hostport.rsplit("@", 1)
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end != -1:
+            host = hostport[: end + 1]
+            rest = hostport[end + 1 :]
+            if rest.startswith(":"):
+                return userinfo, host, rest[1:]
+            return userinfo, host, None
+    if ":" in hostport:
+        host, port = hostport.rsplit(":", 1)
+        return userinfo, host, port
+    return userinfo, hostport, None
+
+
 def _url_matches(url: str, pattern: str) -> bool:
-    expression = re.escape(pattern).replace(r"\*", ".*")
-    return re.fullmatch(expression, url) is not None
+    if "://" not in pattern:
+        return _wildcard_segment_matches(url, pattern, disallowed_chars="/?#@")
+    if "://" not in url:
+        return False
+    p_scheme, p_rest = pattern.split("://", 1)
+    u_scheme, u_rest = url.split("://", 1)
+    if not _wildcard_segment_matches(u_scheme.lower(), p_scheme.lower(), disallowed_chars=":/?#@"):
+        return False
+
+    def _split_auth_tail(rest: str) -> tuple[str, str]:
+        for idx, ch in enumerate(rest):
+            if ch in "/?#":
+                return rest[:idx], rest[idx:]
+        return rest, ""
+
+    p_auth, p_tail = _split_auth_tail(p_rest)
+    u_auth, u_tail = _split_auth_tail(u_rest)
+    p_user, p_host, p_port = _split_authority_host_port(p_auth)
+    u_user, u_host, u_port = _split_authority_host_port(u_auth)
+    if p_user is None:
+        if u_user is not None:
+            return False
+    else:
+        if u_user is None or not _wildcard_segment_matches(u_user, p_user, disallowed_chars="/?#@"):
+            return False
+    if not _wildcard_segment_matches(u_host.lower(), p_host.lower(), disallowed_chars="/?#@:"):
+        return False
+    if p_port is None:
+        if u_port is not None:
+            return False
+    else:
+        if u_port is None or not _wildcard_segment_matches(u_port, p_port, disallowed_chars="/?#@:"):
+            return False
+
+    p_parts = urlsplit("http://x" + p_tail)
+    u_parts = urlsplit("http://x" + u_tail)
+    if not _wildcard_segment_matches(u_parts.path, p_parts.path, disallowed_chars="?#"):
+        return False
+    p_has_query = "?" in p_tail
+    u_has_query = "?" in u_tail
+    if p_has_query:
+        if not u_has_query or not _wildcard_segment_matches(u_parts.query, p_parts.query, disallowed_chars="#"):
+            return False
+    elif u_has_query:
+        return False
+    p_has_fragment = "#" in p_tail
+    u_has_fragment = "#" in u_tail
+    if p_has_fragment:
+        if not u_has_fragment or not _wildcard_segment_matches(u_parts.fragment, p_parts.fragment, disallowed_chars=""):
+            return False
+    elif u_has_fragment:
+        return False
+    return True
 
 
 def _parse_requirement_map(
@@ -427,6 +520,9 @@ def _plugin_config_identity(config: MCPPolicyConfig) -> tuple[str, str] | None:
     if not config.source.startswith("plugin:"):
         return None
     plugin_name = config.source.removeprefix("plugin:")
+    declared_name = getattr(config, "plugin_server_name", None)
+    if isinstance(declared_name, str) and declared_name.strip():
+        return plugin_name, declared_name.strip()
     prefix = f"plugin:{plugin_name}:"
     server_name = config.name.removeprefix(prefix)
     return plugin_name, server_name
