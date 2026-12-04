@@ -4877,6 +4877,47 @@ class AppServerService(AppServerExtendedHandlersMixin):
             updated,
             read_receipt_update=receipt_update,
         )
+        # Prune stale file-rewind checkpoints from rolled-back / reverted turns
+        # so subsequent rewind calls cannot resurrect discarded edits (UNCOV-09).
+        try:
+            from backend.checkpoint import CheckpointManager
+
+            dropped_tool_call_ids: set[str] = set()
+            for msg in dropped_transcript:
+                if not isinstance(msg, dict):
+                    continue
+                direct_tcid = str(msg.get("tool_call_id") or "").strip()
+                if direct_tcid:
+                    dropped_tool_call_ids.add(direct_tcid)
+                for tc in msg.get("tool_calls") or ():
+                    if isinstance(tc, dict):
+                        tc_id = str(tc.get("id") or tc.get("call_id") or "").strip()
+                        if tc_id:
+                            dropped_tool_call_ids.add(tc_id)
+                for block in msg.get("content_blocks") or ():
+                    if isinstance(block, dict):
+                        tc_id = str(block.get("tool_call_id") or block.get("call_id") or "").strip()
+                        if tc_id:
+                            dropped_tool_call_ids.add(tc_id)
+            cutoff_ts = ""
+            for msg in reversed(kept_transcript):
+                if isinstance(msg, dict):
+                    ts = str(msg.get("timestamp") or msg.get("created_at") or "").strip()
+                    if ts:
+                        cutoff_ts = ts
+                        break
+            checkpoint_mgr = CheckpointManager()
+            if not kept_transcript:
+                await to_thread_cancel_safe(checkpoint_mgr.delete_for_conversation, tid)
+            elif dropped_tool_call_ids or cutoff_ts:
+                await to_thread_cancel_safe(
+                    checkpoint_mgr.delete_matching_for_conversation,
+                    tid,
+                    tool_call_ids=dropped_tool_call_ids,
+                    after_timestamp=cutoff_ts or None,
+                )
+        except Exception:
+            logger.debug("Failed to prune rolled-back checkpoints for thread %s", tid, exc_info=True)
         await self._close_and_drop_thread_runtime(tid)
         return saved
 

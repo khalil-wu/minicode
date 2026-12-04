@@ -23,11 +23,20 @@ from backend.checkpoint.store import (
 )
 
 WRITE_TOOL_NAMES = {"write_file", "edit_file", "apply_patch", "notebook_edit"}
+# Cap per-file checkpoint snapshot size (50 MiB) to avoid disk exhaustion and OOM
+# when editing huge binary artifacts, aligned with Codex baseline size caps.
+MAX_CHECKPOINT_FILE_BYTES = 50 * 1024 * 1024
 
 
 class CheckpointManager:
-    def __init__(self, store: CheckpointStore | None = None) -> None:
+    def __init__(
+        self,
+        store: CheckpointStore | None = None,
+        *,
+        max_file_bytes: int = MAX_CHECKPOINT_FILE_BYTES,
+    ) -> None:
         self._store = store or CheckpointStore()
+        self._max_file_bytes = max(1, int(max_file_bytes))
 
     async def snapshot(
         self,
@@ -54,30 +63,18 @@ class CheckpointManager:
             return None
 
         record_id = f"chk_{checkpoint_owner_key(conversation_id)}_{uuid.uuid4().hex[:12]}"
-        files: list[CheckpointFileSnapshot] = []
-        for raw_path in paths:
-            target, rel_path = self._resolve_target(root, raw_path)
-            if target.exists() and target.is_file():
-                # cc's fileHistory backs snapshots with byte-exact file copies
-                # (createBackup copyFile into a content-addressed sidecar
-                # directory) instead of inlining payloads into its state JSON.
-                # Raw blobs avoid base64's 33% inflation and keep the record
-                # JSON small enough to list and parse cheaply; text reads
-                # would also translate CRLF to LF and rewind would silently
-                # rewrite every Windows file's line endings.
-                blob = hashlib.sha256(f"{record_id}:{rel_path}".encode("utf-8")).hexdigest()
-                await to_thread_cancel_safe(self._snapshot_file, blob, target)
-                files.append(
-                    CheckpointFileSnapshot(
-                        path=rel_path,
-                        existed=True,
-                        encoding="binary",
-                        blob=blob,
-                    )
-                )
-            else:
-                files.append(CheckpointFileSnapshot(path=rel_path, existed=False, content=None))
+        files, skipped_large = await to_thread_cancel_safe(
+            self._snapshot_local_files,
+            root,
+            paths,
+            record_id,
+        )
 
+        metadata: dict[str, Any] = {
+            "args": {key: value for key, value in args.items() if key not in {"content", "patch"}},
+        }
+        if skipped_large:
+            metadata["skipped_large_files"] = skipped_large
         record = CheckpointRecord(
             id=record_id,
             conversation_id=conversation_id,
@@ -87,9 +84,54 @@ class CheckpointManager:
             workspace_root=str(root),
             paths=[item.path for item in files],
             files=files,
-            metadata={"args": {key: value for key, value in args.items() if key not in {"content", "patch"}}},
+            metadata=metadata,
         )
-        return self._store.save(record)
+        return await to_thread_cancel_safe(self._store.save, record)
+
+    def _snapshot_local_files(
+        self,
+        root: Path,
+        paths: list[str],
+        record_id: str,
+    ) -> tuple[list[CheckpointFileSnapshot], list[dict[str, Any]]]:
+        resolved_pairs = [self._resolve_target(root, raw_path) for raw_path in paths]
+        targets = [target for target, _ in resolved_pairs]
+        files: list[CheckpointFileSnapshot] = []
+        skipped_large: list[dict[str, Any]] = []
+        # Participate in the same multi-file mutation queue as edits/rewinds so
+        # concurrent writes cannot produce torn snapshots (TOCTOU).
+        with file_mutation_locks(targets):
+            for target, rel_path in resolved_pairs:
+                if target.exists() and target.is_file():
+                    file_size = target.stat().st_size
+                    if file_size > self._max_file_bytes:
+                        skipped_large.append({
+                            "path": rel_path,
+                            "size_bytes": file_size,
+                            "limit_bytes": self._max_file_bytes,
+                        })
+                        files.append(
+                            CheckpointFileSnapshot(
+                                path=rel_path,
+                                existed=True,
+                                encoding="skipped_too_large",
+                                blob=None,
+                            )
+                        )
+                        continue
+                    blob = hashlib.sha256(f"{record_id}:{rel_path}".encode("utf-8")).hexdigest()
+                    self._snapshot_file(blob, target)
+                    files.append(
+                        CheckpointFileSnapshot(
+                            path=rel_path,
+                            existed=True,
+                            encoding="binary",
+                            blob=blob,
+                        )
+                    )
+                else:
+                    files.append(CheckpointFileSnapshot(path=rel_path, existed=False, content=None))
+        return files, skipped_large
 
     async def rewind(self, checkpoint_id: str, *, execution_context=None) -> CheckpointRecord:
         record = self._store.get(checkpoint_id)
@@ -153,6 +195,7 @@ class CheckpointManager:
         async with ExecutorWorkspaceService(execution_context) as service:
             targets = list(dict.fromkeys(service.resolve(value) for value in paths))
             files = []
+            skipped_large: list[dict[str, Any]] = []
             async with service.mutate(targets):
                 for path in targets:
                     value = await service.metadata(path)
@@ -160,29 +203,44 @@ class CheckpointManager:
                         raise IsADirectoryError(path.uri)
                     blob = None
                     existed = value is not None and value["isFile"]
+                    encoding = "binary"
                     if existed:
-                        blob = hashlib.sha256(f"{record_id}:{path.uri}".encode("utf-8")).hexdigest()
-                        with tempfile.TemporaryFile() as staging:
-                            offset = 0
-                            async with await service.filesystem.open(path.uri, sandbox=service.sandbox) as handle:
-                                while True:
-                                    chunk, eof = await handle.read_block(offset, min(1024 * 1024, value["size"] + 1 - offset))
-                                    offset += len(chunk)
-                                    if offset > value["size"]:
-                                        raise ValueError(f"File is too large; limit is {value['size']} bytes")
-                                    if chunk:
-                                        await to_thread_cancel_safe(staging.write, chunk)
-                                    if eof:
-                                        break
-                            staging.seek(0)
-                            await to_thread_cancel_safe(self._store.write_blob_from_file, blob, staging)
+                        reported_size = int(value["size"])
+                        if reported_size > self._max_file_bytes:
+                            skipped_large.append({
+                                "path": service.display(path),
+                                "size_bytes": reported_size,
+                                "limit_bytes": self._max_file_bytes,
+                            })
+                            encoding = "skipped_too_large"
+                        else:
+                            max_read = min(reported_size, self._max_file_bytes)
+                            blob = hashlib.sha256(f"{record_id}:{path.uri}".encode("utf-8")).hexdigest()
+                            with tempfile.TemporaryFile() as staging:
+                                offset = 0
+                                async with await service.filesystem.open(path.uri, sandbox=service.sandbox) as handle:
+                                    while True:
+                                        chunk, eof = await handle.read_block(offset, min(1024 * 1024, max_read + 1 - offset))
+                                        offset += len(chunk)
+                                        if offset > max_read:
+                                            raise ValueError(f"File is too large; limit is {max_read} bytes")
+                                        if chunk:
+                                            await to_thread_cancel_safe(staging.write, chunk)
+                                        if eof:
+                                            break
+                                staging.seek(0)
+                                await to_thread_cancel_safe(self._store.write_blob_from_file, blob, staging)
                     files.append(CheckpointFileSnapshot(path=service.display(path), existed=existed,
-                        encoding="binary", blob=blob, environment_id=service.scope.environment_id, path_uri=path.uri))
+                        encoding=encoding, blob=blob, environment_id=service.scope.environment_id, path_uri=path.uri))
+            record_metadata: dict[str, Any] = {
+                "environment_id": service.scope.environment_id, "cwd_uri": service.cwd.uri,
+                "args": {key: value for key, value in args.items() if key not in {"content", "patch"}},
+            }
+            if skipped_large:
+                record_metadata["skipped_large_files"] = skipped_large
             record = CheckpointRecord(id=record_id, conversation_id=conversation_id, session_id=session_id,
                 tool_call_id=tool_call_id, tool_name=tool_name, workspace_root=service.cwd.uri,
-                paths=[item.path for item in files], files=files, metadata={
-                    "environment_id": service.scope.environment_id, "cwd_uri": service.cwd.uri,
-                    "args": {key: value for key, value in args.items() if key not in {"content", "patch"}}})
+                paths=[item.path for item in files], files=files, metadata=record_metadata)
             return await to_thread_cancel_safe(self._store.save, record)
 
     async def _rewind_executor(self, record, execution_context):
@@ -205,16 +263,22 @@ class CheckpointManager:
                     continue
                 for item in newer.files:
                     restore.setdefault(service.resolve(item.path_uri), item)
-            decoded = []
+            # Phase 1: pre-validate write permissions and snapshot availability without
+            # loading every restored file into memory at once (avoids OOM on multi-file rewinds).
             for path, item in restore.items():
                 if not service.scope.resolve_access(path.uri).can_write:
                     raise PermissionError(f"Checkpoint restore write denied by current execution scope: {path.uri}")
-                raw = await asyncio.to_thread(self._snapshot_bytes, item) if item.existed else None
-                decoded.append((path, item, raw))
+                if item.existed:
+                    await to_thread_cancel_safe(self._validate_restorable_snapshot, item)
+            # Phase 2: stream one file at a time under the mutation lock and release bytes immediately.
             async with service.mutate(list(restore)):
-                for path, item, raw in decoded:
+                for path, item in restore.items():
                     if item.existed:
-                        await service.write_bytes(path, raw)
+                        raw = await to_thread_cancel_safe(self._snapshot_bytes, item)
+                        try:
+                            await service.write_bytes(path, raw)
+                        finally:
+                            del raw
                     elif await service.metadata(path) is not None:
                         await service.remove(path)
                     record_executor_file_hash(execution_context, path.uri, None)
@@ -230,7 +294,23 @@ class CheckpointManager:
             metadata={**record.metadata, "environment_id": service.scope.environment_id, "cwd_uri": service.cwd.uri},
             files=[replace(item, environment_id=service.scope.environment_id, path_uri=service.resolve(item.path).uri) for item in record.files])
 
+    def _validate_restorable_snapshot(self, snapshot: CheckpointFileSnapshot) -> None:
+        if snapshot.encoding == "skipped_too_large":
+            raise CheckpointCorruptError(
+                f"Checkpoint skipped oversized file (> {self._max_file_bytes} bytes) and cannot restore: {snapshot.path}"
+            )
+        if snapshot.blob:
+            if not self._store.blob_exists(snapshot.blob):
+                raise CheckpointCorruptError(f"Checkpoint blob is missing for: {snapshot.path}")
+            return
+        if snapshot.content is None:
+            raise CheckpointCorruptError(f"Checkpoint does not contain restorable content for: {snapshot.path}")
+
     def _snapshot_bytes(self, snapshot):
+        if snapshot.encoding == "skipped_too_large":
+            raise CheckpointCorruptError(
+                f"Checkpoint skipped oversized file (> {self._max_file_bytes} bytes) and cannot restore: {snapshot.path}"
+            )
         if snapshot.blob:
             return self._store.read_blob(snapshot.blob)
         if snapshot.content is None:
@@ -240,6 +320,19 @@ class CheckpointManager:
     def _snapshot_file(self, blob: str, path: Path) -> None:
         with path.open("rb") as source:
             self._store.write_blob_from_file(blob, source)
+
+    def delete_matching_for_conversation(
+        self,
+        conversation_id: str,
+        *,
+        tool_call_ids: set[str] | None = None,
+        after_timestamp: str | None = None,
+    ) -> int:
+        return self._store.delete_matching_for_conversation(
+            conversation_id,
+            tool_call_ids=tool_call_ids,
+            after_timestamp=after_timestamp,
+        )
 
     def get(self, checkpoint_id: str) -> CheckpointRecord | None:
         return self._store.get(checkpoint_id)
@@ -308,6 +401,10 @@ class CheckpointManager:
                         staged.append(None)
                         continue
                     staged_path = Path(staging) / str(index)
+                    if snapshot.encoding == "skipped_too_large":
+                        raise CheckpointCorruptError(
+                            f"Checkpoint skipped oversized file (> {self._max_file_bytes} bytes) and cannot restore: {snapshot.path}"
+                        )
                     if snapshot.blob:
                         with self._store.open_blob(snapshot.blob) as source:
                             with staged_path.open("wb") as destination:

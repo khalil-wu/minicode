@@ -87,7 +87,13 @@ def _credential_changes(provider: str, api_key: str, base_url: str, *, image: bo
     names = _image_scoped_vault_names(provider, base_url) if image else _scoped_vault_names(provider, base_url)
     if image and not names:
         raise SettingsError("An independent image API key requires an image base URL.")
-    global_name = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "custom": "CUSTOM_API_KEY"}[provider]
+    global_name = {
+        "openai": "OPENAI_API_KEY",
+        "anthropic": "ANTHROPIC_API_KEY",
+        "custom": "CUSTOM_API_KEY",
+        "ollama": "OLLAMA_API_KEY",
+        "lmstudio": "LMSTUDIO_API_KEY",
+    }[provider]
     description = f"{provider}{' image' if image else ''} provider API key for {urlsplit(base_url).netloc or base_url}"
     changes = {name: (api_key, description, "global") for name in names}
     if not image:
@@ -161,6 +167,8 @@ def _profile_credential_changes(
                 "openai": "OPENAI_API_KEY",
                 "anthropic": "ANTHROPIC_API_KEY",
                 "custom": "CUSTOM_API_KEY",
+                "ollama": "OLLAMA_API_KEY",
+                "lmstudio": "LMSTUDIO_API_KEY",
             }[provider]
             endpoint_changes.pop(global_name, None)
         changes.update(endpoint_changes)
@@ -1047,7 +1055,6 @@ def _build_next_section_for_provider(
     return result
 
 
-@_serialized_settings_update
 def _build_next_oss_section(
     provider_id: str,
     updates: Mapping[str, Any],
@@ -1057,6 +1064,7 @@ def _build_next_oss_section(
 ) -> dict[str, Any]:
     from backend.llm.oss_providers import (
         OLLAMA_OSS_PROVIDER_ID,
+        _SENSITIVE_HEADER_NAMES,
         normalize_model_provider_wire_api,
         resolve_oss_base_url,
     )
@@ -1084,8 +1092,21 @@ def _build_next_oss_section(
     if isinstance(raw_headers, Mapping):
         for k, v in raw_headers.items():
             clean_key = str(k or "").strip()
-            if clean_key and v is not None:
-                clean_headers[clean_key] = str(v)
+            if not clean_key or v is None:
+                continue
+            val_str = str(v)
+            if any(ch in clean_key or ch in val_str for ch in ("\r", "\n", "\x00")):
+                raise SettingsError(f"Header '{clean_key}' contains illegal control characters.")
+            if any(ord(ch) < 32 or ch == "\x7f" or ch in " \t:" for ch in clean_key):
+                raise SettingsError(f"Header name '{clean_key}' is invalid.")
+            if clean_key.lower() in _SENSITIVE_HEADER_NAMES:
+                if "headers" in updates:
+                    raise SettingsError(
+                        f"Sensitive header '{clean_key}' must not be saved in plaintext settings.json; "
+                        "use `api_key` (stored in EnvVault) or `env_http_headers` instead."
+                    )
+                continue
+            clean_headers[clean_key] = val_str
     model = (
         str(updates.get("model") or "").strip()
         if "model" in updates
@@ -1134,6 +1155,7 @@ def _build_next_oss_section(
     }
 
 
+@_serialized_settings_update
 def save_llm_settings(
     payload: dict[str, Any],
     *,
@@ -1253,6 +1275,7 @@ def save_llm_settings(
                     next_llm.pop("active_provider_profile_id", None)
                 else:
                     next_llm["provider"] = stored_llm.get("provider", current_base_provider)
+                updated_targets.append((oss_id, oss_id, next_oss, current_oss, oss_upd, True))
             else:
                 target_oss_or_mp = (
                     requested_profile_id
@@ -1599,14 +1622,16 @@ def save_llm_settings(
                         oss_id, settings_data, resolve_credentials=False
                     ) or {}
                     raw_saved = effective_raw_llm.get(oss_id) if isinstance(effective_raw_llm.get(oss_id), dict) else {}
-                    next_llm[oss_id] = _build_next_oss_section(
+                    next_oss = _build_next_oss_section(
                         oss_id,
                         oss_upd,
                         current_oss,
                         validation_mode=_resolve_url_validation_mode(raw_validation_mode, raw_saved),
                     )
+                    next_llm[oss_id] = next_oss
                     if not saved_profile_id and requested_base_provider == oss_id:
                         saved_profile_id = oss_id
+                    updated_targets.append((oss_id, oss_id, next_oss, current_oss, oss_upd, True))
             if requested_base_provider in OSS_PROVIDER_IDS or custom_mp_provider_id:
                 next_llm.pop("active_provider_profile_id", None)
             if not updated_targets and raw_provider is not None:
@@ -1713,12 +1738,13 @@ def save_llm_settings(
                     if affected and affected not in revoked_endpoints:
                         revoked_endpoints.append(affected)
 
-        _upsert_llm_history(
-            settings_data,
-            section_provider,
-            section,
-            profile_id=target_profile_id if is_valid_provider_profile_id(target_profile_id) else "",
-        )
+        if section_provider not in OSS_PROVIDER_IDS:
+            _upsert_llm_history(
+                settings_data,
+                section_provider,
+                section,
+                profile_id=target_profile_id if is_valid_provider_profile_id(target_profile_id) else "",
+            )
 
     committed = _commit_credential_changes(credential_changes, scope_changes, settings_data, after_publish)
     if isinstance(committed, dict) and saved_profile_id:

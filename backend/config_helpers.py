@@ -418,6 +418,8 @@ def _scoped_vault_names(provider: str, base_url: str) -> tuple[str, ...]:
         "anthropic": "ANTHROPIC_API_KEY",
         "custom": "CUSTOM_API_KEY",
         "openai": "OPENAI_API_KEY",
+        "ollama": "OLLAMA_API_KEY",
+        "lmstudio": "LMSTUDIO_API_KEY",
     }.get(provider, "OPENAI_API_KEY")
     names: list[str] = []
     for candidate in _provider_key_base_url_candidates(base_url):
@@ -510,11 +512,22 @@ def _provider_api_key_for_base_url(provider: str, base_url: str) -> str:
     if provider == "custom":
         return _custom_provider_api_key(base_url)
 
-    env_name = "ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY"
+    env_name = {
+        "anthropic": "ANTHROPIC_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "ollama": "OLLAMA_API_KEY",
+        "lmstudio": "LMSTUDIO_API_KEY",
+    }.get(provider, "OPENAI_API_KEY")
     for scoped_name in _scoped_vault_names(provider, base_url):
         scoped = os.getenv(scoped_name, "").strip() or _vault_api_key(scoped_name).strip()
         if _is_api_key_replacement(scoped):
             return scoped
+
+    if provider in {"ollama", "lmstudio"}:
+        saved = _vault_api_key(env_name).strip()
+        if _is_api_key_replacement(saved):
+            return saved
+        return ""
 
     if _global_provider_key_matches_base_url(provider, base_url):
         direct = os.getenv(env_name, "").strip()

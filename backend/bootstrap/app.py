@@ -549,6 +549,13 @@ class AppBootstrap:
                 await shutdown_environment_setups()
             except Exception as exc:
                 logger.debug("Environment setup shutdown error (harmless): %s", exc)
+            try:
+                from backend.official_agents import codex_pool
+
+                if codex_pool._DEFAULT_POOL is not None:
+                    await codex_pool._DEFAULT_POOL.aclose()
+            except Exception as exc:
+                logger.debug("Codex daemon pool shutdown error (harmless): %s", exc)
             self.shutdown_errors = list(shutdown_errors)
             raise_collected_errors("Application shutdown encountered cleanup error(s)", shutdown_errors)
         finally:

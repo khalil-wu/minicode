@@ -65,6 +65,23 @@ OSS_CONNECTION_TIMEOUT_SECONDS: float = 5.0
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
 
 
+_MAX_OSS_MODEL_NAME_CHARS: int = 256
+
+
+def _validate_oss_model_name(model: str) -> str:
+    """Validate a local OSS model identifier before passing it to CLI/HTTP endpoints."""
+    cleaned = str(model or "").strip()
+    if not cleaned:
+        raise ValueError("Model name must not be empty.")
+    if len(cleaned) > _MAX_OSS_MODEL_NAME_CHARS:
+        raise ValueError(f"Model name exceeds {_MAX_OSS_MODEL_NAME_CHARS} characters.")
+    if cleaned.startswith("-"):
+        raise ValueError("Model name must not start with '-'.")
+    if any(ch.isspace() or ord(ch) < 32 or ch == "\x7f" for ch in cleaned):
+        raise ValueError("Model name must not contain whitespace or control characters.")
+    return cleaned
+
+
 def is_oss_provider(provider_id: str) -> bool:
     return str(provider_id or "").strip().lower() in OSS_PROVIDER_IDS
 
@@ -454,6 +471,7 @@ def get_configured_model_provider_settings(
         _get_llm_section,
         _load_effective_settings_json,
         _normalize_proxy_mode,
+        _profile_api_key,
         resolve_context_window_details,
     )
 
@@ -509,6 +527,11 @@ def get_configured_model_provider_settings(
     raw_aws = merged.get("aws")
     aws_cfg = dict(raw_aws) if isinstance(raw_aws, Mapping) else None
 
+    stored_oss_key = (
+        _profile_api_key(lowered, base_url, profile_id=lowered)
+        if builtin_oss and base_url
+        else ""
+    )
     api_key = ""
     if resolve_credentials:
         if env_key:
@@ -517,6 +540,8 @@ def get_configured_model_provider_settings(
             api_key = experimental_bearer
         if not api_key and explicit_inline_key:
             api_key = explicit_inline_key
+        if not api_key and stored_oss_key:
+            api_key = stored_oss_key
         has_api_key = bool(api_key or command_auth is not None)
     else:
         # Strict redaction invariant: NEVER place environment secrets or bearer
@@ -525,8 +550,16 @@ def get_configured_model_provider_settings(
             (env_key and _has_env_or_vault_key(env_key))
             or experimental_bearer
             or explicit_inline_key
+            or stored_oss_key
             or command_auth is not None
         )
+    has_experimental_bearer_token = bool(experimental_bearer)
+    has_explicit_mp_auth = bool(
+        env_key
+        or has_experimental_bearer_token
+        or command_auth is not None
+        or aws_cfg is not None
+    )
 
     raw_http_headers = merged.get("http_headers") if "http_headers" in merged else merged.get("headers")
     raw_env_http_headers = merged.get("env_http_headers")
@@ -592,6 +625,8 @@ def get_configured_model_provider_settings(
         "display_name": display_name,
         "api_key": api_key,
         "has_api_key": has_api_key,
+        "has_experimental_bearer_token": has_experimental_bearer_token,
+        "has_explicit_mp_auth": has_explicit_mp_auth,
         "aws": aws_cfg,
         "command_auth": command_auth,
         "env_key": env_key,
@@ -687,6 +722,8 @@ def configured_model_provider_definitions(
         definition["supports_hosted_web_search"] = section["supports_hosted_web_search"]
         definition["env_key"] = section["env_key"]
         definition["env_key_instructions"] = section["env_key_instructions"]
+        definition["has_experimental_bearer_token"] = bool(section.get("has_experimental_bearer_token", False))
+        definition["has_explicit_mp_auth"] = bool(section.get("has_explicit_mp_auth", False))
         definition["dynamic_models_allowed"] = True
         if section["command_auth"] is not None:
             definition["command_auth"] = section["command_auth"]
@@ -986,6 +1023,7 @@ class OllamaClient:
         on_event: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
     ) -> None:
         """Pull `model`, raising on HTTP-200 embedded error payloads or premature EOF."""
+        clean_model = _validate_oss_model_name(model)
         async def _notify(event: dict[str, Any]) -> None:
             if on_event is None:
                 return
@@ -993,8 +1031,8 @@ class OllamaClient:
             if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
                 await result
 
-        await _notify({"type": "status", "status": f"Pulling model {model}..."})
-        async for event in self.pull_model_stream(model):
+        await _notify({"type": "status", "status": f"Pulling model {clean_model}..."})
+        async for event in self.pull_model_stream(clean_model):
             await _notify(event)
             event_type = event.get("type")
             if event_type == "success":
@@ -1124,13 +1162,14 @@ class LMStudioClient:
         )
 
     async def download_model(self, model: str, *, home_dir: str | Path | None = None) -> None:
-        """Download a model via `lms get --yes <model>`."""
+        """Download a model via `lms get --yes <model>` after validating model identifier."""
+        clean_model = _validate_oss_model_name(model)
         lms = self.find_lms(home_dir=home_dir)
         proc = await asyncio.create_subprocess_exec(
             lms,
             "get",
             "--yes",
-            model,
+            clean_model,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -1161,7 +1200,8 @@ async def ensure_local_oss_model_ready(
     section = get_configured_model_provider_settings(
         clean_provider, settings_data, resolve_credentials=True
     )
-    target_model = str(model or (section.get("model") if section else "") or DEFAULT_OSS_MODEL).strip()
+    raw_target_model = str(model or (section.get("model") if section else "") or DEFAULT_OSS_MODEL).strip()
+    target_model = _validate_oss_model_name(raw_target_model) if raw_target_model else ""
     if clean_provider == OLLAMA_OSS_PROVIDER_ID:
         client = await OllamaClient.try_from_settings(
             settings_data,

@@ -326,6 +326,13 @@ class ModelRuntime:
             ):
                 if field_name in overrides:
                     definition[field_name] = overrides[field_name]
+            if overrides.get("experimental_bearer_token"):
+                definition["has_experimental_bearer_token"] = True
+            if any(
+                overrides.get(k)
+                for k in ("env_key", "experimental_bearer_token", "command_auth", "aws")
+            ):
+                definition["has_explicit_mp_auth"] = True
             if "external_web_access" in overrides:
                 definition["supports_hosted_web_search"] = bool(overrides["external_web_access"])
             elif overrides.get("supports_standalone_web_search") and definition.get("supports_hosted_web_search") is None:
@@ -3340,12 +3347,48 @@ class ModelRuntime:
                 **({"env": environment} if environment else {}),
                 "source": "stored credential",
             }
+        base = self._base_providers.get(clean_id, {})
+        if isinstance(base, Mapping) and base.get("has_explicit_mp_auth"):
+            from backend.llm.oss_providers import resolve_configured_model_provider_credentials
+
+            resolved_mp = resolve_configured_model_provider_credentials(
+                clean_id,
+                self._settings_snapshot,
+            )
+            if resolved_mp is not None:
+                uses_non_key_auth = (
+                    resolved_mp.get("command_auth") is not None
+                    or resolved_mp.get("aws") is not None
+                )
+                mp_api_key = "" if uses_non_key_auth else str(resolved_mp.get("api_key") or "")
+                headers = _merge_headers(
+                    self._resolve_provider_headers(clean_id),
+                    resolved_mp.get("headers") or {},
+                )
+                if self._auth_header_enabled(clean_id) and not uses_non_key_auth:
+                    if not mp_api_key:
+                        raise ProviderRegistrationError(
+                            "auth_header requires a resolved API key"
+                        )
+                    headers = _merge_headers(
+                        headers,
+                        {"Authorization": f"Bearer {mp_api_key}"},
+                    )
+                auth_payload: dict[str, Any] = {}
+                if mp_api_key:
+                    auth_payload["api_key"] = mp_api_key
+                if headers:
+                    auth_payload["headers"] = headers
+                return {
+                    "auth": auth_payload,
+                    "source": "configured model provider",
+                }
         raw_key = self._raw_api_key(clean_id)
         if not raw_key or not _config_value_is_configured(raw_key):
-            base = self._base_providers.get(clean_id, {})
             if isinstance(base, Mapping) and (
                 base.get("dynamic_models_allowed")
                 or base.get("env_key")
+                or base.get("has_experimental_bearer_token")
                 or base.get("command_auth") is not None
                 or base.get("env_http_headers")
             ):

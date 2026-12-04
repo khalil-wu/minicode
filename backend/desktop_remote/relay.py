@@ -234,7 +234,14 @@ class Relay:
                             and self.preview_port_validator is not None
                             and not self.preview_port_validator(port)
                         ):
-                            raise ValueError("remote desktop stream target is not an owned loopback port")
+                            # Reject only this disallowed/stale preview stream without tearing
+                            # down the whole SSH remote desktop relay session.
+                            await self.send({
+                                "type": "error",
+                                "id": stream_id,
+                                "error": "remote desktop stream target is not an owned loopback port",
+                            })
+                            continue
                         stream = self._new_stream(stream_id)
                         self._task(stream, self._connect(stream, host, port), "connect")
                         continue

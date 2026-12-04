@@ -38,13 +38,58 @@ def _pool_key(spec: dict[str, Any], loop: asyncio.AbstractEventLoop) -> tuple[An
     return (owner_id, command, args, cwd, _env_digest(spec.get("env")), id(loop))
 
 
+_CRITICAL_CODEX_METHODS: frozenset[str] = frozenset({
+    "_transport/closed",
+    "turn/completed",
+    "turn/started",
+    "item/started",
+    "item/completed",
+    "error",
+})
+
+
+def _is_critical_codex_message(message: dict[str, Any]) -> bool:
+    if not isinstance(message, dict):
+        return False
+    if "id" in message:
+        return True
+    return str(message.get("method") or "") in _CRITICAL_CODEX_METHODS
+
+
 def _push_subscriber_message(queue: asyncio.Queue[dict[str, Any]], message: dict[str, Any]) -> None:
     try:
         queue.put_nowait(message)
+        return
     except asyncio.QueueFull:
-        with suppress(asyncio.QueueEmpty):
-            queue.get_nowait()
-        queue.put_nowait(message)
+        pass
+    is_critical = _is_critical_codex_message(message)
+    internal = getattr(queue, "_queue", None)
+    if internal is not None:
+        # Prefer evicting the oldest non-critical delta frame so approvals,
+        # item boundaries, and turn/completed are never silently lost.
+        for idx, queued in enumerate(internal):
+            if not _is_critical_codex_message(queued):
+                del internal[idx]
+                queue.put_nowait(message)
+                return
+        if not is_critical:
+            # Queue contains only critical frames; shed this streaming delta.
+            return
+        # Both queue and incoming frame are critical: bypass soft cap by one
+        # slot rather than deadlocking the turn on a dropped terminal/approval frame.
+        internal.append(message)
+        getters = getattr(queue, "_getters", None)
+        while getters:
+            waiter = getters.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+                break
+        return
+    if not is_critical:
+        return
+    with suppress(asyncio.QueueEmpty):
+        queue.get_nowait()
+    queue.put_nowait(message)
 
 
 @dataclass
@@ -54,10 +99,18 @@ class CodexSessionLease:
     client: CodexClient
     notifications: asyncio.Queue[dict[str, Any]]
     pooled: bool
-    _invalidate_cb: Callable[[], Awaitable[None]]
+    _invalidate_cb: Callable[[bool], Awaitable[None]]
+    _active_turns_cb: Callable[[], int] = field(default=lambda: 1)
+    _bind_turn_cb: Callable[[str, str], None] = field(default=lambda _t, _u: None)
 
-    async def invalidate(self) -> None:
-        await self._invalidate_cb()
+    def bind_turn(self, thread_id: str, turn_id: str) -> None:
+        self._bind_turn_cb(thread_id, turn_id)
+
+    def active_turn_count(self) -> int:
+        return int(self._active_turns_cb())
+
+    async def invalidate(self, *, force: bool = False) -> None:
+        await self._invalidate_cb(force)
 
 
 @dataclass
@@ -68,6 +121,7 @@ class _PooledCodexEntry:
     client: CodexClient
     on_transport_closed: Callable[[_PooledCodexEntry], None]
     subscribers: list[asyncio.Queue[dict[str, Any]]] = field(default_factory=list)
+    subscriber_bindings: dict[asyncio.Queue[dict[str, Any]], tuple[str, str]] = field(default_factory=dict)
     active_turns: int = 0
     last_used: float = field(default_factory=time.monotonic)
     pump_task: asyncio.Task[None] | None = None
@@ -95,6 +149,32 @@ class _PooledCodexEntry:
         for queue in list(self.subscribers):
             _push_subscriber_message(queue, message)
 
+    def _route_server_request(self, message: dict[str, Any]) -> list[asyncio.Queue[dict[str, Any]]]:
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        req_thread = params.get("threadId")
+        req_turn = params.get("turnId")
+        subs = list(self.subscribers)
+        if not subs:
+            return []
+        if req_thread is not None or req_turn is not None:
+            matched: list[asyncio.Queue[dict[str, Any]]] = []
+            for q in subs:
+                bound = self.subscriber_bindings.get(q)
+                if bound is None:
+                    continue
+                b_thread, b_turn = bound
+                if (req_thread is None or b_thread == req_thread) and (req_turn is None or b_turn == req_turn):
+                    matched.append(q)
+            if matched:
+                return matched
+            # Fall back to unbound subscribers (e.g. during turn/start handoff)
+            unbound = [q for q in subs if q not in self.subscriber_bindings]
+            if unbound:
+                return unbound
+            return []
+        # Server request lacks threadId/turnId: route only when a single subscriber owns the daemon
+        return subs if len(subs) == 1 else []
+
     async def _pump(self) -> None:
         closed_payload = {"method": "_transport/closed", "params": {"message": "Codex daemon closed"}}
         try:
@@ -103,6 +183,20 @@ class _PooledCodexEntry:
                 if message.get("method") == "_transport/closed":
                     self._notify_closed_once(message)
                     break
+                if "id" in message:
+                    targets = self._route_server_request(message)
+                    if targets:
+                        for queue in targets:
+                            _push_subscriber_message(queue, message)
+                    else:
+                        # No unambiguous turn owner on a shared daemon: reply once with -32601
+                        # rather than broadcasting and causing concurrent turns to race.
+                        with suppress(Exception):
+                            await self.client.respond(
+                                message["id"],
+                                error={"code": -32601, "message": "Unsupported client request"},
+                            )
+                    continue
                 for queue in list(self.subscribers):
                     _push_subscriber_message(queue, message)
         except asyncio.CancelledError:
@@ -184,7 +278,7 @@ class CodexDaemonPool:
         if not should_use_codex_pool(spec):
             invalidated = False
             async with open_official_agent(spec) as client:
-                async def _invalidate_ephemeral() -> None:
+                async def _invalidate_ephemeral(_force: bool = False) -> None:
                     nonlocal invalidated
                     invalidated = True
                     await client.close()
@@ -243,28 +337,45 @@ class CodexDaemonPool:
             await stale_entry.close()
 
         invalidated = False
+        force_close = False
 
-        async def _invalidate_pooled() -> None:
-            nonlocal invalidated
+        async def _invalidate_pooled(force: bool = False) -> None:
+            nonlocal invalidated, force_close
             invalidated = True
+            if force:
+                force_close = True
+            # Never tear down a shared daemon while other concurrent turns are active,
+            # unless the underlying transport itself died (force=True).
+            if not force and entry.active_turns > 1:
+                with suppress(ValueError):
+                    entry.subscribers.remove(subscriber)
+                entry.subscriber_bindings.pop(subscriber, None)
+                return
             if self._entries.get(key) is entry:
                 self._entries.pop(key, None)
             await entry.close()
+
+        def _bind_turn(thread_id: str, turn_id: str) -> None:
+            entry.subscriber_bindings[subscriber] = (str(thread_id), str(turn_id))
 
         lease = CodexSessionLease(
             client=entry.client,
             notifications=subscriber,
             pooled=True,
             _invalidate_cb=_invalidate_pooled,
+            _active_turns_cb=lambda: entry.active_turns,
+            _bind_turn_cb=_bind_turn,
         )
         try:
             yield lease
         finally:
             with suppress(ValueError):
                 entry.subscribers.remove(subscriber)
+            entry.subscriber_bindings.pop(subscriber, None)
             entry.active_turns = max(0, entry.active_turns - 1)
             entry.last_used = time.monotonic()
-            if invalidated or not entry.is_healthy():
+            should_close = force_close or not entry.is_healthy() or (invalidated and entry.active_turns == 0)
+            if should_close:
                 if self._entries.get(key) is entry:
                     self._entries.pop(key, None)
                 await entry.close()
