@@ -1,5 +1,6 @@
 "use strict";
 
+const fs = require("node:fs");
 const path = require("node:path");
 const desktopPreferences = require("./preferences");
 
@@ -47,6 +48,8 @@ let forceKillExitTimeoutMs = PTY_FORCE_KILL_EXIT_TIMEOUT_MS;
 let outputBatchMs = PTY_OUTPUT_BATCH_MS;
 let outputBatchFlushChars = PTY_OUTPUT_BATCH_FLUSH_CHARS;
 let immediateBurstChunks = PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS;
+let backpressureHighWaterChars = PTY_BACKPRESSURE_HIGH_WATER_CHARS;
+let backpressureLowWaterChars = PTY_BACKPRESSURE_LOW_WATER_CHARS;
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -73,6 +76,12 @@ function init(deps) {
   immediateBurstChunks = Number.isFinite(deps.immediateBurstChunks)
     ? Math.max(0, Math.floor(deps.immediateBurstChunks))
     : PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS;
+  backpressureHighWaterChars = Number.isFinite(deps.backpressureHighWaterChars)
+    ? Math.max(outputBatchFlushChars, Math.floor(deps.backpressureHighWaterChars))
+    : PTY_BACKPRESSURE_HIGH_WATER_CHARS;
+  backpressureLowWaterChars = Number.isFinite(deps.backpressureLowWaterChars)
+    ? Math.max(0, Math.min(backpressureHighWaterChars, Math.floor(deps.backpressureLowWaterChars)))
+    : Math.min(PTY_BACKPRESSURE_LOW_WATER_CHARS, backpressureHighWaterChars);
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +170,50 @@ function clearSessionTimers(session) {
   }
 }
 
-function flushSessionOutput(sessionId, session) {
+function dequeuePendingBatch(session, maxChars) {
+  const startCursor = session.pendingStartCursor;
+  if (maxChars == null || session.pendingChars <= maxChars) {
+    const data = session.pendingChunks.length === 1
+      ? session.pendingChunks[0]
+      : session.pendingChunks.join("");
+    session.pendingChunks = [];
+    session.pendingChars = 0;
+    session.pendingStartCursor = null;
+    return { data, startCursor, endCursor: startCursor + data.length };
+  }
+  const parts = [];
+  let remaining = maxChars;
+  let taken = 0;
+  while (remaining > 0 && session.pendingChunks.length > 0) {
+    const head = session.pendingChunks[0];
+    if (head.length <= remaining) {
+      parts.push(session.pendingChunks.shift());
+      remaining -= head.length;
+      taken += head.length;
+    } else {
+      parts.push(detachSlicedString(head.slice(0, remaining)));
+      session.pendingChunks[0] = detachSlicedString(head.slice(remaining));
+      taken += remaining;
+      remaining = 0;
+    }
+  }
+  const data = parts.length === 1 ? parts[0] : parts.join("");
+  const endCursor = startCursor + taken;
+  session.pendingChars = Math.max(0, session.pendingChars - taken);
+  session.pendingStartCursor = session.pendingChars > 0 ? endCursor : null;
+  return { data, startCursor, endCursor };
+}
+
+function scheduleSessionFlush(sessionId, session) {
+  if (!session || session.flushTimer || !session.pendingChunks || session.pendingChunks.length === 0) return;
+  session.flushTimer = setTimeout(() => {
+    session.flushTimer = null;
+    flushSessionOutput(sessionId, session);
+  }, outputBatchMs);
+  session.flushTimer.unref?.();
+}
+
+function flushSessionOutput(sessionId, session, { drainAll = false } = {}) {
   if (!session) return false;
   if (session.flushTimer) {
     clearTimeout(session.flushTimer);
@@ -174,27 +226,23 @@ function flushSessionOutput(sessionId, session) {
     }
     return false;
   }
-  const merged = session.pendingChunks.length === 1
-    ? session.pendingChunks[0]
-    : session.pendingChunks.join("");
-  const startCursor = session.pendingStartCursor;
-  const endCursor = startCursor + merged.length;
-  session.pendingChunks = [];
-  session.pendingChars = 0;
-  session.pendingStartCursor = null;
+  const batch = dequeuePendingBatch(session, drainAll || outputBatchMs === 0 ? null : outputBatchFlushChars);
   const wc = getSendTarget(session);
   if (wc) {
     wc.send("minicode:pty:data", {
       sessionId,
       conversationId: session.conversationId,
-      data: merged,
-      startCursor,
-      endCursor,
+      data: batch.data,
+      startCursor: batch.startCursor,
+      endCursor: batch.endCursor,
     });
   }
-  if (session.pausedForBackpressure && session.pendingChars <= PTY_BACKPRESSURE_LOW_WATER_CHARS) {
+  if (session.pausedForBackpressure && session.pendingChars <= backpressureLowWaterChars) {
     session.pausedForBackpressure = false;
     try { session.process?.resume?.(); } catch {}
+  }
+  if (!drainAll && session.pendingChars > 0) {
+    scheduleSessionFlush(sessionId, session);
   }
   return true;
 }
@@ -214,7 +262,7 @@ function appendSessionOutput(sessionId, session, data, emit = true, { immediate 
       && text.length <= PTY_OUTPUT_IMMEDIATE_MAX_CHARS
     );
   if (canSendImmediately) {
-    if (session.pendingChunks.length > 0) flushSessionOutput(sessionId, session);
+    if (session.pendingChunks.length > 0) flushSessionOutput(sessionId, session, { drainAll: true });
     const wc = getSendTarget(session);
     if (wc) {
       wc.send("minicode:pty:data", {
@@ -243,24 +291,14 @@ function appendSessionOutput(sessionId, session, data, emit = true, { immediate 
   session.pendingChunks.push(text);
   session.pendingChars += text.length;
   if (
-    session.pendingChars >= PTY_BACKPRESSURE_HIGH_WATER_CHARS
+    session.pendingChars >= backpressureHighWaterChars
     && !session.pausedForBackpressure
     && typeof session.process?.pause === "function"
   ) {
     session.pausedForBackpressure = true;
     try { session.process.pause(); } catch {}
   }
-  if (session.pendingChars >= outputBatchFlushChars) {
-    flushSessionOutput(sessionId, session);
-    return;
-  }
-  if (!session.flushTimer) {
-    session.flushTimer = setTimeout(() => {
-      session.flushTimer = null;
-      flushSessionOutput(sessionId, session);
-    }, outputBatchMs);
-    session.flushTimer.unref?.();
-  }
+  scheduleSessionFlush(sessionId, session);
 }
 
 function pruneExitedSessions(now = Date.now()) {
@@ -383,7 +421,7 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
   ptyProcess.onExit(({ exitCode, signal }) => {
     if (ptySessions.get(sessionId) !== session || session.exitSettled) return;
     // Flush any queued output before appending the exit banner so ordering stays exact.
-    flushSessionOutput(sessionId, session);
+    flushSessionOutput(sessionId, session, { drainAll: true });
     // Never normalize a signal/unknown termination into a fake code 0.
     const hasRealExitCode = Number.isFinite(exitCode) && !signal;
     const exitLabel = hasRealExitCode
@@ -570,7 +608,7 @@ async function killSession(sessionId, conversationId, windowInstanceId) {
   const session = ptySessions.get(sessionId);
   if (isOwnedBy(session, conversationId, windowInstanceId)) {
     if (!await terminateSession(sessionId, session)) return false;
-    flushSessionOutput(sessionId, session);
+    flushSessionOutput(sessionId, session, { drainAll: true });
     clearSessionTimers(session);
     if (ptySessions.get(sessionId) === session) ptySessions.delete(sessionId);
     return true;
@@ -578,10 +616,37 @@ async function killSession(sessionId, conversationId, windowInstanceId) {
   return false;
 }
 
-async function restartSession(sessionId, conversationId, windowInstanceId) {
+function resolveRestartCwd(fallbackCwd, options) {
+  if (options === undefined || options === null) return fallbackCwd;
+  let requestedCwd;
+  if (typeof options === "string") {
+    requestedCwd = options;
+  } else if (typeof options === "object" && !Array.isArray(options)) {
+    if (options.cwd === undefined || options.cwd === null) return fallbackCwd;
+    requestedCwd = options.cwd;
+  } else {
+    throw new Error("Terminal restart options must be a cwd path string or options object.");
+  }
+  if (typeof requestedCwd !== "string" || !requestedCwd.trim()) {
+    throw new Error("Terminal cwd must be a path string.");
+  }
+  const resolvedCwd = resolveTerminalCwd(requestedCwd);
+  let stat;
+  try {
+    stat = fs.statSync(resolvedCwd);
+  } catch {
+    throw new Error(`Terminal cwd does not exist: ${resolvedCwd}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Terminal cwd is not a directory: ${resolvedCwd}`);
+  }
+  return resolvedCwd;
+}
+
+async function restartSession(sessionId, conversationId, windowInstanceId, options) {
   const session = ptySessions.get(sessionId);
   if (!isOwnedBy(session, conversationId, windowInstanceId)) return null;
-  const cwd = session.cwd;
+  const cwd = resolveRestartCwd(session.cwd, options);
   appendDesktopLog(`[desktop] restarting pty ${sessionId} for ${conversationId}`);
   if (!await killSession(sessionId, conversationId, windowInstanceId)) return null;
   try {

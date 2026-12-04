@@ -23,7 +23,7 @@ namespace MiniCode {
     static bool Active;
     static bool Suspended;
 
-    class Shortcut { public uint Vk; public uint Modifiers; public int Id; public bool Bare; }
+    class Shortcut { public uint Vk; public uint Modifiers; public int Id; public bool Bare; public bool SideSpecific; }
     delegate IntPtr HookProc(int code, IntPtr message, IntPtr data);
     [StructLayout(LayoutKind.Sequential)] struct KeyboardData { public uint vk, scan, flags, time; public UIntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] struct Message { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; }
@@ -53,9 +53,9 @@ namespace MiniCode {
     static void Emit(object value) { lock(OutputLock) { Console.WriteLine(Json.Serialize(value)); Console.Out.Flush(); } }
     static uint LogicalKey(uint vk) { return vk == 162 || vk == 163 ? 17u : vk == 160 || vk == 161 ? 16u : vk == 164 || vk == 165 ? 18u : vk == 92 ? 91u : vk; }
     static bool IsSideSpecificModifierVk(uint vk) { return vk == 160u || vk == 161u || vk == 162u || vk == 163u || vk == 164u || vk == 165u || vk == 92u; }
-    static bool MatchesShortcutVk(uint rawVk, uint shortcutVk) {
-      if (IsSideSpecificModifierVk(shortcutVk)) return rawVk == shortcutVk;
-      return LogicalKey(rawVk) == shortcutVk;
+    static bool MatchesShortcutVk(uint rawVk, Shortcut shortcut) {
+      if (shortcut.SideSpecific || IsSideSpecificModifierVk(shortcut.Vk)) return rawVk == shortcut.Vk;
+      return LogicalKey(rawVk) == shortcut.Vk;
     }
     static uint Modifiers() {
       return ((GetAsyncKeyState(18) & 0x8000) != 0 ? 1u : 0u) | ((GetAsyncKeyState(17) & 0x8000) != 0 ? 2u : 0u)
@@ -103,14 +103,17 @@ namespace MiniCode {
           NonModifierKeys.Remove(rawVk);
         }
       }
-      if (IgnoreUntilUp.Contains(rawVk) || IgnoreUntilUp.Contains(vk)) {
-        if (up) { IgnoreUntilUp.Remove(rawVk); IgnoreUntilUp.Remove(vk); }
+      if (IgnoreUntilUp.Contains(rawVk) || (rawVk != 92u && IgnoreUntilUp.Contains(vk))) {
+        if (up) {
+          IgnoreUntilUp.Remove(rawVk);
+          if (rawVk != 92u) IgnoreUntilUp.Remove(vk);
+        }
         return CallNextHookEx(Hook, code, message, pointer);
       }
       if (Active && !Suspended && vk == 27 && down) { Emit(new { kind="escape" }); return new IntPtr(1); }
       foreach (var entry in Shortcuts) {
         Shortcut shortcut = entry.Value;
-        if (!MatchesShortcutVk(rawVk, shortcut.Vk)) continue;
+        if (!MatchesShortcutVk(rawVk, shortcut)) continue;
         if (shortcut.Bare) {
           if (up) {
             CancelledUntilUp.Remove(entry.Key);
@@ -149,7 +152,8 @@ namespace MiniCode {
       foreach (string name in new [] {"hold", "toggle"}) {
         object raw = command[name]; if (raw == null) continue;
         var value = (Dictionary<string, object>)raw;
-        result[name] = new Shortcut { Vk=Convert.ToUInt32(value["vk"]), Modifiers=Convert.ToUInt32(value["modifiers"]), Bare=(bool)value["bare"], Id=id++ };
+        bool sideSpecific = value.ContainsKey("sideSpecific") && value["sideSpecific"] != null && Convert.ToBoolean(value["sideSpecific"]);
+        result[name] = new Shortcut { Vk=Convert.ToUInt32(value["vk"]), Modifiers=Convert.ToUInt32(value["modifiers"]), Bare=(bool)value["bare"], SideSpecific=sideSpecific, Id=id++ };
       }
       return result;
     }
@@ -166,7 +170,15 @@ namespace MiniCode {
       IgnorePressedKeys();
     }
     static void IgnorePressedKeys() {
-      foreach (var entry in Shortcuts) if ((GetAsyncKeyState((int)entry.Value.Vk) & 0x8000) != 0) IgnoreUntilUp.Add(entry.Value.Vk);
+      foreach (var entry in Shortcuts) {
+        Shortcut shortcut = entry.Value;
+        if (!shortcut.SideSpecific && shortcut.Vk == 91u) {
+          if ((GetAsyncKeyState(91) & 0x8000) != 0) IgnoreUntilUp.Add(91u);
+          if ((GetAsyncKeyState(92) & 0x8000) != 0) IgnoreUntilUp.Add(92u);
+        } else if ((GetAsyncKeyState((int)shortcut.Vk) & 0x8000) != 0) {
+          IgnoreUntilUp.Add(shortcut.Vk);
+        }
+      }
     }
     static void SetSuspended(bool value) {
       if (Suspended == value) return;

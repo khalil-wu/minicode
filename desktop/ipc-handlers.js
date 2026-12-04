@@ -1239,15 +1239,8 @@ function registerIpcHandlers() {
     }
     const hostId = isHostScopedKind ? request.hostId ?? record.remoteHostId ?? "local" : "local";
     const sameHost = hostId === (record.remoteHostId ?? "local");
-    if (request.kind === "hook" && hostId !== "local") {
-      if (sameHost && !request.editorWorkspaceRoot) {
-        throw new Error("Remote settings paths cannot be opened by the local file manager.");
-      }
-      if (!sameHost) {
-        // Validate remote host connectivity via remote runtime before rejecting local opening.
-        ctx.getRemoteDesktop().settingsRuntime(hostId, ctx.getBackendRuntimeConfig());
-        throw new Error("Remote settings paths cannot be opened by the local file manager.");
-      }
+    if (request.kind === "hook" && hostId !== "local" && sameHost && !request.editorWorkspaceRoot) {
+      throw new Error("Remote settings paths cannot be opened by the local file manager.");
     }
     if (request.kind === "hook" && hostId === "local" && record.remoteHostId) {
       throw new Error("Remote settings paths cannot be opened by the local file manager.");
@@ -1293,13 +1286,16 @@ function registerIpcHandlers() {
           }
           return { openInEditor: true, path: target.path, workspaceRoot: ["config", "hook"].includes(request.kind) ? request.editorWorkspaceRoot : target.workspace_root };
         }
-        if (request.kind === "hook") {
-          throw new Error("Remote settings paths cannot be opened by the local file manager.");
-        }
         const targetWindow = await ctx.createNewWindow({
           remoteHostId: hostId === "local" ? null : hostId,
           runtime: hostId === "local" ? null : runtime,
-          initialSettingsTarget: { scopeId: request.scopeId ?? "user" },
+          initialSettingsTarget: request.kind === "hook"
+            ? {
+              kind: "hook",
+              hookKey: request.hookKey,
+              ...(request.workspaceRoot ? { workspaceRoot: request.workspaceRoot } : {}),
+            }
+            : { scopeId: request.scopeId ?? "user" },
         });
         ctx.focusMainWindow(targetWindow);
         return true;
@@ -1789,8 +1785,8 @@ function registerIpcHandlers() {
     return ptyManager.killSession(sessionId, conversationId, getWindowInstanceId(_event));
   }));
 
-  ipcMain.handle("minicode:pty:restart", withMainSender("minicode:pty:restart", (_event, sessionId, conversationId) => {
-    return ptyManager.restartSession(sessionId, conversationId, getWindowInstanceId(_event));
+  ipcMain.handle("minicode:pty:restart", withMainSender("minicode:pty:restart", (_event, sessionId, conversationId, options) => {
+    return ptyManager.restartSession(sessionId, conversationId, getWindowInstanceId(_event), options);
   }));
 
   ipcMain.handle("minicode:pty:killConversation", withMainSender("minicode:pty:killConversation", (_event, conversationId, preserveHistory) => {

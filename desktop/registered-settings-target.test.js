@@ -482,24 +482,33 @@ test("workspace folder opening uses the authenticated registered boundary and lo
 
 test("remote hook and remote config targets never query the local backend or fall through to local shell.openPath", async t => {
   const fixture = await settingsFixture(t);
-  await fixture.addRemote({ platform: "linux", file: "/home/lab/.minicode/hooks.json" });
+  const remoteRuntime = await fixture.addRemote({ platform: "linux", file: "/home/lab/.minicode/hooks.json" });
 
-  // 1. Local window asking to open a remote host's hook rejects local opening without querying local backend
-  await assert.rejects(
-    fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "connected-host" }),
-    /Remote settings paths cannot be opened/,
+  // 1. Local window asking to open a connected remote host's hook opens the remote window via remote runtime
+  assert.equal(
+    await fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "connected-host" }),
+    true,
   );
-  assert.deepEqual(fixture.requests, []);
+  assert.equal(fixture.requests.at(-1).host, "connected-host");
+  assert.equal(fixture.requests.at(-1).url.searchParams.get("kind"), "hook");
+  assert.equal(fixture.requests.at(-1).url.searchParams.get("hook_key"), "profile-key");
+  assert.equal(fixture.requests.at(-1).url.searchParams.has("editor_workspace_root"), false);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(fixture.createdWindows)),
+    [{ remoteHostId: "connected-host", runtime: remoteRuntime, initialSettingsTarget: { kind: "hook", hookKey: "profile-key" } }],
+  );
+  assert.deepEqual(fixture.focusedWindows, [{ id: "actual-target-window" }]);
   assert.deepEqual(fixture.opened, []);
   assert.deepEqual(fixture.preferredOpened, []);
 
   // 2. Disconnected remote host reports disconnection rather than falling back to local
+  const requestCountBeforeOffline = fixture.requests.length;
   fixture.remoteDesktop.hosts.hosts.set("offline-host", { closed: false, status: "disconnected", connection: { id: "offline-host", kind: "ssh" } });
   await assert.rejects(
     fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "offline-host" }),
     /settings host is disconnected/,
   );
-  assert.deepEqual(fixture.requests, []);
+  assert.equal(fixture.requests.length, requestCountBeforeOffline);
   assert.deepEqual(fixture.opened, []);
 
   // 3. Same-host remote window with editorWorkspaceRoot opens remote hook in built-in editor via remote runtime

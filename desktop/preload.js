@@ -388,7 +388,11 @@ const runtimeConfig = {
       write: (sessionId, data, conversationId) => ipcRenderer.invoke("minicode:pty:write", sessionId, data, conversationId),
       resize: (sessionId, cols, rows, conversationId) => ipcRenderer.invoke("minicode:pty:resize", sessionId, cols, rows, conversationId),
       kill: (sessionId, conversationId) => ipcRenderer.invoke("minicode:pty:kill", sessionId, conversationId),
-      restart: (sessionId, conversationId) => ipcRenderer.invoke("minicode:pty:restart", sessionId, conversationId),
+      restart: (sessionId, conversationId, options) => (
+        options === undefined
+          ? ipcRenderer.invoke("minicode:pty:restart", sessionId, conversationId)
+          : ipcRenderer.invoke("minicode:pty:restart", sessionId, conversationId, options)
+      ),
       killConversation: (conversationId, preserveHistory = false) => ipcRenderer.invoke("minicode:pty:killConversation", conversationId, preserveHistory),
       list: (conversationId) => ipcRenderer.invoke("minicode:pty:list", conversationId),
       snapshot: (sessionId, maxChars, conversationId) => ipcRenderer.invoke("minicode:pty:snapshot", sessionId, maxChars, conversationId),

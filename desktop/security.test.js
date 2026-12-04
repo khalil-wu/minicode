@@ -760,3 +760,25 @@ test("desktop package extraResources exclude Python caches and test artifacts fr
     }
   }
 });
+
+test("linux bwrap protected read metadata names match exact cross-layer contract order", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "native-network", "linux", "read_metadata_names.rs"),
+    "utf8",
+  );
+  const block = source.match(/const\s+MINICODE_READ_METADATA_NAMES[\s\S]*?=\s*&\[([\s\S]*?)\];/);
+  assert.ok(block, "MINICODE_READ_METADATA_NAMES slice definition must exist");
+  const names = Array.from(block[1].matchAll(/"([^"]+)"/g), match => match[1]);
+  assert.deepEqual(names, [
+    ".git",
+    ".minicode",
+    ".codex",
+    ".agents",
+    ".aws",
+    ".mcp.json",
+    ".gitconfig",
+    ".gitmodules",
+    "settings.json",
+    "settings.local.json",
+  ]);
+});

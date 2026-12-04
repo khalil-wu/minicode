@@ -9,7 +9,7 @@ const { randomUUID } = require("node:crypto");
 const { platform } = require("node:process");
 const { atomicWriteTextSync } = require("./utils");
 const { attachGuestAutofill } = require("./browser-autofill");
-const { permissionDocument, browserUseDecision, browserUseState, updateBrowserUsePermissions } = require("./browser-use-permissions");
+const { permissionDocument, browserUseDecision, browserUseState, updateBrowserUsePermissions, readBrowserUseRequirements } = require("./browser-use-permissions");
 const { rawCdpSubjectUrls } = require("./browser-cdp-policy");
 const {
   webMcpExpression,
@@ -37,6 +37,7 @@ let getShortcutPreferences = require("./preferences").getPreferences;
 let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
 let assessBrowserNavigationPolicy = null;
+let getBrowserUseRequirements = () => readBrowserUseRequirements();
 let isOwnedPreviewUrl = () => false;
 let lookupHostAddresses = (host) => dns.lookup(host, { all: true, verbatim: true });
 let views = new Map();
@@ -227,6 +228,9 @@ function init(deps = {}) {
   if (typeof deps.assessBrowserNavigationPolicy === "function") {
     assessBrowserNavigationPolicy = deps.assessBrowserNavigationPolicy;
   }
+  if (typeof deps.getBrowserUseRequirements === "function") {
+    getBrowserUseRequirements = deps.getBrowserUseRequirements;
+  }
   if (typeof deps.isOwnedPreviewUrl === "function") isOwnedPreviewUrl = deps.isOwnedPreviewUrl;
   if (typeof deps.lookupHostAddresses === "function") lookupHostAddresses = deps.lookupHostAddresses;
   if (typeof deps.browserSettingsPath === "string" && deps.browserSettingsPath !== browserSettingsPath) {
@@ -397,8 +401,9 @@ function saveBrowserSettings(settings) {
   atomicWriteTextSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`);
   if (canonicalJson(permissionDocument(browserSettings)) !== canonicalJson(permissionDocument(settings))) browserUseSessionGrants.clear();
   browserSettings = settings;
+  const requirements = getBrowserUseRequirements();
   for (const window of getMainWindows()) {
-    window.webContents.send("minicode:embeddedBrowser:settingsChanged", { ...browserSettings, browserUse: browserUseState(permissionDocument(browserSettings)), extensions: { enabled: false } });
+    window.webContents.send("minicode:embeddedBrowser:settingsChanged", { ...browserSettings, browserUse: browserUseState(permissionDocument(browserSettings), requirements), extensions: { enabled: false } });
   }
 }
 
@@ -409,7 +414,7 @@ function getBrowserSettings(url = "") {
   const allowed = origin ? Object.entries(LEGACY_SITE_CATEGORIES).filter(([, categories]) => categories.every(category => effectiveSiteSetting(origin, category, policy) === "allow")).map(([permission]) => permission).sort() : [];
   return { downloadDirectory: browserSettings.downloadDirectory, browserEnabled: browserSettings.browserEnabled,
     promptForDownloadLocation: browserSettings.promptForDownloadLocation,
-    deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: browserUseState(permissionDocument(browserSettings)), extensions: { enabled: false }, origin, permissions: allowed };
+    deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: browserUseState(permissionDocument(browserSettings), getBrowserUseRequirements()), extensions: { enabled: false }, origin, permissions: allowed };
 }
 
 function setBrowserSettings(payload = {}) {
@@ -431,7 +436,7 @@ function setBrowserSettings(payload = {}) {
     }
   }
   if (payload.downloadDirectory !== undefined) next.downloadDirectory = payload.downloadDirectory;
-  if (payload.browserUse !== undefined) next.browserUse = updateBrowserUsePermissions(permissionDocument(browserSettings), payload.browserUse);
+  if (payload.browserUse !== undefined) next.browserUse = updateBrowserUsePermissions(permissionDocument(browserSettings), payload.browserUse, getBrowserUseRequirements());
   if (origin && permission) {
     const current = new Set(next.sitePermissions[origin] || []);
     if (payload.allowed) current.add(permission); else current.delete(permission);
@@ -1189,7 +1194,7 @@ function configureGuestSession(session) {
     if (!entry || (entry.agentControls.size > 0 && !grant)) {
       event.preventDefault(); item.cancel(); return;
     }
-    if (grant && browserUseDecision(permissionDocument(browserSettings), entry.view.webContents.getURL() || entry.url, "download") === "deny") {
+    if (grant && browserUseDecision(permissionDocument(browserSettings), entry.view.webContents.getURL() || entry.url, "download", getBrowserUseRequirements()) === "deny") {
       event.preventDefault(); item.cancel(); return;
     }
     if (!grant) {
@@ -2405,7 +2410,7 @@ function clearBrowserOwnerPermissions(windowInstanceId, conversationId) {
 }
 
 function capturedBrowserDecision(document, capture, subject) {
-  const decision = browserUseDecision(document, subject.url, subject.resource);
+  const decision = browserUseDecision(document, subject.url, subject.resource, getBrowserUseRequirements());
   return decision === "ask" && ["origin", "fullCdp"].includes(subject.resource)
     && browserUseSessionGrants.has(browserUseGrantKey(capture, subject)) ? "allow" : decision;
 }
@@ -2723,7 +2728,7 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     const generation = entry.webMcpGeneration, pageUrl = webContents.getURL();
     const registrations = new Map();
     for (const frame of webContents.mainFrame.framesInSubtree) {
-      if (browserUseDecision(permissionDocument(browserSettings), frame.url, "webMcp") === "deny") continue;
+      if (browserUseDecision(permissionDocument(browserSettings), frame.url, "webMcp", getBrowserUseRequirements()) === "deny") continue;
       const frameUrl = frame.url;
       const tools = await frame.executeJavaScript(webMcpExpression({
         action: "list",
@@ -2736,7 +2741,7 @@ async function dispatchControlCommand(payload = {}, control = {}) {
       if (frame.isDestroyed() || frame.detached || frame.url !== frameUrl || entry.webMcpGeneration !== generation) {
         throw new Error("The original WebMCP frame changed. Call webmcp_list_tools again.");
       }
-      for (const descriptor of tools) if (browserUseDecision(permissionDocument(browserSettings), descriptor.origin, "webMcp") !== "deny") {
+      for (const descriptor of tools) if (browserUseDecision(permissionDocument(browserSettings), descriptor.origin, "webMcp", getBrowserUseRequirements()) !== "deny") {
         registrations.set(descriptor.registration_id, { descriptor, frame, frameUrl, generation, pageUrl });
       }
     }

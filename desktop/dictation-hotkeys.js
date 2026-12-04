@@ -14,6 +14,12 @@ const WINDOWS_BARE_MODIFIER_BITS = {
   Shift: 4, LeftShift: 4, RightShift: 4,
   Win: 8, LeftWin: 8, RightWin: 8,
 };
+const WINDOWS_SIDE_SPECIFIC_KEYS = new Set([
+  "LeftShift", "RightShift",
+  "LeftControl", "LeftCtrl", "RightControl", "RightCtrl",
+  "LeftAlt", "RightAlt",
+  "LeftWin", "RightWin",
+]);
 const MAC_MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 4, Cmd: 8, Fn: 16 };
 const WINDOWS_KEYS = { Space: 32, Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Insert: 45, Home: 36, End: 35,
   PageUp: 33, PageDown: 34, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
@@ -53,7 +59,10 @@ function parseDictationShortcut(value, platform = process.platform) {
   if (code === undefined || code === null || (!bare && !modifiers && !/^F\d+$/.test(key)) || bare && (modifiers & bareBit)) {
     throw new Error("Use a modifier key or function key for dictation");
   }
-  return platform === "darwin" ? { keyCode: code, modifiers, bare } : { vk: code, modifiers, bare };
+  if (platform === "darwin") return { keyCode: code, modifiers, bare };
+  return WINDOWS_SIDE_SPECIFIC_KEYS.has(key)
+    ? { vk: code, modifiers, bare, sideSpecific: true }
+    : { vk: code, modifiers, bare };
 }
 
 function capturedMacShortcut(event) {

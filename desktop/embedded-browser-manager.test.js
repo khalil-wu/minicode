@@ -196,6 +196,32 @@ test("embedded browser settings persist per origin", () => {
     () => setBrowserSettings({ origin: "file:///C:/secret", permission: "media", allowed: true }),
     /valid HTTP or HTTPS origin/,
   );
+
+  // Managed browserUse requirements enforce enterprise policy in embedded-browser-manager end-to-end
+  init({
+    browserSettingsPath: settingsFile,
+    getBrowserUseRequirements: () => ({ allowGlobalPersistentApproval: false, allowFullCdp: false }),
+  });
+  try {
+    assert.throws(
+      () => setBrowserSettings({ browserUse: { operation: "preferences", chromeHistoryApprovalMode: "neverAsk" } }),
+      /enterprise policy/,
+    );
+    assert.throws(
+      () => setBrowserSettings({ browserUse: { operation: "preferences", fullCdpAccessEnabled: true } }),
+      /enterprise policy/,
+    );
+    assert.throws(
+      () => setBrowserSettings({ browserUse: { operation: "default", resource: "origin", value: "allow" } }),
+      /enterprise policy/,
+    );
+    assert.equal(getBrowserSettings().browserUse.defaults.fullCdp, "block");
+  } finally {
+    init({
+      browserSettingsPath: settingsFile,
+      getBrowserUseRequirements: () => ({ allowGlobalPersistentApproval: true, allowFullCdp: true }),
+    });
+  }
 });
 
 test("browser settings publish only after the settings file is committed", (t) => {
