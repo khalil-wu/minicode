@@ -588,6 +588,10 @@ const runtimeConfig = {
       startDrag: (filePath) => Boolean(ipcRenderer.sendSync("minicode:fs:startDrag", { path: filePath })),
       startLinkDrag: (payload) => Boolean(ipcRenderer.sendSync("minicode:fs:startLinkDrag", payload)),
       readDraggedImage: (url) => ipcRenderer.sendSync("minicode:fs:readDraggedImage", url),
+      readDraggedImageAsync: (url) => ipcRenderer.invoke("minicode:fs:readDraggedImageAsync", url),
+    },
+    terminal: {
+      ackOutput: (sessionId, ack, conversationId) => ipcRenderer.invoke("minicode:pty:ackOutput", sessionId, ack, conversationId),
     },
     pty: {
       spawn: (cwd, conversationId) => ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId),
@@ -604,6 +608,7 @@ const runtimeConfig = {
       snapshot: (sessionId, maxChars, conversationId) => ipcRenderer.invoke("minicode:pty:snapshot", sessionId, maxChars, conversationId),
       clear: (sessionId, conversationId) => ipcRenderer.invoke("minicode:pty:clear", sessionId, conversationId),
       ackExit: (sessionId, conversationId) => ipcRenderer.invoke("minicode:pty:ackExit", sessionId, conversationId),
+      ackOutput: (sessionId, ack, conversationId) => ipcRenderer.invoke("minicode:pty:ackOutput", sessionId, ack, conversationId),
       onData: (callback) => {
         const handler = (_event, payload) => callback(payload);
         ipcRenderer.on("minicode:pty:data", handler);

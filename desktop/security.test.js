@@ -1062,3 +1062,109 @@ test("W11DESK-06: deep-link.js parses all 6 Codex local protocol route families 
   const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   assert.match(mainSource, /app\.on\("second-instance"[\s\S]*isLocalDeepLinkUrl/);
 });
+
+test("W9FDR-02: prepareDrag, startLinkDrag, readDraggedImageAsync enforce security contracts and cleanupLinkDragTempDirs removes temp link artifacts", async (t) => {
+  const vm = require("node:vm");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w9fdr02-drag-"));
+  const trustedFile = path.join(root, "note.txt");
+  fs.writeFileSync(trustedFile, "hello", "utf8");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  security.init({ initialRoots: [root] });
+
+  const handles = new Map();
+  const listeners = new Map();
+  const startedDrags = [];
+  const mainFrame = { url: "file:///app/index.html" };
+  const trustedSender = {
+    id: 601,
+    mainFrame,
+    getURL: () => "file:///app/index.html",
+    startDrag: (item) => startedDrags.push(item),
+  };
+  const trustedWin = { isDestroyed: () => false, webContents: trustedSender };
+  let isRemoteWindow = false;
+
+  const fakeElectron = {
+    app: {
+      getPath: () => root,
+      getFileIcon: async () => ({ isEmpty: () => false }),
+    },
+    dialog: {},
+    ipcMain: {
+      handle: (ch, fn) => handles.set(ch, fn),
+      on: (ch, fn) => listeners.set(ch, fn),
+      removeAllListeners() {},
+    },
+    Menu: {},
+    nativeImage: {
+      createFromDataURL: () => ({ isEmpty: () => false }),
+      createFromPath: () => ({ isEmpty: () => true }),
+    },
+    shell: {},
+  };
+
+  const filename = require.resolve("./ipc-handlers");
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, "utf8"), {
+    module: mod,
+    exports: mod.exports,
+    __dirname: path.dirname(filename),
+    __filename: filename,
+    process,
+    console,
+    Buffer,
+    URL,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") return fakeElectron;
+      return require(name);
+    },
+  }, { filename });
+
+  const ipcHandlers = mod.exports;
+  ipcHandlers.init({
+    getWindowForSender: (sender) => (sender === trustedSender ? trustedWin : null),
+    getWindowRecord: () => ({ windowInstanceId: "win-w9fdr02", remoteHostId: isRemoteWindow ? "ssh-remote" : null }),
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    embeddedBrowserManager: {
+      readDraggedImageForOwnerAsync: async (_ownerId, url) => (
+        url === "https://cdn.example/img.png" ? { type: "image/png", bytes: new Uint8Array([1, 2, 3]) } : null
+      ),
+    },
+    appendDesktopLog: () => {},
+  });
+  ipcHandlers.registerIpcHandlers();
+  t.after(() => ipcHandlers.cleanupLinkDragTempDirs());
+
+  const trustedEvent = { sender: trustedSender, senderFrame: mainFrame };
+
+  // prepareDrag accepts trusted local file, rejects untrusted path and remote windows
+  assert.equal(await handles.get("minicode:fs:prepareDrag")(trustedEvent, { path: trustedFile }), true);
+  assert.equal(await handles.get("minicode:fs:prepareDrag")(trustedEvent, { path: "/etc/passwd" }), false);
+  isRemoteWindow = true;
+  assert.equal(await handles.get("minicode:fs:prepareDrag")(trustedEvent, { path: trustedFile }), false);
+  isRemoteWindow = false;
+
+  // startLinkDrag rejects dangerous protocols & writes a real temp link file cleaned by cleanupLinkDragTempDirs
+  const badProtoEv = { sender: trustedSender, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(badProtoEv, { url: "javascript:alert(1)", title: "Bad" });
+  assert.equal(badProtoEv.returnValue, false);
+  const fileProtoEv = { sender: trustedSender, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(fileProtoEv, { url: "file:///etc/passwd", title: "File" });
+  assert.equal(fileProtoEv.returnValue, false);
+
+  const okEv = { sender: trustedSender, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(okEv, { url: "https://example.org/guide", title: "Guide" });
+  assert.equal(okEv.returnValue, true);
+  assert.equal(startedDrags.length, 1);
+  const createdFile = startedDrags[0].file;
+  assert.ok(createdFile && fs.existsSync(createdFile));
+  assert.equal(ipcHandlers.cleanupLinkDragTempDirs(), 1);
+  assert.equal(fs.existsSync(createdFile), false, "cleanupLinkDragTempDirs must remove temporary link drag files");
+
+  // readDraggedImageAsync resolves awaited image payload for trusted owner
+  const asyncImg = await handles.get("minicode:fs:readDraggedImageAsync")(trustedEvent, "https://cdn.example/img.png");
+  assert.equal(asyncImg?.type, "image/png");
+  assert.equal(await handles.get("minicode:fs:readDraggedImageAsync")(trustedEvent, ""), null);
+});

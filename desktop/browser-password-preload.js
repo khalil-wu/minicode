@@ -164,18 +164,53 @@ if (sideButtonTarget && typeof sideButtonTarget.addEventListener === "function")
 }
 
 // ---------------------------------------------------------------------------
-// Web image drag capture for dragging page images into composer (BROWSER-03)
+// Web image drag capture for dragging page images into composer (BROWSER-03 / W8DT1-04)
 // ---------------------------------------------------------------------------
+let imageDragSequence = 0;
+let activeImageDragId = "";
+const MAX_INLINE_DRAG_IMAGE_PIXELS = 4096 * 4096;
+const MAX_INLINE_DRAG_DATA_URL_CHARS = 8 * 1024 * 1024;
+
+function captureInlineImageDataUrl(img) {
+  try {
+    if (!img || typeof document === "undefined" || typeof document.createElement !== "function") return "";
+    const src = img.currentSrc || img.src || "";
+    if (/^data:image\//i.test(src)) return src.length <= MAX_INLINE_DRAG_DATA_URL_CHARS ? src : "";
+    const width = Number(img.naturalWidth || img.width || 0);
+    const height = Number(img.naturalHeight || img.height || 0);
+    if (!img.complete || width <= 0 || height <= 0 || width * height > MAX_INLINE_DRAG_IMAGE_PIXELS) return "";
+    const canvas = document.createElement("canvas");
+    if (!canvas || typeof canvas.getContext !== "function" || typeof canvas.toDataURL !== "function") return "";
+    canvas.width = width;
+    canvas.height = height;
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d || typeof ctx2d.drawImage !== "function") return "";
+    ctx2d.drawImage(img, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL("image/png");
+    return typeof dataUrl === "string" && dataUrl.startsWith("data:image/") && dataUrl.length <= MAX_INLINE_DRAG_DATA_URL_CHARS
+      ? dataUrl
+      : "";
+  } catch {
+    // Cross-origin tainted canvases throw SecurityError; fall back to main-process session.fetch.
+    return "";
+  }
+}
+
 document.addEventListener("dragstart", event => {
   if (!event.isTrusted || typeof HTMLImageElement === "undefined") return;
   const img = event.target instanceof HTMLImageElement
     ? event.target
-    : event.composedPath().find(node => node instanceof HTMLImageElement);
+    : (typeof event.composedPath === "function" ? event.composedPath().find(node => node instanceof HTMLImageElement) : null);
   if (!img) return;
   const src = img.currentSrc || img.src || "";
   if (!src || !/^(?:https?|data|blob):/i.test(src)) return;
+  const dragId = `drag_${++imageDragSequence}_${Date.now()}`;
+  activeImageDragId = dragId;
+  const dataUrl = captureInlineImageDataUrl(img);
   ipcRenderer.send("minicode:browserImageDrag:started", {
+    dragId,
     url: src,
+    ...(dataUrl ? { dataUrl } : {}),
     alt: img.alt || "",
     documentUrl: location.href,
     width: img.naturalWidth || img.width || 0,
@@ -185,17 +220,48 @@ document.addEventListener("dragstart", event => {
 
 document.addEventListener("dragend", event => {
   if (!event.isTrusted) return;
-  ipcRenderer.send("minicode:browserImageDrag:ended", { documentUrl: location.href });
+  const dragId = activeImageDragId;
+  activeImageDragId = "";
+  ipcRenderer.send("minicode:browserImageDrag:ended", {
+    ...(dragId ? { dragId } : {}),
+    documentUrl: location.href,
+  });
 }, true);
 
 // ---------------------------------------------------------------------------
-// Preload-level WebMCP policy query (Codex get-browser-webmcp-policy)
+// Preload-level WebMCP policy query & toolchange event relay (W8DT1-03)
 // ---------------------------------------------------------------------------
 if (typeof window !== "undefined") {
   try {
     const webMcpPolicy = ipcRenderer.sendSync("minicode:browserWebMcp:getPolicy", { origin: location.origin });
     if (webMcpPolicy && typeof webMcpPolicy === "object") {
       globalThis.__miniCodeWebMcpPolicy = webMcpPolicy;
+    }
+  } catch {}
+  let lastToolChangeSentAt = 0;
+  const emitWebMcpToolChange = (detail = null) => {
+    const now = Date.now();
+    if (now - lastToolChangeSentAt < 25) return;
+    lastToolChangeSentAt = now;
+    try {
+      ipcRenderer.send("minicode:browserWebMcp:toolChange", {
+        origin: (detail && typeof detail.origin === "string" && detail.origin) || location.origin,
+        documentUrl: (detail && typeof detail.documentUrl === "string" && detail.documentUrl) || location.href,
+      });
+    } catch {}
+  };
+  document.addEventListener("minicode:webmcp-toolchange", event => {
+    emitWebMcpToolChange(event && "detail" in event ? event.detail : null);
+  }, true);
+  try {
+    const contexts = [
+      typeof navigator !== "undefined" ? navigator.modelContext : null,
+      typeof document !== "undefined" ? document.modelContext : null,
+    ].filter(Boolean);
+    for (const ctx of new Set(contexts)) {
+      if (typeof ctx.addEventListener === "function") {
+        ctx.addEventListener("toolchange", () => emitWebMcpToolChange());
+      }
     }
   } catch {}
 }
@@ -222,19 +288,52 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
   let markersLayer = null;
   let activeScrub = null;
 
-  const cssSelectorFor = el => {
+  const escapeCssIdent = value => {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
+    return String(value).replace(/([^\w-])/g, "\\$1");
+  };
+
+  const getParentAcrossShadow = node => {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const rootNode = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+    if (rootNode && rootNode !== document && rootNode.host instanceof Element) {
+      return rootNode.host;
+    }
+    return null;
+  };
+
+  const resolveDeepTarget = event => {
+    if (event && typeof event.composedPath === "function") {
+      const path = event.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (!(node instanceof Element)) continue;
+          if (overlayHost && (node === overlayHost || (typeof overlayHost.contains === "function" && overlayHost.contains(node)))) {
+            return null;
+          }
+          return node;
+        }
+      }
+    }
+    const target = event?.target instanceof Element ? event.target : null;
+    if (!target || target === overlayHost) return null;
+    return target;
+  };
+
+  const cssSelectorInTree = el => {
     if (!el || !(el instanceof Element)) return "";
-    if (el.id) return `#${CSS.escape(el.id)}`;
+    if (el.id) return `#${escapeCssIdent(el.id)}`;
     const parts = [];
     let cur = el;
     let depth = 0;
     while (cur && cur instanceof Element && cur !== document.documentElement && depth < 6) {
       let part = cur.tagName.toLowerCase();
       if (cur.classList && cur.classList.length > 0) {
-        part += "." + Array.from(cur.classList).slice(0, 2).map(c => CSS.escape(c)).join(".");
+        part += "." + Array.from(cur.classList).slice(0, 2).map(c => escapeCssIdent(c)).join(".");
       }
       const parent = cur.parentElement;
-      if (parent) {
+      if (parent && parent.children) {
         const siblings = Array.from(parent.children).filter(s => s.tagName === cur.tagName);
         if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
       }
@@ -245,16 +344,43 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
     return parts.join(" > ");
   };
 
+  const cssSelectorFor = el => {
+    if (!el || !(el instanceof Element)) return "";
+    const segments = [];
+    let cur = el;
+    let shadowDepth = 0;
+    while (cur && cur instanceof Element && shadowDepth < 6) {
+      segments.unshift(cssSelectorInTree(cur));
+      const rootNode = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      if (rootNode && rootNode !== document && rootNode.host instanceof Element) {
+        cur = rootNode.host;
+        shadowDepth++;
+      } else {
+        break;
+      }
+    }
+    return segments.filter(Boolean).join(" >>> ");
+  };
+
   const readAnnotationMetadata = el => {
     let cur = el instanceof Element ? el : null;
     while (cur) {
-      const raw = cur.getAttribute("oai-annotation-metadata");
+      const raw = typeof cur.getAttribute === "function" ? cur.getAttribute("oai-annotation-metadata") : null;
       if (raw) {
         try { return JSON.parse(raw); } catch { return { raw }; }
       }
-      cur = cur.parentElement;
+      cur = getParentAcrossShadow(cur);
     }
     return null;
+  };
+
+  const isAnnotatableElement = el => {
+    let cur = el instanceof Element ? el : null;
+    while (cur) {
+      if (typeof cur.hasAttribute === "function" && cur.hasAttribute("oai-annotatable")) return true;
+      cur = getParentAcrossShadow(cur);
+    }
+    return false;
   };
 
   const ensureOverlay = () => {
@@ -357,8 +483,8 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       return;
     }
     if (mode === "off" || screenshotHidden) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target || target === overlayHost) return;
+    const target = resolveDeepTarget(event);
+    if (!target) return;
     if (!ensureOverlay() || !highlightBox || !highlightBadge) return;
     const rect = target.getBoundingClientRect();
     highlightBox.dataset.mode = mode;
@@ -379,8 +505,8 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
 
   document.addEventListener("click", event => {
     if (mode === "off" || !event.isTrusted) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target || target === overlayHost) return;
+    const target = resolveDeepTarget(event);
+    if (!target) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const rect = target.getBoundingClientRect();
@@ -407,7 +533,7 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       textSnippet: (selectionPayload?.text || target.textContent || "").trim().slice(0, 240),
       rect: selectionPayload?.rect || { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
       metadata: readAnnotationMetadata(target),
-      annotatable: target.hasAttribute("oai-annotatable") || Boolean(target.closest("[oai-annotatable]")),
+      annotatable: isAnnotatableElement(target),
       multiSelect: Boolean(policy.canUseAnnotationMultiSelect && event.shiftKey),
       documentUrl: location.href,
     });

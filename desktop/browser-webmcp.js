@@ -34,8 +34,23 @@ async function webMcpPageRequest(request) {
       if (state.generation > request.generation) throw new Error(stale);
       state.handles.clear(); state.registrationIds = new Map(); state.generation = request.generation;
     }
-    if (!state.listening) {
-      context.addEventListener("toolchange", () => { state.handles.clear(); state.registrationIds = new Map(); });
+    if (!state.listening && typeof context.addEventListener === "function") {
+      context.addEventListener("toolchange", () => {
+        state.handles.clear();
+        state.registrationIds = new Map();
+        try {
+          if (typeof document !== "undefined" && typeof document.dispatchEvent === "function") {
+            const detail = {
+              origin: typeof location !== "undefined" && location ? String(location.origin || "") : "",
+              documentUrl: typeof location !== "undefined" && location ? String(location.href || "") : "",
+            };
+            const ev = typeof CustomEvent === "function"
+              ? new CustomEvent("minicode:webmcp-toolchange", { detail })
+              : Object.assign(typeof Event === "function" ? new Event("minicode:webmcp-toolchange") : { type: "minicode:webmcp-toolchange" }, { detail });
+            document.dispatchEvent(ev);
+          }
+        } catch {}
+      });
       state.listening = true;
     }
     const registrations = state.registrationIds;
