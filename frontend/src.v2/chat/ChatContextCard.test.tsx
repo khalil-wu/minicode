@@ -1327,6 +1327,17 @@ describe("ChatContextCard", () => {
     expect(section.textContent).not.toContain("Foreign side chat");
     expect(container.querySelector('[data-side-chat-unread="true"]')).toBeTruthy();
 
+    // FE8-02: closing a non-empty side chat from ChatContextCard prompts confirmation before discarding
+    const dialogService = await import("../overlays/DialogService");
+    const confirmSpy = vi.spyOn(dialogService, "showConfirm").mockResolvedValueOnce(false);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "归档侧边聊天 Inspect diff race condition" }));
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+      expect(useAppStore.getState().sideChats["side-owned-1"]).toBeTruthy();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+
     fireEvent.click(screen.getByRole("button", { name: "打开侧边聊天：Inspect diff race condition" }));
     expect(useAppStore.getState().activeSideChatId).toBe("side-owned-1");
     expect(useAppStore.getState().rightPanelOpen).toBe(true);

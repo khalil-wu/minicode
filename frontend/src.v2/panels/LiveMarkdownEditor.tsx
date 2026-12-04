@@ -62,7 +62,11 @@ type ReviewDecoration = { range: LineRange; options: { className?: string } };
 type MarkdownBlockKind = "code" | "table" | "horizontal-rule";
 
 const focusChanged = StateEffect.define<boolean>();
-const reviewChanged = StateEffect.define<ReviewDecoration[]>();
+interface DecorationOwnerUpdate {
+  owner: number;
+  decorations: ReviewDecoration[];
+}
+const reviewChanged = StateEffect.define<DecorationOwnerUpdate>();
 const externalSource = Annotation.define<boolean>();
 const sourceEolChanged = StateEffect.define<string>();
 const sourceLineSeparator = (source: string): string => source.includes("\r\n") ? "\r\n" : source.includes("\r") ? "\r" : "\n";
@@ -80,20 +84,36 @@ const focused = StateField.define<boolean>({
   create: () => false,
   update: (value, transaction) => transaction.effects.reduce((next, effect) => effect.is(focusChanged) ? effect.value : next, value),
 });
-const reviewLines = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(value, transaction) {
-    const update = transaction.effects.find((effect): effect is StateEffect<ReviewDecoration[]> => effect.is(reviewChanged));
-    if (!update) return value.map(transaction.changes);
-    const decorations: Range<Decoration>[] = [];
-    for (const item of update.value) {
-      for (let line = item.range.startLineNumber; line <= Math.min(item.range.endLineNumber, transaction.state.doc.lines); line += 1) {
-        decorations.push(Decoration.line({ class: item.options.className }).range(transaction.state.doc.line(line).from));
+interface ReviewLinesState {
+  byOwner: Map<number, ReviewDecoration[]>;
+  set: DecorationSet;
+}
+function buildReviewDecorationSet(doc: Text, byOwner: Map<number, ReviewDecoration[]>): DecorationSet {
+  const decorations: Range<Decoration>[] = [];
+  for (const items of byOwner.values()) {
+    for (const item of items) {
+      for (let line = item.range.startLineNumber; line <= Math.min(item.range.endLineNumber, doc.lines); line += 1) {
+        decorations.push(Decoration.line({ class: item.options.className }).range(doc.line(line).from));
       }
     }
-    return Decoration.set(decorations, true);
+  }
+  return Decoration.set(decorations, true);
+}
+const reviewLines = StateField.define<ReviewLinesState>({
+  create: () => ({ byOwner: new Map(), set: Decoration.none }),
+  update(value, transaction) {
+    const updates = transaction.effects.filter((effect): effect is StateEffect<DecorationOwnerUpdate> => effect.is(reviewChanged));
+    if (!updates.length) {
+      return { byOwner: value.byOwner, set: value.set.map(transaction.changes) };
+    }
+    const nextOwners = new Map(value.byOwner);
+    for (const update of updates) {
+      if (update.value.decorations.length === 0) nextOwners.delete(update.value.owner);
+      else nextOwners.set(update.value.owner, update.value.decorations);
+    }
+    return { byOwner: nextOwners, set: buildReviewDecorationSet(transaction.state.doc, nextOwners) };
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) => EditorView.decorations.from(field, (value) => value.set),
 });
 
 const sourceOffset = (doc: Text, line: number, column = 1): number => {
@@ -293,7 +313,11 @@ function buildMarkdownDecorations(state: EditorState, props: LiveMarkdownEditorP
         const url = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to) : reference?.to === node.to ? reference.url : undefined;
         if (url !== undefined && !active) {
           const raw = props.urlTransform(url);
-          decorations.push(Decoration.mark({ tagName: "a", class: "live-md-link", attributes: { href: raw ? props.resolveUrl(raw) : "", target: raw.startsWith("#") ? "_self" : "_blank", rel: "noreferrer", contenteditable: "false", ...(reference?.title ? { title: reference.title } : {}) } }).range(node.from, node.to));
+          if (raw) {
+            decorations.push(Decoration.mark({ tagName: "a", class: "live-md-link", attributes: { href: props.resolveUrl(raw), target: raw.startsWith("#") ? "_self" : "_blank", rel: "noreferrer", contenteditable: "false", ...(reference?.title ? { title: reference.title } : {}) } }).range(node.from, node.to));
+          } else {
+            decorations.push(Decoration.mark({ tagName: "span", class: "live-md-link live-md-link-blocked", attributes: { "data-blocked-link": "true", ...(reference?.title ? { title: reference.title } : {}) } }).range(node.from, node.to));
+          }
           if (name === "Link") {
             const marks = node.node.getChildren("LinkMark");
             hide(marks[0].from, marks[0].to);
@@ -322,8 +346,33 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
   const { t: tr } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const handleRef = useRef<EditorTextSurface | null>(null);
+  const decorationOwnerSeq = useRef(0);
+  const appliedTransactionsRef = useRef<WeakSet<WorkspaceBufferTransaction>>(new WeakSet());
   const propsRef = useRef(props);
   propsRef.current = props;
+  const applyBufferTransactionsToView = (
+    view: EditorView,
+    handle: EditorTextSurface,
+    transactions: readonly WorkspaceBufferTransaction[],
+  ): boolean => {
+    let handledAny = false;
+    for (const transaction of transactions) {
+      if (appliedTransactionsRef.current.has(transaction)) continue;
+      appliedTransactionsRef.current.add(transaction);
+      handledAny = true;
+      if (view.state.sliceDoc() !== transaction.before) continue;
+      const range = (offset: number) => {
+        const lines = transaction.before.slice(0, offset).split(/\r\n|\r|\n/);
+        return { line: lines.length, column: lines.at(-1)!.length + 1 };
+      };
+      handle.executeEdits(transaction.label, transaction.edits.map((edit) => {
+        const start = range(edit.offset); const end = range(edit.offset + edit.length);
+        return { range: { startLineNumber: start.line, startColumn: start.column, endLineNumber: end.line, endColumn: end.column }, text: edit.text };
+      }));
+    }
+    return handledAny;
+  };
   const liveConfig = useRef(new Compartment());
   const editConfig = useRef(new Compartment());
   const wrapConfig = useRef(new Compartment());
@@ -374,6 +423,10 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
             const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a.live-md-link");
             if (event.button !== 0 || !anchor) return false;
             const href = anchor.getAttribute("href") ?? "";
+            if (!href) {
+              event.preventDefault();
+              return true;
+            }
             if (!href.startsWith("#") && !(event.ctrlKey || event.metaKey || propsRef.current.readOnly)) return false;
             // Keep the preview anchor until click. Native mouse selection
             // would reveal its source and remove the target before navigation.
@@ -384,6 +437,10 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
             const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a.live-md-link");
             if (!anchor) return false;
             const href = anchor.getAttribute("href") ?? "";
+            if (!href) {
+              event.preventDefault();
+              return true;
+            }
             if (href.startsWith("#")) {
               event.preventDefault();
               const slug = markdownHeadingSlug(decodeMarkdownFragment(href.replace(`#${propsRef.current.scopeId}-`, "")));
@@ -507,9 +564,11 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
         view.scrollDOM.scrollLeft = reading.scrollLeft;
       },
       executeEdits: (_source, edits) => {
+        if (view.state.readOnly) return false;
         const eol = edits.find((edit) => edit.eol)?.eol;
         const changes = edits.map((edit) => ({ ...sourceRange(view.state.doc, edit.range), insert: Text.of(edit.text.split(/\r\n|\r|\n/)) }));
         view.dispatch({ changes, effects: eol && eol !== view.state.lineBreak ? sourceEolChanged.of(eol) : [], annotations: isolateHistory.of("full") });
+        return true;
       },
       setPosition: ({ lineNumber, column }) => view.dispatch({ selection: EditorSelection.cursor(sourceOffset(view.state.doc, lineNumber, column)) }),
       setSelection: (range) => view.dispatch({ selection: EditorSelection.range(
@@ -519,33 +578,43 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
       revealLineInCenter: (line) => scroll(line),
       revealPositionInCenter: ({ lineNumber, column }) => scroll(lineNumber, column),
       createDecorationsCollection: (items) => {
-        const set = (decorations: unknown[]) => view.dispatch({ effects: reviewChanged.of(decorations as ReviewDecoration[]) });
+        const owner = ++decorationOwnerSeq.current;
+        const set = (decorations: unknown[]) => {
+          if (viewRef.current === view) {
+            view.dispatch({ effects: reviewChanged.of({ owner, decorations: decorations as ReviewDecoration[] }) });
+          }
+        };
         set(items);
         return { set, clear: () => { if (viewRef.current === view) set([]); } };
       },
-      onDidChangeCursorPosition: (handler) => { positionListeners.add(handler); },
-      onDidChangeCursorSelection: (handler) => { selectionListeners.add(handler); },
-      onDidChangeModelContent: (handler) => { contentListeners.add(handler); },
+      onDidChangeCursorPosition: (handler) => {
+        positionListeners.add(handler);
+        return { dispose: () => { positionListeners.delete(handler); } };
+      },
+      onDidChangeCursorSelection: (handler) => {
+        selectionListeners.add(handler);
+        return { dispose: () => { selectionListeners.delete(handler); } };
+      },
+      onDidChangeModelContent: (handler) => {
+        contentListeners.add(handler);
+        return { dispose: () => { contentListeners.delete(handler); } };
+      },
       onDidScrollChange: (handler) => {
         view.scrollDOM.addEventListener("scroll", handler);
         const dispose = () => view.scrollDOM.removeEventListener("scroll", handler);
         disposeListeners.add(dispose);
         return { dispose };
       },
-      onDidChangeModel: () => {},
-      onDidDispose: (handler) => { disposeListeners.add(handler); },
+      onDidChangeModel: () => ({ dispose: () => {} }),
+      onDidDispose: (handler) => {
+        disposeListeners.add(handler);
+        return { dispose: () => { disposeListeners.delete(handler); } };
+      },
     };
-    for (const transaction of props.bufferTransactions ?? []) {
-      const range = (offset: number) => {
-        const lines = transaction.before.slice(0, offset).split(/\r\n|\r|\n/);
-        return { line: lines.length, column: lines.at(-1)!.length + 1 };
-      };
-      handle.executeEdits(transaction.label, transaction.edits.map((edit) => {
-        const start = range(edit.offset); const end = range(edit.offset + edit.length);
-        return { range: { startLineNumber: start.line, startColumn: start.column, endLineNumber: end.line, endColumn: end.column }, text: edit.text };
-      }));
+    handleRef.current = handle;
+    if (props.bufferTransactions?.length && applyBufferTransactionsToView(view, handle, props.bufferTransactions)) {
+      props.onConsumeBufferTransactions?.();
     }
-    if (props.bufferTransactions?.length) props.onConsumeBufferTransactions?.();
     propsRef.current.onMount(handle);
     const bindings = view.state.facet(keymap).flat();
     const platform = navigator.platform.startsWith("Mac") ? "mac" : navigator.platform.startsWith("Win") ? "win" : "linux";
@@ -562,13 +631,32 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
       props.onActionShortcuts?.(null);
       props.sessions.set(props.documentId, { state: view.state, scrollTop: view.scrollDOM.scrollTop, liveConfig: liveConfig.current, editConfig: editConfig.current, wrapConfig: wrapConfig.current, eventConfig: eventConfig.current, lineConfig: lineConfig.current, languageConfig: languageConfig.current, indentConfig: indentConfig.current, searchLanguage: searchLanguage.current });
       viewRef.current = null;
-      for (const listener of disposeListeners) listener();
+      handleRef.current = null;
+      for (const listener of [...disposeListeners]) listener();
+      positionListeners.clear();
+      selectionListeners.clear();
+      contentListeners.clear();
+      disposeListeners.clear();
       view.destroy();
     };
   }, [props.documentId]);
 
   useEffect(() => {
-    const view = viewRef.current!;
+    const view = viewRef.current;
+    const handle = handleRef.current;
+    if (!view || !handle || !props.bufferTransactions?.length) return;
+    if (applyBufferTransactionsToView(view, handle, props.bufferTransactions)) {
+      propsRef.current.onConsumeBufferTransactions?.();
+    }
+  }, [props.bufferTransactions]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (props.bufferTransactions?.length && handleRef.current
+      && applyBufferTransactionsToView(view, handleRef.current, props.bufferTransactions)) {
+      propsRef.current.onConsumeBufferTransactions?.();
+    }
     if (view.state.sliceDoc() !== props.value) view.dispatch(externalSourceUpdate(view.state, props.value, lineConfig.current));
   }, [props.value]);
   useEffect(() => {

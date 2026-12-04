@@ -903,3 +903,41 @@ it("W10FW3-06: supports real side-chat queued edit/cancel, awaits delete & prese
   expect(useAppStore.getState().conversations.some((c) => c.id === "persisted-side-9")).toBe(false);
   expect(wire.commands.some((cmd) => cmd.type === "conversation.delete" && cmd.conversation_id === "persisted-side-9")).toBe(true);
 });
+
+it("W7FE2-01: routes Cmd/Ctrl+Z to focused composer undo even when current text is empty after cut/clear", async () => {
+  const { registerComposerEditHistory, tryFocusedComposerHistory } = await import("./composer-edit-history");
+  const { routeQueuedMessageHistory } = await import("./queued-message-undo");
+  // Queue a deletable item so app-level undo would fire if composer undo short-circuited
+  await deleteQueuedMessage(owner, first);
+
+  const editorEl = document.createElement("div");
+  editorEl.setAttribute("contenteditable", "true");
+  editorEl.setAttribute("data-composer-input", "true");
+  editorEl.tabIndex = 0;
+  document.body.appendChild(editorEl);
+  editorEl.focus();
+
+  let undoRestored = false;
+  const unregister = registerComposerEditHistory(editorEl, {
+    hasText: () => false, // Simulates cleared draft or inline-capsule-only content
+    undo: () => {
+      if (undoRestored) return false;
+      undoRestored = true;
+      return true;
+    },
+    redo: () => false,
+  });
+
+  try {
+    expect(tryFocusedComposerHistory("undo")).toBe(true);
+    expect(undoRestored).toBe(true);
+    // Reset to verify full routeQueuedMessageHistory stops at composer undo and never steals queue undo
+    undoRestored = false;
+    expect(routeQueuedMessageHistory("undo")).toBe("handled");
+    expect(undoRestored).toBe(true);
+    expect(queue.map((m) => m.id)).toEqual([second.id]);
+  } finally {
+    unregister();
+    editorEl.remove();
+  }
+});

@@ -1536,4 +1536,6 @@ html[data-full-width-pages="true"] {
   --input-max-width: 100%;
   --chat-axis-width: calc(100% - 32px);
   --chat-composer-axis-width: calc(100% - 32px);
+  --chat-wide-axis-width: calc(100% - 32px);
+  --chat-code-composer-width: calc(100% - 32px);
 }

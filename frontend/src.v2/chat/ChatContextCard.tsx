@@ -23,6 +23,7 @@ import {
 import { ResourceSectionChevron } from "../lib/conversation-resource-icons";
 import { agentStatusSummary, projectAgentViews } from "../lib/agent-view-model";
 import { effectiveSubagentStatus } from "../lib/collaborationDisplay";
+import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { stopBackgroundCommand } from "../protocol/conversation-resources";
 import { useAppStore } from "../stores";
@@ -36,6 +37,10 @@ import {
   listOwnedSideChatThreads,
   openNewSideChat,
   reopenSideChatThread,
+  setSkipSideChatCloseConfirm,
+  shouldConfirmSideChatClose,
+  sideChatHasActiveTurn,
+  sideChatNeedsCloseConfirmation,
   useSideChatMetaStore,
 } from "./openSideChat";
 import "./ChatContextCard.css";
@@ -530,7 +535,51 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                       className="mc-icon-btn"
                       aria-label={locale === "en-US" ? `Archive side chat ${sc.title}` : `归档侧边聊天 ${sc.title}`}
                       title={locale === "en-US" ? "Close side chat" : "关闭并清理侧边聊天"}
-                      onClick={() => void discardSideChatThread(sc.id)}
+                      onClick={async () => {
+                        const state = useAppStore.getState();
+                        const needsConfirm = sideChatNeedsCloseConfirmation(sc.id, state);
+                        const hasActiveTurn = sideChatHasActiveTurn(sc.id, state);
+                        if (needsConfirm && (hasActiveTurn || shouldConfirmSideChatClose())) {
+                          const isEn = locale === "en-US";
+                          const skipNext = { current: false };
+                          const confirmed = await showConfirm({
+                            title: hasActiveTurn
+                              ? (isEn ? "Stop and close side chat?" : "停止并关闭侧边聊天？")
+                              : (isEn ? "Close side chat?" : "关闭侧边聊天？"),
+                            message: (
+                              <div>
+                                <p style={{ margin: 0 }}>
+                                  {hasActiveTurn
+                                    ? (isEn
+                                      ? "This side chat has an active response or pending action. Closing it interrupts the run and permanently deletes this side chat."
+                                      : "此侧边聊天仍有正在进行的回复或待处理确认。关闭会立即中断并永久删除聊天记录。")
+                                    : (isEn
+                                      ? "Closing this side chat permanently deletes its conversation history."
+                                      : "关闭此侧边聊天将永久删除其聊天记录。")}
+                                </p>
+                                {!hasActiveTurn && (
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, cursor: "pointer", fontSize: "var(--text-xs)" }}>
+                                    <input
+                                      type="checkbox"
+                                      onChange={(event) => { skipNext.current = event.target.checked; }}
+                                    />
+                                    <span>{isEn ? "Don't ask again" : "不再询问"}</span>
+                                  </label>
+                                )}
+                              </div>
+                            ),
+                            confirmLabel: isEn ? "Close side chat" : "关闭侧边聊天",
+                            cancelLabel: isEn ? "Cancel" : "取消",
+                            danger: true,
+                            initialFocus: "cancel",
+                          });
+                          if (!confirmed) return;
+                          if (skipNext.current && !hasActiveTurn) {
+                            setSkipSideChatCloseConfirm(true);
+                          }
+                        }
+                        void discardSideChatThread(sc.id);
+                      }}
                     >
                       <Trash2 size={12} aria-hidden="true" />
                     </button>

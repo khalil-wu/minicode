@@ -796,6 +796,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const setWordWrap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ wordWrap: change(wordWrap) });
   const setMinimap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ minimap: change(minimap) });
   const markdownSessions = useRef(new Map<string, MarkdownEditorSession>());
+  useEffect(() => {
+    const openTabIds = new Set(tabs.map((tab) => tab.id));
+    for (const id of [...markdownSessions.current.keys()]) {
+      if (!openTabIds.has(id)) markdownSessions.current.delete(id);
+    }
+  }, [tabs, workingDirectory]);
   const [markdownSplitPreview, setMarkdownSplitPreview] = useState(false);
   const [splitState, setSplitState] = useState<EditorSplitState>(INITIAL_EDITOR_SPLIT_STATE);
   const markdownSplitScrollRef = useRef<HTMLDivElement>(null);
@@ -3146,6 +3152,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             suffix={inlineEditSession.suffix}
             lineLabel={inlineEditSession.lineLabel}
             onApply={(replacement) => {
+              if (activeTab.readOnly) {
+                setInlineEditSession(null);
+                editorRef.current?.focus?.();
+                return;
+              }
               const editor = editorRef.current as unknown as {
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
@@ -3153,7 +3164,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               const applied = Boolean(editor?.executeEdits?.("minicode-inline-edit", [
                 { range: inlineEditSession.range, text: replacement, forceMoveMarkers: true },
               ]));
-              if (!applied) {
+              if (!applied && !activeTab.readOnly) {
                 updateTabContent(
                   activeTab.path,
                   applyInlineEditReplacement(activeTab.content, inlineEditSession.range, replacement),

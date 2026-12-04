@@ -12,20 +12,50 @@ const preferences = {
 
 export type DiffViewPreference = keyof typeof preferences;
 const listeners = new Set<() => void>();
+const memoryFallback = new Map<DiffViewPreference, boolean>();
 const notify = () => listeners.forEach(listener => listener());
 const onStorage = (event: StorageEvent) => {
-  if (event.storageArea === localStorage && (event.key === null
-    || Object.values(preferences).some(preference => preference.key === event.key))) notify();
+  try {
+    if (event.storageArea !== localStorage) return;
+  } catch {
+    return;
+  }
+  if (event.key === null) {
+    memoryFallback.clear();
+    notify();
+    return;
+  }
+  const matched = (Object.entries(preferences) as Array<[DiffViewPreference, { key: string; initial: boolean }]>)
+    .find(([, preference]) => preference.key === event.key);
+  if (matched) {
+    memoryFallback.delete(matched[0]);
+    notify();
+  }
 };
 
 export function readDiffViewPreference(name: DiffViewPreference): boolean {
   const preference = preferences[name];
-  const stored = localStorage.getItem(preference.key);
-  return stored === null ? preference.initial : JSON.parse(stored);
+  try {
+    const stored = localStorage.getItem(preference.key);
+    if (stored === null) return memoryFallback.get(name) ?? preference.initial;
+    const parsed: unknown = JSON.parse(stored);
+    if (typeof parsed === "boolean") return parsed;
+    try { localStorage.removeItem(preference.key); } catch { /* ignore */ }
+    return memoryFallback.get(name) ?? preference.initial;
+  } catch {
+    try { localStorage.removeItem(preference.key); } catch { /* ignore */ }
+    return memoryFallback.get(name) ?? preference.initial;
+  }
 }
 
 export function setDiffViewPreference(name: DiffViewPreference, enabled: boolean): void {
-  localStorage.setItem(preferences[name].key, JSON.stringify(enabled));
+  const normalized = Boolean(enabled);
+  try {
+    localStorage.setItem(preferences[name].key, JSON.stringify(normalized));
+    memoryFallback.delete(name);
+  } catch {
+    memoryFallback.set(name, normalized);
+  }
   notify();
 }
 

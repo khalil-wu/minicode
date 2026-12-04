@@ -150,12 +150,33 @@ describe("saved Diff comments and reader-owned in-memory drafts", () => {
     expect(storage.readDiffCommentState("thread-a").drafts).toBe(before.drafts);
   });
 
-  it("does not claim a comment was saved when persistence rejects the write", () => {
-    const before = storage.readDiffCommentState("thread-a"), listener = vi.fn();
+  it("W4FE1-08: degrades gracefully on storage quota errors, corrupted JSON, and transfers unsaved drafts without leaking cleared scopes", () => {
+    // 1. Corrupted or non-array localStorage payloads never crash useSyncExternalStore snapshots
+    localStorage.setItem("minicode.diff_comments.corrupt-json", "{broken");
+    localStorage.setItem("minicode.diff_comments.not-array", JSON.stringify({ oops: true }));
+    expect(() => storage.readDiffCommentState("corrupt-json")).not.toThrow();
+    expect(storage.readDiffCommentState("corrupt-json").comments).toEqual([]);
+    expect(storage.readDiffCommentState("not-array").comments).toEqual([]);
+    expect(localStorage.getItem("minicode.diff_comments.corrupt-json")).toBeNull();
+    expect(localStorage.getItem("minicode.diff_comments.not-array")).toBeNull();
+
+    // 2. QuotaExceededError on setItem does not crash or abort in-memory updates
+    const listener = vi.fn();
     disposers.push(storage.subscribeDiffComments(listener));
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
-    expect(() => storage.saveDiffComment("thread-a", saved())).toThrow("full");
-    expect(storage.readDiffCommentState("thread-a")).toBe(before);
-    expect(listener).not.toHaveBeenCalled();
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(() => storage.saveDiffComment("thread-quota", saved("in-memory"))).not.toThrow();
+    expect(storage.readDiffCommentState("thread-quota").comments).toEqual([saved("in-memory")]);
+    expect(listener).toHaveBeenCalled();
+    setItemSpy.mockRestore();
+
+    // 3. transferDiffComments migrates unsaved drafts alongside saved comments and clears fromScope
+    storage.saveDiffComment("draft-scope", saved("moved"));
+    storage.setDiffCommentDraft("draft-scope", draft("reader-transfer"));
+    storage.transferDiffComments("draft-scope", "conv-target");
+    expect(storage.readDiffCommentState("conv-target").comments).toEqual([saved("moved")]);
+    expect(storage.readDiffCommentState("conv-target").drafts[draft("reader-transfer").key]).toEqual(draft("reader-transfer"));
+    expect(storage.readDiffCommentState("draft-scope")).toMatchObject({ comments: [], drafts: {} });
   });
 });

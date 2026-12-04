@@ -1,5 +1,5 @@
 export type EditHistoryDirection = "undo" | "redo";
-type ComposerHistory = { hasText(): boolean; undo(): boolean; redo(): boolean };
+type ComposerHistory = { hasText?: () => boolean; undo(): boolean; redo(): boolean };
 const histories = new Map<HTMLElement, ComposerHistory>();
 
 export const registerComposerEditHistory = (element: HTMLElement, history: ComposerHistory) => {
@@ -13,7 +13,10 @@ export const tryFocusedComposerHistory = (direction: EditHistoryDirection): bool
   if (!(active instanceof HTMLElement)) return null;
   for (const [element, history] of histories) {
     if (element.isConnected && (element === active || element.contains(active))) {
-      return direction === "undo" && !history.hasText() ? false : history[direction]();
+      // Delegate directly to the editor's own undo/redo stack rather than short-circuiting
+      // on !hasText(), so clearing/cutting an entire draft or inline-capsule-only content
+      // still restores via ProseMirror history instead of falling through to app-level undo.
+      return history[direction]();
     }
   }
   return null;
