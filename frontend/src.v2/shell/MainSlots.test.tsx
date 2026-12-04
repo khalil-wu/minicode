@@ -922,3 +922,26 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
     vi.unstubAllGlobals();
   }
 });
+
+it("UI13-02: exposes HeaderGitActions dropdown in cowork conversation header with Commit, Push, Create branch and PR actions", () => {
+  useAppStore.setState({
+    appMode: "cowork",
+    conversationId: "conv-git",
+    workingDirectory: "/workspace/repo",
+    workspaceGit: { branch: "main", isWorktree: false, currentPath: "/workspace/repo" },
+    conversations: [{ id: "conv-git", title: "Git task", updatedAt: "2026-12-04" }],
+    panelSlots: [{ id: "main-chat", kind: "chat", label: "Chat", focused: true }],
+  });
+  const view = render(<MainSlots mode="tabs" forceChat />);
+  try {
+    const trigger = screen.getByTestId("header-git-actions-button");
+    expect(trigger.textContent).toContain("main");
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "提交更改…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "推送" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "新建分支…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "创建 / 查看 Pull Request" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});

@@ -5,12 +5,12 @@ import {
   Minus,
   LoaderCircle,
   Monitor,
+  PanelBottom,
   PanelLeft,
   PanelRight,
   Search,
   Square,
   Copy,
-  SquareTerminal,
   SquarePen,
   Wifi,
   WifiOff,
@@ -22,7 +22,9 @@ import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { Folder as SourceFolder } from "../lib/codex-source-icons";
+import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { pushToast } from "../overlays/ToastContainer";
 import { navigatePageHistory, usePageHistory } from "../lib/page-navigation";
@@ -62,7 +64,8 @@ export const HeaderBar = ({
   onToggleLeftPanel,
   onToggleRightPanel,
 }: HeaderBarProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const { preferences } = useDesktopPreferences();
   const isConnected = useAppStore((s) => s.isConnected);
   const connectionPhase = useAppStore((s) => s.connectionPhase);
@@ -71,6 +74,10 @@ export const HeaderBar = ({
   const connectionError = useAppStore((s) => s.connectionError);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((state) => state.appMode);
+  const setAppMode = useAppStore((state) => state.setAppMode);
+  const editorExplorerOpen = useAppStore((state) => state.editorExplorerOpen);
+  const setEditorExplorerOpen = useAppStore((state) => state.setEditorExplorerOpen);
+  const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const settingsOpen = useAppStore((state) => state.settingsOpen || state.modelsOpen);
   const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
@@ -83,6 +90,8 @@ export const HeaderBar = ({
   const openBottomTab = useAppStore((s) => s.openBottomTab);
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const terminalVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed && activeBottomTab === "terminal";
+  const isCodeChrome = appMode === "code" && !settingsOpen;
+  const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+K"]).filter(Boolean));
 
   const connection = getConnectionPresentation({
     isConnected,
@@ -100,6 +109,10 @@ export const HeaderBar = ({
     const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
     return root ? state.recentWorkspaces.find((item) => item.path === root)?.name
       || root.split(/[\\/]/).filter(Boolean).pop() : undefined;
+  });
+  const titleProjectAppearance = useAppStore((state) => {
+    const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
+    return root ? state.recentWorkspaces.find((item) => item.path === root)?.appearance : undefined;
   });
   const { canGoBack, canGoForward } = usePageHistory();
   useEffect(() => {
@@ -167,10 +180,31 @@ export const HeaderBar = ({
             <PanelLeft />
           </IconButton>
         )}
-        {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && (
+        {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (
           <IconButton label={tr("新聊天")} onClick={() => window.dispatchEvent(new Event("new-conversation"))}>
             <SquarePen />
           </IconButton>
+        )}
+        {isCodeChrome && (
+          <div className="mc-code-mode-switcher" data-testid="code-mode-switcher" role="group" aria-label={tr("工作模式")}>
+            <button
+              type="button"
+              className="mc-code-mode-pill"
+              aria-pressed={false}
+              onClick={() => setAppMode("cowork")}
+            >
+              {isEn ? "Cowork" : tr("协作")}
+            </button>
+            <button
+              type="button"
+              className="mc-code-mode-pill"
+              data-active="true"
+              aria-pressed={true}
+              onClick={() => setAppMode("code")}
+            >
+              {isEn ? "Code" : tr("代码")}
+            </button>
+          </div>
         )}
         {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
           <button type="button" className="mc-titlebar-navigation" aria-label={tr("后退")} title={tr("后退")} disabled={!canGoBack} onClick={() => navigatePageHistory(-1)}><ChevronLeft size={16} /></button>
@@ -192,9 +226,29 @@ export const HeaderBar = ({
             }
           }}>{label}</button>)}
         </nav>}
-        {nativeTitlebar && showConversationTitle && (conversationTitle || rightPanelOpen) && (
+        {isCodeChrome ? (
+          <div className="mc-code-command-center-wrap">
+            <button
+              type="button"
+              ref={sideChatFallbackButtonRef}
+              className="mc-code-command-center"
+              data-testid="code-command-center"
+              aria-label={tr("命令面板")}
+              title={quickOpenShortcut ? `${tr("命令面板")} · ${quickOpenShortcut}` : tr("命令面板")}
+              onClick={() => toggleCommandPalette()}
+            >
+              <Search size={13} aria-hidden="true" />
+              <span className="mc-code-command-center-label">{projectName}</span>
+              {quickOpenShortcut && <kbd className="mc-code-command-center-kbd">{quickOpenShortcut}</kbd>}
+            </button>
+          </div>
+        ) : nativeTitlebar && showConversationTitle && (conversationTitle || rightPanelOpen) && (
           <div className="mc-header-thread-title" data-static="true" title={conversationTitle?.trim() || tr("聊天")}>
-            {titleProjectName && <span className="mc-header-thread-project" title={titleProjectName} aria-hidden="true"><SourceFolder size={16} /></span>}
+            {titleProjectName && (
+              <span className="mc-header-thread-project" title={titleProjectName} aria-hidden="true">
+                {titleProjectAppearance ? <ProjectMarkerIcon appearance={titleProjectAppearance} size={16} /> : <SourceFolder size={16} />}
+              </span>
+            )}
             <span className="mc-header-thread-title-text">{conversationTitle?.trim() || tr("聊天")}</span>
           </div>
         )}
@@ -203,33 +257,41 @@ export const HeaderBar = ({
       </div>
 
       <div className="mc-header-end">
-        {appMode === "code" && !settingsOpen && <>
-        <IconButton label={tr("命令面板")} onClick={() => toggleCommandPalette()} buttonRef={sideChatFallbackButtonRef}>
-          <Search />
+        {isCodeChrome && <>
+        <IconButton
+          label={editorExplorerOpen ? (isEn ? "Hide explorer" : "收起资源管理器") : (isEn ? "Show explorer" : "打开资源管理器")}
+          onClick={() => setEditorExplorerOpen(!editorExplorerOpen)}
+          active={editorExplorerOpen}
+          expanded={editorExplorerOpen}
+          className="mc-header-code-utility"
+        >
+          <PanelLeft />
         </IconButton>
-        {rightPanelAvailable && (
-          <>
-            {preferences?.showBottomPanel !== false && <IconButton
-              label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
-              onClick={() => {
-                if (terminalVisible) closeBottomDock();
-                else openBottomTab("terminal");
-              }}
-              active={terminalVisible}
-              expanded={terminalVisible}
-            >
-              <SquareTerminal />
-            </IconButton>}
-            {!nativeTitlebar && <IconButton
-              label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
-              onClick={onToggleRightPanel}
-              active={rightPanelOpen}
-              ariaControls={rightPanelControls}
-              expanded={rightPanelOpen}
-            >
-              <PanelRight />
-            </IconButton>}
-          </>
+        {rightPanelAvailable && preferences?.showBottomPanel !== false && (
+          <IconButton
+            label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
+            onClick={() => {
+              if (terminalVisible) closeBottomDock();
+              else openBottomTab("terminal");
+            }}
+            active={terminalVisible}
+            expanded={terminalVisible}
+            className="mc-header-code-utility"
+          >
+            <PanelBottom />
+          </IconButton>
+        )}
+        {!nativeTitlebar && rightPanelAvailable && (
+          <IconButton
+            label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
+            onClick={onToggleRightPanel}
+            active={rightPanelOpen}
+            ariaControls={rightPanelControls}
+            expanded={rightPanelOpen}
+            className="mc-header-right-toggle"
+          >
+            <PanelRight />
+          </IconButton>
         )}
         <span
           role="img"

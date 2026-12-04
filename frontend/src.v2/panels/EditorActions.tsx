@@ -139,6 +139,17 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
     {supports("find") && <button type="button" aria-label={tr("查找")} title={withShortcut(tr("查找"), findShortcut)} onClick={() => onAction("find")}><Search size={15} /></button>}
     {!compact && supports("gotoLine") && <button type="button" aria-label={tr("跳转到行")} title={withShortcut(tr("跳转到行"), gotoLineShortcut)} onClick={() => onAction("gotoLine")}><ListOrdered size={15} /></button>}
     {!compact && <button type="button" aria-label={tr("自动换行")} title={withShortcut(tr("自动换行"), wordWrapShortcut)} aria-pressed={wordWrap} onClick={onToggleWordWrap}><WrapText size={15} /></button>}
+    {onToggleSplitEditor && (
+      <button
+        type="button"
+        aria-label={tr("在右侧拆分编辑器")}
+        title={splitOpen ? tr("关闭拆分编辑器") : tr("在右侧拆分编辑器")}
+        aria-pressed={splitOpen}
+        onClick={onToggleSplitEditor}
+      >
+        <Columns2 size={15} />
+      </button>
+    )}
     <button type="button" aria-label={tr("更多编辑器操作")} title={tr("更多编辑器操作")} aria-haspopup="menu" aria-expanded={Boolean(menuAnchor)} onClick={(event) => {
       const target = event.currentTarget;
       setMenuAnchor((current) => (current ? null : target));

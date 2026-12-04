@@ -9,6 +9,7 @@ import { SidebarLeft } from "./SidebarLeft";
 import { NavigationRail } from "./NavigationRail";
 import { SidebarRight } from "./SidebarRight";
 import { BottomDock } from "./BottomDock";
+import { WorkbenchStatusBar } from "./WorkbenchStatusBar";
 import { MainSlots } from "./MainSlots";
 import { ChatPane } from "../chat/ChatPane";
 import { OrdinaryVisualizationProvider } from "../chat/visualizations/OrdinaryVisualizationSurface";
@@ -367,6 +368,8 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     <OrdinaryVisualizationProvider active={!settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !automationsOpen}>
     <div
       className="mc-desktop-shell"
+      data-app-mode={appMode}
+      data-workbench={appMode === "code" ? "code" : undefined}
       data-native-titlebar={nativeTitlebar || undefined}
       data-app-shell-page-surface={nativeTitlebar || undefined}
       data-app-shell-application-menu-header={isDesktop() ? "true" : undefined}
@@ -442,6 +445,8 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
           </div>
         </div>
       </div>
+
+      {appMode === "code" && !settingsOpen && <WorkbenchStatusBar />}
 
       {compact && !automationsOpen && !projectsOpen && leftPanelAvailable && compactPanel === "left" && (
         <NarrowSidebarDrawer id="left-sidebar-drawer" label={tr("左侧栏")} side="left" open={!settingsOpen} onClose={() => setCompactPanel(null)}>

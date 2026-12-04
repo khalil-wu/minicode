@@ -791,4 +791,23 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState().workbenchLayout).toBe("tabs");
   });
 
+  it("W10VSC-01 / W10VSC-05: mounts global bottom status bar and centered Command Center in Code mode", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useAppStore.setState({
+      appMode: "code",
+      settingsOpen: false,
+      workingDirectory: "/workspace/demo",
+      workspaceGit: { branch: "codex/parity", isWorktree: false, currentPath: "/workspace/demo" },
+    });
+    render(<WorkbenchShell />);
+
+    expect(screen.getByTestId("code-command-center")).toBeTruthy();
+    const statusBar = screen.getByTestId("workbench-global-statusbar");
+    expect(statusBar.textContent).toContain("codex/parity");
+
+    act(() => useAppStore.setState({ appMode: "cowork" }));
+    expect(screen.queryByTestId("workbench-global-statusbar")).toBeNull();
+    expect(screen.queryByTestId("code-command-center")).toBeNull();
+  });
+
 });

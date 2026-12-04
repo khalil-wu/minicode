@@ -2,13 +2,15 @@ import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Code2, Columns2, Folder, List, Maximize2, MessageCircle, Minimize2, Plus, Search, SlidersHorizontal, PanelRightOpen, X } from "../lib/icons";
+import { ArrowLeft, Code2, Columns2, Folder, List, Maximize2, MessageCircle, Minimize2, Plus, Search, SlidersHorizontal, PanelRightOpen, SquarePen, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import type { PanelSlot } from "../stores/types";
 import { ChatPane } from "../chat/ChatPane";
 import { Tip } from "../components/Tooltip";
 import { threadSummaryDisplayMode, threadSummarySurface } from "../chat/thread-summary-layout";
 import { openNewBrowserTab, returnToBrowserPage } from "../chat/openWebInBrowser";
+import { currentNewConversationOptions } from "../lib/new-conversation";
+import { HeaderGitActions } from "./HeaderGitActions";
 import { PanelSkeleton } from "./PanelSkeleton";
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
 import { PanelErrorFallback } from "../components/PanelErrorFallback";
@@ -141,6 +143,7 @@ export const MainSlots = ({
     onClick={() => window.dispatchEvent(new Event("chat:request-search"))}
   ><Search size={16} /></button>;
   const taskActions = !home && <>
+    {appMode !== "code" && <HeaderGitActions />}
     <Suspense fallback={null}>
       <LazyLocalEnvironmentActions />
       <LazyChatActionsButton />
@@ -153,6 +156,7 @@ export const MainSlots = ({
         }}>{nativeTitlebar ? <List size={16} /> : <SlidersHorizontal size={17} />}</button>
     </Tip>}
   </>;
+  const codeChromeTitlebarClean = appMode === "code" && showEditorLayout && nativeTitlebar;
 
   const toggleCodeSplitLayout = () => {
     if (rightToolSidebarInline) {
@@ -242,7 +246,7 @@ export const MainSlots = ({
       data-home={home || undefined}
       style={{ ...mainCanvasStyle, position: "relative", background: "var(--surface-base)" }}
     >
-      {titlebarActions && createPortal(<>{search}{layoutActions}{taskActions}{maximizedRightAction}</>, titlebarActions)}
+      {titlebarActions && createPortal(<>{!codeChromeTitlebarClean && search}{layoutActions}{!codeChromeTitlebarClean && taskActions}{maximizedRightAction}</>, titlebarActions)}
       <main style={mainCanvasStyle}>
         {!nativeTitlebar && (conversationTitle || showEditorLayout || activeSlot.kind === "chat") && (
           <div className="mc-workbench-toolbar" data-home={home || undefined} data-code-workspace={showEditorLayout || undefined}>
@@ -310,10 +314,25 @@ export const MainSlots = ({
                       <button
                         type="button"
                         className="btn-ghost mc-icon-button"
+                        aria-label={tr("新聊天")}
+                        title={tr("新聊天")}
+                        onClick={() => {
+                          const state = useAppStore.getState();
+                          state.startConversationDraft(currentNewConversationOptions(state));
+                        }}
+                      ><SquarePen size={14} aria-hidden="true" /></button>
+                      <button
+                        type="button"
+                        className="btn-ghost mc-icon-button"
                         aria-label={tr("打开工具面板")}
                         title={tr("打开工具面板")}
                         onClick={() => setRightStackTab("newtab")}
                       ><Plus size={14} aria-hidden="true" /></button>
+                      {conversationId && (
+                        <Suspense fallback={null}>
+                          <LazyChatActionsButton />
+                        </Suspense>
+                      )}
                       {!compact && (
                         <>
                           <button

@@ -325,4 +325,47 @@ describe("ThreadNavigation native behavior chain", () => {
     fireEvent.click(marker(incomingItems[0].id));
     expect(incoming.rows[0].scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "smooth" });
   });
+
+  it("W11UI-01: opens the Topic Rail, toggles bookmarks via onBookmarkChange, and filters bookmarked turns", () => {
+    const onBookmarkChange = vi.fn();
+    const items: ThreadNavigationItem[] = [
+      { id: "u0", turnKey: "t0", isLoaded: true, isHeartbeat: false, bookmarkId: "u0", isBookmarked: true,
+        getLabel: () => "Build authentication flow", getPreview: () => ({ response: "Added OAuth", outputs: [] }) },
+      { id: "u1", turnKey: "t1", isLoaded: true, isHeartbeat: false, bookmarkId: "u1", isBookmarked: false,
+        getLabel: () => "Fix test coverage", getPreview: () => ({ response: "Added vitest", outputs: [] }) },
+      { id: "u2", turnKey: "t2", isLoaded: true, isHeartbeat: false, bookmarkId: "u2", isBookmarked: false,
+        getLabel: () => "Optimize git diff rendering", getPreview: () => ({ response: "Batched updates", outputs: [] }) },
+      { id: "u3", turnKey: "t3", isLoaded: true, isHeartbeat: false, bookmarkId: "u3", isBookmarked: false,
+        getLabel: () => "Deploy desktop package", getPreview: () => ({ response: "Built app", outputs: [] }) },
+    ];
+    const fixture = transcript(items);
+    render(
+      <ThreadNavigation
+        getScrollElement={fixture.getScrollElement}
+        items={items}
+        reducedMotion={false}
+        onBeforeScroll={() => {}}
+        onRevealItem={async () => {}}
+        onBookmarkChange={onBookmarkChange}
+        hasPartialCoverage
+      />,
+    );
+    flushFrames();
+
+    fireEvent.click(screen.getByTestId("thread-topic-rail-trigger"));
+    const rail = screen.getByTestId("thread-topic-rail");
+    expect(rail.textContent).toContain("Build authentication flow");
+    expect(rail.textContent).toContain("仅涵盖当前已加载回合");
+
+    // Toggle bookmark on u1
+    const bookmarkBtn = rail.querySelectorAll<HTMLButtonElement>(".thread-topic-rail-bookmark-btn")[1];
+    fireEvent.click(bookmarkBtn);
+    expect(onBookmarkChange).toHaveBeenCalledWith(items[1], true);
+
+    // Filter to bookmarked turns only -> only u0 remains visible in the turn list
+    fireEvent.click(screen.getByTestId("thread-bookmark-filter-toggle"));
+    const filteredList = rail.querySelector(".thread-topic-rail-items")!;
+    expect(filteredList.textContent).toContain("Build authentication flow");
+    expect(filteredList.textContent).not.toContain("Fix test coverage");
+  });
 });

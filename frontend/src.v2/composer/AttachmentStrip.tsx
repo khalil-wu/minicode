@@ -125,7 +125,7 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
       <div className="composer-attachment-file" data-kind="folder">
         <button type="button" aria-label={a.name} className="composer-attachment-file-preview" disabled={!desktop()}
           onClick={() => openContextReference(folder)}>
-          <span className="composer-attachment-folder-icon"><Folder size={16} className="size-6" aria-hidden="true" /></span>
+          <span className="composer-attachment-folder-icon"><Folder size={16} aria-hidden="true" /></span>
           <span className="composer-attachment-folder-label">
             <span className="composer-attachment-name">{a.name}</span>
             <span className="composer-attachment-meta">{tr("文件夹")}</span>

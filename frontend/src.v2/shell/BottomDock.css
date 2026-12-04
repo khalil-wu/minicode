@@ -117,6 +117,13 @@
 
 .mc-bottom-drawer-spacer { flex: 1; }
 
+.mc-bottom-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
 .mc-bottom-drawer-content {
   flex: 1;
   min-height: 0;

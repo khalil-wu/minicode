@@ -19,6 +19,8 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
 } = {}) {
   const leftSidebarWidth = useAppStore(state => state.leftSidebarWidth);
   const leftSidebarExpandedWidth = useAppStore(state => state.leftSidebarExpandedWidth);
+  const rightPanelOpen = useAppStore(state => state.rightPanelOpen);
+  const rightPanelExpanded = useAppStore(state => state.rightPanelExpanded);
   const setLeftSidebarWidth = useAppStore(state => state.setLeftSidebarWidth);
   const sidebarRef = useRef<HTMLElement>(null);
   const resizeRef = useRef<SidebarDrag | null>(null);
@@ -26,8 +28,15 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
   const [isResizing, setIsResizing] = useState(false);
   const minimumWidth = withGlobalRail && !embedded ? LEFT_SIDEBAR_RAIL_MIN_WIDTH : LEFT_SIDEBAR_MIN_WIDTH;
   const isOpen = embedded || !collapsible || leftSidebarWidth > 0;
-  const totalWidth = visibleLeftSidebarWidth(leftSidebarWidth, shellWidth, minimumWidth);
-  const contentTotalWidth = totalWidth || visibleLeftSidebarWidth(leftSidebarExpandedWidth, shellWidth, minimumWidth);
+  const rawTotalWidth = visibleLeftSidebarWidth(leftSidebarWidth, shellWidth, minimumWidth);
+  const dualSidebarMaxWidth = !embedded && rightPanelOpen && !rightPanelExpanded && shellWidth > 0 && shellWidth < 1120
+    ? Math.max(200, Math.min(LEFT_SIDEBAR_MAX_WIDTH, shellWidth - 620))
+    : LEFT_SIDEBAR_MAX_WIDTH;
+  const totalWidth = rawTotalWidth > 0 ? Math.min(rawTotalWidth, dualSidebarMaxWidth) : 0;
+  const contentTotalWidth = totalWidth || Math.min(
+    visibleLeftSidebarWidth(leftSidebarExpandedWidth, shellWidth, minimumWidth),
+    dualSidebarMaxWidth,
+  );
 
   useEffect(() => {
     const resized = () => setShellWidth(window.innerWidth);

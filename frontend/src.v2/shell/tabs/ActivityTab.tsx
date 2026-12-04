@@ -1,7 +1,7 @@
 /**
  * Context tab — captured files, sources, workspace state, and runtime details.
  */
-import { ChevronRight, FileCode2, FileText, FileType, Folder, GitBranch, Image, MessageSquare, MonitorPlay, Layers, Paperclip, SquareTerminal, CalendarClock, Activity } from 'lucide-react'
+import { ChevronRight, FileCode2, FileText, FileType, Folder, GitBranch, Image, MessageSquare, MonitorPlay, Layers, Paperclip, SquareTerminal, CalendarClock, Activity } from '../../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { useI18n, type Translate } from '../../i18n'
 import { usePanelVisible } from '../panelVisibility'

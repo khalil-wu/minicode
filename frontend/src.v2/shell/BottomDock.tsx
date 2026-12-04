@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Gauge, GitBranch, Plus, TerminalSquare, X } from "../lib/icons";
+import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
@@ -15,12 +15,10 @@ import { PanelSkeleton } from "./PanelSkeleton";
 import "./BottomDock.css";
 
 const TABS = [
-  { id: "terminal", label: "终端", icon: TerminalSquare },
   { id: "problems", label: "问题", icon: CircleAlert },
   { id: "output", label: "输出", icon: FileText },
-  { id: "git", label: "Git", icon: GitBranch },
-  { id: "budget", label: "用量", icon: Gauge },
   { id: "debug", label: "调试", icon: Bug },
+  { id: "terminal", label: "终端", icon: TerminalSquare },
 ] as const;
 
 const LazyTerminalPanel = lazy(() =>
@@ -44,6 +42,7 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
   const dockHeight = useAppStore((s) => s.dockHeight);
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
+  const activeTerminalSessionId = useAppStore((s) => s.activeTerminalSessionId);
   const totalBudgetPercent = useAppStore((s) => s.totalBudgetPercent);
   const hasBudget = useAppStore((s) => s.budgetBuckets.length > 0);
   const openBottomTab = useAppStore((s) => s.openBottomTab);
@@ -195,7 +194,6 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
           </div>;
           const Icon = t.icon;
           let badge: string | null = null;
-          if (t.id === "budget" && totalBudgetPercent > 0.7) badge = `${Math.round(totalBudgetPercent * 100)}%`;
           if (t.id === "problems" && problemsCount.workspaceRoot === workingDirectory && problemsCount.count !== null) badge = String(problemsCount.count);
 
           return (
@@ -214,47 +212,76 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
               data-active={visibleTab === t.id ? "true" : "false"}
             >
               <Icon size={14} />
-              {t.label === "Git" ? t.label : tr(t.label)}
+              {tr(t.label)}
               {badge && (
-                <span className="mc-bottom-drawer-badge" data-danger={(t.id === "problems" ? (problemsCount.count ?? 0) > 0 : totalBudgetPercent > 0.9) ? "true" : "false"}>{badge}</span>
+                <span className="mc-bottom-drawer-badge" data-danger={(problemsCount.count ?? 0) > 0 ? "true" : "false"}>{badge}</span>
               )}
             </button>
           );
         })}
         </div>
-        {visibleTab === "terminal" && <button type="button" className="mc-icon-button" title={tr("新建终端")} aria-label={tr("新建终端")}
-          disabled={!terminalPanelRef.current} onClick={() => { void terminalPanelRef.current!.create(); }}><Plus size={16} /></button>}
-        {visibleTab === "terminal" && (
-          <TerminalShellProfilePicker
-            disabled={!terminalPanelRef.current}
-            onSelectProfile={(shell) => { void terminalPanelRef.current?.create(shell); }}
-          />
-        )}
-        {visibleTab === "terminal" && <button type="button" className="mc-icon-button"
-          aria-label={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
-          title={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
-          aria-pressed={terminalSplit}
-          disabled={!terminalPanelRef.current}
-          onClick={() => {
-            if (terminalSplit) terminalPanelRef.current?.closeSplit();
-            else void terminalPanelRef.current?.split();
-          }}><Columns2 size={15} /></button>}
         <div className="mc-bottom-drawer-spacer" />
-        {appMode === "code" && (
-          <button
-            type="button"
-            className="mc-icon-button"
-            aria-label={maximizeLabel}
-            title={maximizeLabel}
-            aria-pressed={maximized}
-            onClick={() => setMaximized((current) => !current)}
-          >
-            {maximized ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+        <div className="mc-bottom-drawer-actions">
+          {visibleTab === "terminal" && (
+            <>
+              <button
+                type="button"
+                className="mc-icon-button"
+                title={tr("新建终端")}
+                aria-label={tr("新建终端")}
+                disabled={!terminalPanelRef.current}
+                onClick={() => { void terminalPanelRef.current!.create(); }}
+              >
+                <Plus size={15} />
+              </button>
+              <TerminalShellProfilePicker
+                disabled={!terminalPanelRef.current}
+                onSelectProfile={(shell) => { void terminalPanelRef.current?.create(shell); }}
+              />
+              <button
+                type="button"
+                className="mc-icon-button"
+                aria-label={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
+                title={terminalSplit ? tr("关闭分屏") : tr("分屏终端")}
+                aria-pressed={terminalSplit}
+                disabled={!terminalPanelRef.current}
+                onClick={() => {
+                  if (terminalSplit) terminalPanelRef.current?.closeSplit();
+                  else void terminalPanelRef.current?.split();
+                }}
+              >
+                <Columns2 size={15} />
+              </button>
+              <button
+                type="button"
+                className="mc-icon-button"
+                aria-label={locale === "en-US" ? "Kill terminal" : "终止终端"}
+                title={locale === "en-US" ? "Kill terminal" : "终止终端"}
+                disabled={!terminalPanelRef.current || !activeTerminalSessionId}
+                onClick={() => {
+                  if (activeTerminalSessionId) void terminalPanelRef.current?.close(activeTerminalSessionId);
+                }}
+              >
+                <Trash2 size={14} />
+              </button>
+            </>
+          )}
+          {appMode === "code" && (
+            <button
+              type="button"
+              className="mc-icon-button"
+              aria-label={maximizeLabel}
+              title={maximizeLabel}
+              aria-pressed={maximized}
+              onClick={() => setMaximized((current) => !current)}
+            >
+              {maximized ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+            </button>
+          )}
+          <button type="button" className="mc-icon-button" aria-label={tr("关闭底部工具")} title={tr("关闭底部工具")} onClick={closeBottomDock}>
+            <X size={15} />
           </button>
-        )}
-        <button type="button" className="mc-icon-button" aria-label={tr("关闭底部工具")} title={tr("关闭底部工具")} onClick={closeBottomDock}>
-          <X size={15} />
-        </button>
+        </div>
       </div>}
       <div
         className="mc-bottom-drawer-content"

@@ -29,7 +29,7 @@ import { parseLocalFileUrl } from "../lib/network-target";
 import { browserOwnerId } from "../stores/browser-workbench";
 import { draftWindowOwnerId } from "../stores/draft-window-owner";
 import { RIGHT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
-import { codeRightPanelDefaultWidth, rightPanelDefaultWidth, rightPanelMaximumWidth, rightPanelWidthFromRatio } from "./right-panel-width";
+import { codeRightPanelDefaultWidth, rightPanelDefaultWidth, rightPanelMaximumWidth, rightPanelMinimumWidth, rightPanelWidthFromRatio } from "./right-panel-width";
 import type { RightStackTab } from "../stores/types";
 import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-workspace";
 import { fileIcon } from "../lib/file-icons";
@@ -973,7 +973,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   }, [addOpenTab, previewSurfaceArtifact]);
 
   const mainContentWidth = measuredMainContentWidth ?? viewport.width - leftSidebarWidth;
-  const minSidebarWidth = embedded ? 0 : 320;
+  const minSidebarWidth = embedded ? 0 : rightPanelMinimumWidth(mainContentWidth);
   const effectiveResizeMin = minSidebarWidth;
   const effectiveResizeMax = rightPanelMaximumWidth(mainContentWidth);
   const defaultSidebarWidth = !embedded && initialTab === undefined && codeChatSplitShare !== null

@@ -166,7 +166,7 @@ export {
 
 export { ArrowLeft, ArrowRight, ArrowUp, ArrowDown, ArrowDownLg20, Bell, Check, ChevronDown, ChevronUp, ChevronRight, ChevronLeft, Clock, Clock3, FileDiff, Folder, FolderClosed, FolderOpen, GitBranch, Globe, Globe2, House, Laptop, List, MoreHorizontal, PanelLeft, PanelRight, PanelRightOpen, PanelRightClose, Plugin, Plus, RefreshCw, Search, Settings, ShieldAlert, SquarePen, SquareTerminal, TerminalSquare, Terminal, X } from "./codex-source-icons";
 
-export { AlertTriangle, Ban, CheckCheck, ClipboardPaste, Cookie, Crosshair, FileOutput, FilePenLine, FilePlus2, FoldVertical, FolderMinus, FolderPlus, GitCommitHorizontal, Github, GripVertical, ListFilter, ListOrdered, Network, PlugZap, Presentation, SaveAll, Scan, ScanLine, Scissors, Server, Sheet, SlidersHorizontal, Smartphone, UnfoldVertical, WrapText, Zap } from "lucide-react";
+export { Activity, AlertTriangle, Ban, CheckCheck, ClipboardPaste, Cookie, Crosshair, FileOutput, FilePenLine, FilePlus2, FoldVertical, FolderMinus, FolderPlus, GitCommitHorizontal, Github, GripVertical, ListFilter, ListOrdered, Network, PanelBottom, PlugZap, Presentation, SaveAll, Scan, ScanLine, Scissors, Server, Sheet, SlidersHorizontal, Smartphone, UnfoldVertical, WrapText, Zap } from "lucide-react";
 
 export { ImageView } from "./codex-source-icons";
 

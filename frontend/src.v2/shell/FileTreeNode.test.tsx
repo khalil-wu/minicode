@@ -111,4 +111,44 @@ describe("TreeNode", () => {
       window.__MINICODE_RUNTIME__ = undefined;
     }
   });
+
+  it("W10VSC-03 / W10ICO-01: renders monochrome 16px SVG folder icon instead of colorful material-icon-theme img", () => {
+    const { container, rerender } = render(
+      <TreeNode
+        node={{ name: "components", path: "src/components", is_dir: true }}
+        depth={1}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    const closedSvg = container.querySelector<SVGSVGElement>('svg[data-folder-state="closed"]');
+    expect(closedSvg).toBeTruthy();
+    expect(closedSvg?.getAttribute("width")).toBe("16");
+
+    rerender(
+      <TreeNode
+        node={{ name: "components", path: "src/components", is_dir: true }}
+        depth={1}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set(["src/components"])}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector('svg[data-folder-state="open"]')).toBeTruthy();
+  });
 });

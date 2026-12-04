@@ -1458,4 +1458,22 @@ describe("Composer goal bar", () => {
       useAppStore.setState({ materializeConversationDraft: originalMaterialize });
     }
   });
+
+  it("W11UI-11: shows persistent Full Access warning banner and persists 30-day snooze", () => {
+    localStorage.removeItem("minicode.composer.fullAccessWarningSnoozedUntil");
+    useAppStore.setState({ permissionMode: "bypass", isConnected: true, conversationId: "conv-safety" });
+    const view = render(<Composer />);
+    const banner = screen.getByTestId("full-access-warning-banner");
+    expect(banner.textContent).toContain("Full Access 已开启");
+
+    fireEvent.click(screen.getByRole("button", { name: /30 天内不再提示/ }));
+    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
+    expect(Number(localStorage.getItem("minicode.composer.fullAccessWarningSnoozedUntil"))).toBeGreaterThan(Date.now());
+
+    // Re-mounting while snoozed stays hidden
+    view.unmount();
+    render(<Composer />);
+    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
+    localStorage.removeItem("minicode.composer.fullAccessWarningSnoozedUntil");
+  });
 });

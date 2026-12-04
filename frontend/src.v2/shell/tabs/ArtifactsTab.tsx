@@ -1,6 +1,6 @@
 import { collectArtifacts, mergeResourceInventory, type ArtifactItem } from "../../lib/conversation-artifact-items";
 export { collectArtifacts, mergeResourceInventory } from "../../lib/conversation-artifact-items";
-import { ChevronRight, FileText, FileType, FolderOpen, Image, Link, Paperclip } from 'lucide-react'
+import { ChevronRight, FileText, FileType, FolderOpen, Image, Link, Paperclip } from '../../lib/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePanelMessages } from '../usePanelMessages'
 import { EmptyState } from '../../components/EmptyState'

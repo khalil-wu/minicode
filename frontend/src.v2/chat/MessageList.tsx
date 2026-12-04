@@ -29,6 +29,7 @@ import { visibleRetainedComposerInputs } from "../composer/retainedComposerInput
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import type { ChatMessage } from "../stores/types";
 import { findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { toggleThreadBookmark, useThreadBookmarkStore } from "./threadBookmarkStore";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 const ChatTurn = lazy(() => import("./components/ChatTurn").then(module => ({ default: module.ChatTurn })));
@@ -489,12 +490,23 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       }
     }
   }
-  const navigationItems = useMemo(
-    () => shouldShowMessages
-      ? threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current)
-      : [],
-    [navigationUserSignature, workingDirectory, shouldShowMessages],
-  );
+  const bookmarkedTurnIds = useThreadBookmarkStore((state) => (
+    conversationId ? state.byConversation[conversationId] : undefined
+  ));
+  const bookmarkedTurnKey = bookmarkedTurnIds?.join("\0") ?? "";
+  const navigationItems = useMemo(() => {
+    if (!shouldShowMessages) return [];
+    const baseItems = threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current);
+    if (!bookmarkedTurnKey) {
+      return baseItems.map((item) => ({ ...item, bookmarkId: item.id, isBookmarked: false }));
+    }
+    const bookmarkedSet = new Set(bookmarkedTurnKey.split("\0"));
+    return baseItems.map((item) => ({
+      ...item,
+      bookmarkId: item.id,
+      isBookmarked: bookmarkedSet.has(item.id),
+    }));
+  }, [navigationUserSignature, workingDirectory, shouldShowMessages, bookmarkedTurnKey]);
   const [retainedSelection, setRetainedSelection] = useState<{ conversationId: string | null; turnIds: string[] }>({
     conversationId,
     turnIds: [],
@@ -1530,7 +1542,10 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       {!previewConversationId && !searchActive && navigationItems.length > 0 && (
         <Suspense fallback={null}>
           <ThreadNavigation key={conversationId ?? ""} getScrollElement={getScrollElement} items={navigationItems}
-            reducedMotion={reducedMotion} onRevealItem={revealNavigationItem} onBeforeScroll={() => {
+            reducedMotion={reducedMotion}
+            hasPartialCoverage={Boolean(historyPage?.hasMore)}
+            onBookmarkChange={conversationId ? (item, bookmarked) => { toggleThreadBookmark(conversationId, item.id, bookmarked); } : undefined}
+            onRevealItem={revealNavigationItem} onBeforeScroll={() => {
               cancelBottomScroll();
               navigationHoldRef.current = true;
               isNearBottom.current = false;

@@ -73,6 +73,7 @@ import type { MarkdownEditorSession } from "./LiveMarkdownEditor";
 import { EditorActions, type EditorAction } from "./EditorActions";
 import { EditorBreadcrumbs, type BreadcrumbSymbol } from "./EditorBreadcrumbs";
 import { FileTree } from "../shell/FileTree";
+import { publishWorkbenchEditorStatus, useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
 import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
 import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices, registerMiniCodeEditorOpener } from "./monacoLanguageServices";
 import {
@@ -551,7 +552,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const fileChanges = useAppStore((s) => s.fileChanges);
   const gitChanges = useAppStore((s) => s.gitChanges);
   const conversationId = useAppStore((s) => s.conversationId);
-  const currentGitBranch = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId)?.gitBranch ?? "");
+  const currentGitBranch = useAppStore((s) => (
+    s.workspaceGit?.branch
+    || s.conversations.find((item) => item.id === s.conversationId)?.gitBranch
+    || ""
+  ));
+  const globalStatusBarMounted = useWorkbenchStatusStore((s) => s.globalStatusBarMounted);
   const turnDiff = useAppStore((s) => editorTurnDiff(s, s.activeTabPath ?? undefined, s.workingDirectory));
   const setDiffReviewState = useAppStore((s) => s.setDiffReviewState);
   const setRightStackTab = useAppStore((s) => s.setRightStackTab);
@@ -2688,6 +2694,106 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     {!isCodeWorkbench && !canRenderMarkdown && !compactToolbar && <button type="button" className="mc-editor-symbol-button" aria-label={tr("文件大纲")} title={tr("文件大纲 · {v0}（Shift 点击：项目符号）", { v0: outlineShortcut })} onClick={(event) => setSymbolMode(event.shiftKey ? "project" : "file")}><Braces size={15} /></button>}
   </>;
 
+  const navigateHistoryRef = useRef(navigateHistory);
+  navigateHistoryRef.current = navigateHistory;
+  useEffect(() => {
+    const onBack = () => navigateHistoryRef.current(-1);
+    const onForward = () => navigateHistoryRef.current(1);
+    window.addEventListener("editor:navigate-back", onBack);
+    window.addEventListener("editor:navigate-forward", onForward);
+    return () => {
+      window.removeEventListener("editor:navigate-back", onBack);
+      window.removeEventListener("editor:navigate-forward", onForward);
+    };
+  }, []);
+
+  const statusCallbacksRef = useRef<{
+    onGoToLine: () => void;
+    onToggleEol: () => void;
+    onTriggerPrediction: () => void;
+  }>({
+    onGoToLine: () => {},
+    onToggleEol: () => {},
+    onTriggerPrediction: () => {},
+  });
+  statusCallbacksRef.current = {
+    onGoToLine: () => runEditorAction("gotoLine"),
+    onToggleEol: () => {
+      if (!activeTab || activeTab.readOnly) return;
+      const nextEol: "LF" | "CRLF" = bufferFormat.eol === "LF" ? "CRLF" : "LF";
+      const monaco = monacoRef.current;
+      const model = (editorRef.current?.getModel?.() as import("monaco-editor").editor.ITextModel | null | undefined)
+        ?? (monaco?.editor?.getModel && activeMonacoUri ? monaco.editor.getModel(monaco.Uri.parse(activeMonacoUri)) : null);
+      if (model && typeof model.pushEOL === "function" && !(model as { isDisposed?: () => boolean }).isDisposed?.()) {
+        model.pushEOL(nextEol === "CRLF" ? 1 : 0);
+      } else {
+        const converted = (activeTab.content ?? "").replace(/\r\n|\r|\n/g, nextEol === "CRLF" ? "\r\n" : "\n");
+        updateTabContent(activeTab.path, converted);
+      }
+      setBufferFormat((prev) => ({ ...prev, eol: nextEol }));
+    },
+    onTriggerPrediction: () => {
+      const target = editorRef.current as unknown as import("monaco-editor").editor.IStandaloneCodeEditor | null;
+      if (!target) return;
+      target.focus();
+      void target.getAction("minicode.predict")?.run();
+    },
+  };
+
+  useEffect(() => {
+    if (!isCodeWorkbench || !globalStatusBarMounted) return;
+    const isCodeTextFile = Boolean(activeTab && !canRenderMarkdown && !isImagePath(activeTab.path) && !isPdfPath(activeTab.path));
+    const canPredict = Boolean(isCodeTextFile && activeTab && !activeTab.readOnly && !activeTab.largeFile);
+    publishWorkbenchEditorStatus({
+      fileName: activeTabPath ? basename(activeTabPath) : "",
+      filePath: activeTabPath ?? "",
+      dirty,
+      readOnly: Boolean(activeTab?.readOnly),
+      cursorText: showEditorToolbar ? selectionStatus : "",
+      canGoToLine,
+      onGoToLine: canGoToLine ? () => statusCallbacksRef.current.onGoToLine() : undefined,
+      indentLabel: isCodeTextFile
+        ? (bufferFormat.insertSpaces ? tr("Spaces: {v0}", { v0: bufferFormat.tabSize }) : tr("Tabs: {v0}", { v0: bufferFormat.tabSize }))
+        : "",
+      encoding: isCodeTextFile ? "UTF-8" : "",
+      eol: isCodeTextFile ? bufferFormat.eol : "",
+      onToggleEol: isCodeTextFile && !activeTab?.readOnly ? () => statusCallbacksRef.current.onToggleEol() : undefined,
+      languageLabel: activeTab ? editorLanguageName(language, tr) : "",
+      saveStatus,
+      errorCount: problemsSummary.errors,
+      warningCount: problemsSummary.warnings,
+      predictionLabel: canPredict
+        ? (predictionUsage.pending ? tr("正在预测…") : predictionUsage.lastError ? tr("预测失败 · 重试") : preferences.aiEnabled ? tr("代码预测") : tr("开启预测"))
+        : "",
+      predictionPending: Boolean(!predictionReady || predictionUsage.pending),
+      predictionError: Boolean(predictionUsage.lastError),
+      onTriggerPrediction: canPredict ? () => statusCallbacksRef.current.onTriggerPrediction() : undefined,
+    });
+  }, [
+    isCodeWorkbench,
+    globalStatusBarMounted,
+    activeTab,
+    activeTabPath,
+    dirty,
+    canRenderMarkdown,
+    showEditorToolbar,
+    selectionStatus,
+    canGoToLine,
+    bufferFormat.insertSpaces,
+    bufferFormat.tabSize,
+    bufferFormat.eol,
+    language,
+    saveStatus,
+    problemsSummary.errors,
+    problemsSummary.warnings,
+    predictionUsage.pending,
+    predictionUsage.lastError,
+    preferences.aiEnabled,
+    predictionReady,
+    tr,
+  ]);
+  useEffect(() => () => publishWorkbenchEditorStatus(null), []);
+
   return (
     <div className="mc-editor-panel flex-1 min-h-0 flex flex-col" data-workbench={isCodeWorkbench ? "code" : undefined}>
       <div className="mc-editor-workspace">
@@ -3603,6 +3709,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               : tr("项目索引 · {v0} 个源码", { v0: projectIndex.status.sourceCount })}</button>}
           </>
         );
+        if (isCodeWorkbench && globalStatusBarMounted) return null;
         return (
           <div ref={statusWrapRef} className="mc-editor-status-wrap">
             {compactStatus && statusOverflowOpen && (
