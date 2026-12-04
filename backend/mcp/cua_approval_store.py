@@ -25,10 +25,12 @@ class NativeAppApprovalStore:
         return document
 
     def get(self, app_id: str):
-        return self._read()["apps"].get(app_id)
+        with file_mutation_locks([self.path]):
+            return self._read()["apps"].get(app_id)
 
     def list_apps(self):
-        return sorted(self._read()["apps"].values(), key=lambda app: (app["display_name"].casefold(), app["app_id"]))
+        with file_mutation_locks([self.path]):
+            return sorted(self._read()["apps"].values(), key=lambda app: (app["display_name"].casefold(), app["app_id"]))
 
     def grant(self, identity):
         record = {"app_id": identity["app_id"], "display_name": identity["name"],

@@ -377,6 +377,7 @@ async def test_git_launch_review_exact_metadata_grant_preserves_other_authority(
 @_git_launch_review_sync
 async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, monkeypatch):
     import json
+    import os
     import subprocess
     from backend.runtime_env import sanitized_git_env
     from backend.permissions.context import PermissionContext, ToolExecutionContext
@@ -437,9 +438,18 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
     result = await git_tools.GitStatusTool(root).execute({}, context)
     assert not result.is_error, result.content
     status_result, location_result = captured
-    assert status_result.args == ["git", "--no-optional-locks", "status", "--porcelain=v1", "--branch", "-z"]
-    assert location_result.args == ["git", "--no-optional-locks", "rev-parse", "--show-toplevel"]
-    assert b"MINICODE_FSMONITOR_ATTEMPTED" in status_result.stderr
+    assert status_result.args[:11] == [
+        "git", "--no-optional-locks",
+        "-c", "safe.bareRepository=explicit",
+        "-c", f"core.hooksPath={'NUL' if os.name == 'nt' else '/dev/null'}",
+        "-c", "core.fsmonitor=false",
+        "-c", "core.pager=cat",
+        "--literal-pathspecs",
+    ]
+    assert status_result.args[11:] == ["status", "--porcelain=v1", "--branch", "-z"]
+    assert location_result.args[11:] == ["rev-parse", "--show-toplevel"]
+    # Codex git-utils config isolation prevents untrusted repo core.fsmonitor from executing at all.
+    assert b"MINICODE_FSMONITOR_ATTEMPTED" not in status_result.stderr
     assert not (outside / "marker").exists()
     assert not (root / ".git" / "index.lock").exists()
     for tool, args in [(git_tools.GitDiffTool(root), {}), (git_tools.GitLogTool(root), {})]:
@@ -457,7 +467,8 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
     message = "literal ' quote $variable ; \" text"
     result = await git_tools.GitCommitTool(root).execute({"message": message, "add_all": True}, approved)
     assert not result.is_error, result.content
-    assert b"MINICODE_COMMIT_HOOK_ATTEMPTED" in captured[-1].stderr
+    # Untrusted repo hooks are disabled by core.hooksPath=/dev/null (Windows NUL).
+    assert b"MINICODE_COMMIT_HOOK_ATTEMPTED" not in captured[-1].stderr
     assert not (outside / "marker").exists()
     assert not (root / ".minicode" / "hook-marker").exists()
     assert (root / ".minicode" / "rules.json").read_text() == "unchanged"
@@ -475,6 +486,7 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
 async def test_git_launch_review_real_cancel_stops_hook_before_late_mutation(tmp_path):
     import asyncio
     import json
+    import os
     import subprocess
     import pytest
     from backend.runtime_env import sanitized_git_env
@@ -620,6 +632,7 @@ async def test_git_linked_review_real_status_diff_prompt_commit_and_cancel(tmp_p
     import asyncio
     import hashlib
     import json
+    import os
     import subprocess
     import pytest
     from backend.runtime_env import sanitized_git_env
@@ -680,7 +693,8 @@ async def test_git_linked_review_real_status_diff_prompt_commit_and_cancel(tmp_p
         if tool.name == "git_diff":
             assert "+linked final" in result.content
     raw = await _run_git(["git", "status", "--short"], root=linked, context=context)
-    assert b"LINKED_FSMONITOR_ATTEMPTED" in raw.stderr
+    # Untrusted repo core.fsmonitor is blocked by -c core.fsmonitor=false.
+    assert b"LINKED_FSMONITOR_ATTEMPTED" not in raw.stderr
     prompt = await prompting.build_git_status_context_async(linked, context=context)
     assert "Current branch: linked-review" in prompt and "M tracked.py" in prompt
     assert not (outside / "marker").exists()
@@ -706,7 +720,7 @@ async def test_git_linked_review_real_status_diff_prompt_commit_and_cancel(tmp_p
     monitor.write_text("#!/bin/sh\nprintf started > linked-hook-started\nsleep 60\nprintf late > linked-hook-late\nprintf 'token\\0/\\0'\n",
                        encoding="utf-8", newline="\n")
     approved.cancel_event = asyncio.Event()
-    task = asyncio.create_task(_run_git(["git", "status", "--short"], root=linked, context=approved))
+    task = asyncio.create_task(_run_git(["git", "-c", "core.fsmonitor=./fsmonitor.sh", "status", "--short"], root=linked, context=approved))
     try:
         async def started():
             while not (linked / "linked-hook-started").exists():

@@ -34,6 +34,43 @@ logger = logging.getLogger(__name__)
 
 
 _GIT_TRANSPORT_LIMIT_BYTES = 20 * 1024 * 1024
+_GIT_CLEANUP_TIMEOUT_SECONDS = 5.0
+
+
+def _git_hardened_argv(
+    argv: list[str],
+    *,
+    write_git_metadata: bool = False,
+    windows: bool | None = None,
+) -> list[str]:
+    """Inject untrusted-repo Git hardening flags matching Codex git-utils.
+
+    Never enables global ``--literal-pathspecs`` when the command already uses
+    explicit pathspec magic (``:(literal)`` / ``:(exclude,literal)``), because
+    Git's global flag disables magic interpretation and turns those specs into
+    literal filenames.
+    """
+    if not argv or Path(argv[0]).name.lower() not in {"git", "git.exe"}:
+        return list(argv)
+    is_windows = (os.name == "nt") if windows is None else windows
+    hooks_path = "NUL" if is_windows else "/dev/null"
+    rest = list(argv[1:])
+    prefix: list[str] = [argv[0]]
+    if not write_git_metadata and "--no-optional-locks" not in rest:
+        prefix.append("--no-optional-locks")
+    prefix.extend(
+        [
+            "-c", "safe.bareRepository=explicit",
+            "-c", f"core.hooksPath={hooks_path}",
+            "-c", "core.fsmonitor=false",
+            "-c", "core.pager=cat",
+        ]
+    )
+    has_pathspec_magic = any(arg.startswith(":(") for arg in rest)
+    if not has_pathspec_magic and "--literal-pathspecs" not in rest:
+        prefix.append("--literal-pathspecs")
+    prefix.extend(rest)
+    return prefix
 
 
 async def _run_git(
@@ -86,20 +123,21 @@ async def _run_git(
         })
     if write_git_metadata:
         policy = await _git_metadata_write_policy(policy, root, context)
-    else:
-        argv = [argv[0], "--no-optional-locks", *argv[1:]]
+    argv = _git_hardened_argv(argv, write_git_metadata=write_git_metadata)
 
     async def execute() -> subprocess.CompletedProcess[bytes]:
         operation_policy = policy
         if index_file is not None:
             mapped_index = SandboxRunner(policy).map_path_to_sandbox(index_file)
-            operation_policy = replace(policy, env_overrides={"GIT_INDEX_FILE": mapped_index})
+            operation_policy = replace(policy, env_overrides={**policy.env_overrides, "GIT_INDEX_FILE": mapped_index})
         launch_argv, common_dir = _portable_git_dispatch(operation_policy, root, cwd, argv)
         def filter_environment(environment: dict[str, str]) -> dict[str, str]:
             selected = {key: value for key, value in environment.items()
                         if not _is_git_repository_env(key)
                         or (index_file is not None and (key.upper() if os.name == "nt" else key) == "GIT_INDEX_FILE")}
             selected["GIT_CEILING_DIRECTORIES"] = str(Path.home())
+            if not write_git_metadata:
+                selected["GIT_OPTIONAL_LOCKS"] = "0"
             return selected
         runner = SandboxRunner(operation_policy, env_filter=filter_environment)
         try:
@@ -126,10 +164,18 @@ async def _run_git(
             )
             return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
         finally:
-            # False is unfinished resource ownership, not a completed receipt.
-            # Keep the actual tool child alive until the existing runner reaps it.
+            # Bound cleanup retries so an unreachable container daemon or wedged
+            # OS reaper can never hang cancellation indefinitely.
+            cleanup_deadline = asyncio.get_running_loop().time() + _GIT_CLEANUP_TIMEOUT_SECONDS
             while not await runner.cleanup():
-                await asyncio.sleep(0.1)
+                remaining = cleanup_deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    logger.warning(
+                        "Git sandbox cleanup did not settle within %.1fs; abandoning pending reaper",
+                        _GIT_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                    break
+                await asyncio.sleep(min(0.1, remaining))
 
     _raise_if_cancelled(context)
     operation = asyncio.create_task(execute())

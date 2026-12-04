@@ -438,7 +438,9 @@ async def test_code_navigation_settings_persist_isolate_and_control_live_lsp(tmp
         data = snap.json()
         assert data["enabled"] is True
         assert any(p["label"] == "ProjA" and p["enabled"] is True for p in data["projects"])
-        assert {lang["id"] for lang in data["languages"]} == {"python", "yaml", "c", "cpp"}
+        assert {"python", "typescript", "javascript", "rust", "go", "java", "kotlin", "swift", "latex", "yaml", "c", "cpp"}.issubset(
+            {lang["id"] for lang in data["languages"]}
+        )
         pyright_row = next(s for s in data["servers"] if s["id"] == "pyright")
         assert pyright_row["installed"] is True and pyright_row["status"] == "installed" and pyright_row["can_remove"] is False
 

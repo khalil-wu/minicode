@@ -18,24 +18,15 @@ from backend.owner_scope import canonical_workspace_root
 from backend.services.computer_use_controls import computer_use_plugin_controls
 
 
-def _selection(manager, session_id, conversation_id, workspace_root):
+def capture_ws_session_state(manager, session_id: str) -> dict:
+    """Snapshot event-loop-owned session & thread runtime state safely on the loop."""
     session = manager.get_session(session_id)
     if session is None:
         raise HTTPException(404, "The original settings session is no longer connected")
     active = session.active_conversation_id or None
     root = session.session_lifecycle.workspace_root_for_conversation()
-    if (conversation_id or None) != active or canonical_workspace_root(workspace_root) != canonical_workspace_root(root):
-        raise HTTPException(409, "The settings conversation or workspace has changed")
-    owner = {"session_id": session_id, "conversation_id": active, "workspace_root": str(root) if root else None}
     mcp = session._mcp_manager_for_workspace(root)
-    try:
-        configs = [config for config in mcp.load_config() if is_configured_cua(config)] if mcp is not None else []
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-    if len(configs) > 1:
-        raise HTTPException(422, "The receiving settings scope has more than one selected CUA provider")
-    selected = configs[0] if configs else None
-    receiving_ids = set()
+    receiving_ids: set[str] = set()
     receiving_known = active is None
     if active:
         thread = manager.execution_contexts.thread_runtime_for(session.conversation_repo.store_instance_id(), active)
@@ -48,7 +39,33 @@ def _selection(manager, session_id, conversation_id, workspace_root):
             if companion is not None:
                 receiving_ids.add(companion.config.environment_id)
                 receiving_known = True
-    receiving_ids = tuple(sorted(receiving_ids))
+    return {
+        "session_id": session_id,
+        "active": active,
+        "root": root,
+        "mcp": mcp,
+        "receiving_ids": tuple(sorted(receiving_ids)),
+        "receiving_known": receiving_known,
+    }
+
+
+def _selection(manager, session_id, conversation_id, workspace_root, *, session_state: dict | None = None):
+    state = session_state if session_state is not None else capture_ws_session_state(manager, session_id)
+    active = state["active"]
+    root = state["root"]
+    if (conversation_id or None) != active or canonical_workspace_root(workspace_root) != canonical_workspace_root(root):
+        raise HTTPException(409, "The settings conversation or workspace has changed")
+    owner = {"session_id": session_id, "conversation_id": active, "workspace_root": str(root) if root else None}
+    mcp = state["mcp"]
+    try:
+        configs = [config for config in mcp.load_config() if is_configured_cua(config)] if mcp is not None else []
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if len(configs) > 1:
+        raise HTTPException(422, "The receiving settings scope has more than one selected CUA provider")
+    selected = configs[0] if configs else None
+    receiving_ids = state["receiving_ids"]
+    receiving_known = state["receiving_known"]
     controls, revision = [], None
     if (receiving_known and all(identity == "local" for identity in receiving_ids)
             and (os.name == "nt" or sys.platform == "darwin")
@@ -117,8 +134,10 @@ def _payload(owner, selected, selection_id, receiving_ids, receiving_known):
         "approved_apps": [{key: app[key] for key in ("app_id", "display_name", "icon_data_url")} for app in store.list_apps()]}
 
 
-def _settings_snapshot(manager, *, session_id, conversation_id=None, workspace_root=None):
-    owner, selected, identity, receiving_ids, receiving_known, controls = _selection(manager, session_id, conversation_id, workspace_root)
+def _settings_snapshot(manager, *, session_id, conversation_id=None, workspace_root=None, session_state: dict | None = None):
+    owner, selected, identity, receiving_ids, receiving_known, controls = _selection(
+        manager, session_id, conversation_id, workspace_root, session_state=session_state,
+    )
     payload = _payload(owner, selected, identity, receiving_ids, receiving_known)
     payload["controls"] = controls
     if controls:
@@ -126,30 +145,97 @@ def _settings_snapshot(manager, *, session_id, conversation_id=None, workspace_r
     return payload
 
 
-def get_computer_use_settings(manager, *, session_id, conversation_id=None, workspace_root=None):
-    scope = dict(session_id=session_id, conversation_id=conversation_id, workspace_root=workspace_root)
-    payload = _settings_snapshot(manager, **scope)
-    if _settings_snapshot(manager, **scope)["selection_id"] != payload["selection_id"]:
+def get_computer_use_settings(
+    manager,
+    *,
+    session_id,
+    conversation_id=None,
+    workspace_root=None,
+    session_state: dict | None = None,
+    verify_session_state: dict | None = None,
+):
+    payload = _settings_snapshot(
+        manager,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        workspace_root=workspace_root,
+        session_state=session_state,
+    )
+    # Re-check selection identity only (avoid re-running OS probes & store scans).
+    _, _, latest_selection_id, _, _, _ = _selection(
+        manager,
+        session_id,
+        conversation_id,
+        workspace_root,
+        session_state=verify_session_state,
+    )
+    if latest_selection_id != payload["selection_id"]:
         raise HTTPException(409, "The selected Computer Use provider has changed")
     return payload
 
 
-def remove_computer_use_app_approval(manager, *, session_id, conversation_id, workspace_root,
-        provider_id, selection_id, app_id):
-    current = get_computer_use_settings(manager, session_id=session_id,
-        conversation_id=conversation_id, workspace_root=workspace_root)
+def remove_computer_use_app_approval(
+    manager,
+    *,
+    session_id,
+    conversation_id,
+    workspace_root,
+    provider_id,
+    selection_id,
+    app_id,
+    session_state: dict | None = None,
+    verify_session_state: dict | None = None,
+):
+    current = _settings_snapshot(
+        manager,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        workspace_root=workspace_root,
+        session_state=session_state,
+    )
     if current["selection_id"] != selection_id or current["provider_id"] != provider_id:
         raise HTTPException(409, "The selected Computer Use provider has changed")
     if not current["capabilities"]["revoke_app_approval"]:
         raise HTTPException(503, current["reason"] or "This provider cannot revoke persistent app approvals")
-    NativeAppApprovalStore(native_approval_home()).remove(app_id)
-    return get_computer_use_settings(manager, session_id=session_id, conversation_id=conversation_id, workspace_root=workspace_root)
+    store = NativeAppApprovalStore(native_approval_home())
+    remaining = store.remove(app_id)
+    # Re-verify selection identity after revocation without repeating macOS binary probe.
+    _, _, latest_selection_id, _, _, _ = _selection(
+        manager,
+        session_id,
+        conversation_id,
+        workspace_root,
+        session_state=verify_session_state,
+    )
+    if latest_selection_id != current["selection_id"]:
+        raise HTTPException(409, "The selected Computer Use provider has changed")
+    current["approved_apps"] = [
+        {key: app[key] for key in ("app_id", "display_name", "icon_data_url")}
+        for app in remaining
+    ]
+    return current
 
 
-def selected_computer_use_plugin_control(manager, *, session_id, conversation_id, workspace_root,
-        provider_id, selection_id, control_id, action):
-    current = get_computer_use_settings(manager, session_id=session_id,
-        conversation_id=conversation_id, workspace_root=workspace_root)
+def selected_computer_use_plugin_control(
+    manager,
+    *,
+    session_id,
+    conversation_id,
+    workspace_root,
+    provider_id,
+    selection_id,
+    control_id,
+    action,
+    session_state: dict | None = None,
+):
+    current = get_computer_use_settings(
+        manager,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        workspace_root=workspace_root,
+        session_state=session_state,
+        verify_session_state=session_state,
+    )
     if current["selection_id"] != selection_id or current["provider_id"] != provider_id:
         raise HTTPException(409, "The selected Computer Use provider or plugin has changed")
     control = next((item for item in current["controls"] if item["id"] == control_id), None)

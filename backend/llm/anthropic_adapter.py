@@ -588,6 +588,8 @@ class AnthropicAdapter(LLMAdapter):
                 hosted_tool["blocked_domains"] = list(
                     side_options.web_search_blocked_domains
                 )
+            if side_options.web_search_user_location:
+                hosted_tool["user_location"] = dict(side_options.web_search_user_location)
             request_tools = list(kwargs.get("tools") or [])
             request_tools.append(hosted_tool)
             kwargs["tools"] = request_tools

@@ -5,17 +5,42 @@ from __future__ import annotations
 import bdb
 import json
 import os
-from pathlib import Path
 import sys
+import sysconfig
 import threading
+import tokenize
 import traceback
 from typing import Any
 
 
 _ADAPTER_FILE = os.path.realpath(__file__)
-_STDLIB_PREFIXES = (
-    os.path.realpath(os.path.dirname(bdb.__file__)),
-)
+_MAX_DAP_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
+def _collect_stdlib_prefixes() -> tuple[str, ...]:
+    candidates = [os.path.dirname(bdb.__file__)]
+    for key in ("stdlib", "platstdlib"):
+        path = sysconfig.get_paths().get(key)
+        if path:
+            candidates.append(path)
+    prefixes: list[str] = []
+    for raw in candidates:
+        resolved = os.path.realpath(raw)
+        if resolved and resolved not in prefixes:
+            prefixes.append(resolved)
+    return tuple(prefixes)
+
+
+_STDLIB_PREFIXES = _collect_stdlib_prefixes()
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _safe_repr(value: Any, limit: int = 240) -> str:
@@ -33,20 +58,29 @@ class _DapStreamRedirector:
         self._category = category
         self._emit = emitter
         self._buf = ""
+        self._lock = threading.Lock()
 
     def write(self, data: str) -> int:
         if not data:
             return 0
-        self._buf += data
-        while "\n" in self._buf:
-            line, self._buf = self._buf.split("\n", 1)
-            self._emit("output", {"category": self._category, "output": line + "\n"})
+        lines_to_emit: list[str] = []
+        with self._lock:
+            self._buf += data
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                lines_to_emit.append(line + "\n")
+        for line in lines_to_emit:
+            self._emit("output", {"category": self._category, "output": line})
         return len(data)
 
     def flush(self) -> None:
-        if self._buf:
-            self._emit("output", {"category": self._category, "output": self._buf})
-            self._buf = ""
+        pending = ""
+        with self._lock:
+            if self._buf:
+                pending = self._buf
+                self._buf = ""
+        if pending:
+            self._emit("output", {"category": self._category, "output": pending})
 
 
 class _MiniCodeBdb(bdb.Bdb):
@@ -55,17 +89,16 @@ class _MiniCodeBdb(bdb.Bdb):
         self._adapter = adapter
 
     def _is_user_frame(self, frame: Any) -> bool:
-        filename = os.path.realpath(frame.f_code.co_filename)
+        raw_name = str(getattr(frame.f_code, "co_filename", "") or "")
+        if not raw_name or raw_name.startswith("<"):
+            return False
+        filename = os.path.realpath(raw_name)
         if filename == _ADAPTER_FILE:
             return False
-        if self._adapter.program_path and filename == self._adapter.program_path:
+        if self._adapter.program_path and self.canonic(filename) == self._adapter.program_path:
             return True
         for prefix in _STDLIB_PREFIXES:
-            if filename.startswith(prefix + os.sep) and (
-                filename.endswith("bdb.py")
-                or filename.endswith("threading.py")
-                or filename.endswith("runpy.py")
-            ):
+            if filename == prefix or filename.startswith(prefix + os.sep):
                 return False
         return True
 
@@ -85,6 +118,10 @@ class _MiniCodeBdb(bdb.Bdb):
             return
         exc_type, exc_val, _ = exc_info
         if exc_type is bdb.BdbQuit:
+            return
+        # Per DAP specification, only pause on raised (including caught)
+        # exceptions when the client explicitly opted into the "raised" filter.
+        if not self._adapter.should_break_on_raised_exception():
             return
         self._adapter.on_paused(
             frame,
@@ -106,10 +143,11 @@ class PythonDapAdapter:
         self._stop_on_entry: bool = False
         self._initial_skip: bool = False
         self.stop_reason: str = "step"
+        self._exception_filters: set[str] = set()
         self._resume_event = threading.Event()
         self._state_lock = threading.Lock()
         self._frames_by_id: dict[int, Any] = {}
-        self._ordered_frames: list[Any] = []
+        self._ordered_frames: list[tuple[int, Any]] = []
         self._next_frame_id = 1
         self._var_refs: dict[int, list[dict[str, Any]]] = {}
         self._var_objects: dict[int, Any] = {}
@@ -118,6 +156,14 @@ class PythonDapAdapter:
         self._running = True
         self._quitting = False
 
+    def should_break_on_raised_exception(self) -> bool:
+        with self._state_lock:
+            return "raised" in self._exception_filters
+
+    def should_break_on_uncaught_exception(self) -> bool:
+        with self._state_lock:
+            return "uncaught" in self._exception_filters
+
     def consume_initial_skip(self) -> bool:
         with self._state_lock:
             if self._initial_skip:
@@ -125,21 +171,18 @@ class PythonDapAdapter:
                 return True
             return False
 
-    def _next_seq(self) -> int:
-        seq = self._seq
-        self._seq += 1
-        return seq
-
     def send_raw(self, payload: dict[str, Any]) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
         with self._write_lock:
+            if "seq" not in payload:
+                payload["seq"] = self._seq
+                self._seq += 1
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
             self._out.write(header + body)
             self._out.flush()
 
     def send_event(self, event: str, body: dict[str, Any] | None = None) -> None:
         msg: dict[str, Any] = {
-            "seq": self._next_seq(),
             "type": "event",
             "event": event,
         }
@@ -156,11 +199,10 @@ class PythonDapAdapter:
         message: str | None = None,
     ) -> None:
         resp: dict[str, Any] = {
-            "seq": self._next_seq(),
             "type": "response",
-            "request_seq": request["seq"],
+            "request_seq": request.get("seq", 0),
             "success": success,
-            "command": request["command"],
+            "command": request.get("command", ""),
         }
         if body is not None:
             resp["body"] = body
@@ -168,23 +210,49 @@ class PythonDapAdapter:
             resp["message"] = message
         self.send_raw(resp)
 
-    def read_message(self) -> dict[str, Any] | None:
-        content_length: int | None = None
-        while True:
-            line = self._in.readline()
-            if not line:
+    def _read_exact(self, size: int) -> bytes | None:
+        chunks: list[bytes] = []
+        remaining = size
+        while remaining > 0:
+            chunk = self._in.read(remaining)
+            if not chunk:
                 return None
-            if line in (b"\r\n", b"\n"):
-                break
-            text = line.decode("ascii", errors="ignore").strip()
-            if text.lower().startswith("content-length:"):
-                content_length = int(text.split(":", 1)[1].strip())
-        if content_length is None or content_length <= 0:
-            return None
-        raw = self._in.read(content_length)
-        if not raw:
-            return None
-        return json.loads(raw.decode("utf-8"))
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def read_message(self) -> dict[str, Any] | None:
+        while True:
+            content_length: int | None = None
+            saw_header = False
+            while True:
+                line = self._in.readline()
+                if not line:
+                    return None
+                if line in (b"\r\n", b"\n"):
+                    break
+                saw_header = True
+                text = line.decode("ascii", errors="ignore").strip()
+                if text.lower().startswith("content-length:"):
+                    raw_len = text.split(":", 1)[1].strip()
+                    try:
+                        parsed_len = int(raw_len)
+                    except ValueError:
+                        content_length = None
+                    else:
+                        content_length = parsed_len
+            if not saw_header:
+                continue
+            if content_length is None or content_length <= 0 or content_length > _MAX_DAP_MESSAGE_BYTES:
+                return None
+            raw = self._read_exact(content_length)
+            if raw is None:
+                return None
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
 
     def on_paused(self, frame: Any, *, reason: str, description: str) -> None:
         if self._quitting:
@@ -201,6 +269,8 @@ class PythonDapAdapter:
                 if self._bdb._is_user_frame(cur):
                     collected.append(cur)
                 cur = cur.f_back
+            if not collected and frame is not None:
+                collected.append(frame)
             for f in collected:
                 fid = self._next_frame_id
                 self._next_frame_id += 1
@@ -236,7 +306,9 @@ class PythonDapAdapter:
             prog_dir = os.path.dirname(self.program_path)
             if prog_dir and prog_dir not in sys.path:
                 sys.path.insert(0, prog_dir)
-            source = Path(self.program_path).read_text(encoding="utf-8")
+            # tokenize.open honors PEP 263 coding cookies and strips UTF-8 BOM.
+            with tokenize.open(self.program_path) as handle:
+                source = handle.read()
             code = compile(source, self.program_path, "exec")
             env: dict[str, Any] = {
                 "__name__": "__main__",
@@ -246,8 +318,21 @@ class PythonDapAdapter:
             self._bdb.run(code, env, env)
         except bdb.BdbQuit:
             exit_code = 0
-        except Exception:
+        except Exception as exc:
             exit_code = 1
+            if self.should_break_on_uncaught_exception() and not self._quitting:
+                tb = exc.__traceback__
+                target_frame = None
+                while tb is not None:
+                    if self._bdb._is_user_frame(tb.tb_frame):
+                        target_frame = tb.tb_frame
+                    tb = tb.tb_next
+                if target_frame is not None:
+                    self.on_paused(
+                        target_frame,
+                        reason="exception",
+                        description=f"{type(exc).__name__}: {exc}",
+                    )
             self.send_event("output", {"category": "stderr", "output": traceback.format_exc()})
         finally:
             stdout_redir.flush()
@@ -259,8 +344,10 @@ class PythonDapAdapter:
             self.send_event("terminated", {})
 
     def handle_request(self, req: dict[str, Any]) -> None:
-        cmd = req.get("command", "")
-        args = req.get("arguments") or {}
+        cmd = str(req.get("command") or "")
+        args = req.get("arguments")
+        if not isinstance(args, dict):
+            args = {}
 
         if cmd == "initialize":
             self.send_response(
@@ -269,6 +356,10 @@ class PythonDapAdapter:
                     "supportsConfigurationDoneRequest": True,
                     "supportsEvaluateForHovers": True,
                     "supportsTerminateRequest": True,
+                    "exceptionBreakpointFilters": [
+                        {"filter": "raised", "label": "Raised Exceptions", "default": False},
+                        {"filter": "uncaught", "label": "Uncaught Exceptions", "default": False},
+                    ],
                 },
             )
             self.send_event("initialized")
@@ -291,15 +382,19 @@ class PythonDapAdapter:
             return
 
         if cmd == "setBreakpoints":
-            source_path = str((args.get("source") or {}).get("path") or "").strip()
+            source = args.get("source")
+            source_path = str((source if isinstance(source, dict) else {}).get("path") or "").strip()
             if not source_path:
                 self.send_response(req, body={"breakpoints": []})
                 return
             canon = self._bdb.canonic(os.path.realpath(source_path))
             self._bdb.clear_all_file_breaks(canon)
             verified_bps: list[dict[str, Any]] = []
-            for bp in args.get("breakpoints") or []:
-                line = int(bp.get("line") or 0)
+            raw_bps = args.get("breakpoints")
+            for bp in (raw_bps if isinstance(raw_bps, list) else []):
+                if not isinstance(bp, dict):
+                    continue
+                line = _safe_int(bp.get("line"), 0)
                 condition = str(bp.get("condition") or "").strip() or None
                 if line < 1:
                     verified_bps.append({"verified": False, "line": line})
@@ -313,6 +408,31 @@ class PythonDapAdapter:
                     }
                 )
             self.send_response(req, body={"breakpoints": verified_bps})
+            return
+
+        if cmd == "setExceptionBreakpoints":
+            raw_filters = args.get("filters")
+            filters = [f for f in (raw_filters if isinstance(raw_filters, list) else []) if isinstance(f, str)]
+            supported = {"raised", "uncaught"}
+            with self._state_lock:
+                self._exception_filters = {f for f in filters if f in supported}
+            self.send_response(
+                req,
+                body={
+                    "breakpoints": [
+                        {"verified": f in supported}
+                        for f in filters
+                    ]
+                },
+            )
+            return
+
+        if cmd == "pause":
+            with self._state_lock:
+                self.stop_reason = "pause"
+                self._initial_skip = False
+                self._bdb.set_step()
+            self.send_response(req)
             return
 
         if cmd == "configurationDone":
@@ -350,36 +470,49 @@ class PythonDapAdapter:
             return
 
         if cmd == "scopes":
-            frame_id = int(args.get("frameId") or 0)
+            frame_id = _safe_int(args.get("frameId"), 0)
             with self._state_lock:
                 frame = self._frames_by_id.get(frame_id)
                 if frame is None and self._ordered_frames:
                     frame = self._ordered_frames[0][1]
-                vars_list: list[dict[str, Any]] = []
+                locals_list: list[dict[str, Any]] = []
+                globals_list: list[dict[str, Any]] = []
                 if frame is not None:
                     for name, val in list(frame.f_locals.items())[:80]:
-                        if name.startswith("__") and name.endswith("__"):
+                        if str(name).startswith("__") and str(name).endswith("__"):
                             continue
-                        vars_list.append(self._make_var_entry(str(name), val))
-                ref = self._next_var_ref
+                        locals_list.append(self._make_var_entry(str(name), val))
+                    for name, val in list(frame.f_globals.items())[:80]:
+                        if str(name).startswith("__") and str(name).endswith("__"):
+                            continue
+                        globals_list.append(self._make_var_entry(str(name), val))
+                locals_ref = self._next_var_ref
                 self._next_var_ref += 1
-                self._var_refs[ref] = vars_list
+                self._var_refs[locals_ref] = locals_list
+                globals_ref = self._next_var_ref
+                self._next_var_ref += 1
+                self._var_refs[globals_ref] = globals_list
             self.send_response(
                 req,
                 body={
                     "scopes": [
                         {
                             "name": "Locals",
-                            "variablesReference": ref,
+                            "variablesReference": locals_ref,
                             "expensive": False,
-                        }
+                        },
+                        {
+                            "name": "Globals",
+                            "variablesReference": globals_ref,
+                            "expensive": True,
+                        },
                     ]
                 },
             )
             return
 
         if cmd == "variables":
-            ref = int(args.get("variablesReference") or 0)
+            ref = _safe_int(args.get("variablesReference"), 0)
             with self._state_lock:
                 if ref in self._var_refs:
                     items = list(self._var_refs[ref])
@@ -396,7 +529,7 @@ class PythonDapAdapter:
             frame_id = args.get("frameId")
             with self._state_lock:
                 frame = (
-                    self._frames_by_id.get(int(frame_id))
+                    self._frames_by_id.get(_safe_int(frame_id, -1))
                     if frame_id is not None
                     else (self._ordered_frames[0][1] if self._ordered_frames else None)
                 )
@@ -405,12 +538,18 @@ class PythonDapAdapter:
                 return
             try:
                 val = eval(expr, frame.f_globals, frame.f_locals)
+                var_ref = 0
+                if self._is_expandable(val):
+                    with self._state_lock:
+                        var_ref = self._next_var_ref
+                        self._next_var_ref += 1
+                        self._var_objects[var_ref] = val
                 self.send_response(
                     req,
                     body={
                         "result": _safe_repr(val, limit=512),
                         "type": type(val).__name__,
-                        "variablesReference": 0,
+                        "variablesReference": var_ref,
                     },
                 )
             except Exception as exc:
@@ -454,13 +593,18 @@ class PythonDapAdapter:
         self.send_response(req, success=False, message=f"Unsupported DAP command: {cmd}")
 
     def _is_expandable(self, val: Any) -> bool:
-        if isinstance(val, (dict, list, tuple, set)):
-            return len(val) > 0
-        if isinstance(val, (str, bytes, int, float, bool, type(None))):
+        try:
+            if isinstance(val, (dict, list, tuple, set)):
+                return len(val) > 0
+            if isinstance(val, (str, bytes, int, float, bool, type(None))):
+                return False
+            if callable(val) and not hasattr(val, "__dict__"):
+                return False
+            if hasattr(val, "__dict__"):
+                return bool(vars(val))
             return False
-        if callable(val) and not hasattr(val, "__dict__"):
+        except Exception:
             return False
-        return hasattr(val, "__dict__") and bool(vars(val))
 
     def _make_var_entry(self, name: str, val: Any) -> dict[str, Any]:
         var_ref = 0
@@ -468,26 +612,40 @@ class PythonDapAdapter:
             var_ref = self._next_var_ref
             self._next_var_ref += 1
             self._var_objects[var_ref] = val
+        try:
+            type_name = type(val).__name__
+        except Exception:
+            type_name = "object"
         return {
             "name": name,
             "value": _safe_repr(val),
-            "type": type(val).__name__,
+            "type": type_name,
             "variablesReference": var_ref,
         }
 
     def _expand_object_locked(self, obj: Any) -> list[dict[str, Any]]:
         children: list[dict[str, Any]] = []
-        if isinstance(obj, dict):
-            for k, v in list(obj.items())[:50]:
-                children.append(self._make_var_entry(_safe_repr(k, limit=60), v))
-        elif isinstance(obj, (list, tuple, set)):
-            for idx, v in enumerate(list(obj)[:50]):
-                children.append(self._make_var_entry(f"[{idx}]", v))
-        elif hasattr(obj, "__dict__"):
-            for k, v in list(vars(obj).items())[:50]:
-                if str(k).startswith("__"):
-                    continue
-                children.append(self._make_var_entry(str(k), v))
+        try:
+            if isinstance(obj, dict):
+                for k, v in list(obj.items())[:50]:
+                    children.append(self._make_var_entry(_safe_repr(k, limit=60), v))
+            elif isinstance(obj, (list, tuple, set)):
+                for idx, v in enumerate(list(obj)[:50]):
+                    children.append(self._make_var_entry(f"[{idx}]", v))
+            elif hasattr(obj, "__dict__"):
+                for k, v in list(vars(obj).items())[:50]:
+                    if str(k).startswith("__"):
+                        continue
+                    children.append(self._make_var_entry(str(k), v))
+        except Exception as exc:
+            children.append(
+                {
+                    "name": "<error>",
+                    "value": f"<expansion failed: {type(exc).__name__}: {exc}>",
+                    "type": "error",
+                    "variablesReference": 0,
+                }
+            )
         return children
 
     def serve_forever(self) -> None:
@@ -499,7 +657,17 @@ class PythonDapAdapter:
                 self._resume_event.set()
                 break
             if msg.get("type") == "request":
-                self.handle_request(msg)
+                try:
+                    self.handle_request(msg)
+                except Exception as exc:
+                    try:
+                        self.send_response(
+                            msg,
+                            success=False,
+                            message=f"{type(exc).__name__}: {exc}",
+                        )
+                    except Exception:
+                        pass
 
 
 def main() -> None:

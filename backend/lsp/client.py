@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -38,6 +39,12 @@ from backend.sandbox.runner import SandboxRunner, SandboxUnavailableError
 
 logger = logging.getLogger(__name__)
 _SHUTDOWN_EXIT_TIMEOUT_SECONDS = 2.0
+_SHUTDOWN_REQUEST_TIMEOUT_SECONDS = 3.0
+_MAX_LSP_FRAME_BYTES = 16 * 1024 * 1024
+_MAX_LSP_HEADER_BYTES = 64 * 1024
+_MAX_OPEN_FILES_PER_CLIENT = 64
+_MAX_LSP_CLIENTS = 8
+_LSP_CLIENT_IDLE_TTL_SECONDS = 600.0
 
 # ── Language server commands by file extension ──────────────────────
 
@@ -53,12 +60,32 @@ _LANGUAGE_SERVERS: dict[str, str] = {
     "go": "gopls",
     "rs": "rust-analyzer",
     "java": "jdtls",
+    "kt": "kotlin-language-server",
+    "kts": "kotlin-language-server",
+    "swift": "sourcekit-lsp",
+    "tex": "texlab",
+    "latex": "texlab",
     "c": "clangd",
     "cpp": "clangd",
     "h": "clangd",
     "hpp": "clangd",
     "rb": "solargraph",
     "cs": "OmniSharp",
+}
+
+_SERVER_TO_LANGUAGES: dict[str, set[str]] = {
+    "pyright-langserver": {"python"},
+    "yaml-language-server": {"yaml"},
+    "typescript-language-server": {"typescript", "javascript"},
+    "gopls": {"go"},
+    "rust-analyzer": {"rust"},
+    "jdtls": {"java"},
+    "kotlin-language-server": {"kotlin"},
+    "sourcekit-lsp": {"swift"},
+    "texlab": {"latex"},
+    "clangd": {"c", "cpp"},
+    "solargraph": {"ruby"},
+    "OmniSharp": {"csharp"},
 }
 
 # Common args for servers that need them
@@ -68,6 +95,9 @@ _SERVER_ARGS: dict[str, list[str]] = {
     "typescript-language-server": ["--stdio"],
     "gopls": ["serve"],
     "rust-analyzer": [],
+    "kotlin-language-server": [],
+    "sourcekit-lsp": [],
+    "texlab": [],
     "clangd": ["--use-dirty-headers"],
 }
 
@@ -123,12 +153,14 @@ class LSPClient:
         server_name: str | None = None,
         sandbox_runner: SandboxRunner | None = None,
         initialization_options: dict[str, Any] | None = None,
+        max_open_files: int | None = None,
     ) -> None:
         self._command = command
         self._args = args
         self._workspace_root = workspace_root
         self._server_name = server_name or Path(command).name
         self._initialization_options = initialization_options
+        self._max_open_files = max_open_files
         self._sandbox_runner = sandbox_runner or _lsp_sandbox_runner(workspace_root)
         self._process: asyncio.subprocess.Process | None = None
         self._stdin: asyncio.StreamWriter | None = None
@@ -239,7 +271,7 @@ class LSPClient:
             try:
                 for file_path in list(self._opened_files):
                     await self.close_file(file_path)
-                await self._send_request("shutdown", {})
+                await self._send_request("shutdown", {}, timeout=_SHUTDOWN_REQUEST_TIMEOUT_SECONDS)
                 await self._send_notification("exit", {})
                 # exit is a notification, so flushing it does not mean the
                 # server has read it. Give the protocol peer its normal exit
@@ -411,6 +443,21 @@ class LSPClient:
                 raise
             return True
         lang_id = language_id or _language_id_for_extension(Path(abs_path).suffix.lstrip("."))
+        if (
+            self._max_open_files is not None
+            and self._max_open_files > 0
+            and len(self._opened_files) >= self._max_open_files
+        ):
+            evict_path = next(iter(self._opened_files))
+            try:
+                await self._send_notification("textDocument/didClose", {
+                    "textDocument": {"uri": self._path_to_uri(evict_path)},
+                })
+            except (OSError, LSPTransportClosed):
+                pass
+            self._opened_files.pop(evict_path, None)
+            self._file_model_versions.pop(evict_path, None)
+            self.diagnostics.pop(self._file_key(evict_path), None)
         version = max(
             int(model_version) if model_version is not None else 0,
             self._file_versions.get(abs_path, 0) + 1,
@@ -549,7 +596,13 @@ class LSPClient:
                 logger.debug("Skipping malformed LSP document symbol")
         return symbols
 
-    async def _send_request(self, method: str, params: dict[str, Any]) -> Any:
+    async def _send_request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float = 30.0,
+    ) -> Any:
         if not self._stdin or not self._process or self._process.returncode is not None:
             raise LSPTransportClosed("LSP client not running")
         msg_id = self._next_id
@@ -559,7 +612,7 @@ class LSPClient:
         self._pending[msg_id] = future
         try:
             await self._write_message(message)
-            return await asyncio.wait_for(future, timeout=30.0)
+            return await asyncio.wait_for(future, timeout=timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
             self._pending.pop(msg_id, None)
             try:
@@ -599,13 +652,16 @@ class LSPClient:
 
     async def _respond_to_server_request(self, message: dict[str, Any]) -> None:
         response: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
-        if message["method"] == "workspace/configuration":
+        if message.get("method") == "workspace/configuration":
             response["result"] = []
-            for item in message["params"]["items"]:
-                value = self.settings
-                section = item.get("section")
-                for part in section.split(".") if section else ():
-                    value = value.get(part) if isinstance(value, dict) else None
+            raw_params = message.get("params")
+            raw_items = raw_params.get("items") if isinstance(raw_params, dict) else None
+            for item in (raw_items if isinstance(raw_items, list) else ()):
+                value: Any = self.settings
+                section = item.get("section") if isinstance(item, dict) else None
+                if isinstance(section, str) and section:
+                    for part in section.split("."):
+                        value = value.get(part) if isinstance(value, dict) else None
                 response["result"].append(value)
         elif message["method"] == "workspace/applyEdit":
             handler = self._apply_edit_handler
@@ -634,27 +690,56 @@ class LSPClient:
         await self._write_message(response)
 
     async def _read_loop(self) -> None:
-        buffer = b""
+        buffer = bytearray()
         try:
             while True:
                 chunk = await self._stdout.read(4096)  # type: ignore[union-attr]
                 if not chunk:
                     break
-                buffer += chunk
-                while b"\r\n\r\n" in buffer:
-                    header_end = buffer.index(b"\r\n\r\n") + 4
-                    header = buffer[:header_end].decode("utf-8", errors="replace")
-                    content_length = 0
-                    for line in header.strip().split("\r\n"):
+                buffer.extend(chunk)
+                while True:
+                    sep_idx = buffer.find(b"\r\n\r\n")
+                    if sep_idx < 0:
+                        if len(buffer) > _MAX_LSP_HEADER_BYTES:
+                            # Discard non-protocol stdout preamble before the
+                            # latest Content-Length marker to avoid unbounded OOM.
+                            marker = buffer.rfind(b"Content-Length:")
+                            if marker > 0:
+                                del buffer[:marker]
+                            else:
+                                logger.warning("LSP stdout exceeded header buffer limit without frame delimiter; closing reader")
+                                return
+                        break
+                    header_end = sep_idx + 4
+                    header = bytes(buffer[:sep_idx]).decode("utf-8", errors="replace")
+                    content_length: int | None = None
+                    for line in header.split("\r\n"):
                         if line.lower().startswith("content-length:"):
-                            content_length = int(line.split(":", 1)[1].strip())
+                            raw_len = line.split(":", 1)[1].strip()
+                            try:
+                                content_length = int(raw_len)
+                            except ValueError:
+                                content_length = None
+                    if content_length is None or content_length <= 0:
+                        logger.debug("Skipping malformed LSP header with invalid Content-Length: %r", header[:200])
+                        del buffer[:header_end]
+                        continue
+                    if content_length > _MAX_LSP_FRAME_BYTES:
+                        logger.warning(
+                            "LSP frame Content-Length %d exceeds maximum %d bytes; closing reader",
+                            content_length,
+                            _MAX_LSP_FRAME_BYTES,
+                        )
+                        return
                     if len(buffer) < header_end + content_length:
                         break
-                    body = buffer[header_end:header_end + content_length]
-                    buffer = buffer[header_end + content_length:]
+                    body = bytes(buffer[header_end : header_end + content_length])
+                    del buffer[: header_end + content_length]
                     try:
                         message = json.loads(body.decode("utf-8"))
-                    except json.JSONDecodeError:
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(message, dict):
                         continue
                     msg_id = message.get("id")
                     # Each peer owns its request IDs; an inbound request can
@@ -664,9 +749,14 @@ class LSPClient:
                             req_task = asyncio.create_task(self._dispatch_server_request(message))
                             self._server_request_tasks.add(req_task)
                             req_task.add_done_callback(self._server_request_tasks.discard)
-                        elif message["method"] == "textDocument/publishDiagnostics":
-                            params = message["params"]
-                            path_key = self._file_key(self._file_path_from_uri(params["uri"]))
+                        elif message.get("method") == "textDocument/publishDiagnostics":
+                            params = message.get("params")
+                            if not isinstance(params, dict):
+                                continue
+                            uri = params.get("uri")
+                            if not isinstance(uri, str) or not uri:
+                                continue
+                            path_key = self._file_key(self._file_path_from_uri(uri))
                             opened = next((state for path, state in self._opened_files.items() if self._file_key(path) == path_key), None)
                             if opened is not None and params.get("version", opened[0]) == opened[0]:
                                 self.diagnostics[path_key] = params
@@ -724,11 +814,14 @@ class LSPClient:
         return os.path.normcase(path)
 
     def _file_path_from_uri(self, uri: str) -> str:
+        parsed = urlparse(uri)
+        if parsed.scheme and parsed.scheme != "file":
+            return uri
         return self._normalize_file_path(_uri_to_path(uri, path_mapper=self._sandbox_runner.map_path_from_sandbox))
 
     async def _read_source_file(self, path: str) -> str:
         try:
-            return Path(path).read_text(encoding="utf-8", errors="replace")
+            return await asyncio.to_thread(Path(path).read_text, encoding="utf-8", errors="replace")
         except OSError as exc:
             raise RuntimeError(f"Unable to read source file for LSP: {path}") from exc
 
@@ -742,13 +835,58 @@ class LSPClient:
 class LSPManager:
     """Manages clients per workspace, language server and launch authority."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_clients: int = _MAX_LSP_CLIENTS,
+        idle_ttl_seconds: float = _LSP_CLIENT_IDLE_TTL_SECONDS,
+    ) -> None:
         self._clients: dict[tuple[str, str, ResolvedSandboxPolicy, str], LSPClient] = {}
+        self._last_used: dict[tuple[str, str, ResolvedSandboxPolicy, str], float] = {}
+        self._max_clients = max(1, int(max_clients))
+        self._idle_ttl_seconds = max(0.0, float(idle_ttl_seconds))
         self._lock = asyncio.Lock()
 
     def server_for_file(self, file_path: str) -> str | None:
-        ext = Path(file_path).suffix.lstrip(".")
+        ext = Path(file_path).suffix.lstrip(".").lower()
         return _LANGUAGE_SERVERS.get(ext)
+
+    def language_for_file(self, file_path: str) -> str:
+        ext = Path(file_path).suffix.lstrip(".").lower()
+        lang = _language_id_for_extension(ext)
+        if lang == "typescriptreact":
+            return "typescript"
+        if lang == "javascriptreact":
+            return "javascript"
+        return lang
+
+    async def _evict_idle_and_lru_locked(self, *, keep_key: Any = None) -> None:
+        now = time.monotonic()
+        if self._idle_ttl_seconds > 0:
+            expired_keys = [
+                k for k in list(self._clients)
+                if k != keep_key and (now - self._last_used.get(k, now)) > self._idle_ttl_seconds
+            ]
+            for expired_key in expired_keys:
+                client = self._clients.pop(expired_key, None)
+                self._last_used.pop(expired_key, None)
+                if client is not None:
+                    try:
+                        await client.stop()
+                    except (RuntimeError, OSError):
+                        logger.debug("Failed to stop idle LSP client %s", expired_key[:2], exc_info=True)
+        while len(self._clients) >= self._max_clients:
+            candidates = [k for k in self._clients if k != keep_key]
+            if not candidates:
+                break
+            lru_key = min(candidates, key=lambda k: self._last_used.get(k, 0.0))
+            client = self._clients.pop(lru_key, None)
+            self._last_used.pop(lru_key, None)
+            if client is not None:
+                try:
+                    await client.stop()
+                except (RuntimeError, OSError):
+                    logger.debug("Failed to stop LRU LSP client %s", lru_key[:2], exc_info=True)
 
     def is_available(
         self, file_path: str, workspace_root: str, *,
@@ -789,7 +927,9 @@ class LSPManager:
                 await client.stop()
                 client = None
                 self._clients.pop(key, None)
+                self._last_used.pop(key, None)
             if client is None:
+                await self._evict_idle_and_lru_locked(keep_key=key)
                 args = _SERVER_ARGS.get(server, [])
                 if not runner.capability().available:
                     logger.warning(
@@ -805,17 +945,58 @@ class LSPManager:
                     server_name=server,
                     sandbox_runner=runner,
                 )
+                client._max_open_files = _MAX_OPEN_FILES_PER_CLIENT
                 self._clients[key] = client
+                self._last_used[key] = time.monotonic()
                 try:
                     await client.start()
                 except (RuntimeError, asyncio.CancelledError) as exc:
                     logger.debug("LSP start failed for %s: %s", server, exc)
                     if not client.startup_cleanup_pending:
                         self._clients.pop(key, None)
+                        self._last_used.pop(key, None)
                     if isinstance(exc, asyncio.CancelledError):
                         raise
                     return None
+            else:
+                self._last_used[key] = time.monotonic()
             return client
+
+    async def stop_matching(
+        self,
+        *,
+        workspace_root: str | None = None,
+        languages: set[str] | None = None,
+    ) -> int:
+        """Stop active agent LSP clients matching workspace_root and/or language set."""
+        target_root = str(Path(workspace_root).expanduser().resolve()) if workspace_root else None
+        normalized_langs = {lang.strip().lower() for lang in languages} if languages is not None else None
+        stopped = 0
+        async with self._lock:
+            for key, client in list(self._clients.items()):
+                client_root, server_name = key[0], key[1]
+                if normalized_langs is not None:
+                    server_langs = _SERVER_TO_LANGUAGES.get(server_name, set())
+                    if not (server_langs & normalized_langs):
+                        continue
+                if target_root is not None:
+                    try:
+                        cand = Path(os.path.normcase(str(Path(client_root).resolve())))
+                        root = Path(os.path.normcase(target_root))
+                        if cand != root and not cand.is_relative_to(root):
+                            continue
+                    except (OSError, ValueError):
+                        if os.path.normcase(client_root) != os.path.normcase(target_root):
+                            continue
+                try:
+                    await client.stop()
+                except (RuntimeError, OSError):
+                    logger.debug("Failed to stop agent LSP client %s", key[:2], exc_info=True)
+                else:
+                    self._clients.pop(key, None)
+                    self._last_used.pop(key, None)
+                    stopped += 1
+        return stopped
 
     async def close_file(self, file_path: str, workspace_root: str) -> None:
         server = self.server_for_file(file_path)
@@ -836,6 +1017,7 @@ class LSPManager:
                     failures.append(str(exc))
                 else:
                     self._clients.pop(key, None)
+                    self._last_used.pop(key, None)
             if failures:
                 raise RuntimeError("Language servers remain owned after failed shutdown: " + "; ".join(failures))
 
@@ -1031,11 +1213,14 @@ def _language_id_for_extension(ext: str) -> str:
         "ts": "typescript", "tsx": "typescriptreact",
         "js": "javascript", "jsx": "javascriptreact",
         "go": "go", "rs": "rust", "java": "java",
+        "kt": "kotlin", "kts": "kotlin",
+        "swift": "swift",
+        "tex": "latex", "latex": "latex",
         "c": "c", "cpp": "cpp", "h": "c", "hpp": "cpp",
         "rb": "ruby", "cs": "csharp",
         "yaml": "yaml", "yml": "yaml",
     }
-    return mapping.get(ext, "plaintext")
+    return mapping.get(ext.lower(), "plaintext")
 
 
 # Global singleton

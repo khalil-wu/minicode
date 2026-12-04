@@ -5860,6 +5860,12 @@ class OpenAIAdapter(LLMAdapter):
                 hosted_tool["filters"] = {
                     "allowed_domains": list(side_options.web_search_allowed_domains)
                 }
+            if side_options.web_search_context_size:
+                hosted_tool["search_context_size"] = side_options.web_search_context_size
+            if side_options.web_search_user_location:
+                hosted_tool["user_location"] = dict(side_options.web_search_user_location)
+            if side_options.web_search_content_types:
+                hosted_tool["search_content_types"] = list(side_options.web_search_content_types)
             responses_tools = [hosted_tool]
         if instructions and not explicit_prompt_cache:
             kwargs["instructions"] = instructions

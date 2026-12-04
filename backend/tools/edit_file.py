@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import difflib
+import os
+from pathlib import Path
+import time
 from typing import Any
 
 from backend.atomic_io import (
@@ -19,6 +22,7 @@ from backend.workspace.file_state_cache import get_global_file_cache
 
 
 from backend.tools.file_tools_common import (
+    MAX_FILE_READ_BYTES,
     _emit_write_diff,
     _generate_limited_unified_diff,
     _path_arg,
@@ -31,6 +35,70 @@ from backend.tools.file_tools_common import (
     record_file_hash,
     invalidate_workspace_file_caches,
 )
+
+
+def _unresolved_candidate_path(file_path: str, context: Any) -> Path:
+    raw = Path(file_path)
+    if not raw.is_absolute():
+        ws_root = getattr(context, "workspace_root", None) if context is not None else None
+        if ws_root:
+            return Path(ws_root) / raw
+    return raw
+
+
+def _candidate_has_symlink(raw_candidate: Path, workspace_root: Path | None) -> bool:
+    """Detect symlinks on the raw unresolved candidate or workspace-relative parents."""
+    try:
+        if raw_candidate.is_symlink():
+            return True
+    except OSError:
+        pass
+    if workspace_root is None:
+        return False
+    try:
+        resolved_root = workspace_root.resolve()
+    except OSError:
+        return False
+    cur = raw_candidate.parent
+    visited: set[str] = set()
+    while True:
+        key = str(cur)
+        if key in visited:
+            break
+        visited.add(key)
+        try:
+            if cur.resolve() == resolved_root:
+                break
+        except OSError:
+            pass
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            pass
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _read_bounded_utf8_text(path: Path, *, max_bytes: int = MAX_FILE_READ_BYTES) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if size > max_bytes:
+        raise ValueError(
+            f"File is too large ({size // 1024 // 1024}MB); limit is {max_bytes // 1024 // 1024}MB"
+        )
+    with path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(
+            f"File is too large; limit is {max_bytes // 1024 // 1024}MB"
+        )
+    return raw.decode("utf-8")
 
 # Smart/curly quote → straight ASCII, for cc-style findActualString leniency.
 # Only used as a FALLBACK when the exact old_string is not found, so exact
@@ -159,11 +227,21 @@ def _closest_edit_excerpt(content: str, old_string: str) -> str:
 
     if candidate_index < 0 and normalized_anchor:
         best_ratio = 0.0
-        for index, line in enumerate(lines[:20_000]):
+        anchor_len = len(normalized_anchor)
+        deadline = time.monotonic() + 0.15
+        for index, line in enumerate(lines[:2_000]):
+            if index and (index & 63) == 0 and time.monotonic() >= deadline:
+                break
             candidate = _normalize_quotes(line).strip()
             if not candidate:
                 continue
-            ratio = difflib.SequenceMatcher(None, normalized_anchor, candidate).ratio()
+            cand_len = len(candidate)
+            if cand_len > max(256, anchor_len * 4) or anchor_len > max(256, cand_len * 4):
+                continue
+            matcher = difflib.SequenceMatcher(None, normalized_anchor, candidate)
+            if matcher.quick_ratio() <= best_ratio:
+                continue
+            ratio = matcher.ratio()
             if ratio > best_ratio:
                 best_ratio = ratio
                 candidate_index = index
@@ -184,18 +262,61 @@ def _closest_edit_excerpt(content: str, old_string: str) -> str:
     )
 
 
-def _whitespace_tolerant_matches(content: str, old_string: str) -> list[tuple[int, int]]:
-    """Line-based fallback that mirrors Codex apply_patch seek_sequence.
+def _leading_whitespace(line: str) -> str:
+    idx = 0
+    while idx < len(line) and line[idx] in {" ", "\t"}:
+        idx += 1
+    return line[:idx]
 
-    Only used when exact and quote-normalized matching both fail. Compares the
-    old_string block against file line windows with decreasing strictness:
-    ignore trailing whitespace, then ignore leading and trailing whitespace.
-    Returns (start, length) spans over the whole matched lines so the caller
-    can still enforce uniqueness before replacing. Partial in-line matches are
-    left to the exact path; this fallback is deliberately line-oriented.
+
+def _common_leading_indent(text: str) -> str:
+    indents = [
+        _leading_whitespace(line)
+        for line in text.split("\n")
+        if line.strip()
+    ]
+    if not indents:
+        return ""
+    prefix = indents[0]
+    for indent in indents[1:]:
+        while prefix and not indent.startswith(prefix):
+            prefix = prefix[:-1]
+        if not prefix:
+            break
+    return prefix
+
+
+def _reindent_replacement(actual_block: str, old_string: str, new_string: str) -> str:
+    """Preserve the file's leading indentation when str.strip fallback matched."""
+    if not new_string:
+        return new_string
+    actual_indent = _common_leading_indent(actual_block)
+    old_indent = _common_leading_indent(old_string)
+    if actual_indent == old_indent:
+        return new_string
+    has_trailing_newline = new_string.endswith("\n")
+    lines = new_string[:-1].split("\n") if has_trailing_newline else new_string.split("\n")
+    adjusted: list[str] = []
+    for line in lines:
+        if not line.strip():
+            adjusted.append(line)
+        elif old_indent and line.startswith(old_indent):
+            adjusted.append(actual_indent + line[len(old_indent):])
+        else:
+            adjusted.append(actual_indent + line)
+    return "\n".join(adjusted) + ("\n" if has_trailing_newline else "")
+
+
+def _whitespace_tolerant_matches_with_mode(
+    content: str, old_string: str
+) -> tuple[list[tuple[int, int]], str]:
+    """Line-based fallback mirroring Codex apply_patch seek_sequence.
+
+    Returns non-overlapping ``(start, length)`` spans together with the matched
+    tolerance mode (``"rstrip"`` or ``"strip"``).
     """
     if not old_string:
-        return []
+        return [], ""
     file_lines = content.split("\n")
     offsets: list[int] = []
     pos = 0
@@ -208,15 +329,16 @@ def _whitespace_tolerant_matches(content: str, old_string: str) -> list[tuple[in
     if include_trailing_newline:
         pattern = pattern[:-1]
     if not pattern:
-        return []
+        return [], ""
 
     n, m = len(file_lines), len(pattern)
     if m > n:
-        return []
+        return [], ""
 
-    for tol in (str.rstrip, str.strip):
+    for mode, tol in (("rstrip", str.rstrip), ("strip", str.strip)):
         spans: list[tuple[int, int]] = []
-        for i in range(0, n - m + 1):
+        i = 0
+        while i <= n - m:
             if all(tol(file_lines[i + j]) == tol(pattern[j]) for j in range(m)):
                 start = offsets[i]
                 last = i + m - 1
@@ -224,9 +346,18 @@ def _whitespace_tolerant_matches(content: str, old_string: str) -> list[tuple[in
                 if include_trailing_newline and last + 1 < n:
                     end += 1
                 spans.append((start, end - start))
+                i += m
+            else:
+                i += 1
         if spans:
-            return spans
-    return []
+            return spans, mode
+    return [], ""
+
+
+def _whitespace_tolerant_matches(content: str, old_string: str) -> list[tuple[int, int]]:
+    """Line-based fallback that mirrors Codex apply_patch seek_sequence."""
+    spans, _mode = _whitespace_tolerant_matches_with_mode(content, old_string)
+    return spans
 
 
 def prepare_edit_content(
@@ -250,12 +381,13 @@ def prepare_edit_content(
     count = match_content.count(old_string)
     normalized_matches: list[tuple[int, int]] = []
     whitespace_matches: list[tuple[int, int]] = []
+    whitespace_mode = ""
     if count == 0:
         normalized_matches = _normalized_quote_matches(match_content, old_string)
         if not normalized_matches:
             # Last-resort, Codex seek_sequence-style leniency: match whole lines
             # while ignoring trailing / surrounding whitespace differences.
-            whitespace_matches = _whitespace_tolerant_matches(match_content, old_string)
+            whitespace_matches, whitespace_mode = _whitespace_tolerant_matches_with_mode(match_content, old_string)
         if not normalized_matches and not whitespace_matches:
             excerpt = _closest_edit_excerpt(match_content, old_string)
             diagnostic = f"\n{excerpt}" if excerpt else ""
@@ -280,10 +412,14 @@ def prepare_edit_content(
         chunks: list[str] = []
         cursor = 0
         for start, length in replacement_spans:
+            if start < cursor:
+                continue
             chunks.append(match_content[cursor:start])
+            actual_old_string = match_content[start : start + length]
             if preserve_quotes:
-                actual_old_string = match_content[start : start + length]
                 chunks.append(_preserve_quote_style(old_string, actual_old_string, new_string))
+            elif whitespace_mode == "strip":
+                chunks.append(_reindent_replacement(actual_old_string, old_string, new_string))
             else:
                 chunks.append(new_string)
             cursor = start + length
@@ -505,6 +641,13 @@ class EditFileTool(BaseTool):
             return self._error_result("Missing old_string argument")
 
         bypass_mode = _is_bypass_mode(context)
+        raw_candidate = _unresolved_candidate_path(file_path, context)
+        ws_root_path = (
+            Path(context.workspace_root)
+            if context is not None and getattr(context, "workspace_root", None)
+            else None
+        )
+        raw_is_symlink = _candidate_has_symlink(raw_candidate, ws_root_path)
         try:
             path = _resolve_path(
                 file_path,
@@ -518,8 +661,12 @@ class EditFileTool(BaseTool):
         # Protected paths stay guarded even in bypass mode, except an active non-symlink session plan file.
         from backend.agent.plans import is_current_plan_file
 
-        plan_file_target = not path.is_symlink() and is_current_plan_file(path, context)
-        if not plan_file_target and is_protected_write_path(path, state_roots=context.permission.protected_state_roots if context else ()):
+        is_plan_path = is_current_plan_file(path, context) or is_current_plan_file(raw_candidate, context)
+        if raw_is_symlink and is_plan_path:
+            return self._error_result(f"Refusing to edit a plan-file symlink: {file_path}")
+        plan_file_target = not raw_is_symlink and is_plan_path
+        state_roots = context.permission.protected_state_roots if context else ()
+        if not plan_file_target and is_protected_write_path(path, state_roots=state_roots):
             return self._error_result(
                 f"Refusing to edit protected path: {file_path}. "
                 "Repository and agent configuration files must be edited manually."
@@ -527,17 +674,24 @@ class EditFileTool(BaseTool):
 
         if not path.exists():
             return self._error_result(f"File does not exist: {file_path}")
-        if path.is_symlink():
-            from backend.agent.plans import is_current_plan_file
 
-            if is_current_plan_file(path, context):
-                return self._error_result(f"Refusing to edit a plan-file symlink: {file_path}")
+        def _reverify_locked_target() -> None:
+            locked_symlink = _candidate_has_symlink(raw_candidate, ws_root_path)
+            locked_plan = is_current_plan_file(path, context) or is_current_plan_file(raw_candidate, context)
+            if locked_symlink and locked_plan:
+                raise ValueError(f"Refusing to edit a plan-file symlink: {file_path}")
+            if not (not locked_symlink and locked_plan) and is_protected_write_path(path, state_roots=state_roots):
+                raise ValueError(
+                    f"Refusing to edit protected path: {file_path}. "
+                    "Repository and agent configuration files must be edited manually."
+                )
 
         if old_string == new_string:
             def verify_noop() -> None:
                 with file_mutation_locks([path]):
+                    _reverify_locked_target()
                     _validate_expected_hash(path, args.get("expected_hash"), require_hash=False)
-                    current = normalize_text_newlines(path.read_bytes().decode("utf-8"))
+                    current = normalize_text_newlines(_read_bounded_utf8_text(path))
                     target = normalize_text_newlines(old_string)
                     count = current.lstrip("\ufeff").count(target)
                     if count == 0:
@@ -569,8 +723,9 @@ class EditFileTool(BaseTool):
             # Read, prepare, and publish the reviewed edit in the same-file queue.
             def commit_edit():
                 with file_mutation_locks([path]):
+                    _reverify_locked_target()
                     _validate_expected_hash(path, args.get("expected_hash"), require_hash=False)
-                    previous = path.read_bytes().decode("utf-8")
+                    previous = _read_bounded_utf8_text(path)
                     updated, count = prepare_edit_content(
                         previous, old_string, new_string,
                         file_path=file_path, replace_all=args.get("replace_all", False),
