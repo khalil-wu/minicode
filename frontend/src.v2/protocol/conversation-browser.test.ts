@@ -38,19 +38,22 @@ describe("conversation browser ownership", () => {
     expect(mocks.fetch.mock.calls[2][0].searchParams.get("path")).toBe("notes/a#b.txt");
   });
 
-  it("signs native raw URLs with the backend's exact owner/path contract and re-signs after reconnect", () => {
+  it("signs native raw URLs with the backend's exact canonical v3 owner/path contract and re-signs after reconnect", () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-13T00:00:00Z"));
-    const path = "images/报告 #1.png";
+    const path = "images/报告: #1.png";
     const expires = Math.floor(Date.now() / 1000) + 300;
-    const payload = `browser_raw:v1:session-a:localmint-a:C:/tasks/a:${path}:${expires}`;
+    const payload = JSON.stringify(["browser_raw:v3", "session-a", "localmint-a", "", "C:/tasks/a", path, expires]);
     const signature = createHmac("sha256", "browser-secret").update(payload).digest("base64url");
     const url = new URL(conversationBrowserRawUrl(owner, path));
     expect(url.searchParams.get("raw_token")).toBe(`${expires}.${signature}`);
     expect(url.toString()).not.toContain("browser-secret");
     mocks.sessionId = "session-b";
-    const next = new URL(conversationBrowserRawUrl(owner, path));
+    const next = new URL(conversationBrowserRawUrl({ ...owner, environmentId: "env:1" }, path));
+    const expectedNext = createHmac("sha256", "browser-secret")
+      .update(JSON.stringify(["browser_raw:v3", "session-b", "localmint-a", "env:1", "C:/tasks/a", path, expires]))
+      .digest("base64url");
     expect(next.searchParams.get("session_id")).toBe("session-b");
-    expect(next.searchParams.get("raw_token")).not.toBe(url.searchParams.get("raw_token"));
+    expect(next.searchParams.get("raw_token")).toBe(`${expires}.${expectedNext}`);
     expect(next.searchParams.get("execution_cwd")).toBe("C:/tasks/a");
   });
 

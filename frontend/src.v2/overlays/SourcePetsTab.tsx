@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, MoreHorizontal, RefreshCw, X } from "../lib/icons";
 import { desktop, type DesktopPet, type DesktopPetState } from "../desktop/runtime";
-import { PetSprite } from "../pets/PetSprite";
+import { computePetLookDirection, PetSprite, type PetAnimation } from "../pets/PetSprite";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
@@ -21,6 +21,12 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   const [customizing, setCustomizing] = useState(false);
   const [sizeDraft, setSizeDraft] = useState<number | null>(null);
   const [sizeError, setSizeError] = useState(false);
+  const [previewLookDirection, setPreviewLookDirection] = useState<number | undefined>(undefined);
+  const [previewWaving, setPreviewWaving] = useState(false);
+  const [cardLookDirections, setCardLookDirections] = useState<Record<string, number | undefined>>({});
+  const previewSpriteHostRef = useRef<HTMLSpanElement | null>(null);
+  const waveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastWavedPetIdRef = useRef<string | null>(null);
   const sizeWriteRevision = useRef(0);
   const sizeWrites = useRef(Promise.resolve());
   const sizePending = useRef(false);
@@ -28,9 +34,51 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   const broadcastVersion = useRef(0);
   const selected = state?.pets.find(pet => pet.id === state.selectedPetId);
   const displayedSize = sizeDraft ?? state?.size ?? 112;
+  const triggerPreviewWave = () => {
+    if (waveTimerRef.current !== null) clearTimeout(waveTimerRef.current);
+    setPreviewWaving(true);
+    setPreviewLookDirection(undefined);
+    waveTimerRef.current = setTimeout(() => {
+      waveTimerRef.current = null;
+      setPreviewWaving(false);
+    }, 1800);
+  };
+  useEffect(() => () => {
+    if (waveTimerRef.current !== null) clearTimeout(waveTimerRef.current);
+  }, []);
   useEffect(() => {
-    if (!selected) setCustomizing(false);
-  }, [selected?.id]);
+    if (!selected) {
+      setCustomizing(false);
+      setPreviewLookDirection(undefined);
+      setPreviewWaving(false);
+      lastWavedPetIdRef.current = null;
+      return;
+    }
+    if (active && lastWavedPetIdRef.current !== selected.id) {
+      lastWavedPetIdRef.current = selected.id;
+      if (!state?.reducedMotion) triggerPreviewWave();
+    }
+  }, [active, selected?.id, state?.reducedMotion]);
+  const handlePreviewPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!selected || state?.reducedMotion || previewWaving || selected.spriteVersionNumber !== 2) return;
+    const host = previewSpriteHostRef.current;
+    if (!host) return;
+    const direction = computePetLookDirection(host.getBoundingClientRect(), { x: event.clientX, y: event.clientY }, selected.spriteVersionNumber);
+    setPreviewLookDirection(direction);
+  };
+  const handlePreviewPointerLeave = () => {
+    setPreviewLookDirection(undefined);
+  };
+  const handleCardPointerMove = (pet: DesktopPet, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (state?.reducedMotion || pet.spriteVersionNumber !== 2) return;
+    const sprite = event.currentTarget.querySelector<HTMLElement>(".mc-pet-sprite");
+    if (!sprite) return;
+    const direction = computePetLookDirection(sprite.getBoundingClientRect(), { x: event.clientX, y: event.clientY }, pet.spriteVersionNumber);
+    setCardLookDirections((current) => (current[pet.id] === direction ? current : { ...current, [pet.id]: direction }));
+  };
+  const handleCardPointerLeave = (petId: string) => {
+    setCardLookDirections((current) => (current[petId] === undefined ? current : { ...current, [petId]: undefined }));
+  };
   useEffect(() => {
     subscriptionVersion.current += 1;
     setBusy(false);
@@ -100,17 +148,22 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   };
   const card = (pet: DesktopPet) => <button type="button" className="settings-pet-card" key={pet.id}
     aria-label={`${pet.displayName} ${pet.description}`} aria-pressed={state!.selectedPetId === pet.id} disabled={busy}
+    onPointerMove={(event) => handleCardPointerMove(pet, event)}
+    onPointerLeave={() => handleCardPointerLeave(pet.id)}
     onClick={() => void run(() => api!.update({ selectedPetId: pet.id }))}>
-    <span className="settings-pet-card-artwork"><PetSprite pet={pet} size={96} active={active} reducedMotion={state!.reducedMotion} /></span>
+    <span className="settings-pet-card-artwork"><PetSprite pet={pet} size={96} active={active} reducedMotion={state!.reducedMotion} lookDirection={state!.reducedMotion ? undefined : cardLookDirections[pet.id]} /></span>
     <span className="settings-pet-card-name">{pet.displayName}</span><span className="settings-pet-card-description">{pet.description}</span>
   </button>;
   if (!api) return <p className="settings-page-note">{t("Mini 仅可在桌面端使用。")}</p>;
   const showMiniButton = <button type="button" className="settings-action-button" disabled={busy || loading || !state} onClick={() => void run(() => api.toggleMini())}>{t(state?.miniOpen ? "隐藏 Mini" : "显示 Mini")}</button>;
+  const previewAnimationState: PetAnimation = previewWaving ? "waving" : "idle";
   return <>
     {toolbarHost ? (active && createPortal(showMiniButton, toolbarHost)) : <div className="settings-pets-intro"><p className="settings-page-note">{t("Mini 管理聊天并显示需要关注的事项")}</p>{showMiniButton}</div>}
-    {state && selected && <div className="settings-card settings-pet-preview">
-      <div className="settings-pet-preview-scene" aria-hidden="true" style={{ height: Math.ceil(displayedSize * 208 / 192) + 56 }}>
-        <PetSprite pet={selected} size={displayedSize} active={active} reducedMotion={state.reducedMotion} />
+    {state && selected && <div className="settings-card settings-pet-preview" onPointerMove={handlePreviewPointerMove} onPointerLeave={handlePreviewPointerLeave}>
+      <div className="settings-pet-preview-scene" aria-hidden="true" style={{ height: Math.ceil(displayedSize * 208 / 192) + 56 }} onClick={() => { if (!state.reducedMotion) triggerPreviewWave(); }}>
+        <span ref={previewSpriteHostRef} style={{ display: "inline-flex" }}>
+          <PetSprite pet={selected} state={previewAnimationState} size={displayedSize} active={active} reducedMotion={state.reducedMotion} lookDirection={state.reducedMotion || previewWaving ? undefined : previewLookDirection} />
+        </span>
         <PetMiniBar />
       </div>
       <button type="button" className="settings-action-button settings-pet-customize" onClick={() => setCustomizing(true)}>{t("自定义")}</button>

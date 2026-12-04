@@ -131,6 +131,11 @@ export function UserMessageCell({
       newAttachments: draft.attachments,
       workspaceRoot,
       onAccepted: () => {
+        for (const attachment of draft.attachments ?? []) {
+          if (typeof attachment.dataUrl === "string" && attachment.dataUrl.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+            URL.revokeObjectURL(attachment.dataUrl);
+          }
+        }
         const current = (editPreferences ? editPreferences.get(editDraftKey) : editDraftRef.current) as UserMessageEditDraft | null | undefined;
         if (
           current?.message === draft.message

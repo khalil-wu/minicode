@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 
 const loadApi = async (env: Record<string, string | boolean | undefined> = {}) => {
@@ -125,16 +126,69 @@ describe("api base URLs", () => {
     expect(rawUrl.searchParams.get("workspace_root")).toBe("C:\\Desktop\\MiniCode");
     expect(rawUrl.searchParams.get("minicode_token")).toBeNull();
     expect(rawUrl.searchParams.get("raw_token")).toMatch(/^1700000300\.[A-Za-z0-9_-]+$/);
-    expect(rawUrl.searchParams.get("raw_token"))
-      .toBe("1700000300.7MsASRtFfalA2xuHddiZYwztaSIplIeIIyakubaheY8");
+    const expectedRawSig = createHmac("sha256", "secret-token")
+      .update(JSON.stringify(["workspace_raw:v4", "", "", "", "C:\\Desktop\\MiniCode", "docs/report.pdf", 1700000300]))
+      .digest("base64url");
+    const expectedArtifactSig = createHmac("sha256", "secret-token")
+      .update(JSON.stringify(["artifact_raw:v2", "session-image-1", "conversation-image-1", "artifact-image-1", 1700000300]))
+      .digest("base64url");
+    expect(rawUrl.searchParams.get("raw_token")).toBe(`1700000300.${expectedRawSig}`);
     expect(artifactUrl.origin + artifactUrl.pathname).toBe("http://127.0.0.1:8100/api/artifacts/raw");
     expect(artifactUrl.searchParams.get("artifact_id")).toBe("artifact-image-1");
     expect(artifactUrl.searchParams.get("session_id")).toBe("session-image-1");
     expect(artifactUrl.searchParams.get("conversation_id")).toBe("conversation-image-1");
-    expect(artifactUrl.searchParams.get("asset_token")).toMatch(/^1700000300\.[A-Za-z0-9_-]+$/);
+    expect(artifactUrl.searchParams.get("asset_token")).toBe(`1700000300.${expectedArtifactSig}`);
     expect(artifactUrl.searchParams.get("minicode_token")).toBeNull();
 
     nowSpy.mockRestore();
+  });
+
+  it("W4LM-03: signs all canonical JSON-array asset tokens safely even when paths contain colons", async () => {
+    vi.resetModules();
+    vi.stubEnv("DEV", false as never);
+    vi.stubGlobal("__MINICODE_RUNTIME__", {
+      apiBaseUrl: "http://127.0.0.1:8100/",
+      runtimeToken: "canonical-secret",
+    });
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      const api = await import("./api");
+      const expires = 1_700_000_300;
+      const sign = (fields: unknown[]) =>
+        `${expires}.${createHmac("sha256", "canonical-secret").update(JSON.stringify(fields)).digest("base64url")}`;
+
+      const ownedWorkspace = new URL(api.workspaceRawResourceUrlWithToken(
+        "dir/a:b:c.png",
+        "C:\\repo:one",
+        undefined,
+        { session_id: "sess:1", conversation_id: "conv:2", environment_id: "env:3" },
+      ));
+      expect(ownedWorkspace.searchParams.get("raw_token")).toBe(
+        sign(["workspace_raw:v4", "sess:1", "conv:2", "env:3", "C:\\repo:one", "dir/a:b:c.png", expires]),
+      );
+
+      const skillUrl = new URL(api.skillAssetResourceUrlWithToken("C:\\skills\\demo:v1", "small"));
+      expect(skillUrl.searchParams.get("asset_token")).toBe(
+        sign(["skill_asset:v2", "C:\\skills\\demo:v1", "small", expires]),
+      );
+
+      const pluginUrl = new URL(api.pluginAssetResourceUrlWithToken("C:\\plugins\\ext:v1", "logo-dark"));
+      expect(pluginUrl.searchParams.get("asset_token")).toBe(
+        sign(["plugin_asset:v2", "C:\\plugins\\ext:v1", "logo-dark", expires]),
+      );
+
+      const attachmentUrl = new URL(api.attachmentRawResourceUrlWithToken("art:1", "sess:1", "conv:2"));
+      expect(attachmentUrl.searchParams.get("asset_token")).toBe(
+        sign(["attachment_raw:v3", "sess:1", "conv:2", "art:1", expires]),
+      );
+
+      const artifactUrl = new URL(api.artifactRawResourceUrlWithToken("art:2", "sess:1", "conv:2"));
+      expect(artifactUrl.searchParams.get("asset_token")).toBe(
+        sign(["artifact_raw:v2", "sess:1", "conv:2", "art:2", expires]),
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

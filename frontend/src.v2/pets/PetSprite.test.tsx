@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PetSprite, petAnimationFrames, petLookFrame } from "./PetSprite";
+import { computePetLookDirection, PetSprite, petAnimationFrames, petLookFrame } from "./PetSprite";
 
 const codex = { id: "codex", displayName: "Codex", description: "", assetRef: "codex", spriteVersionNumber: 2, updatedAt: 0 };
 beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} })); });
@@ -16,6 +16,13 @@ it("uses the Source frame cadence and all sixteen clockwise look cells", () => {
   expect(petLookFrame(180)).toEqual({ row: 10, column: 0 });
   expect(petLookFrame(337.5)).toEqual({ row: 10, column: 7 });
   expect(petLookFrame(360)).toEqual({ row: 9, column: 0 });
+  const box = { left: 100, top: 100, width: 100, height: 100 };
+  expect(computePetLookDirection(box, { x: 150, y: 150 }, 2)).toBeUndefined();
+  expect(computePetLookDirection(box, { x: 150, y: 50 }, 2)).toBeCloseTo(0, 5);
+  expect(computePetLookDirection(box, { x: 250, y: 150 }, 2)).toBeCloseTo(90, 5);
+  expect(computePetLookDirection(box, { x: 150, y: 250 }, 2)).toBeCloseTo(180, 5);
+  expect(computePetLookDirection(box, { x: 50, y: 150 }, 2)).toBeCloseTo(270, 5);
+  expect(computePetLookDirection(box, { x: 150, y: 50 }, 1)).toBeUndefined();
 });
 
 it("animates the real atlas and freezes the first state frame for reduced motion", () => {

@@ -278,3 +278,31 @@ it("ignores errors from a departed toggle and retires its current toggle on unmo
   expect(screen.queryByRole("button", { name: "隐藏 Mini" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it("SKL-07: plays waving animation on wake and tracks pointer gaze across Row 9-10 look frames", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getByRole("button", { name: "Codex The original Codex companion." })).toBeTruthy();
+    const preview = view.container.querySelector<HTMLElement>(".settings-pet-preview")!;
+    const previewSprite = preview.querySelector<HTMLElement>(".mc-pet-sprite")!;
+    expect(previewSprite.getAttribute("data-pet-state")).toBe("waving");
+    expect(previewSprite.getAttribute("data-pet-row")).toBe("3");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1850); });
+    expect(previewSprite.getAttribute("data-pet-state")).toBe("idle");
+
+    const host = previewSprite.parentElement!;
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 100, 100));
+    fireEvent.pointerMove(preview, { clientX: 150, clientY: 250 });
+    expect(previewSprite.getAttribute("data-pet-row")).toBe("10");
+    expect(previewSprite.getAttribute("data-pet-column")).toBe("0");
+
+    fireEvent.pointerMove(preview, { clientX: 150, clientY: 20 });
+    expect(previewSprite.getAttribute("data-pet-row")).toBe("9");
+    expect(previewSprite.getAttribute("data-pet-column")).toBe("0");
+  } finally {
+    vi.useRealTimers();
+  }
+});

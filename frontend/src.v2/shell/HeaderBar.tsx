@@ -2,12 +2,15 @@ import { useI18n } from "../i18n";
 import {
   ChevronLeft,
   ChevronRight,
+  CornerDownLeft,
   Minus,
   LoaderCircle,
   Monitor,
   PanelBottom,
   PanelLeft,
   PanelRight,
+  PictureInPicture2,
+  Pin,
   Search,
   Square,
   Copy,
@@ -104,6 +107,7 @@ export const HeaderBar = ({
     connectionError,
   }, tr);
   const projectName = workingDirectory.split(/[\\/]/).filter(Boolean).pop() || "MiniCode";
+  const activeConversationId = useAppStore((state) => state.pendingConversationSwitchId || state.conversationId || null);
   const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
   const activeConversationTitle = useAppStore((state) =>
     state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
@@ -117,6 +121,21 @@ export const HeaderBar = ({
     const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
     return root ? state.recentWorkspaces.find((item) => item.path === root)?.appearance : undefined;
   });
+  const computedWindowTitle = (() => {
+    const chatTitle = conversationTitle?.trim();
+    const proj = (titleProjectName || projectName || "").trim();
+    if (chatTitle && proj && proj !== "MiniCode") return `${chatTitle} — ${proj} — MiniCode`;
+    if (chatTitle) return `${chatTitle} — MiniCode`;
+    if (proj && proj !== "MiniCode") return `${proj} — MiniCode`;
+    return "MiniCode";
+  })();
+  useEffect(() => {
+    if (typeof document !== "undefined") document.title = computedWindowTitle;
+    const setTitle = desktop()?.windowControls?.setTitle;
+    if (isDesktop() && typeof setTitle === "function") {
+      void setTitle(computedWindowTitle).catch(() => {});
+    }
+  }, [computedWindowTitle]);
   const { canGoBack, canGoForward } = usePageHistory();
   useEffect(() => {
     const back = () => navigatePageHistory(-1);
@@ -140,6 +159,47 @@ export const HeaderBar = ({
     return unsubscribe;
   }, []);
   const windowMaximized = windowState.isMaximized;
+  const isPopout = Boolean(
+    runtime()?.windowOwnerId === "popout"
+    || runtime()?.initialNavigation?.popout
+    || windowState.isPopout,
+  );
+  const [alwaysOnTop, setAlwaysOnTop] = useState(Boolean(windowState.isAlwaysOnTop));
+  const alwaysOnTopToggledRef = useRef(false);
+  useEffect(() => {
+    if (typeof windowState.isAlwaysOnTop === "boolean" && !alwaysOnTopToggledRef.current) {
+      setAlwaysOnTop(windowState.isAlwaysOnTop);
+    }
+  }, [windowState.isAlwaysOnTop]);
+  const toggleAlwaysOnTop = () => {
+    const fn = desktop()?.windowControls?.setAlwaysOnTop;
+    if (!fn) return;
+    alwaysOnTopToggledRef.current = true;
+    void fn(!alwaysOnTop)
+      .then((next) => {
+        const pinned = Boolean(next);
+        setAlwaysOnTop(pinned);
+        setWindowState((prev) => ({ ...prev, isAlwaysOnTop: pinned }));
+      })
+      .catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+  const returnPopoutToMain = () => {
+    const fn = desktop()?.windowControls?.returnToMain;
+    if (!fn) return;
+    void fn({ conversationId: activeConversationId })
+      .catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+  const openConversationPopout = () => {
+    if (!activeConversationId) return;
+    const controls = desktop()?.windowControls;
+    if (!controls) return;
+    const op = controls.detachTarget
+      ? controls.detachTarget({ kind: "conversation", conversationId: activeConversationId })
+      : controls.openConversation?.(activeConversationId);
+    if (op) {
+      void op.catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    }
+  };
   const browserEditTarget = useRef<HTMLElement | null>(null);
   const editSelection = (command: string) => {
     browserEditTarget.current?.focus({ preventScroll: true });
@@ -340,6 +400,40 @@ export const HeaderBar = ({
             className="mc-header-right-toggle"
           ><PanelRight /></IconButton>}
         </>}
+        {isDesktop() && isPopout && (
+          <>
+            {typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
+              <IconButton
+                label={alwaysOnTop ? (isEn ? "Unpin window from top" : "取消窗口置顶") : (isEn ? "Pin window on top" : "窗口置顶")}
+                onClick={toggleAlwaysOnTop}
+                active={alwaysOnTop}
+                pressed={alwaysOnTop}
+                testId="popout-always-on-top"
+              >
+                <Pin size={15} />
+              </IconButton>
+            )}
+            {typeof desktop()?.windowControls?.returnToMain === "function" && (
+              <IconButton
+                label={isEn ? "Return to main window" : "还原到主窗口"}
+                onClick={returnPopoutToMain}
+                testId="popout-return-to-main"
+              >
+                <CornerDownLeft size={15} />
+              </IconButton>
+            )}
+          </>
+        )}
+        {isDesktop() && !isPopout && !settingsOpen && activeConversationId
+          && (typeof desktop()?.windowControls?.detachTarget === "function" || typeof desktop()?.windowControls?.openConversation === "function") && (
+          <IconButton
+            label={isEn ? "Open conversation in popout window" : "在独立窗口中打开会话"}
+            onClick={openConversationPopout}
+            testId="header-popout-conversation"
+          >
+            <PictureInPicture2 size={15} />
+          </IconButton>
+        )}
         {!nativeTitlebar && isDesktop() && (
           <div className="mc-window-controls">
             <WindowControlButton label={tr("最小化")} onClick={() => desktop()?.windowControls.minimize()}>
@@ -368,6 +462,8 @@ const IconButton = ({
   expanded,
   label,
   onClick,
+  pressed,
+  testId,
 }: {
   active?: boolean;
   ariaControls?: string;
@@ -377,6 +473,8 @@ const IconButton = ({
   expanded?: boolean;
   label: string;
   onClick: () => void;
+  pressed?: boolean;
+  testId?: string;
 }) => (
   <button
     type="button"
@@ -385,6 +483,8 @@ const IconButton = ({
     aria-label={label}
     aria-controls={ariaControls}
     aria-expanded={expanded}
+    aria-pressed={pressed}
+    data-testid={testId}
     className={`btn-ghost mc-icon-button mc-header-icon-button ${className}`}
     data-active={active ? "true" : "false"}
     onClick={onClick}
