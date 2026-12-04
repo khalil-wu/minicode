@@ -98,8 +98,15 @@ async def read_reference_images_with_identities(
         if uses_executor_io(context):
             async with ExecutorWorkspaceService(context) as service:
                 path = service.resolve(value)
-                raw = await service.read_bytes(path, limit=50 * 1024 * 1024)
-                name = path.name
+                if not service.scope.resolve_access(path.uri).can_read:
+                    raise PermissionError(f"Image read permission denied: {value}")
+                canonical = service.resolve(
+                    await service.filesystem.canonicalize(path.uri, sandbox=service.sandbox)
+                )
+                if not service.scope.resolve_access(canonical.uri).can_read:
+                    raise PermissionError(f"Image read permission denied: {value}")
+                raw = await service.read_bytes(canonical, limit=50 * 1024 * 1024)
+                name = path.name or canonical.name
                 display_path = path.native
         else:
             path = local_image_path(value, context)

@@ -179,7 +179,7 @@ async def test_actual_http_outside_directory_search_preview_raw_tree_keep_owner_
 
     monkeypatch.setattr("backend.services.workspace_api_service.capture_workspace_execution", deny_selected_read)
     denied = await server.client.get("/api/workspace/browser-file-search-directory", params={**server.params, "path": str(outside)})
-    assert denied.status_code == (403 if server.host.kind == "local" else 502), denied.text
+    assert denied.status_code == 403, denied.text
     for endpoint in ("browser-preview", "browser-raw"):
         denied = await server.client.get(f"/api/workspace/{endpoint}", params={**browser, "path": filename})
         assert denied.status_code == 403, denied.text
@@ -355,13 +355,21 @@ async def test_incomplete_glob_fails_without_a_process_and_cleanup_failure_remai
 
 
 @pytest.mark.asyncio
-async def test_ownerless_local_search_resolves_selected_roots_without_changing_execution_cwd(tmp_path):
-    original, selected = tmp_path / "original", tmp_path / "selected"
-    original.mkdir(); selected.mkdir()
+async def test_ownerless_local_search_resolves_selected_roots_without_changing_execution_cwd(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    original = tmp_path / "original"
+    selected = original / "selected"
+    outside = tmp_path / "outside"
+    original.mkdir(); selected.mkdir(); outside.mkdir()
+    monkeypatch.setattr("backend.workspace.file_content_search.is_workspace_trusted", lambda _root: True)
     service = WorkspaceService(get_workspace_root=lambda: original)
     roots = await resolve_file_search_roots(service, [str(selected)])
     assert roots[0].uri == selected.as_uri()
     assert service.workspace_root_path() == original
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_file_search_roots(service, [str(outside)])
+    assert exc_info.value.status_code == 403
 
 
 @pytest.mark.asyncio

@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 import logging
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -16,13 +16,25 @@ import sys
 from typing import Annotated, Literal
 
 import anyio
+from fastapi import HTTPException
 from pydantic import BaseModel, Field, StrictInt, StrictStr, ValidationError, field_validator
 
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.environments.errors import ExecutorProtocolError
+from backend.permissions.environment_scope import EnvironmentPermissionScope
+from backend.sandbox.policy import (
+    FileSystemAccessMode,
+    FileSystemPath,
+    FileSystemSandboxEntry,
+    FileSystemSandboxPolicy,
+    FileSystemSpecialPath,
+    PermissionProfile,
+)
+from backend.security.sensitive_files import _is_dangerous_path
 from backend.workspace.executor_editor import ExecutorEditorService
 from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 from backend.workspace.executor_paths import ExecutorPath
+from backend.workspace.trust import is_workspace_trusted
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +43,102 @@ FILE_SEARCH_OUTPUT_LIMIT = 128 * 1024 * 1024
 FILE_SEARCH_IGNORED_NAMES = (
     ".git", ".gradle", ".idea", ".kotlin", ".next", ".turbo", ".venv",
     "build", "coverage", "dist", "node_modules", "out", "target", "vendor",
+    ".ssh", ".aws", ".gnupg", ".kube", ".minicode", ".codex", ".agents",
 )
+_SENSITIVE_SEARCH_DIR_NAMES = frozenset({
+    ".git", ".ssh", ".aws", ".gnupg", ".kube", ".minicode", ".codex", ".agents",
+})
+_SENSITIVE_SEARCH_FILE_GLOBS = (
+    "!**/.gitconfig",
+    "!**/.gitmodules",
+    "!**/.mcp.json",
+    "!**/.zshrc",
+    "!**/.bashrc",
+    "!**/.bash_profile",
+    "!**/.profile",
+)
+
+
+def _is_sensitive_search_path(path: ExecutorPath) -> bool:
+    parts = [part.casefold() for part in path.pure.parts if part not in {"", "/", "\\"}]
+    if any(part in _SENSITIVE_SEARCH_DIR_NAMES for part in parts):
+        return True
+    if parts:
+        rel_probe = PurePosixPath(*parts[-2:]) if len(parts) >= 2 else PurePosixPath(parts[-1])
+        if _is_dangerous_path(rel_probe):
+            return True
+    return False
+
+
+def _readonly_workspace_search_scope(cwd: Path, platform_os: str) -> EnvironmentPermissionScope:
+    resolved_cwd = cwd.resolve()
+    cwd_uri = resolved_cwd.as_uri()
+    entries: list[FileSystemSandboxEntry] = [
+        FileSystemSandboxEntry(FileSystemPath.special(FileSystemSpecialPath.ROOT), FileSystemAccessMode.READ),
+    ]
+    home = Path.home().resolve()
+    for sensitive in (".ssh", ".aws", ".gnupg", ".kube", ".minicode", ".codex", ".agents"):
+        entries.append(
+            FileSystemSandboxEntry(
+                FileSystemPath("path", (home / sensitive).as_uri()),
+                FileSystemAccessMode.DENY,
+            )
+        )
+        entries.append(
+            FileSystemSandboxEntry(
+                FileSystemPath("path", (resolved_cwd / sensitive).as_uri()),
+                FileSystemAccessMode.DENY,
+            )
+        )
+    policy = FileSystemSandboxPolicy.restricted(tuple(entries))
+    return EnvironmentPermissionScope(
+        "local-readonly-search",
+        PermissionProfile.managed(policy),
+        cwd_uri,
+        (cwd_uri,),
+        platform_os,
+    )
+
+
+async def _admit_file_search_path(service, value: str) -> ExecutorPath:
+    if isinstance(service, ExecutorEditorService):
+        resolved = service.resolve(value)
+        if _is_sensitive_search_path(resolved):
+            raise HTTPException(403, "Refusing to search protected path.")
+        if not service.scope.resolve_access(resolved).can_read:
+            raise HTTPException(403, f"Executor read permission denied: {resolved.uri}")
+        try:
+            canonical_uri = await service.filesystem.canonicalize(resolved.uri, sandbox=service.sandbox)
+            canonical = service.resolve(canonical_uri)
+        except FileNotFoundError:
+            canonical = resolved
+        except Exception as exc:
+            if isinstance(exc, PermissionError):
+                raise HTTPException(403, f"Executor read permission denied: {resolved.uri}") from exc
+            canonical = resolved
+        if _is_sensitive_search_path(canonical):
+            raise HTTPException(403, "Refusing to search protected path.")
+        if not service.scope.resolve_access(canonical).can_read:
+            raise HTTPException(403, f"Executor read permission denied: {canonical.uri}")
+        return resolved
+
+    cwd = (await to_thread_cancel_safe(service.workspace_root_path)).resolve()
+    if not await to_thread_cancel_safe(is_workspace_trusted, cwd):
+        raise HTTPException(403, "Workspace folder is not trusted.")
+    cwd_exec = ExecutorPath.parse(cwd.as_uri())
+    resolved = ExecutorPath.resolve(value, cwd_uri=cwd_exec.uri, platform_os=None)
+    if not resolved.is_relative_to(cwd_exec):
+        raise HTTPException(403, "Search path is outside workspace root.")
+    try:
+        local_canonical = (await to_thread_cancel_safe(resolved.to_local_path().resolve))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, f"Invalid search path: {value}") from exc
+    if not local_canonical.is_relative_to(cwd):
+        raise HTTPException(403, "Search path resolves outside workspace root.")
+    canonical_exec = ExecutorPath.parse(local_canonical.as_uri())
+    if _is_sensitive_search_path(resolved) or _is_sensitive_search_path(canonical_exec):
+        raise HTTPException(403, "Refusing to search protected path.")
+    return resolved
 
 
 def _utf16_length(value: str) -> int:
@@ -123,6 +230,8 @@ def file_search_arguments(executable: str, masks: list[str]) -> list[str]:
         args.extend(("--glob", mask))
     for name in FILE_SEARCH_IGNORED_NAMES:
         args.extend(("--iglob", f"!**/{name}/**"))
+    for glob_pattern in _SENSITIVE_SEARCH_FILE_GLOBS:
+        args.extend(("--iglob", glob_pattern))
     return args
 
 
@@ -164,12 +273,7 @@ def file_search_line(data: _RgData, root: ExecutorPath, display_root: str) -> di
 
 
 async def resolve_file_search_roots(service, values: list[str]) -> list[ExecutorPath]:
-    if isinstance(service, ExecutorEditorService):
-        # workspaceSearch is a host operation. The captured FS/process sandbox
-        # carries authority; the editor's cwd subtree is a browsing choice.
-        return [service.resolve(value) for value in values]
-    cwd = await to_thread_cancel_safe(service.workspace_root_path)
-    return [ExecutorPath.resolve(value, cwd_uri=cwd.as_uri(), platform_os=None) for value in values]
+    return [await _admit_file_search_path(service, value) for value in values]
 
 
 @dataclass
@@ -200,8 +304,21 @@ class FileSearchHost:
                 lease=service.lease.clone())
         backend = LocalExecutionEnvironmentBackend()
         platform_os = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else sys.platform
-        return cls(backend, ExecutorPath.parse(service.workspace_root_path().as_uri()), platform_os,
-            True, None, None, None, owned_backend=backend)
+        cwd = (await to_thread_cancel_safe(service.workspace_root_path)).resolve()
+        if not await to_thread_cancel_safe(is_workspace_trusted, cwd):
+            await backend.close()
+            raise HTTPException(403, "Workspace folder is not trusted.")
+        scope = _readonly_workspace_search_scope(cwd, platform_os)
+        return cls(
+            backend,
+            ExecutorPath.parse(cwd.as_uri()),
+            platform_os,
+            True,
+            scope.sandbox_context(),
+            scope.process_sandbox_context(),
+            None,
+            owned_backend=backend,
+        )
 
     def resolve(self, path: str) -> ExecutorPath:
         return ExecutorPath.resolve(path, cwd_uri=self.cwd.uri, platform_os=self.platform_os)
@@ -256,14 +373,26 @@ class FileSearchHost:
 
 async def file_search_directory(service, value: str) -> dict:
     """MCzV's executor-folder branch, on the same captured filesystem owner."""
+    root = await _admit_file_search_path(service, value)
     async with await FileSearchHost.capture(service) as host:
-        root = host.resolve(value)
         entries = await host.environment.filesystem.read_directory(root.uri, sandbox=host.sandbox)
+        visible_entries = []
+        for entry in entries:
+            if not entry["isDirectory"]:
+                continue
+            child = root.joinpath(entry["fileName"])
+            if _is_sensitive_search_path(child):
+                continue
+            if isinstance(service, ExecutorEditorService) and not service.scope.resolve_access(child).can_read:
+                continue
+            visible_entries.append({"name": entry["fileName"], "path": child.native, "type": "directory"})
+        parent = root.parent if root.parent != root else None
+        if not isinstance(service, ExecutorEditorService) and parent is not None and not parent.is_relative_to(host.cwd):
+            parent = None
         return {"directoryPath": root.native, "pathUri": root.uri,
-            "parentPath": root.parent.native if root.parent != root else None,
+            "parentPath": parent.native if parent is not None else None,
             "platform": "win32" if root.convention == "windows" else host.platform_os,
-            "entries": [{"name": entry["fileName"], "path": root.joinpath(entry["fileName"]).native,
-                "type": "directory"} for entry in entries if entry["isDirectory"]]}
+            "entries": visible_entries}
 
 
 async def _priority_exclusions(host: FileSearchHost, root: ExecutorPath, folders: list[str]) -> list[list[str]]:
@@ -300,6 +429,21 @@ async def _priority_exclusions(host: FileSearchHost, root: ExecutorPath, folders
         return [[]]
 
 
+def _parse_rg_match_line(line: str, root: ExecutorPath, display_root: str) -> dict | None:
+    stripped = line.strip()
+    if not stripped:
+        return None
+    try:
+        event = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    try:
+        data = _RgMatch.model_validate(event).data
+    except ValidationError:
+        return None  # Native safeParse excludes begin/end/summary and non-text paths.
+    return file_search_line(data, root, display_root)
+
+
 async def _matching_lines(host: FileSearchHost, args: list[str], root: ExecutorPath, display_root: str,
         remaining: int):
     process = await host.start(args, root)
@@ -321,12 +465,7 @@ async def _matching_lines(host: FileSearchHost, args: list[str], root: ExecutorP
                     lines = (pending + decoder.decode(chunk.chunk)).split("\n")
                     pending = lines.pop()
                     for line in lines:
-                        event = json.loads(line)
-                        try:
-                            data = _RgMatch.model_validate(event).data
-                        except ValidationError:
-                            continue  # Native safeParse excludes begin/end/summary and non-text paths.
-                        match = file_search_line(data, root, display_root)
+                        match = _parse_rg_match_line(line, root, display_root)
                         if match is None:
                             continue
                         count += 1
@@ -337,6 +476,17 @@ async def _matching_lines(host: FileSearchHost, args: list[str], root: ExecutorP
                             return
                 cursor = result.next_seq - 1
                 if result.closed:
+                    trailing = pending + decoder.decode(b"", final=True)
+                    pending = ""
+                    if trailing:
+                        for line in trailing.split("\n"):
+                            match = _parse_rg_match_line(line, root, display_root)
+                            if match is None:
+                                continue
+                            count += 1
+                            yield match
+                            if count == remaining:
+                                return
                     if result.exit_code not in (0, 1):
                         error = stderr.decode("utf-8", errors="replace")
                         code = "invalid-file-mask" if result.exit_code == 2 and re.match(r"^(?:rg: )?error parsing glob ", error) else "search-failed"

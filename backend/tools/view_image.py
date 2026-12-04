@@ -258,7 +258,26 @@ class ViewImageTool(BaseTool):
             try:
                 async with ExecutorWorkspaceService(context) as service:
                     resolved = service.resolve(path_value)
-                    metadata = await service.metadata(resolved)
+                    if not service.scope.resolve_access(resolved.uri).can_read:
+                        return ToolResult(
+                            f"unable to read image at `{resolved.native}`: permission denied by sandbox policy",
+                            is_error=True,
+                        )
+                    try:
+                        canonical = service.resolve(
+                            await service.filesystem.canonicalize(resolved.uri, sandbox=service.sandbox)
+                        )
+                    except FileNotFoundError:
+                        return ToolResult(
+                            f"unable to locate image at `{resolved.native}`: file does not exist",
+                            is_error=True,
+                        )
+                    if not service.scope.resolve_access(canonical.uri).can_read:
+                        return ToolResult(
+                            f"unable to read image at `{resolved.native}`: permission denied by sandbox policy",
+                            is_error=True,
+                        )
+                    metadata = await service.metadata(canonical)
                     if metadata is None:
                         return ToolResult(
                             f"unable to locate image at `{resolved.native}`: file does not exist",
@@ -275,8 +294,9 @@ class ViewImageTool(BaseTool):
                             f"Image is too large ({size} bytes); limit is {MAX_FILE_READ_BYTES} bytes",
                             is_error=True,
                         )
-                    image_bytes = await service.read_bytes(resolved)
+                    image_bytes = await service.read_bytes(canonical)
                     display = resolved.native
+                    image_name = resolved.name or canonical.name
             except Exception as exc:
                 return ToolResult(
                     f"unable to read image at `{path_value}`: {exc}",
@@ -294,30 +314,30 @@ class ViewImageTool(BaseTool):
                 )
             except PathTraversalError as exc:
                 return ToolResult(str(exc), is_error=True)
-            if not resolved_path.exists():
-                return ToolResult(
-                    f"unable to locate image at `{resolved_path}`: file does not exist",
-                    is_error=True,
-                )
-            if not resolved_path.is_file():
-                return ToolResult(
-                    f"image path `{resolved_path}` is not a file",
-                    is_error=True,
-                )
-            size = resolved_path.stat().st_size
-            if size > MAX_FILE_READ_BYTES:
-                return ToolResult(
-                    f"Image is too large ({size} bytes); limit is {MAX_FILE_READ_BYTES} bytes",
-                    is_error=True,
-                )
-            try:
-                image_bytes = await to_thread_cancel_safe(resolved_path.read_bytes)
-            except OSError as exc:
-                return ToolResult(
-                    f"unable to read image at `{resolved_path}`: {exc}",
-                    is_error=True,
-                )
+
+            def _read_local_image() -> tuple[str | None, bytes | None]:
+                try:
+                    stat_result = resolved_path.stat()
+                except FileNotFoundError:
+                    return f"unable to locate image at `{resolved_path}`: file does not exist", None
+                except OSError as exc:
+                    return f"unable to read image at `{resolved_path}`: {exc}", None
+                import stat as _stat
+
+                if not _stat.S_ISREG(stat_result.st_mode):
+                    return f"image path `{resolved_path}` is not a file", None
+                if stat_result.st_size > MAX_FILE_READ_BYTES:
+                    return f"Image is too large ({stat_result.st_size} bytes); limit is {MAX_FILE_READ_BYTES} bytes", None
+                try:
+                    return None, resolved_path.read_bytes()
+                except OSError as exc:
+                    return f"unable to read image at `{resolved_path}`: {exc}", None
+
+            error_msg, image_bytes = await to_thread_cancel_safe(_read_local_image)
+            if error_msg is not None or image_bytes is None:
+                return ToolResult(error_msg or f"unable to read image at `{resolved_path}`", is_error=True)
             display = str(resolved_path)
+            image_name = resolved_path.name
 
         try:
             media_type = await to_thread_cancel_safe(
@@ -336,7 +356,7 @@ class ViewImageTool(BaseTool):
             output_files=[
                 {
                     "path": display,
-                    "name": Path(display).name,
+                    "name": image_name,
                     "mime_type": media_type,
                     "size": len(image_bytes),
                     "is_image": True,
