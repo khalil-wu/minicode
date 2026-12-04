@@ -236,7 +236,7 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
   conversationId: string; tabId: string; url: string; position: { x: number; y: number }; anchor?: HTMLElement;
   onClose: () => void; viewportEnabled: boolean; onViewportChange: (enabled: boolean) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [zoom, setZoom] = useState(1);
   const zoomRevision = useRef(0);
   const [alwaysShowDeviceToolbar, setAlwaysShowDeviceToolbar] = useState(false);
@@ -259,8 +259,12 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
   const command = (action: "print" | "screenshot" | "copy-screenshot") => {
     void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action })
       .then((res) => {
-        if (action === "copy-screenshot" && res?.copied !== false) {
-          pushToast(t("已复制到剪贴板"), "success");
+        if (action === "copy-screenshot") {
+          if (res?.copied === false) {
+            pushToast(res.error || (locale === "en-US" ? "Failed to copy page screenshot" : "复制页面截图失败"), "error");
+          } else {
+            pushToast(t("已复制到剪贴板"), "success");
+          }
         }
       })
       .catch(error => pushToast(String(error), "error"));

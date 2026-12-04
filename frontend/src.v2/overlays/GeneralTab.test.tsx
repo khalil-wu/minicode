@@ -173,10 +173,14 @@ it("W10APP-11, W11DESK-11, W11DESK-09: persists autoInstallUpdatesWhenIdle, conf
   fireEvent.click(screen.getByRole("switch", { name: "空闲时自动安装更新" }));
   expect(fixture.update).toHaveBeenCalledWith({ autoInstallUpdatesWhenIdle: true });
 
-  // W11DESK-11: Quick Chat hotkey state + conflict banner + recording + toggle
+  // W11DESK-11 & W10FW4-05: Quick Chat hotkey state + conflict banner + recording + clear ("") + restore default (null) + toggle
   expect(await screen.findByText(/热键 Alt\+Space 存在冲突/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "唤起" }));
   expect(toggleQuickChat).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "清除快速聊天全局热键" }));
+  await waitFor(() => expect(setQuickChatHotkey).toHaveBeenCalledWith(""));
+  fireEvent.click(screen.getByRole("button", { name: "恢复默认快速聊天热键" }));
+  await waitFor(() => expect(setQuickChatHotkey).toHaveBeenCalledWith(null));
   fireEvent.click(screen.getByRole("button", { name: "设置快速聊天全局热键" }));
   await act(async () => { fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true, altKey: true }); });
   expect(setQuickChatHotkey).toHaveBeenCalledWith("CommandOrControl+Alt+K");

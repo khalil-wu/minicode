@@ -83,7 +83,7 @@ import { BrowserDesignPanel } from "./BrowserDesignPanel";
 import { BrowserCommentOverlay } from "./BrowserCommentOverlay";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { BrowserErrorSurface } from "./BrowserErrorSurface";
-import { BrowserAgentCursorOverlay, BrowserCuaPipControl, type BrowserAgentViewportLock } from "./BrowserAgentControlOverlay";
+import { BrowserAgentControlBar, BrowserAgentCursorLayer, BrowserCuaPipControl, type BrowserAgentViewportLock } from "./BrowserAgentControlOverlay";
 import { PreviewServerManager } from "./PreviewServerManager";
 import { pushToast } from "../overlays/ToastContainer";
 import { captureBrowserAnnotationAttachments } from "./browser-annotation-capture";
@@ -441,6 +441,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [zoomBanner, setZoomBanner] = useState<{ tabId: string; percent: number } | null>(null);
   const [aiViewportByTab, setAiViewportByTab] = useState<Record<string, BrowserAgentViewportLock | null>>({});
   const [agentControlByTab, setAgentControlByTab] = useState<Record<string, boolean>>({});
+  const [agentCursorVisible, setAgentCursorVisible] = useState(false);
+  const [agentCursorResetSeq, setAgentCursorResetSeq] = useState(0);
   const zoomBannerTimerRef = useRef<number | null>(null);
   const zoomBannerHoveredRef = useRef(false);
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -678,11 +680,20 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       conversationId: ownerRef.current,
       action: "copy-screenshot",
     }).then((res) => {
-      if (res?.copied !== false) {
-        pushToast(locale === "en-US" ? "Page screenshot copied to clipboard" : "已复制页面截图到剪贴板", "success");
+      if (res?.copied === false) {
+        pushToast(res.error || (locale === "en-US" ? "Failed to copy page screenshot" : "复制页面截图失败"), "error");
+        return;
       }
+      pushToast(locale === "en-US" ? "Page screenshot copied to clipboard" : "已复制页面截图到剪贴板", "success");
     }).catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
   }, [locale]);
+
+  useLayoutEffect(() => {
+    setAiViewportByTab({});
+    setAgentControlByTab({});
+    setAgentCursorVisible(false);
+    setAgentCursorResetSeq((seq) => seq + 1);
+  }, [conversationId]);
 
   useLayoutEffect(() => {
     occlusion.current = null;
@@ -1776,7 +1787,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   useEffect(() => {
     window.requestAnimationFrame(syncBounds);
-  }, [designModeOpen, commentBubbleOpen, zoomBanner, activeTab.loadError, activeTab.crashed, syncBounds]);
+  }, [designModeOpen, commentBubbleOpen, zoomBanner, activeTab.loadError, activeTab.crashed, aiViewportByTab, agentControlByTab, agentCursorVisible, syncBounds]);
 
   const pickAnchorForCommentOverlay = useCallback(async (kind: "element" | "region"): Promise<BrowserOverlayAnchor | null> => {
     if (!activeTab?.url) return null;
@@ -2409,17 +2420,28 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
+      {activeTab.url && (
+        <BrowserAgentControlBar
+          conversationId={conversationId}
+          aiViewport={aiViewportByTab[activeTab.id] ?? null}
+          agentControlled={Boolean(agentControlByTab[activeTab.id])}
+          cursorVisible={agentCursorVisible}
+          onAgentReleased={() => {
+            setAiViewportByTab((cur) => ({ ...cur, [activeTab.id]: null }));
+            setAgentControlByTab((cur) => ({ ...cur, [activeTab.id]: false }));
+            setAgentCursorVisible(false);
+            setAgentCursorResetSeq((seq) => seq + 1);
+          }}
+        />
+      )}
+
       <div ref={surfaceRef} className="mc-browser-surface" data-empty={!activeTab.url ? "true" : "false"} data-device={Boolean(viewport && activeTab.url)}>
         {activeTab.url && (
-          <BrowserAgentCursorOverlay
+          <BrowserAgentCursorLayer
             conversationId={conversationId}
             tabId={activeTab.id}
-            aiViewport={aiViewportByTab[activeTab.id] ?? null}
-            agentControlled={Boolean(agentControlByTab[activeTab.id])}
-            onAgentReleased={() => {
-              setAiViewportByTab((cur) => ({ ...cur, [activeTab.id]: null }));
-              setAgentControlByTab((cur) => ({ ...cur, [activeTab.id]: false }));
-            }}
+            resetSignal={agentCursorResetSeq}
+            onCursorVisibleChange={setAgentCursorVisible}
           />
         )}
         <div className="mc-browser-native-stage" style={{ position: "absolute", top: 0, bottom: 0, left: nativeStageInset, right: 0, pointerEvents: "none" }}>

@@ -148,6 +148,7 @@ const runtimeMocks = vi.hoisted(() => ({
   releaseAgentControl: vi.fn(async () => 1),
   onCursorState: vi.fn((_cb: (state: Record<string, unknown>) => void) => () => {}),
   cuaPip: { current: null as null | Record<string, unknown> },
+  pets: { current: null as null | Record<string, unknown> },
 }));
 const nativeListeners = new Set<(event: EmbeddedBrowserState) => void>();
 const downloadListListeners = new Set<(records: Array<Record<string, unknown>>) => void>();
@@ -177,7 +178,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
       cursorArrived: runtimeMocks.cursorArrived,
       releaseAgentControl: runtimeMocks.releaseAgentControl,
       onCursorState: runtimeMocks.onCursorState,
-    }, ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
+    }, ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), ...(runtimeMocks.pets.current ? { pets: runtimeMocks.pets.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
       defaultTaskDirectory: "C:/browser-tasks", defaultPermissionMode: "bypass", defaultWorkspaceFullView: false,
     }) } }),
     browserBookmarksList: runtimeMocks.bookmarks,
@@ -415,6 +416,7 @@ describe("BrowserPanel", () => {
     downloadPeekListeners.clear();
     cursorStateListeners.clear();
     runtimeMocks.cuaPip.current = null;
+    runtimeMocks.pets.current = null;
     runtimeMocks.onEvent.mockImplementation(callback => { nativeListeners.add(callback); return () => { nativeListeners.delete(callback); }; });
     runtimeMocks.onDownloadsChanged.mockImplementation(callback => { downloadListListeners.add(callback); return () => { downloadListListeners.delete(callback); }; });
     runtimeMocks.onDownloadPeek.mockImplementation(callback => { downloadPeekListeners.add(callback); return () => { downloadPeekListeners.delete(callback); }; });
@@ -2855,6 +2857,16 @@ describe("BrowserPanel", () => {
     await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledWith(expect.objectContaining({
       backendContent: expect.stringContaining(".hero-cta"),
     })));
+
+    // W10FW4-06: Switching to a tab with no active comment overlay sessions clears stale draft/session state.
+    act(() => emitNative({ ...page("tab-clean", "Clean Page", "https://clean.example/", true), type: "page" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Clean Page" }));
+    fireEvent.click(screen.getByRole("button", { name: "页内评论气泡" }));
+    await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-clean",
+      action: "list",
+    })));
+    expect(document.querySelector('[data-comment-session-id]')).toBeNull();
   });
 
   it("W11DESK-03: drives embeddedBrowser.designOverlay set-enabled, multi-element upsert, and direct send to agent", async () => {
@@ -3070,9 +3082,19 @@ describe("BrowserPanel", () => {
       conversationId: "conv-browser",
       action: "copy-screenshot",
     })));
+
+    // W10FW4-07: Surface toast error when copy-screenshot reports copied: false
+    const toastSpy = vi.spyOn(toastModule, "pushToast");
+    runtimeMocks.pageCommand.mockResolvedValueOnce({ copied: false, error: "Clipboard unavailable" } as never);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "复制页面截图" }));
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("Clipboard unavailable", "error"));
+    } finally {
+      toastSpy.mockRestore();
+    }
   });
 
-  it("W11DESK-07: renders AI virtual cursor overlay, ACKs cursorArrived(moveSequence), shows locked viewport, and releases agent control on takeover", async () => {
+  it("W11DESK-07 & W10FW4-03: renders Agent control bar OUTSIDE surfaceRef, ACKs cursorArrived, clears on takeover & conversation switch", async () => {
     runtimeMocks.list.mockResolvedValueOnce([page("tab-cua", "Agent Page", "https://agent.example/", true)]);
     useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
 
@@ -3110,17 +3132,39 @@ describe("BrowserPanel", () => {
     }));
 
     const controlBar = document.querySelector<HTMLElement>('[data-browser-agent-control-bar="true"]')!;
+    const surface = document.querySelector<HTMLElement>(".mc-browser-surface")!;
     expect(controlBar).not.toBeNull();
+    // W10FW4-03: Control bar MUST sit outside surfaceRef so native WebContentsView never occludes it.
+    expect(surface.contains(controlBar)).toBe(false);
     expect(controlBar.querySelector('[data-browser-ai-viewport="1280x720"]')).not.toBeNull();
 
-    fireEvent.click(controlBar.querySelector<HTMLButtonElement>('[data-browser-takeover-control="true"]')!);
+    // Switching conversations clears stale agent control state immediately.
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-other", "Other Page", "https://other.example/", true)]);
+    act(() => useAppStore.setState({ conversationId: "conv-other" }));
+    await waitFor(() => expect(document.querySelector('[data-browser-agent-control-bar="true"]')).toBeNull());
+
+    // Switch back and verify Take over button calls releaseAgentControl.
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-cua", "Agent Page", "https://agent.example/", true)]);
+    act(() => useAppStore.setState({ conversationId: "conv-browser" }));
+    await screen.findByRole("tab", { name: "Agent Page" });
+    act(() => emitNative({
+      ...page("tab-cua", "Agent Page", "https://agent.example/", true),
+      type: "browser-use-viewport",
+      viewport: { width: 1280, height: 720, locked: true },
+    }));
+    const barAgain = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-agent-control-bar="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(barAgain.querySelector<HTMLButtonElement>('[data-browser-takeover-control="true"]')!);
     await waitFor(() => expect(runtimeMocks.releaseAgentControl).toHaveBeenCalledWith({
       conversation_id: "conv-browser",
     }));
     await waitFor(() => expect(document.querySelector('[data-browser-agent-control-bar="true"]')).toBeNull());
   });
 
-  it("W11DESK-14: drives desktop.cuaPip show/hide, corner togglePosition, hide-for-chat, and hide-globally controls", async () => {
+  it("W11DESK-14 & W10FW4-04: drives desktop.cuaPip show(force:true), Move to sidebar, Send to pet, togglePosition, and hide controls", async () => {
     let pipState = {
       visible: false,
       position: "bottom-right",
@@ -3130,7 +3174,7 @@ describe("BrowserPanel", () => {
       hiddenGlobally: false,
       hiddenConversations: [] as string[],
     };
-    const showPip = vi.fn(async (payload: { conversationId?: string }) => {
+    const showPip = vi.fn(async (payload: { conversationId?: string; force?: boolean }) => {
       pipState = { ...pipState, visible: true, conversationId: payload.conversationId ?? null };
       return pipState;
     });
@@ -3150,6 +3194,11 @@ describe("BrowserPanel", () => {
       pipState = { ...pipState, hiddenGlobally: hidden };
       return pipState;
     });
+    const toggleMini = vi.fn(async () => ({ miniOpen: true }));
+    runtimeMocks.pets.current = {
+      getState: vi.fn(async () => ({ miniOpen: false })),
+      toggleMini,
+    };
     runtimeMocks.cuaPip.current = {
       getState: vi.fn(async () => pipState),
       show: showPip,
@@ -3161,7 +3210,7 @@ describe("BrowserPanel", () => {
       onStateChanged: vi.fn(() => () => {}),
     };
     runtimeMocks.list.mockResolvedValueOnce([page("tab-pip", "PiP Page", "https://pip.example/", true)]);
-    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: false, rightStackTab: "tasks" });
 
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "PiP Page" });
@@ -3173,7 +3222,7 @@ describe("BrowserPanel", () => {
     expect(popover).not.toBeNull();
 
     fireEvent.click(within(popover).getByRole("button", { name: "显示画中画窗口" }));
-    await waitFor(() => expect(showPip).toHaveBeenCalledWith({ conversationId: "conv-browser" }));
+    await waitFor(() => expect(showPip).toHaveBeenCalledWith({ conversationId: "conv-browser", force: true }));
 
     fireEvent.click(popover.querySelector<HTMLButtonElement>("[data-cua-pip-position]")!);
     await waitFor(() => expect(togglePosition).toHaveBeenCalledOnce());
@@ -3183,5 +3232,17 @@ describe("BrowserPanel", () => {
 
     fireEvent.click(within(popover).getByRole("switch", { name: "全局隐藏画中画" }));
     await waitFor(() => expect(setHiddenGlobally).toHaveBeenCalledWith(true));
+
+    // Move to sidebar hides PiP and opens right browser sidebar
+    fireEvent.click(within(popover).getByRole("button", { name: "移至侧栏" }));
+    await waitFor(() => expect(hidePip).toHaveBeenCalled());
+    expect(useAppStore.getState().rightPanelOpen).toBe(true);
+    expect(useAppStore.getState().rightStackTab).toBe("browser");
+
+    // Reopen popover and click Send to pet -> fallback hides PiP and opens pet mini window
+    fireEvent.click(pipBtn);
+    const popover2 = document.querySelector<HTMLElement>('[data-cua-pip-popover="true"]')!;
+    fireEvent.click(within(popover2).getByRole("button", { name: "发往宠物" }));
+    await waitFor(() => expect(toggleMini).toHaveBeenCalledOnce());
   });
 });

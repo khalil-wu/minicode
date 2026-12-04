@@ -87,7 +87,6 @@ export function GitBranchSwitcherModal({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const dialogRef = useFocusTrap(true);
-  const conversationId = useAppStore((s) => s.conversationId);
 
   const [mode, setMode] = useState<GitBranchSwitcherMode | "dirty-conflict">(initialMode);
   const [loading, setLoading] = useState(true);
@@ -117,15 +116,16 @@ export function GitBranchSwitcherModal({
     return url;
   }, [workspaceRoot]);
 
-  const refreshGlobalGitSnapshot = useCallback(async () => {
+  const refreshGlobalGitSnapshot = useCallback(async (targetRoot = workspaceRoot) => {
+    const resolvedRoot = targetRoot || workspaceRoot;
     try {
-      const status = await fetchWorkspaceGitStatus(workspaceRoot);
+      const status = await fetchWorkspaceGitStatus(resolvedRoot);
       if (status) {
         const previous = useAppStore.getState().workspaceGit;
         useAppStore.getState().setWorkspaceGit({
           branch: status.branch || "",
           isWorktree: previous?.isWorktree ?? false,
-          currentPath: previous?.currentPath || workspaceRoot,
+          currentPath: resolvedRoot,
           mainRepoPath: previous?.mainRepoPath,
           worktreeCount: previous?.worktreeCount,
           isolatedCount: previous?.isolatedCount,
@@ -203,7 +203,7 @@ export function GitBranchSwitcherModal({
       if (nextRoot) {
         useAppStore.getState().setWorkingDirectory(nextRoot);
       }
-      await refreshGlobalGitSnapshot();
+      await refreshGlobalGitSnapshot(nextRoot || workspaceRoot);
       pushToast(isEn ? `Switched to branch ${targetBranch}` : `已切换到分支 ${targetBranch}`, "success");
       onClose();
       return;
@@ -324,17 +324,26 @@ export function GitBranchSwitcherModal({
     setBusy(true);
     setError("");
     try {
-      if (hasUnstagedOrUntracked && conversationId) {
-        await sendClientCommandAwaitResult(
+      if (hasUnstagedOrUntracked) {
+        // W10FW4-02: Use standalone workspace staging (without conversation_id) so backend
+        // routes through is_standalone_workspace regardless of active conversationId.
+        const stageRes = await sendClientCommandAwaitResult(
           {
             type: "diff.git_stage_all",
             source: "unstaged",
-            conversation_id: conversationId,
+            snapshot_generation: "standalone",
             workspace: workspaceRoot,
           },
           "diff.git_stage_all",
           { silent: true },
         );
+        if (
+          !stageRes
+          || stageRes.level === "error"
+          || (stageRes.data as { ok?: boolean } | undefined)?.ok === false
+        ) {
+          throw new Error(stageRes?.message || (isEn ? "Failed to stage uncommitted changes." : "暂存未提交更改失败。"));
+        }
       }
       const commitResponse = await fetchWithTimeout(
         buildWorkspaceUrl("/api/workspace/git/delivery"),

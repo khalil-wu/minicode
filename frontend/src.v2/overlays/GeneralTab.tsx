@@ -532,9 +532,20 @@ const QuickChatHotkeyPreferences = ({ active }: { active: boolean }) => {
             className="settings-icon-button"
             aria-label={isEn ? "Clear global Quick Chat hotkey" : "清除快速聊天全局热键"}
             disabled={saving || !quickChatApi.setHotkey}
-            onClick={() => void saveHotkey(null)}
+            onClick={() => void saveHotkey("")}
           >
             <SettingsHotkeySourceIcon icon="trash" />
+          </button>
+        )}
+        {quickChatApi.setHotkey && (
+          <button
+            type="button"
+            className="settings-action-button"
+            aria-label={isEn ? "Restore default Quick Chat hotkey" : "恢复默认快速聊天热键"}
+            disabled={saving}
+            onClick={() => void saveHotkey(null)}
+          >
+            {isEn ? "Default" : "恢复默认"}
           </button>
         )}
         {quickChatApi.toggle && (

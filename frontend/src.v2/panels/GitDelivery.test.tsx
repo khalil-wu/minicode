@@ -397,14 +397,101 @@ it("W10UX-04: shows Detached HEAD Work here branch guidance and GitBranchSwitche
     expect(screen.getByText("-3")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "提交并切换分支" }));
-    await waitFor(() => expect(stageSpy).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(stageSpy).toHaveBeenCalledWith({
       type: "diff.git_stage_all",
       source: "unstaged",
-    }), "diff.git_stage_all", { silent: true }));
+      snapshot_generation: "standalone",
+      workspace: "C:/project",
+    }, "diff.git_stage_all", { silent: true }));
     await waitFor(() => expect(postedActions).toContainEqual(expect.objectContaining({
       action: "commit",
     })));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  } finally {
+    stageSpy.mockRestore();
+  }
+});
+
+it("W10FW4-02: aborts commit-and-switch when standalone staging fails (even without conversationId) and refreshes new worktree root after switch", async () => {
+  const { GitBranchSwitcherModal } = await import("../overlays/GitBranchSwitcherModal");
+  const wsOutbox = await import("../protocol/ws-outbox");
+  const stageSpy = vi.spyOn(wsOutbox, "sendClientCommandAwaitResult").mockResolvedValue({
+    level: "error",
+    message: "index.lock exists",
+    data: { ok: false },
+  } as never);
+  const postedActions: Array<Record<string, unknown>> = [];
+  const statusRoots: string[] = [];
+
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    const pathname = url.pathname;
+    if (pathname.endsWith("/api/workspace/git/delivery") && init?.method === "POST") {
+      postedActions.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ message: "ok" }));
+    }
+    if (pathname.endsWith("/api/workspace/git/delivery")) {
+      return new Response(JSON.stringify({ ...localStatus, branch: "main", detached: false, github }));
+    }
+    if (pathname.endsWith("/api/workspace/git/branches")) {
+      return new Response(JSON.stringify({ is_git_repo: true, current_branch: "main", branches: ["main", "feature/dirty", "feature/wt"] }));
+    }
+    if (pathname.endsWith("/api/workspace/git/worktree/switch") && init?.method === "POST") {
+      return new Response(JSON.stringify({ project: { root_path: "C:/project-wt-feature" } }));
+    }
+    if (pathname.endsWith("/api/workspace/git/worktree")) {
+      return new Response(JSON.stringify({
+        is_git_repo: true,
+        is_worktree: false,
+        worktrees: [{ path: "C:/project-wt-feature", branch: "feature/wt" }],
+      }));
+    }
+    if (pathname.endsWith("/api/workspace/git/status")) {
+      const root = url.searchParams.get("workspace_root") || "";
+      statusRoots.push(root);
+      return new Response(JSON.stringify({
+        is_git_repo: true,
+        branch: root === "C:/project-wt-feature" ? "feature/wt" : "main",
+        modified: root === "C:/project-wt-feature" ? [] : ["src/dirty.ts"],
+        staged: [],
+        untracked: [],
+      }));
+    }
+    if (pathname.endsWith("/api/workspace/git/diff")) {
+      return new Response(JSON.stringify({ is_git_repo: true, files: [{ path: "src/dirty.ts", additions: 4, deletions: 1, status: "M" }] }));
+    }
+    return new Response(JSON.stringify({}));
+  });
+
+  try {
+    useAppStore.setState({ conversationId: null, workingDirectory: "C:/project", workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/project" } });
+    const onClose = vi.fn();
+    const view1 = render(<GitBranchSwitcherModal workspaceRoot="C:/project" initialMode="switch" onClose={onClose} />);
+    fireEvent.click(await screen.findByRole("option", { name: "feature/dirty" }));
+    fireEvent.click(await screen.findByRole("button", { name: "提交并切换分支" }));
+
+    await waitFor(() => expect(stageSpy).toHaveBeenCalledWith({
+      type: "diff.git_stage_all",
+      source: "unstaged",
+      snapshot_generation: "standalone",
+      workspace: "C:/project",
+    }, "diff.git_stage_all", { silent: true }));
+    expect((await screen.findByRole("alert")).textContent).toContain("index.lock exists");
+    expect(postedActions).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+    view1.unmount();
+
+    // Switching to linked worktree branch refreshes git status using the NEW worktree root.
+    const onClose2 = vi.fn();
+    render(<GitBranchSwitcherModal workspaceRoot="C:/project" initialMode="switch" onClose={onClose2} />);
+    fireEvent.click(await screen.findByRole("option", { name: /feature\/wt/ }));
+    await waitFor(() => expect(onClose2).toHaveBeenCalledOnce());
+    expect(statusRoots.at(-1)).toBe("C:/project-wt-feature");
+    expect(useAppStore.getState().workingDirectory).toBe("C:/project-wt-feature");
+    expect(useAppStore.getState().workspaceGit).toMatchObject({
+      branch: "feature/wt",
+      currentPath: "C:/project-wt-feature",
+    });
   } finally {
     stageSpy.mockRestore();
   }

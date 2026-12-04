@@ -109,18 +109,46 @@ export function installDesktopVoiceControl(controller = realtimeController): () 
   const unsubscribe = useAppStore.subscribe((state, previous) => { if (state.isConnected !== previous.isConnected) reportReady(); });
   reportReady();
 
-  // W11DESK-12: Dedicated one-way control channel (`minicode:realtimeVoice:control`)
-  // strictly separated from the bidirectional RPC `onRequest` channel.
+  // W11DESK-12 & W10FW4-01: Dedicated one-way control channel (`minicode:realtimeVoice:control`)
+  // strictly separated from the bidirectional RPC `onRequest` channel, including
+  // dictation-driven mute/unmute without overriding user manual mute.
+  let dictationMutedMic = false;
+  let lastControlClaimId = "";
   const removeControl = voice.onControl?.((event: DesktopVoiceControlEvent) => {
     if (!event || event.type !== "control") return;
     const activeClaim = controller.getDesktopClaim();
     if (event.claimId && activeClaim && activeClaim.claimId !== event.claimId) return;
-    if (controller.getSnapshot().phase === "inactive") return;
+    const activeClaimId = activeClaim?.claimId ?? event.claimId ?? "";
+    if (activeClaimId !== lastControlClaimId) {
+      dictationMutedMic = false;
+      lastControlClaimId = activeClaimId;
+    }
+    const snapshot = controller.getSnapshot();
+    if (snapshot.phase === "inactive") {
+      dictationMutedMic = false;
+      return;
+    }
     if (event.action === "toggle-microphone-mute") {
+      dictationMutedMic = false;
       controller.toggleMicrophone();
     } else if (event.action === "toggle-output-mute") {
       controller.toggleOutput();
+    } else if (event.action === "set-dictation-mute") {
+      if (event.muted === true) {
+        if (!snapshot.microphoneMuted) {
+          dictationMutedMic = true;
+          controller.toggleMicrophone();
+        } else {
+          dictationMutedMic = false;
+        }
+      } else if (event.muted === false) {
+        if (dictationMutedMic && snapshot.microphoneMuted) {
+          controller.toggleMicrophone();
+        }
+        dictationMutedMic = false;
+      }
     } else if (event.action === "stop") {
+      dictationMutedMic = false;
       void controller.stop();
     }
   });
@@ -145,6 +173,8 @@ export function installDesktopVoiceControl(controller = realtimeController): () 
   });
 
   return () => {
+    dictationMutedMic = false;
+    lastControlClaimId = "";
     remove();
     removeControl?.();
     removeControlState?.();

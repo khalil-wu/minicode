@@ -48,6 +48,11 @@ export function BrowserCommentOverlay({
 
   useEffect(() => {
     let active = true;
+    // W10FW4-06: Clear stale session/draft state immediately when switching tab, conversation, or URL.
+    setSession(null);
+    setDraftText("");
+    setError("");
+    setSavedComments([]);
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
     if (!fn) return () => { active = false; };
     void fn({ id: tabId, conversationId, action: "list" }).then((res) => {
@@ -59,6 +64,9 @@ export function BrowserCommentOverlay({
         const latest = sessions[sessions.length - 1];
         setSession(latest);
         setDraftText(latest.text || "");
+      } else {
+        setSession(null);
+        setDraftText("");
       }
     }).catch(() => {});
 

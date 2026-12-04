@@ -183,9 +183,21 @@ describe("native original claim to real controller and canonical task switch", (
     fixture.control!({ type: "control", action: "toggle-microphone-mute", claimId: "claim-FOREIGN" });
     expect(controller.getSnapshot().microphoneMuted).toBe(false);
 
-    // Matching claimId drives mic mute, output mute, and stop cleanly
+    // Matching claimId drives mic mute, output mute, dictation mute/unmute, and stop cleanly
+    // W10FW4-01: Dictation mute -> unmute when mic was initially unmuted
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: true });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: false });
+    expect(controller.getSnapshot().microphoneMuted).toBe(false);
+
+    // W10FW4-01: User manually mutes mic -> dictation mute/unmute MUST NOT unmute user's manual mute
     fixture.control!({ type: "control", action: "toggle-microphone-mute", claimId: "claim-A" });
     expect(controller.getSnapshot().microphoneMuted).toBe(true);
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: true });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: false });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+
     fixture.control!({ type: "control", action: "toggle-output-mute", claimId: "claim-A" });
     expect(controller.getSnapshot().outputMuted).toBe(true);
     expect(fixture.reply).not.toHaveBeenCalled();

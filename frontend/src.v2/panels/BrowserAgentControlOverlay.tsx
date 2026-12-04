@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EyeOff, Hand, MonitorPlay, MousePointer2, PictureInPicture2, RotateCw, X } from "../lib/icons";
+import { EyeOff, Hand, MonitorPlay, MousePointer2, PanelRightOpen, PawPrint, PictureInPicture2, RotateCw, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
   desktop,
@@ -7,6 +7,7 @@ import {
   type CuaPipPosition,
   type CuaPipState,
 } from "../desktop/runtime";
+import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
 
 export interface BrowserAgentViewportLock {
@@ -15,31 +16,105 @@ export interface BrowserAgentViewportLock {
   locked: boolean;
 }
 
-export interface BrowserAgentCursorOverlayProps {
+export interface BrowserAgentControlBarProps {
   conversationId: string;
-  tabId: string;
   aiViewport: BrowserAgentViewportLock | null;
   agentControlled: boolean;
+  cursorVisible: boolean;
   onAgentReleased: () => void;
 }
 
-export function BrowserAgentCursorOverlay({
+/**
+ * W10FW4-03: Interactive Agent control bar rendered OUTSIDE `surfaceRef` as a sibling
+ * above the native WebContentsView so it is never occluded by Electron's native layer.
+ */
+export function BrowserAgentControlBar({
   conversationId,
-  tabId,
   aiViewport,
   agentControlled,
+  cursorVisible,
   onAgentReleased,
-}: BrowserAgentCursorOverlayProps) {
+}: BrowserAgentControlBarProps) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
-  const [cursor, setCursor] = useState<BrowserUseCursorState | null>(null);
   const [releasing, setReleasing] = useState(false);
+
+  const visible = Boolean(agentControlled || aiViewport?.locked || cursorVisible);
+  if (!visible) return null;
+
+  const handleRelease = async () => {
+    const releaseFn = desktop()?.embeddedBrowser?.releaseAgentControl;
+    if (!releaseFn || releasing) return;
+    setReleasing(true);
+    try {
+      await releaseFn({ conversation_id: conversationId });
+      onAgentReleased();
+      pushToast(isEn ? "Took over browser control" : "已接管浏览器控制权", "success");
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    } finally {
+      setReleasing(false);
+    }
+  };
+
+  return (
+    <div
+      className="mc-browser-agent-control-bar"
+      role="status"
+      data-browser-agent-control-bar="true"
+    >
+      <span className="mc-browser-agent-control-pill">
+        <MonitorPlay size={13} aria-hidden="true" />
+        <span>{isEn ? "Agent is controlling this page" : "Agent 正在操控此页面"}</span>
+        {aiViewport?.locked && (
+          <code data-browser-ai-viewport={`${aiViewport.width}x${aiViewport.height}`}>
+            {aiViewport.width}×{aiViewport.height}
+          </code>
+        )}
+      </span>
+      {desktop()?.embeddedBrowser?.releaseAgentControl && (
+        <button
+          type="button"
+          className="mc-browser-agent-takeover-btn"
+          data-browser-takeover-control="true"
+          disabled={releasing}
+          onClick={() => void handleRelease()}
+        >
+          <Hand size={13} aria-hidden="true" />
+          <span>{isEn ? "Take over" : "接管控制"}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface BrowserAgentCursorLayerProps {
+  conversationId: string;
+  tabId: string;
+  resetSignal?: number;
+  onCursorVisibleChange?: (visible: boolean) => void;
+}
+
+/**
+ * Pure non-interactive (`pointer-events: none`) DOM fallback virtual cursor layer
+ * that subscribes to `embeddedBrowser.onCursorState` and ACKs `cursorArrived(moveSequence)`.
+ */
+export function BrowserAgentCursorLayer({
+  conversationId,
+  tabId,
+  resetSignal = 0,
+  onCursorVisibleChange,
+}: BrowserAgentCursorLayerProps) {
+  const [cursor, setCursor] = useState<BrowserUseCursorState | null>(null);
   const lastAckedSeqRef = useRef<number>(-1);
+  const onVisibleChangeRef = useRef(onCursorVisibleChange);
+  onVisibleChangeRef.current = onCursorVisibleChange;
 
   useEffect(() => {
     setCursor(null);
     lastAckedSeqRef.current = -1;
-  }, [conversationId, tabId]);
+    onVisibleChangeRef.current?.(false);
+  }, [conversationId, tabId, resetSignal]);
 
   useEffect(() => {
     const api = desktop()?.embeddedBrowser;
@@ -49,6 +124,7 @@ export function BrowserAgentCursorOverlay({
       if (next.conversationId && next.conversationId !== conversationId) return;
       if (next.id && next.id !== tabId) return;
       setCursor(next);
+      onVisibleChangeRef.current?.(Boolean(next.visible));
 
       const moveSequence = Number(next.moveSequence);
       if (
@@ -77,76 +153,23 @@ export function BrowserAgentCursorOverlay({
     };
   }, [conversationId, tabId]);
 
-  const handleRelease = async () => {
-    const releaseFn = desktop()?.embeddedBrowser?.releaseAgentControl;
-    if (!releaseFn || releasing) return;
-    setReleasing(true);
-    try {
-      await releaseFn({ conversation_id: conversationId });
-      setCursor(null);
-      onAgentReleased();
-      pushToast(isEn ? "Took over browser control" : "已接管浏览器控制权", "success");
-    } catch (reason) {
-      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
-    } finally {
-      setReleasing(false);
-    }
-  };
-
-  const showControlBar = Boolean(agentControlled || aiViewport?.locked || cursor?.visible);
-  const showCursor = Boolean(cursor?.visible);
-
-  if (!showControlBar && !showCursor) return null;
+  if (!cursor?.visible) return null;
 
   return (
-    <>
-      {showControlBar && (
-        <div
-          className="mc-browser-agent-control-bar"
-          role="status"
-          data-browser-agent-control-bar="true"
-        >
-          <span className="mc-browser-agent-control-pill">
-            <MonitorPlay size={13} aria-hidden="true" />
-            <span>{isEn ? "Agent is controlling this page" : "Agent 正在操控此页面"}</span>
-            {aiViewport?.locked && (
-              <code data-browser-ai-viewport={`${aiViewport.width}x${aiViewport.height}`}>
-                {aiViewport.width}×{aiViewport.height}
-              </code>
-            )}
-          </span>
-          {desktop()?.embeddedBrowser?.releaseAgentControl && (
-            <button
-              type="button"
-              className="mc-browser-agent-takeover-btn"
-              data-browser-takeover-control="true"
-              disabled={releasing}
-              onClick={() => void handleRelease()}
-            >
-              <Hand size={13} aria-hidden="true" />
-              <span>{isEn ? "Take over" : "接管控制"}</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {showCursor && cursor && (
-        <div
-          className="mc-browser-ai-cursor"
-          data-browser-ai-cursor="true"
-          data-cursor-action={cursor.action || "move"}
-          data-move-sequence={cursor.moveSequence}
-          data-animated={cursor.animateMovement ? "true" : "false"}
-          aria-hidden="true"
-          style={{
-            transform: `translate3d(${Math.round(cursor.x)}px, ${Math.round(cursor.y)}px, 0)`,
-          }}
-        >
-          <MousePointer2 size={18} className="mc-browser-ai-cursor-glyph" />
-          {cursor.label && <span className="mc-browser-ai-cursor-label">{cursor.label}</span>}
-        </div>
-      )}
-    </>
+    <div
+      className="mc-browser-ai-cursor"
+      data-browser-ai-cursor="true"
+      data-cursor-action={cursor.action || "move"}
+      data-move-sequence={cursor.moveSequence}
+      data-animated={cursor.animateMovement ? "true" : "false"}
+      aria-hidden="true"
+      style={{
+        transform: `translate3d(${Math.round(cursor.x)}px, ${Math.round(cursor.y)}px, 0)`,
+      }}
+    >
+      <MousePointer2 size={18} className="mc-browser-ai-cursor-glyph" />
+      {cursor.label && <span className="mc-browser-ai-cursor-label">{cursor.label}</span>}
+    </div>
   );
 }
 
@@ -207,11 +230,13 @@ export function BrowserCuaPipControl({
     };
   }, [onPopoverChange, open]);
 
-  const runPip = useCallback(async (task: () => Promise<CuaPipState | void>) => {
+  const runPip = useCallback(async (task: () => Promise<CuaPipState | { ok: boolean } | void>) => {
     setBusy(true);
     try {
       const next = await task();
-      if (next && typeof next === "object") setState(next);
+      if (next && typeof next === "object" && "visible" in next) {
+        setState(next as CuaPipState);
+      }
     } catch (reason) {
       pushToast(reason instanceof Error ? reason.message : String(reason), "error");
     } finally {
@@ -226,6 +251,45 @@ export function BrowserCuaPipControl({
   const positionLabel = isEn ? PIP_POSITION_LABELS[position].en : PIP_POSITION_LABELS[position].zh;
   const hiddenForChat = Boolean(conversationId && state?.hiddenConversations?.includes(conversationId));
   const hiddenGlobally = Boolean(state?.hiddenGlobally);
+
+  const handleMoveToSidebar = () => {
+    void runPip(async () => {
+      const next = await pipApi.hide();
+      const store = useAppStore.getState();
+      if (!store.rightPanelOpen) store.toggleRightPanel();
+      store.setRightStackTab("browser");
+      setOpen(false);
+      return next;
+    });
+  };
+
+  const handleMoveToPet = () => {
+    void runPip(async () => {
+      if (typeof pipApi.moveToPet === "function") {
+        const res = await pipApi.moveToPet({ conversationId });
+        setOpen(false);
+        return res;
+      }
+      const next = await pipApi.hide();
+      const pets = desktop()?.pets;
+      if (pets) {
+        try {
+          const petState = typeof pets.getState === "function" ? await pets.getState() : null;
+          if (!petState?.miniOpen) {
+            if (typeof pets.toggleMini === "function") {
+              await pets.toggleMini();
+            } else if (typeof pets.update === "function") {
+              await pets.update({ petVisible: true });
+            }
+          }
+        } catch {
+          // Best-effort fallback to pets mini window
+        }
+      }
+      setOpen(false);
+      return next;
+    });
+  };
 
   return (
     <div ref={rootRef} className="mc-browser-cua-pip-wrap">
@@ -263,7 +327,7 @@ export function BrowserCuaPipControl({
               className="mc-browser-cua-pip-primary"
               disabled={busy}
               onClick={() => void runPip(() => (
-                visible ? pipApi.hide() : pipApi.show({ conversationId })
+                visible ? pipApi.hide() : pipApi.show({ conversationId, force: true })
               ))}
             >
               <PictureInPicture2 size={13} />
@@ -278,6 +342,26 @@ export function BrowserCuaPipControl({
             >
               <RotateCw size={13} />
               <span>{isEn ? `Corner: ${positionLabel}` : `停靠位置：${positionLabel}`}</span>
+            </button>
+
+            <button
+              type="button"
+              data-cua-pip-move-sidebar="true"
+              disabled={busy}
+              onClick={handleMoveToSidebar}
+            >
+              <PanelRightOpen size={13} />
+              <span>{isEn ? "Move to sidebar" : "移至侧栏"}</span>
+            </button>
+
+            <button
+              type="button"
+              data-cua-pip-move-pet="true"
+              disabled={busy}
+              onClick={handleMoveToPet}
+            >
+              <PawPrint size={13} />
+              <span>{isEn ? "Send to pet" : "发往宠物"}</span>
             </button>
 
             {conversationId && (

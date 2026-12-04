@@ -842,8 +842,9 @@ export interface DesktopVoiceControlCommand {
 
 export interface DesktopVoiceControlEvent {
   type: "control";
-  action: "toggle-microphone-mute" | "toggle-output-mute" | "stop";
+  action: "toggle-microphone-mute" | "toggle-output-mute" | "stop" | "set-dictation-mute";
   claimId: string;
+  muted?: boolean;
   threadId?: string;
   hostId?: string;
   reason?: string;
@@ -911,8 +912,10 @@ export interface RegionScreenshotHotkeysState {
 }
 
 export interface RegionScreenshotSelectionPayload {
+  id?: string;
   type?: string;
   destination: "current" | "new";
+  capturedAt?: number;
   createdHiddenWindow?: boolean;
   captureMode?: string;
   imageDataUrl?: string;
@@ -983,12 +986,14 @@ export interface MiniCodeDesktop {
     getHotkeys(): Promise<RegionScreenshotHotkeysState>;
     setHotkeys(patch: Partial<RegionScreenshotHotkeysState["hotkeys"]>): Promise<RegionScreenshotHotkeysState>;
     triggerSelection(payload?: { destination?: "current" | "new"; skipNativeCapture?: boolean }): Promise<{ ok: boolean; cancelled?: boolean; delivered?: boolean; destination?: "current" | "new"; hasImage?: boolean }>;
+    consumePendingSelection?(): Promise<RegionScreenshotSelectionPayload | RegionScreenshotSelectionPayload[] | null>;
     onSelectionShortcut(callback: (payload: RegionScreenshotSelectionPayload) => void): () => void;
     onHotkeysChanged(callback: (state: RegionScreenshotHotkeysState) => void): () => void;
   };
   cuaPip?: {
-    show(payload?: { conversationId?: string; title?: string }): Promise<CuaPipState>;
+    show(payload?: { conversationId?: string; title?: string; force?: boolean }): Promise<CuaPipState>;
     hide(): Promise<CuaPipState>;
+    moveToPet?(payload?: { conversationId?: string }): Promise<CuaPipState | { ok: boolean } | void>;
     pushFrame?(frame: { conversationId?: string; title?: string; dataUrl: string; width?: number; height?: number; cursor?: BrowserUseCursorState }): Promise<{ delivered: boolean }>;
     getState(): Promise<CuaPipState>;
     setHiddenGlobally(hidden: boolean): Promise<CuaPipState>;
@@ -1291,7 +1296,7 @@ export interface MiniCodeDesktop {
     removeSitePermissions(request: { origin: string }): Promise<void>;
     pageCommand(payload: BrowserPageCommand): Promise<{
       requestId?: number; matches?: number; activeMatchOrdinal?: number; zoomFactor?: number; zoomPercent?: number;
-      saved?: boolean; copied?: boolean; success?: boolean; origin?: string; hostname?: string; secure?: boolean;
+      saved?: boolean; copied?: boolean; success?: boolean; error?: string; origin?: string; hostname?: string; secure?: boolean;
       cookieCount?: number; devToolsOpened?: boolean;
       found?: boolean; selector?: string; tagName?: string; className?: string;
       computed?: Record<string, string>; inline?: Record<string, string>;
