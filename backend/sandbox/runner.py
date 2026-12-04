@@ -53,6 +53,14 @@ from backend.tools.base import (
 
 logger = logging.getLogger(__name__)
 
+# Hardcode the system Seatbelt binary path (matching Codex `MACOS_PATH_TO_SEATBELT_EXECUTABLE`)
+# so PATH hijacking cannot substitute a fake `sandbox-exec`.
+MACOS_SEATBELT_EXECUTABLE = "/usr/bin/sandbox-exec"
+
+
+def _macos_seatbelt_available() -> bool:
+    return os.path.isfile(MACOS_SEATBELT_EXECUTABLE) and os.access(MACOS_SEATBELT_EXECUTABLE, os.X_OK)
+
 # Compatibility alias for callers that imported the former runner-local cap.
 # The actual contract is Pi's shared 2000-line/50-KiB tool-output boundary.
 MAX_OUTPUT_LENGTH = MAX_TOOL_RESULT_BYTES
@@ -523,7 +531,7 @@ class SandboxRunner:
                     deny_read_isolated=True, protected_paths_isolated=_protected_paths_fully_isolated(resolved),
                     reason=reason)
             if sys.platform == "darwin":
-                if not shutil.which("sandbox-exec") or not _seatbelt_policy_supported(resolved):
+                if not _macos_seatbelt_available() or not _seatbelt_policy_supported(resolved):
                     return SandboxCapability(False, "seatbelt", False, False,
                         reason="macOS Seatbelt sandbox is unavailable for this managed network profile")
                 return SandboxCapability(True, "seatbelt",
@@ -597,7 +605,7 @@ class SandboxRunner:
                 protected_paths_isolated=_protected_paths_fully_isolated(resolved), windows_runtime=runtime)
         if (
             sys.platform == "darwin"
-            and shutil.which("sandbox-exec")
+            and _macos_seatbelt_available()
             and _seatbelt_policy_supported(resolved)
         ):
             return SandboxCapability(
@@ -1501,7 +1509,7 @@ class SandboxRunner:
 
         if capability.backend == "seatbelt":
             profile = _seatbelt_profile(resolved)
-            return ["sandbox-exec", "-p", profile, "--", "sh", "-c", shell_command]
+            return [MACOS_SEATBELT_EXECUTABLE, "-p", profile, "--", "sh", "-c", shell_command]
 
         if capability.backend in {"docker", "podman"}:
             self._prepare_synthetic_mount_targets(resolved)
@@ -2246,6 +2254,8 @@ def _bubblewrap_command(
     ready_path: Path | None = None,
     mount_path_overrides: dict[str, Path] | None = None,
     private_mount_targets: BubblewrapMountTargets | None = None,
+    mask_wsl_interop: bool | None = None,
+    mask_wslg_distro: bool | None = None,
 ) -> str:
     """Build Codex-style layered mounts for a canonical filesystem policy."""
 
@@ -2258,6 +2268,8 @@ def _bubblewrap_command(
         "--unshare-user",
         "--unshare-uts",
         "--unshare-ipc",
+        "--cap-drop",
+        "ALL",
     ]
     if not resolved.allow_network:
         args.append("--unshare-net")
@@ -2282,7 +2294,7 @@ def _bubblewrap_command(
 
     # Recreate a minimal runtime after the root baseline. Later, increasingly
     # specific path mounts implement Codex's "most specific entry wins" rule.
-    args.extend(("--proc", "/proc", "--dev", "/dev"))
+    args.extend(("--proc", "/proc", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"))
     denied_roots = [
         path.expanduser().absolute()
         for path, access in _resolved_path_events(resolved)
@@ -2316,6 +2328,15 @@ def _bubblewrap_command(
                 registry.mkdir(parents=True, exist_ok=True)
                 args.extend(("--ro-bind", str(registry_mount), str(registry_mount)))
 
+    # Mask WSL interop sockets (/run/WSL) and WSLg duplicate distro root (/mnt/wslg/distro)
+    # after all filesystem binds so processes inside bwrap cannot bypass filesystem isolation.
+    should_mask_wsl = Path("/run/WSL").exists() if mask_wsl_interop is None else bool(mask_wsl_interop)
+    if should_mask_wsl:
+        args.extend(("--tmpfs", "/run/WSL"))
+    should_mask_wslg = Path("/mnt/wslg/distro").exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
+    if should_mask_wslg:
+        args.extend(("--perms", "000", "--tmpfs", "/mnt/wslg/distro", "--remount-ro", "/mnt/wslg/distro"))
+
     if ready_path is not None:
         args.extend(("--bind", str(ready_path), "/dev/minicode-control-ready"))
         command = "printf ready > /dev/minicode-control-ready; " + command
@@ -2344,6 +2365,10 @@ def _seatbelt_profile(
     rules = ["(version 1)", "(deny default)"]
     rules.append("(allow process-exec)")
     rules.append("(allow process-fork)")
+    rules.append("(allow signal (target same-sandbox))")
+    rules.append("(allow process-info* (target same-sandbox))")
+    rules.append("(allow ipc-posix-sem)")
+    rules.append("(allow pseudo-tty)")
     rules.append('(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))')
     rules.append("(allow sysctl-read)")
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
@@ -2357,6 +2382,10 @@ def _seatbelt_profile(
         rules.append(f"(allow file-read* {filters_for(root)})")
     for root in resolved.writable_roots:
         rules.append(f"(allow file-read* file-write* {filters_for(root.root)})")
+        escaped_root = literal(root.root)
+        rules.append(
+            f'(deny file-write-unlink (require-all (literal "{escaped_root}") (vnode-type DIRECTORY)))'
+        )
         for readonly in root.read_only_subpaths:
             rules.append(f"(deny file-write* {filters_for(readonly)})")
         for name in root.protected_metadata_names:
@@ -2375,8 +2404,26 @@ def _seatbelt_profile(
         if canonical:
             patterns.add(canonical)
         for candidate in sorted(patterns):
-            regex = _seatbelt_regex_for_unreadable_glob(candidate).replace('"', '\\"')
-            rules.append(f'(deny file-read* file-read-metadata file-write* (regex #"{regex}"))')
+            global_literal_basename = (
+                candidate.startswith("/**/")
+                and candidate[4:] not in {"", ".", ".."}
+                and not any(ch in candidate[4:] for ch in "/*?[]{}\\")
+            )
+            regex = _seatbelt_regex_for_unreadable_glob(candidate)
+            if global_literal_basename and regex.endswith("$"):
+                regex = regex[:-1] + "(/.*)?$"
+            escaped_regex = regex.replace('"', '\\"')
+            rules.append(f'(deny file-read* file-read-metadata file-write* (regex #"{escaped_regex}"))')
+            if global_literal_basename:
+                continue
+            for ancestor in Path(candidate).parents:
+                ancestor_str = str(ancestor)
+                if not ancestor_str or ancestor_str == ".":
+                    continue
+                ancestor_regex = _seatbelt_regex_for_unreadable_glob(ancestor_str, exact=True).replace('"', '\\"')
+                rules.append(
+                    f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"{ancestor_regex}")))'
+                )
     if resolved.enforce_managed_network:
         from collections.abc import Mapping
 
@@ -2418,11 +2465,12 @@ def _seatbelt_profile(
 
 def _canonicalized_glob_static_prefix(pattern: str) -> str | None:
     wildcard_at = min(
-        (pattern.find(token) for token in ("*", "?", "[", "]") if token in pattern),
+        (pattern.find(token) for token in ("*", "?", "[", "]", "{", "\\") if token in pattern),
         default=-1,
     )
     if wildcard_at < 0:
-        return None
+        resolved_literal = str(Path(pattern).resolve(strict=False))
+        return resolved_literal if resolved_literal != pattern else None
     static_prefix = pattern[:wildcard_at]
     prefix_end = len(static_prefix) - 1 if static_prefix.endswith("/") else static_prefix.rfind("/")
     if prefix_end <= 0:
@@ -2432,9 +2480,10 @@ def _canonicalized_glob_static_prefix(pattern: str) -> str | None:
     return normalized if normalized != pattern else None
 
 
-def _seatbelt_regex_for_unreadable_glob(pattern: str) -> str:
+def _seatbelt_regex_for_unreadable_glob(pattern: str, *, exact: bool = False) -> str:
     regex = "^"
     saw_glob = False
+    alternate_depth = 0
     index = 0
     while index < len(pattern):
         char = pattern[index]
@@ -2452,6 +2501,21 @@ def _seatbelt_regex_for_unreadable_glob(pattern: str) -> str:
         elif char == "?":
             saw_glob = True
             regex += "[^/]"
+        elif char == "\\":
+            if index + 1 < len(pattern):
+                index += 1
+                regex += re.escape(pattern[index])
+            else:
+                regex += r"\\"
+        elif char == "{":
+            saw_glob = True
+            alternate_depth += 1
+            regex += "("
+        elif char == "}" and alternate_depth > 0:
+            alternate_depth -= 1
+            regex += ")"
+        elif char == "," and alternate_depth > 0:
+            regex += "|"
         elif char == "[":
             saw_glob = True
             class_end = pattern.find("]", index + 1)
@@ -2474,7 +2538,9 @@ def _seatbelt_regex_for_unreadable_glob(pattern: str) -> str:
         else:
             regex += re.escape(char)
         index += 1
-    if not saw_glob:
+    if alternate_depth > 0:
+        regex += ")" * alternate_depth
+    if not exact and not saw_glob:
         regex += "(/.*)?"
     return regex + "$"
 
@@ -2585,7 +2651,7 @@ def _protected_paths_fully_isolated(resolved: ResolvedSandboxPolicy) -> bool:
 
 
 def _protected_metadata_target_is_directory(name: str) -> bool:
-    return name.casefold() in {".git", ".minicode"}
+    return name.casefold() in {".git", ".minicode", ".codex", ".agents", ".aws"}
 
 
 def _sandbox_policy_preflight_error(resolved: ResolvedSandboxPolicy) -> str:
@@ -2841,8 +2907,23 @@ def _append_bwrap_path_event(
         args.extend(("--perms", "000", "--tmpfs", str(candidate), "--remount-ro", str(candidate)))
 
 
+def _nested_symlink_component(path: Path) -> Path | None:
+    """Return any user-controlled symlink ancestor, keeping macOS top-level aliases (/tmp, /var, /etc) compatible."""
+    current = path.expanduser().absolute()
+    while True:
+        try:
+            if current.is_symlink() and current.parent != Path("/"):
+                return current
+        except OSError:
+            pass
+        if current == current.parent:
+            break
+        current = current.parent
+    return None
+
+
 def _seatbelt_policy_supported(resolved: ResolvedSandboxPolicy) -> bool:
-    """Seatbelt deny rules cannot reopen a more-specific nested allow."""
+    """Seatbelt deny rules cannot reopen a more-specific nested allow or accept nested symlink writable roots."""
 
     for denied in resolved.unreadable_roots:
         if any(
@@ -2854,6 +2935,8 @@ def _seatbelt_policy_supported(resolved: ResolvedSandboxPolicy) -> bool:
         ):
             return False
     for writable in resolved.writable_roots:
+        if _nested_symlink_component(writable.root) is not None:
+            return False
         if any(
             other.root != writable.root and other.root.is_relative_to(readonly)
             for readonly in writable.read_only_subpaths

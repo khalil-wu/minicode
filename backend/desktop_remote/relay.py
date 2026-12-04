@@ -51,11 +51,19 @@ class _Stream:
 
 
 class Relay:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                 *, backend_port: int, on_closed: Callable[[], None]):
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        backend_port: int,
+        on_closed: Callable[[], None],
+        preview_port_validator: Callable[[int], bool] | None = None,
+    ):
         self.reader, self.writer = reader, writer
         self.backend_port = backend_port
         self.on_closed = on_closed
+        self.preview_port_validator = preview_port_validator
         self.next_id = 2
         self.last_client_id = -1
         self.streams: dict[int, _Stream] = {}
@@ -221,6 +229,12 @@ class Relay:
                             raise ValueError("remote desktop stream target is not an owned loopback port")
                         if host not in {"127.0.0.1", "localhost", "::1"}:
                             raise ValueError("remote desktop preview target must retain an allowed loopback host")
+                        if (
+                            target == "preview"
+                            and self.preview_port_validator is not None
+                            and not self.preview_port_validator(port)
+                        ):
+                            raise ValueError("remote desktop stream target is not an owned loopback port")
                         stream = self._new_stream(stream_id)
                         self._task(stream, self._connect(stream, host, port), "connect")
                         continue

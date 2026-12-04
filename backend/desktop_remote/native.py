@@ -17,6 +17,7 @@ from backend.api import _state
 from backend.async_cleanup import _consume_task_result
 from backend.attachments.store import MAX_ATTACHMENT_CONTENT_BYTES
 from backend.atomic_io import atomic_write_text, file_mutation_locks
+from backend.security.sensitive_files import is_protected_write_path
 from backend.services.chat_api_service import ChatApiServiceError, reserve_attachment_upload_context, upload_document_payload
 from backend.services.tool_registry_factory import get_attachment_store
 from backend.services.workspace_api_service import workspace_search_payload
@@ -47,6 +48,10 @@ def _trust(path: str) -> str:
     target = Path(path).expanduser().resolve(strict=True)
     if not target.is_dir():
         raise HTTPException(409, "remote workspace path is not a directory")
+    if target.parent == target:
+        raise HTTPException(403, "refusing to trust filesystem root as a remote workspace")
+    if is_protected_write_path(target):
+        raise HTTPException(403, "refusing to trust a protected system or metadata directory")
     with file_mutation_locks([TRUSTED_WORKSPACES_FILE]):
         payload = json.loads(TRUSTED_WORKSPACES_FILE.read_text(encoding="utf-8")) if TRUSTED_WORKSPACES_FILE.exists() else []
         roots = payload if isinstance(payload, list) else payload["roots"]
@@ -55,6 +60,54 @@ def _trust(path: str) -> str:
             TRUSTED_WORKSPACES_FILE.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(TRUSTED_WORKSPACES_FILE, json.dumps(payload, ensure_ascii=False, indent=2))
     return str(target)
+
+
+_SENSITIVE_REMOTE_HOME_SUBDIRS = (".ssh", ".gnupg", ".aws", ".kube", ".docker", ".codex", ".minicode")
+_SENSITIVE_REMOTE_HOME_FILES = (".netrc", ".npmrc", ".pypirc", ".git-credentials")
+_SENSITIVE_SYSTEM_PATHS = (Path("/etc/shadow"), Path("/etc/passwd"), Path("/etc/sudoers"), Path("/proc"))
+
+
+def _is_forbidden_remote_attachment_path(
+    target: Path,
+    *,
+    daemon_dir: Path | None = None,
+    state_root: Path | None = None,
+) -> bool:
+    if is_protected_write_path(target):
+        return True
+    try:
+        resolved_target = target.expanduser().resolve(strict=False)
+    except OSError:
+        resolved_target = target
+    if is_protected_write_path(resolved_target):
+        return True
+    for protected_root in (daemon_dir, state_root):
+        if protected_root is not None:
+            try:
+                resolved_root = protected_root.expanduser().resolve(strict=False)
+                if resolved_target == resolved_root or resolved_target.is_relative_to(resolved_root):
+                    return True
+            except OSError:
+                pass
+    try:
+        home = Path.home().resolve(strict=False)
+        for subdir in _SENSITIVE_REMOTE_HOME_SUBDIRS:
+            sensitive_dir = home / subdir
+            if resolved_target == sensitive_dir or resolved_target.is_relative_to(sensitive_dir):
+                return True
+        for filename in _SENSITIVE_REMOTE_HOME_FILES:
+            if resolved_target == home / filename:
+                return True
+    except OSError:
+        pass
+    for sys_path in _SENSITIVE_SYSTEM_PATHS:
+        try:
+            resolved_sys = sys_path.resolve(strict=False)
+            if resolved_target == resolved_sys or resolved_target.is_relative_to(resolved_sys):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def _directory_entries(path: str | None, directories_only: bool) -> dict:
@@ -78,9 +131,19 @@ def _directory_entries(path: str | None, directories_only: bool) -> dict:
 
 
 class RemoteNative:
-    def __init__(self, emit, bridge_endpoint: str, bridge_token: str):
+    def __init__(
+        self,
+        emit,
+        bridge_endpoint: str,
+        bridge_token: str,
+        *,
+        daemon_dir: Path | None = None,
+        state_root: Path | None = None,
+    ):
         self.terminals = NativeTerminals(emit)
         self.bridge_token = bridge_token
+        self.daemon_dir = daemon_dir
+        self.state_root = state_root
         self.bridge = httpx.AsyncClient(base_url=bridge_endpoint, headers={"authorization": f"Bearer {bridge_token}"}, timeout=30, trust_env=False)
         self.router = APIRouter(prefix="/api/desktop-host")
         self.router.add_api_route("/native", self.request, methods=["POST"])
@@ -140,6 +203,12 @@ class RemoteNative:
         def persist_import() -> dict:
             try:
                 target = Path(source["path"]).expanduser().resolve(strict=True)
+                if _is_forbidden_remote_attachment_path(
+                    target,
+                    daemon_dir=self.daemon_dir,
+                    state_root=self.state_root,
+                ):
+                    raise HTTPException(403, "remote attachment path is a protected or sensitive host path")
                 if not stat.S_ISREG(target.stat().st_mode):
                     raise HTTPException(409, "remote attachment path is not a regular file")
                 with target.open("rb") as stream:

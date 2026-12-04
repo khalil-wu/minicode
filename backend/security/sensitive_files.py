@@ -25,9 +25,12 @@ DANGEROUS_DIRECTORIES = {
     ".git",
     ".vscode",
     ".idea",
-    # MiniCode's own instructions, rules, todos and worktree state live here; an
-    # agent must not silently rewrite the directory that defines its behaviour.
+    # MiniCode/Codex instructions, rules, hooks, environments, skills, plugins, and cloud creds;
+    # an agent must not silently rewrite directories that define its behaviour or hold credentials.
     ".minicode",
+    ".codex",
+    ".agents",
+    ".aws",
 }
 
 

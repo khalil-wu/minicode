@@ -193,8 +193,11 @@ def merge_glob_scan_max_depth(
 
 DEFAULT_PROTECTED_METADATA_NAMES: tuple[str, ...] = (
     ".git",
-    # MiniCode's own instructions, rules, agents, todos and worktree bookkeeping.
+    # MiniCode/Codex instructions, rules, agents, hooks, plugins, cloud credentials, and worktree bookkeeping.
     ".minicode",
+    ".codex",
+    ".agents",
+    ".aws",
     ".mcp.json",
     ".gitconfig",
     ".gitmodules",

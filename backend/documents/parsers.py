@@ -10,6 +10,8 @@ logger = logging.getLogger(__name__)
 
 
 MAX_PDF_PAGES = 100
+MAX_DOCX_TABLE_DEPTH = 16
+MAX_DOCX_BLOCK_NODES = 100_000
 
 
 class PDFPageLimitError(ValueError):
@@ -42,15 +44,30 @@ def _parse_pdf(file_path: str) -> dict[str, Any]:
 
 
 def _parse_docx(file_path: str) -> dict[str, Any]:
-    """Read paragraphs and tables in document order, including nested tables."""
+    """Read paragraphs and tables in document order, including nested tables with bounded recursion."""
     from docx import Document
     from docx.table import Table
 
-    def block_text(parent: Any) -> list[str]:
+    visited_nodes = 0
+
+    def block_text(parent: Any, depth: int = 0) -> list[str]:
+        nonlocal visited_nodes
+        if depth > MAX_DOCX_TABLE_DEPTH:
+            raise ValueError(
+                f"DOCX nested table depth exceeds the supported limit ({MAX_DOCX_TABLE_DEPTH})."
+            )
         blocks = []
         for block in parent.iter_inner_content():
+            visited_nodes += 1
+            if visited_nodes > MAX_DOCX_BLOCK_NODES:
+                raise ValueError(
+                    f"DOCX document exceeds the supported block node limit ({MAX_DOCX_BLOCK_NODES})."
+                )
             if isinstance(block, Table):
-                rows = [" | ".join(" / ".join(block_text(cell)) for cell in row.cells) for row in block.rows]
+                rows = [
+                    " | ".join(" / ".join(block_text(cell, depth + 1)) for cell in row.cells)
+                    for row in block.rows
+                ]
                 blocks.append("\n".join(rows))
             elif block.text.strip():
                 blocks.append(block.text)
@@ -59,7 +76,7 @@ def _parse_docx(file_path: str) -> dict[str, Any]:
     doc = Document(file_path)
     return {
         "title": Path(file_path).stem,
-        "full_text": "\n\n".join(block_text(doc)),
+        "full_text": "\n\n".join(block_text(doc, 0)),
         "format": "docx",
         # Word pagination depends on layout, fonts, and the rendering engine.
         "pages": 0,

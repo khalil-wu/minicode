@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import detect_fsmonitor_override_async, sanitized_git_env
 from backend.subprocesses import communicate, spawn_exec
 
 
@@ -157,12 +158,21 @@ def _parse_diff_output(output: str, *, hide_whitespace: bool = False, summary_on
 
 
 async def _run_git_result(workspace_root: str, *args: str, env_overrides=None, timeout=15):
+    hooks = "NUL" if sys.platform == "win32" else "/dev/null"
+    env = {
+        **sanitized_git_env(workspace_root),
+        "LC_MESSAGES": "C",
+        "LANGUAGE": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        **(env_overrides or {}),
+    }
+    fsmonitor_cfg = await detect_fsmonitor_override_async(workspace_root, env=env)
     proc = await spawn_exec(
         "git", "--no-optional-locks", "-c", "safe.bareRepository=explicit",
-        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "--literal-pathspecs", *args,
+        "-c", f"core.hooksPath={hooks}", "-c", fsmonitor_cfg, "--literal-pathspecs", *args,
         cwd=workspace_root,
-        env={**sanitized_git_env(workspace_root), "LC_MESSAGES": "C", "LANGUAGE": "C",
-            "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env_overrides or {})},
+        env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -184,10 +194,26 @@ async def _run_git(workspace_root: str, *args: str) -> str:
 
 
 async def _run_git_ok(workspace_root: str, *args: str, input_data: bytes | None = None) -> bool:
+    hooks = "NUL" if sys.platform == "win32" else "/dev/null"
+    env = {
+        **sanitized_git_env(workspace_root),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    fsmonitor_cfg = await detect_fsmonitor_override_async(workspace_root, env=env)
     proc = await spawn_exec(
-        "git", "--literal-pathspecs", *args,
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={hooks}",
+        "-c",
+        fsmonitor_cfg,
+        "--literal-pathspecs",
+        *args,
         cwd=workspace_root,
-        env=sanitized_git_env(workspace_root),
+        env=env,
         stdin=asyncio.subprocess.PIPE if input_data is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

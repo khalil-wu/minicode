@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -113,9 +114,16 @@ class ExtensionTrustPolicy:
         while not current.exists() and current != current.parent:
             missing.append(current.name)
             current = current.parent
+        raw_abs = current
         while True:
             try:
-                if current.is_symlink():
+                is_macos_system_alias = (
+                    sys.platform == "darwin"
+                    and current != raw_abs
+                    and current.parent == Path("/")
+                    and str(current) in {"/tmp", "/var", "/etc"}
+                )
+                if not is_macos_system_alias and current.is_symlink():
                     return True
                 stat_result = current.lstat()
                 file_attributes = int(
@@ -125,7 +133,7 @@ class ExtensionTrustPolicy:
                     getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
                     or 0
                 )
-                if reparse_flag and file_attributes & reparse_flag:
+                if not is_macos_system_alias and reparse_flag and file_attributes & reparse_flag:
                     # Windows junctions and other reparse points are not
                     # consistently reported by pathlib.is_symlink().  MiniCode's
                     # materialized plugin boundary rejects them for the same

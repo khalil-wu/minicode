@@ -18,7 +18,51 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.models import utc_now_iso
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import sanitized_git_env, worktree_safe_git_prefix
+
+
+def _run_safe_git_sync(
+    args: list[str],
+    *,
+    cwd: str | Path,
+    env: dict[str, str],
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run an internal Git subprocess in its own process group and terminate the full tree on timeout."""
+    import signal
+
+    popen_kwargs: dict = {
+        "cwd": cwd,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(args, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        raise
 
 
 logger = logging.getLogger(__name__)
@@ -93,10 +137,18 @@ def resolve_worktree_repository(cwd: str | Path) -> WorktreeRepository | None:
     """Git's common directory identifies a repository across linked checkouts."""
     try:
         directory = Path(cwd).expanduser().resolve()
-        result = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
-            cwd=directory, env=sanitized_git_env(), stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        result = _run_safe_git_sync(
+            [
+                *worktree_safe_git_prefix(),
+                "--no-optional-locks",
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-toplevel",
+            ],
+            cwd=directory,
+            env={**sanitized_git_env(directory), "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
+            timeout=10,
         )
         return _repository_from_git_result(result.returncode, result.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -307,14 +359,10 @@ def _worktree_metadata_path(checkout: Path) -> Path | None:
     if not resolved.exists():
         return None
     try:
-        res = subprocess.run(
-            [*worktree_safe_git_prefix(), "rev-parse", "--path-format=absolute", "--git-path", CODEX_THREAD_METADATA_FILENAME],
+        res = _run_safe_git_sync(
+            [*worktree_safe_git_prefix(), "--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-path", CODEX_THREAD_METADATA_FILENAME],
             cwd=str(resolved),
-            env=worktree_safe_git_env(resolved, disable_filters=False),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
+            env={**worktree_safe_git_env(resolved, disable_filters=False), "GIT_OPTIONAL_LOCKS": "0"},
             timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -537,9 +585,12 @@ def refresh_worktree_upstream(repo_root: Path) -> None:
     if get_worktree_preferences().upstream_refresh_mode == "never":
         return
     try:
-        result = subprocess.run(["git", "fetch", "--all", "--prune"], cwd=repo_root,
-            env={**sanitized_git_env(), "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        result = _run_safe_git_sync(
+            [*worktree_safe_git_prefix(), "--no-optional-locks", "fetch", "--all", "--prune"],
+            cwd=repo_root,
+            env={**sanitized_git_env(repo_root), "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
+            timeout=30,
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         logger.warning("Worktree upstream refresh did not complete: %s", error)
         return

@@ -2,10 +2,11 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 import re
+import sys
 from typing import Any, Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import detect_fsmonitor_override_async, sanitized_git_env
 from backend.subprocesses import communicate, spawn_exec
 from backend.services.github_service import (
     GitHubCommandError, github_cli_command, github_connection_status, github_repository_context,
@@ -212,7 +213,18 @@ async def workspace_git_blame(root: Path, file_path: str) -> dict[str, Any]:
         return {"available": False, "lines": []}
     output, blame_status, _ = await run_delivery_command(
         root,
-        ["git", "blame", "--line-porcelain", "--", file_path],
+        [
+            "git",
+            "-c",
+            "attr.tree=",
+            "-c",
+            "core.attributesFile=",
+            "blame",
+            "--no-textconv",
+            "--line-porcelain",
+            "--",
+            file_path,
+        ],
         allow_failure=True,
     )
     if blame_status != 0:
@@ -267,16 +279,33 @@ async def run_delivery_command(
     input_data: bytes | None = None,
     allow_failure=False,
 ):
+    git_env = {
+        **sanitized_git_env(root),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_EDITOR": "true",
+        "GH_PROMPT_DISABLED": "1",
+    }
+    effective_command = list(command)
+    if effective_command and Path(effective_command[0]).name.lower() in {"git", "git.exe"}:
+        hooks_path = "NUL" if sys.platform == "win32" else "/dev/null"
+        fsmonitor_cfg = await detect_fsmonitor_override_async(root, env=git_env)
+        effective_command = [
+            effective_command[0],
+            "--no-optional-locks",
+            "-c",
+            "safe.bareRepository=explicit",
+            "-c",
+            f"core.hooksPath={hooks_path}",
+            "-c",
+            fsmonitor_cfg,
+            *effective_command[1:],
+        ]
     try:
         process = await spawn_exec(
-            *command,
+            *effective_command,
             cwd=root,
-            env={
-                **sanitized_git_env(root),
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_EDITOR": "true",
-                "GH_PROMPT_DISABLED": "1",
-            },
+            env=git_env,
             stdin=asyncio.subprocess.PIPE if input_data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

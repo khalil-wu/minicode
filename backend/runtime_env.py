@@ -1,6 +1,7 @@
 """Environment helpers for subprocess boundaries."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -571,7 +572,7 @@ def worktree_safe_git_prefix() -> tuple[str, ...]:
         "-c",
         f"core.hooksPath={hooks_path}",
         "-c",
-        "core.fsmonitor=",
+        "core.fsmonitor=false",
         "-c",
         "attr.tree=",
         "-c",
@@ -579,6 +580,107 @@ def worktree_safe_git_prefix() -> tuple[str, ...]:
         "-c",
         "submodule.recurse=false",
     )
+
+
+_GIT_FSMONITOR_DAEMON_CAPABLE_CACHE: dict[str, bool] = {}
+
+
+def _git_null_hooks_path() -> str:
+    return "NUL" if sys.platform == "win32" else "/dev/null"
+
+
+def _parse_fsmonitor_raw_config(stdout: bytes) -> str | None:
+    if not stdout.endswith(b"\x00"):
+        return None
+    raw = stdout[:-1]
+    if b"\x00" in raw:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _git_build_options_has_fsmonitor_daemon(stdout: bytes) -> bool:
+    return any(line.strip() == b"feature: fsmonitor--daemon" for line in stdout.split(b"\n"))
+
+
+async def detect_fsmonitor_override_async(
+    cwd: str | Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 5.0,
+) -> str:
+    """Codex `fsmonitor.rs` parity: preserve built-in fsmonitor--daemon only when configured true and supported."""
+    from backend.subprocesses import communicate, spawn_exec
+
+    probe_env = {
+        **(dict(env) if env is not None else sanitized_git_env(cwd)),
+        "LC_MESSAGES": "C",
+        "LANGUAGE": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    base_probe = (
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={_git_null_hooks_path()}",
+        "-c",
+        "core.fsmonitor=false",
+    )
+
+    async def _run_probe(*probe_args: str) -> bytes | None:
+        try:
+            proc = await spawn_exec(
+                *base_probe,
+                *probe_args,
+                cwd=cwd,
+                env=probe_env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, _ = await communicate(proc, timeout=timeout)
+        except Exception:
+            return None
+        return out if proc.returncode == 0 else None
+
+    raw_bytes = await _run_probe("config", "--null", "--get", "core.fsmonitor")
+    if raw_bytes is None:
+        return "core.fsmonitor=false"
+    raw_value = _parse_fsmonitor_raw_config(raw_bytes)
+    if raw_value is None:
+        return "core.fsmonitor=false"
+
+    lowered = raw_value.lower()
+    if lowered in {"true", "yes", "on"}:
+        configured = True
+    elif lowered in {"false", "no", "off"}:
+        configured = False
+    else:
+        typed = await _run_probe(
+            "config",
+            "--null",
+            "--type=bool",
+            "--fixed-value",
+            "--get",
+            "core.fsmonitor",
+            raw_value,
+        )
+        configured = typed == b"true\x00"
+    if not configured:
+        return "core.fsmonitor=false"
+
+    git_bin = shutil.which("git") or "git"
+    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(git_bin)
+    if capable is None:
+        build_options = await _run_probe("version", "--build-options")
+        capable = bool(build_options and _git_build_options_has_fsmonitor_daemon(build_options))
+        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[git_bin] = capable
+    return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
 
 
 def _git_config_param_entry(key: str, value: str) -> str:
