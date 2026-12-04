@@ -3249,6 +3249,38 @@ class ContextBuilder:
         self._history_store.append(LLMMessage(role="assistant", content=content,
             content_kind="agent_message_board.notification", answer_source="agent_message_board.notification"), raw_content=content)
 
+    def append_code_mode_notification(
+        self,
+        *,
+        tool_call_id: str,
+        cell_id: str,
+        text: str,
+        tool_name: str = "tool_exec",
+        max_output_tokens: int = 10000,
+    ) -> None:
+        raw = str(text or "")
+        if not raw.strip():
+            return
+        from backend.mcp.result_projection import _truncate_text
+
+        budget = max(1, int(max_output_tokens or 10000))
+        truncated = _truncate_text(raw, "tokens", budget)
+        self._history_store.append(
+            LLMMessage(
+                role="tool",
+                content=truncated,
+                name=tool_name,
+                tool_call_id=tool_call_id,
+                content_kind="code_mode.notify",
+                content_metadata={
+                    "code_mode_notify": True,
+                    "cell_id": cell_id,
+                    "origin_call_id": tool_call_id,
+                },
+            ),
+            raw_content=truncated,
+        )
+
     def _record_guardian_assistant(self, content: str, *, phase: str,
         provider_items: list[dict[str, Any]] | None, fallback_id: str | None = None) -> None:
         turn_id = self._tool_execution_context.turn_id if self._tool_execution_context is not None else ""
@@ -3377,9 +3409,32 @@ class ContextBuilder:
         """Keep tool results in call order before the next provider request."""
         index = next(i for i, item in enumerate(self._history) if item is message)
         ids = {call.id for call in message.tool_calls}
-        results = {item.tool_call_id: item for item in self._history[index + 1:] if item.role == "tool" and item.tool_call_id in ids}
-        remainder = [item for item in self._history[index + 1:] if not (item.role == "tool" and item.tool_call_id in ids)]
-        self._history[index + 1:] = [results[call.id] for call in message.tool_calls if call.id in results] + remainder
+        tail = self._history[index + 1:]
+        results: dict[str, LLMMessage] = {}
+        result_positions: dict[str, int] = {}
+        for pos, item in enumerate(tail):
+            if item.role == "tool" and item.tool_call_id in ids and item.content_kind != "code_mode.notify":
+                results[item.tool_call_id] = item
+                result_positions[item.tool_call_id] = pos
+        prior_notifications: dict[str, list[LLMMessage]] = {call.id: [] for call in message.tool_calls}
+        placed_ids: set[int] = set()
+        for pos, item in enumerate(tail):
+            if (
+                item.role == "tool"
+                and item.content_kind == "code_mode.notify"
+                and item.tool_call_id in result_positions
+                and pos < result_positions[item.tool_call_id]
+            ):
+                prior_notifications[item.tool_call_id].append(item)
+                placed_ids.add(id(item))
+        ordered_results: list[LLMMessage] = []
+        for call in message.tool_calls:
+            if call.id in results:
+                ordered_results.extend(prior_notifications.get(call.id, ()))
+                ordered_results.append(results[call.id])
+                placed_ids.add(id(results[call.id]))
+        remainder = [item for item in tail if id(item) not in placed_ids]
+        self._history[index + 1:] = ordered_results + remainder
         self._history_store.rebuild_token_cache(changed_from=index + 1)
 
     def reconcile_dangling_tool_calls(self) -> int:

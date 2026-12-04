@@ -595,6 +595,67 @@ class ToolsetPolicy:
                 output["nickname"] = {"type": ["string", "null"]}
             schema = replace(schema, parameters={**schema.parameters, "properties": properties},
                 output_schema={"type": "object", "properties": output, "required": list(output), "additionalProperties": False})
+        elif name in {"list_agents", "wait_agent", "interrupt_agent"}:
+            agent_status_schema = {
+                "oneOf": [
+                    {
+                        "type": "string",
+                        "enum": ["pending_init", "running", "interrupted", "shutdown", "not_found"],
+                    },
+                    {
+                        "type": "object",
+                        "properties": {"completed": {"type": ["string", "null"]}},
+                        "required": ["completed"],
+                        "additionalProperties": False,
+                    },
+                    {
+                        "type": "object",
+                        "properties": {"errored": {"type": "string"}},
+                        "required": ["errored"],
+                        "additionalProperties": False,
+                    },
+                ]
+            }
+            if name == "list_agents":
+                output_schema = {
+                    "type": "object",
+                    "properties": {
+                        "agents": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "agent_name": {"type": "string"},
+                                    "agent_status": {"allOf": [agent_status_schema]},
+                                },
+                                "required": ["agent_name", "agent_status"],
+                                "additionalProperties": False,
+                            },
+                        }
+                    },
+                    "required": ["agents"],
+                    "additionalProperties": False,
+                }
+            elif name == "wait_agent":
+                output_schema = {
+                    "type": "object",
+                    "properties": {
+                        "message": {"type": "string"},
+                        "timed_out": {"type": "boolean"},
+                    },
+                    "required": ["message", "timed_out"],
+                    "additionalProperties": False,
+                }
+            else:
+                output_schema = {
+                    "type": "object",
+                    "properties": {
+                        "previous_status": {"allOf": [agent_status_schema]},
+                    },
+                    "required": ["previous_status"],
+                    "additionalProperties": False,
+                }
+            schema = replace(schema, output_schema=output_schema)
         tool_messages = ((self.model_messages or {}).get("tools") or {}).get("multi_agent") or {}
         override = tool_messages.get(name) or {}
         schema = self._apply_catalog_tool_override(

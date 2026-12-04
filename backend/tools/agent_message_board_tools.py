@@ -118,7 +118,11 @@ class MessageBoardTool(BaseTool):
                             except ValueError:
                                 logger.warning("Failed to deliver message-board notification to %s", path, exc_info=True)
                     if len(body.encode()) <= budget:
-                        return ToolResult(content=body, native_tool_output=body)
+                        return ToolResult(
+                            content=body,
+                            native_tool_output=body,
+                            runtime_metadata={"code_mode_result": result},
+                        )
                     if self.name not in READ_TOOLS or largest // scale <= 1:
                         raise MessageBoardError("The output budget is too small for this result's metadata.")
                     scale *= 2

@@ -1972,6 +1972,14 @@ class AnthropicAdapter(LLMAdapter):
                 )
 
             elif msg.role == "tool":
+                if msg.content_kind == "code_mode.notify":
+                    raw_messages.append(
+                        {
+                            "role": "user",
+                            "content": f"[code_mode notify ({msg.tool_call_id or ''})]\n{msg.content}",
+                        }
+                    )
+                    continue
                 native_output = msg.native_tool_output if msg.native_tool_output is not None else msg.code_mode_output
                 if native_output is not None:
                     from backend.mcp.result_projection import mcp_output_images, mcp_text_output

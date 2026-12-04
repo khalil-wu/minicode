@@ -137,6 +137,13 @@ def _responses_function_call_output_item(message: LLMMessage) -> dict[str, Any]:
     before sending the provider payload.
     """
     call_id = str(message.tool_call_id or "")
+    if message.content_kind == "code_mode.notify":
+        return {
+            "type": "custom_tool_call_output",
+            "call_id": call_id,
+            "name": message.name or "tool_exec",
+            "output": str(message.content or ""),
+        }
     if message.tool_search_output is not None:
         return {"type": "tool_search_output", "call_id": call_id,
             "status": "completed", "execution": "client", "tools": deepcopy(message.tool_search_output)}

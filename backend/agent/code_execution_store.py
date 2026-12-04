@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from backend.agent.elicitation import ElicitationService
@@ -20,6 +20,7 @@ class CodeCellReceipt:
     error: str
     output: list[dict]
     discarded_calls: int
+    output_segments: list[list[dict]] = field(default_factory=list)
 
 
 class CodeExecutionStore:

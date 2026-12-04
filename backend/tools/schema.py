@@ -5,6 +5,96 @@ import json
 from copy import deepcopy
 from typing import Any, Iterable
 
+# Aligned with codex-rs/code-mode-protocol/src/description.rs (MCP_TYPESCRIPT_PREAMBLE).
+CODE_MODE_MCP_TYPESCRIPT_PREAMBLE = """type Role = "user" | "assistant";
+type MetaObject = Record<string, unknown>;
+type Annotations = {
+  audience?: Role[];
+  priority?: number;
+  lastModified?: string;
+};
+type Icon = {
+  src: string;
+  mimeType?: string;
+  sizes?: string[];
+  theme?: "light" | "dark";
+};
+type TextResourceContents = {
+  uri: string;
+  mimeType?: string;
+  _meta?: MetaObject;
+  text: string;
+};
+type BlobResourceContents = {
+  uri: string;
+  mimeType?: string;
+  _meta?: MetaObject;
+  blob: string;
+};
+type TextContent = {
+  type: "text";
+  text: string;
+  annotations?: Annotations;
+  _meta?: MetaObject;
+};
+type ImageContent = {
+  type: "image";
+  data: string;
+  mimeType: string;
+  annotations?: Annotations;
+  _meta?: MetaObject;
+};
+type AudioContent = {
+  type: "audio";
+  data: string;
+  mimeType: string;
+  annotations?: Annotations;
+  _meta?: MetaObject;
+};
+type ResourceLink = {
+  icons?: Icon[];
+  name: string;
+  title?: string;
+  uri: string;
+  description?: string;
+  mimeType?: string;
+  annotations?: Annotations;
+  size?: number;
+  _meta?: MetaObject;
+  type: "resource_link";
+};
+type EmbeddedResource = {
+  type: "resource";
+  resource: TextResourceContents | BlobResourceContents;
+  annotations?: Annotations;
+  _meta?: MetaObject;
+};
+type ContentBlock =
+  | TextContent
+  | ImageContent
+  | AudioContent
+  | ResourceLink
+  | EmbeddedResource;
+type CallToolResult<TStructured = { [key: string]: unknown }> = {
+  _meta?: MetaObject;
+  content: ContentBlock[];
+  isError?: boolean;
+  structuredContent?: TStructured;
+  [key: string]: unknown;
+};"""
+
+
+def code_mode_mcp_structured_content_schema(output_schema: Any) -> Any | None:
+    """Return the structuredContent schema when output_schema describes an MCP CallToolResult."""
+    if not isinstance(output_schema, dict):
+        return None
+    properties = output_schema.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    if "content" not in properties or "structuredContent" not in properties:
+        return None
+    return properties.get("structuredContent")
+
 
 def code_mode_tool_name(schema: dict[str, Any]) -> str:
     """Source tool-name composition and normalize_code_mode_identifier."""

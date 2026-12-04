@@ -86,9 +86,17 @@ async def _resolve_shell_snapshot_for_command(
     if turn_env is not None and getattr(turn_env, "is_remote", False):
         return None
     from backend.config import load_config
-    from backend.tools.shell_snapshot import capture_shell_snapshot
+    from backend.tools.shell_snapshot import (
+        _SAFE_SESSION_ID_RE,
+        capture_shell_snapshot,
+    )
 
-    cfg = getattr(getattr(getattr(context, "run_context", None), "model_execution", None), "config", None)
+    cfg = (
+        getattr(getattr(context, "model_execution", None), "config", None)
+        or getattr(getattr(getattr(context, "run_context", None), "model_execution", None), "config", None)
+        or getattr(context, "config", None)
+        or getattr(getattr(context, "run_context", None), "config", None)
+    )
     if cfg is None:
         cfg = load_config(cwd=workspace)
     if not getattr(cfg, "enable_shell_snapshot", False):
@@ -99,12 +107,13 @@ async def _resolve_shell_snapshot_for_command(
     shell_name = Path(shell or os.environ.get("SHELL") or "").stem.lower()
     if shell_name not in {"bash", "zsh"}:
         shell_name = "zsh" if sys.platform == "darwin" else "bash"
-    program = shell or f"/bin/{shell_name}"
+    program = shell if shell and Path(shell).is_file() else f"/bin/{shell_name}"
     if not Path(program).is_file():
         return None
     session_id = str(getattr(context, "command_scope_id", "") or getattr(context, "conversation_id", "") or "default")
+    safe_session = _SAFE_SESSION_ID_RE.sub("_", session_id).strip("._") or "session"
     snapshot_dir = Path(tempfile.gettempdir()) / "minicode_shell_snapshots"
-    existing = snapshot_dir / f"{session_id}_{shell_name}.sh"
+    existing = snapshot_dir / f"{safe_session}_{shell_name}.sh"
     if existing.is_file():
         return existing
     return await capture_shell_snapshot(
@@ -113,6 +122,25 @@ async def _resolve_shell_snapshot_for_command(
         snapshot_dir=snapshot_dir,
         session_id=session_id,
     )
+
+
+async def _apply_shell_snapshot_to_argv(
+    argv: list[str],
+    context: Any,
+    workspace: Path | None,
+) -> list[str]:
+    """Wrap a frozen local POSIX login-shell argv with a captured shell snapshot when opt-in enabled."""
+    if len(argv) != 3 or argv[1] != "-lc":
+        return argv
+    shell_kind = Path(argv[0]).stem.lower()
+    if shell_kind not in {"bash", "zsh"}:
+        return argv
+    snapshot_path = await _resolve_shell_snapshot_for_command(context, workspace, shell=argv[0])
+    if snapshot_path is None or not Path(snapshot_path).is_file():
+        return argv
+    from backend.tools.shell_snapshot import wrap_command_with_shell_snapshot
+
+    return [argv[0], "-c", wrap_command_with_shell_snapshot(argv[2], snapshot_path, shell_kind=shell_kind)]
 
 
 def _with_network_approval_context(policy, context):
@@ -656,7 +684,7 @@ class RunCommandTool(BaseTool):
 
         try:
             if native is not None:
-                argv = list(native.command.argv)
+                argv = await _apply_shell_snapshot_to_argv(list(native.command.argv), context, workspace)
             else:
                 snapshot_path = await _resolve_shell_snapshot_for_command(context, workspace, shell=shell)
                 argv = command_shell_argv(
@@ -848,7 +876,7 @@ class RunCommandTool(BaseTool):
 
         try:
             if native is not None:
-                argv = list(native.command.argv)
+                argv = await _apply_shell_snapshot_to_argv(list(native.command.argv), context, workspace)
             else:
                 snapshot_path = await _resolve_shell_snapshot_for_command(context, workspace, shell=shell)
                 argv = command_shell_argv(

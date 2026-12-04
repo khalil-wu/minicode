@@ -104,6 +104,9 @@ def repair_tool_messages(
             continue
         if message.role == "tool":
             call_id = str(message.tool_call_id or "").strip()
+            if message.content_kind == "code_mode.notify" and call_id:
+                repaired.append(message)
+                continue
             if call_id and call_id in pending_ids:
                 repaired.append(message)
                 pending_ids.pop(call_id, None)

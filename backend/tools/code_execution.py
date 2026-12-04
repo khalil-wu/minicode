@@ -85,6 +85,66 @@ async def _present_result(result: ToolResult, context: ToolExecutionContext, max
     return replace(result, images=presented_images) if presented_images else result
 
 
+_CODE_MODE_PRAGMA_PREFIX = "// @exec:"
+_CODE_MODE_PRAGMA_ALLOWED_KEYS = frozenset({"yield_time_ms", "max_output_tokens"})
+_MAX_JS_SAFE_INTEGER = 9007199254740991
+
+
+def parse_exec_source(raw_code: Any) -> tuple[str, dict[str, int], str | None]:
+    """Parse optional leading `// @exec: {...}` pragma matching Codex description.rs."""
+    if not isinstance(raw_code, str) or not raw_code.strip():
+        return (
+            "",
+            {},
+            'exec expects raw JavaScript source text (non-empty). Provide JS only, optionally with first-line `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`.',
+        )
+    first_line, sep, rest = raw_code.partition("\n")
+    trimmed = first_line.lstrip()
+    if not trimmed.startswith(_CODE_MODE_PRAGMA_PREFIX):
+        return raw_code, {}, None
+    if not sep or not rest.strip():
+        return "", {}, "exec pragma must be followed by JavaScript source on subsequent lines"
+    directive = trimmed[len(_CODE_MODE_PRAGMA_PREFIX):].strip()
+    if not directive:
+        return (
+            "",
+            {},
+            "exec pragma must be a JSON object with supported fields `yield_time_ms` and `max_output_tokens`",
+        )
+    try:
+        parsed = json.loads(directive)
+    except json.JSONDecodeError as exc:
+        return (
+            "",
+            {},
+            f"exec pragma must be valid JSON with supported fields `yield_time_ms` and `max_output_tokens`: {exc}",
+        )
+    if not isinstance(parsed, dict):
+        return (
+            "",
+            {},
+            "exec pragma must be a JSON object with supported fields `yield_time_ms` and `max_output_tokens`",
+        )
+    options: dict[str, int] = {}
+    for key, value in parsed.items():
+        if key not in _CODE_MODE_PRAGMA_ALLOWED_KEYS:
+            return (
+                "",
+                {},
+                f"exec pragma only supports `yield_time_ms` and `max_output_tokens`; got `{key}`",
+            )
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_JS_SAFE_INTEGER:
+            return (
+                "",
+                {},
+                f"exec pragma field `{key}` must be a non-negative safe integer",
+            )
+        options[key] = value
+    return rest, options, None
+
+
 class ToolExecTool(BaseTool):
     name = "tool_exec"
     read_only = True
@@ -128,15 +188,22 @@ class ToolExecTool(BaseTool):
     async def execute(self, args, context: ToolExecutionContext | None = None) -> ToolResult:
         if context is None or context.run_context is None or context.run_context.code_execution is None:
             return ToolResult("tool_exec requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
-        first = args["code"].splitlines()[0].strip()
-        if first.startswith("// @exec:"):
-            options = json.loads(first[len("// @exec:"):])
-            args = {**args, **options, "code": args["code"]}
-            error = validate_tool_input(self, args)
+        parsed_code, pragma_options, pragma_error = parse_exec_source(args.get("code"))
+        if pragma_error:
+            return ToolResult(pragma_error, is_error=True, status="failed")
+        merged_args = {**args, **pragma_options, "code": parsed_code}
+        if pragma_options:
+            error = validate_tool_input(self, merged_args)
             if error:
                 return ToolResult(error, is_error=True, status="failed")
-        result = await context.run_context.code_execution.execute(args["code"], context, yield_time_ms=args.get("yield_time_ms", 10000))
-        return await _present_result(result, context, args.get("max_output_tokens", 10000), self.name)
+        max_output_tokens = merged_args.get("max_output_tokens", 10000)
+        result = await context.run_context.code_execution.execute(
+            merged_args["code"],
+            context,
+            yield_time_ms=merged_args.get("yield_time_ms", 10000),
+            max_output_tokens=max_output_tokens,
+        )
+        return await _present_result(result, context, max_output_tokens, self.name)
 
 
 class ToolWaitTool(BaseTool):

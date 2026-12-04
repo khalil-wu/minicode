@@ -5,11 +5,11 @@
   const then = Function.call.bind(Promise.prototype.then);
   const pending = new Map(), timers = new Map();
   const resultSources = new WeakMap();
-  let requests = [], output = [], updates = [], storage = Object.create(null);
-  let sequence = 0, done = false, error = "", yielded = false, outputSize = 0;
+  let requests = [], output = [], notifications = [], updates = [], storage = Object.create(null);
+  let sequence = 0, done = false, exited = false, error = "", yielded = false, outputSize = 0;
   const EXIT = {};
   function emit(entry) {
-    if (done) return;
+    if (done || exited) return;
     if (entry.kind === "text") {
       outputSize += entry.text.length;
       if (outputSize > 1024 * 1024) throw new RangeError("Script text output exceeded one million characters; filter results or save an artifact.");
@@ -17,6 +17,7 @@
     output.push(entry);
   }
   function request(name, args, freeform) {
+    if (exited) throw EXIT;
     if (done) throw new Error("The script has completed");
     const id = String(++sequence);
     const detached = parse(stringify(typeof args === "string" && freeform ? { [freeform.input_field]: args } : args ?? {}));
@@ -70,6 +71,65 @@
     if (!/^data:/i.test(audioUrl)) throw new TypeError("Tool call failed: invalid audio output. Pass a base64 data URI instead");
     emit({ kind: "audio", audio_url: audioUrl });
   }
+  function as_settled(promises) {
+    let ready = [];
+    let pendingCount = 0;
+    let wake;
+    let closed = false;
+
+    function settle(result) {
+      pendingCount--;
+      if (closed) return;
+      ready.push(result);
+      if (wake) {
+        const resolve = wake;
+        wake = undefined;
+        resolve();
+      }
+    }
+
+    const keyed = promises instanceof Map;
+    let position = 0;
+    try {
+      for (const entry of promises) {
+        const [index, promise] = keyed ? entry : [position++, entry];
+        pendingCount++;
+        Promise.resolve(promise).then(
+          (value) => settle({ index, status: "fulfilled", value }),
+          (reason) => settle({ index, status: "rejected", reason }),
+        );
+      }
+    } catch (err) {
+      closed = true;
+      throw err;
+    }
+
+    return (async function* () {
+      try {
+        while (pendingCount > 0 || ready.length > 0) {
+          if (ready.length === 0) {
+            await new Promise((resolve) => {
+              wake = resolve;
+            });
+          }
+          const batch = ready;
+          ready = [];
+          yield* batch;
+        }
+      } finally {
+        closed = true;
+        ready = [];
+      }
+    })();
+  }
+  async function stream_settled(promises, emitResult) {
+    if (typeof emitResult !== "function") {
+      throw new TypeError("stream_settled requires a callback");
+    }
+    for await (const result of as_settled(promises)) {
+      await emitResult(result);
+    }
+  }
   const globals = {
     text(value) { emit({ kind: "text", text: value === null || ["undefined", "string", "boolean", "number", "bigint"].includes(typeof value) ? String(value) : stringify(value) ?? String(value),
       ...(resultSources.has(value) ? { tool_call_id: resultSources.get(value) }
@@ -78,29 +138,52 @@
     image,
     audio,
     generatedImage(value) {
+      if (done || exited) return;
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("generatedImage expects an image generation result object");
       if (value.output_hint !== undefined && typeof value.output_hint !== "string") throw new TypeError("generatedImage output_hint must be a string when provided");
       image(value); output[output.length - 1].source = "image_generation";
       if (value.output_hint !== undefined) globals.text(value.output_hint);
     },
-    notify(value) { globals.text(value); yielded = true; },
-    yield_control() { yielded = true; return Promise.resolve(); },
-    exit() { done = true; throw EXIT; },
+    notify(value) {
+      if (done || exited) return;
+      const textValue = value === null || ["undefined", "string", "boolean", "number", "bigint"].includes(typeof value)
+        ? String(value)
+        : stringify(value) ?? String(value);
+      if (!textValue.trim()) throw new TypeError("notify expects a non-empty text string");
+      notifications.push({ text: textValue });
+    },
+    yield_control() {
+      if (done || exited) return Promise.resolve();
+      output.push({ kind: "yield" });
+      yielded = true;
+      return Promise.resolve();
+    },
+    exit() { exited = true; done = true; throw EXIT; },
     store(key, value) {
+      if (done || exited) return;
       if (typeof key !== "string") throw new TypeError("store key must be a string");
       const detached = parse(stringify(value));
       storage[key] = detached;
       updates.push({ key, value: detached });
     },
-    load(key) { return storage[key] === undefined ? undefined : parse(stringify(storage[key])); },
+    load(key) {
+      if (done || exited) return undefined;
+      return storage[key] === undefined ? undefined : parse(stringify(storage[key]));
+    },
     setTimeout(callback, delay = 0, ...args) {
+      if (done || exited) return "";
       if (typeof callback !== "function") throw new TypeError("setTimeout requires a function");
       const id = String(++sequence);
       timers.set(id, () => callback(...args));
       requests.push({ kind: "timer", id, delay: Math.max(0, Number(delay) || 0) });
       return id;
     },
-    clearTimeout(id) { timers.delete(String(id)); requests.push({ kind: "cancel_timer", id: String(id) }); },
+    clearTimeout(id) {
+      if (done || exited) return;
+      timers.delete(String(id)); requests.push({ kind: "cancel_timer", id: String(id) });
+    },
+    as_settled,
+    stream_settled,
   };
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, writable: false, configurable: false });
   return (operation, encoded) => {
@@ -115,21 +198,26 @@
       try {
         const promise = (0, eval)(`(async () => { "use strict";\n${payload.code}\n})()`);
         then(promise, () => { done = true; }, value => {
-          if (value !== EXIT) error = String(value?.stack || value);
+          if (value !== EXIT && !exited) error = String(value?.stack || value);
           done = true;
         });
       } catch (value) {
-        if (value !== EXIT) error = String(value?.stack || value);
+        if (value !== EXIT && !exited) error = String(value?.stack || value);
         done = true;
       }
     } else if (operation === "deliver") {
       for (const reply of payload) {
         if (reply.timer) {
           const callback = timers.get(reply.id); timers.delete(reply.id);
-          if (callback && !done) { try { callback(); } catch (value) { error = String(value?.stack || value); done = true; } }
+          if (callback && !done && !exited) {
+            try { callback(); } catch (value) {
+              if (value !== EXIT && !exited) error = String(value?.stack || value);
+              done = true;
+            }
+          }
         } else {
           const continuation = pending.get(reply.id); pending.delete(reply.id);
-          if (continuation && !done) {
+          if (continuation && !done && !exited) {
             if (reply.error !== undefined) {
               continuation.reject(new Error(reply.error));
             } else {
@@ -143,8 +231,8 @@
       error = payload; done = true;
     }
     if (operation === "drain") {
-      const packet = stringify({ requests, output, updates, done, error, yielded, pending_tools: pending.size });
-      requests = []; output = []; updates = []; yielded = false;
+      const packet = stringify({ requests, output, notifications, updates, done, error, yielded, pending_tools: pending.size });
+      requests = []; output = []; notifications = []; updates = []; yielded = false;
       return packet;
     }
     return "";

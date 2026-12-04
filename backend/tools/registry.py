@@ -744,7 +744,12 @@ class CapabilityRegistry:
             for v in direct_views
         ]
         if active_policy.code_mode_only and not active_policy.nested_surface and "tool_exec" in visible_names:
-            from backend.tools.schema import code_mode_parameters
+            from backend.tools.schema import (
+                CODE_MODE_MCP_TYPESCRIPT_PREAMBLE,
+                code_mode_mcp_structured_content_schema,
+                code_mode_parameters,
+                code_mode_tool_name,
+            )
 
             nested_schemas = self._schemas_from_specs(
                 tool_specs,
@@ -755,19 +760,47 @@ class CapabilityRegistry:
                 eager_only=active_policy.strict_third_party,
             )
             catalog = []
+            seen_public_names: set[str] = set()
+            has_mcp_tools = False
             for nested in nested_schemas:
                 function = nested.get("function") or {}
-                name = function.get("name")
-                if not name or name in {"tool_exec", "tool_wait"} or name == "tool_search" and name in visible_names:
+                raw_name = function.get("name")
+                if not raw_name or raw_name in {"tool_exec", "tool_wait"} or (raw_name == "tool_search" and raw_name in visible_names):
                     continue
-                parameters = function.get("parameters") or {}
-                args = code_mode_parameters(parameters)
+                public_name = code_mode_tool_name(nested)
+                if public_name in seen_public_names:
+                    continue
+                seen_public_names.add(public_name)
+                if nested.get("_minicode_freeform"):
+                    args = "input: string"
+                else:
+                    parameters = function.get("parameters") or {}
+                    args = code_mode_parameters(parameters)
                 result_schema = nested.get("_minicode_output_schema")
-                result_type = f" -> Promise<{code_mode_parameters(result_schema)}>" if result_schema is not None else ""
+                structured_mcp = code_mode_mcp_structured_content_schema(result_schema)
+                is_mcp = raw_name.startswith("mcp__") or structured_mcp is not None
+                if is_mcp:
+                    has_mcp_tools = True
+                if structured_mcp is not None:
+                    structured_type = code_mode_parameters(structured_mcp)
+                    result_type = (
+                        " -> Promise<CallToolResult>"
+                        if structured_type == "unknown"
+                        else f" -> Promise<CallToolResult<{structured_type}>>"
+                    )
+                elif result_schema is not None:
+                    result_type = f" -> Promise<{code_mode_parameters(result_schema)}>"
+                elif is_mcp:
+                    result_type = " -> Promise<CallToolResult>"
+                else:
+                    result_type = ""
                 description = str(function.get("description") or "")
-                accessor = f"tools.{name}" if name.isidentifier() else f"tools[{json.dumps(name)}]"
+                accessor = f"tools.{public_name}" if public_name.isidentifier() else f"tools[{json.dumps(public_name)}]"
                 catalog.append(f"- {accessor}({args}){result_type}: {description}")
-            directory = "\n\nNested tools available through tools.name(args):\n" + "\n".join(catalog)
+            directory = ""
+            if has_mcp_tools:
+                directory += f"\n\nShared MCP Types:\n```ts\n{CODE_MODE_MCP_TYPESCRIPT_PREAMBLE}\n```"
+            directory += "\n\nNested tools available through tools.name(args):\n" + "\n".join(catalog)
             directory += "\nUse ALL_TOOLS to inspect complete schemas before calling unfamiliar tools."
             for schema in schemas:
                 if schema["function"]["name"] == "tool_exec":

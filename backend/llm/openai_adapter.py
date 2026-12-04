@@ -829,6 +829,12 @@ def _openai_chat_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
             continue
 
         accepting_leading_instructions = False
+        if role == "tool" and message.content_kind == "code_mode.notify":
+            chat_messages.append({
+                "role": "user",
+                "content": f"[code_mode notify ({message.tool_call_id or ''})]\n{message.content}",
+            })
+            continue
         chat_messages.append(message.to_openai_message())
         native_output = message.native_tool_output if message.native_tool_output is not None else message.code_mode_output
         if role == "tool" and native_output is not None and not isinstance(native_output, str):

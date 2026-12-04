@@ -779,8 +779,15 @@ def sandbox_policy_from_config_snapshot(
     network = NetworkSandboxPolicy.RESTRICTED
     if mode == "danger-full-access" and allow_unsandboxed:
         network = NetworkSandboxPolicy.ENABLED
-    elif _mapping_bool(workspace_write, "network_access", default=False):
+    elif mode == "workspace-write" and _mapping_bool(workspace_write, "network_access", default=False):
         network = NetworkSandboxPolicy.ENABLED
+    elif mode == "external-sandbox":
+        external_network = managed.get("network_access", settings.get("network_access"))
+        if isinstance(external_network, str):
+            if external_network.strip().lower() == "enabled":
+                network = NetworkSandboxPolicy.ENABLED
+        elif external_network is True:
+            network = NetworkSandboxPolicy.ENABLED
     structured_network = (
         sandbox_enabled
         and _has_structured_network_constraints(settings.get("network"))
