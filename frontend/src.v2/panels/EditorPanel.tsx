@@ -2303,8 +2303,26 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   useEffect(() => {
     const handleSave = () => void saveRef.current();
     const handleSaveAll = () => void saveAllRef.current();
-    const handleCloseTabEvent = () => {
-      if (activeTabPath) closeTabRef.current(activeTabPath);
+    const handleCloseTabEvent = (event: Event) => {
+      const detail = event instanceof CustomEvent && event.detail && typeof event.detail === "object"
+        ? (event.detail as {
+          path?: string;
+          allowPinned?: boolean;
+          expectedId?: string;
+          handled?: boolean;
+          result?: Promise<boolean>;
+        })
+        : null;
+      const targetPath = detail?.path ?? activeTabPath;
+      if (!targetPath) return;
+      const promise = closeTabRef.current(targetPath, {
+        allowPinned: detail?.allowPinned,
+        expectedId: detail?.expectedId,
+      });
+      if (detail) {
+        detail.handled = true;
+        detail.result = promise;
+      }
     };
     const find = () => { void editorRef.current?.getAction?.("actions.find")?.run(); };
     const findNext = () => { void editorRef.current?.getAction?.("editor.action.nextMatchFindAction")?.run(); };

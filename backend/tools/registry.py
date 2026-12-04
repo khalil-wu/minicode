@@ -791,6 +791,7 @@ class CapabilityRegistry:
         *,
         context: ToolExecutionContext | None = None,
         expected_policy_identity: str = "",
+        expected_tool_revision: str = "",
         prepared_tool: BaseTool | None = None,
     ) -> ToolResult:
         tool = prepared_tool if prepared_tool is not None else self._tools.get(name)
@@ -808,6 +809,9 @@ class CapabilityRegistry:
                 status="blocked", error_kind="approval_stale"), ToolCallBlocked())
         if expected_policy_identity and tool.policy_identity != expected_policy_identity:
             return finish(ToolResult(content="The tool identity changed while this request was pending; submit the action again.",
+                is_error=True, status="blocked", error_kind="approval_stale"), ToolCallBlocked())
+        if expected_tool_revision and str(getattr(tool, "approval_revision", "") or "").strip() != expected_tool_revision:
+            return finish(ToolResult(content="The tool definition changed while this request was pending; submit the action again.",
                 is_error=True, status="blocked", error_kind="approval_stale"), ToolCallBlocked())
 
         validation_error = validate_tool_input(tool, args)

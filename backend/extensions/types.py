@@ -13,9 +13,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import itertools
 from typing import Any, Literal, Protocol, TypeAlias
 
 from backend.agent.lifecycle_errors import LifecycleStaleError
+
+
+_EXTENSION_TOOL_REVISION = itertools.count(1)
+
+
+def next_extension_tool_revision() -> int:
+    return next(_EXTENSION_TOOL_REVISION)
 
 
 ExtensionMode = Literal["tui", "rpc", "json", "print"]
@@ -148,6 +156,11 @@ class ExtensionToolDefinition:
     # Optional argument transform run before host JSON-schema validation.
     prepare_arguments: Callable[..., Any] | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    registration_revision: int = field(
+        default_factory=next_extension_tool_revision,
+        compare=False,
+        repr=False,
+    )
 
     @classmethod
     def from_value(

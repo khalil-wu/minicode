@@ -63,6 +63,8 @@ class ActiveTurn:
     accepting_steer: bool = True
     termination_reason: str = ""
     cwd: Path | None = None
+    interrupt_dispatched: bool = False
+    finalizing: bool = False
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -1100,6 +1102,15 @@ async def run_thread_turn(
     reasoning_chunks: list[str] = []
     active_tool_items: dict[str, dict[str, Any]] = {}
     turn_tool_calls: list[dict[str, Any]] = []
+
+    def _record_turn_tool_call(call_record: dict[str, Any]) -> None:
+        rec_id = str(call_record.get("id") or "")
+        if rec_id:
+            for idx, existing in enumerate(turn_tool_calls):
+                if str(existing.get("id") or "") == rec_id:
+                    turn_tool_calls[idx] = call_record
+                    return
+        turn_tool_calls.append(call_record)
     turn_async_items: list[dict[str, Any]] = []
     seen_async_item_ids: set[str] = set()
     turn_plan_items: list[dict[str, Any]] = []
@@ -2213,7 +2224,7 @@ async def run_thread_turn(
                         })
                 elif etype == "tool_result":
                     call_id = str(data.get("id") or data.get("tool_call_id") or item_id)
-                    prior = active_tool_items.get(call_id) or {}
+                    prior = active_tool_items.pop(call_id, None) or {}
                     tname = str(prior.get("name") or data.get("tool_name") or data.get("name") or "run_command")
                     targs = dict(prior.get("args") if isinstance(prior.get("args"), dict) else (data.get("args") if isinstance(data.get("args"), dict) else {}))
                     merged_command_id = str(prior.get("merged_command_id") or "").strip()
@@ -2283,7 +2294,7 @@ async def run_thread_turn(
                                 call_record["visibility"] = tool_visibility
                             if tool_private_only:
                                 call_record["private_model_only"] = True
-                            turn_tool_calls.append(call_record)
+                            _record_turn_tool_call(call_record)
                             register_fn = getattr(service, "register_command_execution", None)
                             if callable(register_fn):
                                 register_fn(
@@ -2348,13 +2359,42 @@ async def run_thread_turn(
                     raw_mcp_app_resource_uri = (
                         str(data.get("mcp_app_resource_uri") or data.get("mcpAppResourceUri") or "").strip() or None
                     )
+                    is_image_view = v2_item_type == "imageView"
+                    if is_image_view and not is_error:
+                        resolved_path = _extract_image_view_path(targs, data, output_text)
+                        if resolved_path:
+                            targs["path"] = resolved_path
+                    # Record durable tool completion BEFORE awaiting client notifications
+                    # so cancellation during notify() cannot drop completed tool history.
+                    call_record = {
+                        "id": call_id,
+                        "name": tname,
+                        "args": targs,
+                        "status": item_status,
+                        "summary": output_text,
+                        "isError": is_error,
+                    }
+                    if raw_mcp_result is not None:
+                        call_record["mcpResult"] = copy.deepcopy(dict(raw_mcp_result))
+                    if raw_mcp_source is not None:
+                        call_record["mcpSource"] = copy.deepcopy(dict(raw_mcp_source))
+                    if raw_mcp_app is not None:
+                        call_record["mcpApp"] = copy.deepcopy(dict(raw_mcp_app))
+                    if raw_mcp_app_ui is not None:
+                        call_record["mcpAppUi"] = copy.deepcopy(dict(raw_mcp_app_ui))
+                    if raw_mcp_app_resource_uri is not None:
+                        call_record["mcpAppResourceUri"] = raw_mcp_app_resource_uri
+                    if command_id:
+                        call_record["processId"] = command_id
+                    if tool_visibility:
+                        call_record["visibility"] = tool_visibility
+                    if tool_private_only:
+                        call_record["private_model_only"] = True
+                    if isinstance(exit_code, int):
+                        call_record["exitCode"] = exit_code
+                    _record_turn_tool_call(call_record)
                     if not tool_hidden:
-                        is_image_view = v2_item_type == "imageView"
                         if is_image_view:
-                            if not is_error:
-                                resolved_path = _extract_image_view_path(targs, data, output_text)
-                                if resolved_path:
-                                    targs["path"] = resolved_path
                             started_item = build_v2_tool_item(
                                 call_id,
                                 tname,
@@ -2386,33 +2426,6 @@ async def run_thread_turn(
                                 mcp_app_resource_uri=raw_mcp_app_resource_uri,
                             ),
                         })
-                    call_record = {
-                        "id": call_id,
-                        "name": tname,
-                        "args": targs,
-                        "status": item_status,
-                        "summary": output_text,
-                        "isError": is_error,
-                    }
-                    if raw_mcp_result is not None:
-                        call_record["mcpResult"] = copy.deepcopy(dict(raw_mcp_result))
-                    if raw_mcp_source is not None:
-                        call_record["mcpSource"] = copy.deepcopy(dict(raw_mcp_source))
-                    if raw_mcp_app is not None:
-                        call_record["mcpApp"] = copy.deepcopy(dict(raw_mcp_app))
-                    if raw_mcp_app_ui is not None:
-                        call_record["mcpAppUi"] = copy.deepcopy(dict(raw_mcp_app_ui))
-                    if raw_mcp_app_resource_uri is not None:
-                        call_record["mcpAppResourceUri"] = raw_mcp_app_resource_uri
-                    if command_id:
-                        call_record["processId"] = command_id
-                    if tool_visibility:
-                        call_record["visibility"] = tool_visibility
-                    if tool_private_only:
-                        call_record["private_model_only"] = True
-                    if isinstance(exit_code, int):
-                        call_record["exitCode"] = exit_code
-                    turn_tool_calls.append(call_record)
                     await _persist_turn_progress("in_progress")
                 elif etype == "turn.diff.updated":
                     await session.notify("turn/diff/updated", {
@@ -2521,6 +2534,7 @@ async def run_thread_turn(
             "error": error_payload,
         })
     finally:
+        active_turn.finalizing = True
         active_turn.accepting_steer = False
         active_turn.turn_input_queue.seal_and_drain_commands()
         if active_turn.cancel_event.is_set() and status == "completed":
@@ -2529,81 +2543,143 @@ async def run_thread_turn(
             # Cancellation owns this outcome. Earlier provider errors are
             # already notified and are not an error attached to the abort.
             error_payload = None
-        if sdk_session is not None:
-            try:
-                await sdk_session.aclose()
-            except Exception:
-                pass
-        if (
-            run_context is not None
-            and run_context.environment_thread_runtime is not None
-            and getattr(run_context.environment_thread_runtime.thread_environments, "closed", False)
-        ):
-            run_context.environment_thread_runtime.thread_environments = None
-        if artifact_store is not None:
-            try:
-                artifact_store.shutdown()
-            except Exception:
-                pass
-        if owned_model_runtime is not None:
-            try:
-                owned_model_runtime.retire()
-            except Exception:
-                pass
 
-        if (
-            run_context is not None
-            and run_context.goal_accounting is not None
-            and not run_context.goal_accounting.finished
-            and active_turn.termination_reason != "deleted"
-        ):
-            finish_status = (
-                "cancelled"
-                if status == "interrupted"
-                else "failed"
-                if status == "failed"
-                else (done_status if done_status in {"completed", "partial"} else "completed")
-            )
-            try:
-                finished_goal = await to_thread_cancel_safe(
-                    lambda: run_context.goal_accounting.finish(
-                        status=finish_status,
-                        reason=done_reason,
+        async def _finalize_turn() -> None:
+            nonlocal completed_emitted, last_notified_goal_key
+            if sdk_session is not None:
+                try:
+                    await sdk_session.aclose()
+                except Exception:
+                    pass
+            if (
+                run_context is not None
+                and run_context.environment_thread_runtime is not None
+                and getattr(run_context.environment_thread_runtime.thread_environments, "closed", False)
+            ):
+                run_context.environment_thread_runtime.thread_environments = None
+            if artifact_store is not None:
+                try:
+                    artifact_store.shutdown()
+                except Exception:
+                    pass
+            if owned_model_runtime is not None:
+                try:
+                    owned_model_runtime.retire()
+                except Exception:
+                    pass
+
+            if active_tool_items:
+                recorded_ids = {str(item.get("id") or "") for item in turn_tool_calls}
+                for pending_call_id, pending_entry in list(active_tool_items.items()):
+                    active_tool_items.pop(pending_call_id, None)
+                    if pending_entry.get("merged_command_id"):
+                        continue
+                    if pending_call_id in recorded_ids:
+                        continue
+                    pending_name = str(pending_entry.get("name") or "run_command")
+                    pending_args = dict(pending_entry.get("args") or {})
+                    pending_streamed = "".join(pending_entry.get("output_chunks") or [])
+                    pending_output = pending_streamed or (
+                        "Tool call interrupted." if status == "interrupted" else "Tool call did not complete."
                     )
+                    pending_visibility = str(pending_entry.get("visibility") or "").strip().lower()
+                    pending_private_only = bool(pending_entry.get("private_model_only"))
+                    pending_hidden = bool(pending_entry.get("hidden"))
+                    interrupted_record: dict[str, Any] = {
+                        "id": pending_call_id,
+                        "name": pending_name,
+                        "args": pending_args,
+                        "status": "failed",
+                        "summary": pending_output,
+                        "isError": True,
+                    }
+                    if pending_visibility:
+                        interrupted_record["visibility"] = pending_visibility
+                    if pending_private_only:
+                        interrupted_record["private_model_only"] = True
+                    _record_turn_tool_call(interrupted_record)
+                    recorded_ids.add(pending_call_id)
+                    if not pending_hidden:
+                        await _safe_notify("item/completed", {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "item": build_v2_tool_item(
+                                pending_call_id,
+                                pending_name,
+                                pending_args,
+                                status="failed",
+                                output=pending_output,
+                                is_error=True,
+                            ),
+                        })
+
+            if (
+                run_context is not None
+                and run_context.goal_accounting is not None
+                and not run_context.goal_accounting.finished
+                and active_turn.termination_reason != "deleted"
+            ):
+                finish_status = (
+                    "cancelled"
+                    if status == "interrupted"
+                    else "failed"
+                    if status == "failed"
+                    else (done_status if done_status in {"completed", "partial"} else "completed")
                 )
-            except Exception:
-                finished_goal = None
-            if isinstance(finished_goal, Mapping):
-                serialized_final = service._serialize_thread_goal(finished_goal, thread_id=thread_id)
-                if serialized_final is not None:
-                    final_key = (
-                        serialized_final.get("threadId"),
-                        serialized_final.get("objective"),
-                        serialized_final.get("status"),
-                        serialized_final.get("tokenBudget"),
-                        serialized_final.get("tokensUsed"),
-                        serialized_final.get("timeUsedSeconds"),
+                try:
+                    finished_goal = await to_thread_cancel_safe(
+                        lambda: run_context.goal_accounting.finish(
+                            status=finish_status,
+                            reason=done_reason,
+                        )
                     )
-                    if final_key != last_notified_goal_key:
-                        last_notified_goal_key = final_key
-                        try:
-                            await service._broadcast_notification(
-                                "thread/goal/updated",
-                                {"threadId": thread_id, "goal": serialized_final},
-                                trigger_session=session,
-                            )
-                        except Exception:
-                            pass
+                except Exception:
+                    finished_goal = None
+                if isinstance(finished_goal, Mapping):
+                    serialized_final = service._serialize_thread_goal(finished_goal, thread_id=thread_id)
+                    if serialized_final is not None:
+                        final_key = (
+                            serialized_final.get("threadId"),
+                            serialized_final.get("objective"),
+                            serialized_final.get("status"),
+                            serialized_final.get("tokenBudget"),
+                            serialized_final.get("tokensUsed"),
+                            serialized_final.get("timeUsedSeconds"),
+                        )
+                        if final_key != last_notified_goal_key:
+                            last_notified_goal_key = final_key
+                            try:
+                                await service._broadcast_notification(
+                                    "thread/goal/updated",
+                                    {"threadId": thread_id, "goal": serialized_final},
+                                    trigger_session=session,
+                                )
+                            except Exception:
+                                pass
 
-        await _persist_turn_progress(
-            status,
-            error_payload,
-            persist_empty_assistant=(record is not None),
-        )
+            await _persist_turn_progress(
+                status,
+                error_payload,
+                persist_empty_assistant=(record is not None),
+            )
 
-        if not completed_emitted:
-            completed_emitted = True
-            turn_obj: dict[str, Any] = {"id": turn_id, "status": status}
-            if error_payload:
-                turn_obj["error"] = error_payload
-            await _safe_notify("turn/completed", {"threadId": thread_id, "turn": turn_obj})
+            if not completed_emitted:
+                completed_emitted = True
+                turn_obj: dict[str, Any] = {"id": turn_id, "status": status}
+                if error_payload:
+                    turn_obj["error"] = error_payload
+                await _safe_notify("turn/completed", {"threadId": thread_id, "turn": turn_obj})
+
+        # Shield finalization (session close, interrupted-tool recording,
+        # durable transcript/context snapshot persistence, and turn/completed
+        # delivery) from re-entrant CancelledError injected by repeated interrupts.
+        finalizer_task = asyncio.ensure_future(_finalize_turn())
+        while not finalizer_task.done():
+            try:
+                await asyncio.shield(finalizer_task)
+            except asyncio.CancelledError:
+                continue
+        try:
+            finalizer_task.result()
+        except Exception:
+            logger.exception("Error while finalizing app-server turn %s/%s", thread_id, turn_id)

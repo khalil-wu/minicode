@@ -123,9 +123,9 @@ def render_environment_context(snapshot, *, current_date: str, timezone: str, sh
 
 
 async def load_environment_project_instructions(snapshot, *, project_root_markers=None,
-        fallback_filenames=(), max_bytes=32 * 1024) -> EnvironmentProjectInstructions:
+        fallback_filenames=(), max_bytes=32 * 1024, project_trusted: bool = True) -> EnvironmentProjectInstructions:
     """agents_md.rs: ready environments, override-first discovery, shared budget."""
-    if max_bytes <= 0:
+    if not project_trusted or max_bytes <= 0:
         return EnvironmentProjectInstructions("")
     remaining = max_bytes
     documents = []

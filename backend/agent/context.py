@@ -219,6 +219,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     cloned._async_compaction_execution = None
     cloned._git_status_authority = None
     cloned._prepared_environment_snapshot = None
+    cloned._prepared_project_instruction_settings = None
     cloned._environment_project_doc_text = ""
     cloned._environment_project_guidelines = ""
     cloned._environment_project_directory = None
@@ -885,6 +886,7 @@ class ContextBuilder:
         self._worktree_preference_context = ""
         self._tool_execution_context: ToolExecutionContext | None = None
         self._prepared_environment_snapshot = None
+        self._prepared_project_instruction_settings: tuple[Any, ...] | None = None
         self._environment_project_doc_text = ""
         self._environment_project_guidelines = ""
         self._environment_project_directory = None
@@ -898,6 +900,7 @@ class ContextBuilder:
         self._project_root_markers: tuple[str, ...] | None = None
         self._project_doc_fallback_filenames: tuple[str, ...] = ()
         self._project_doc_max_bytes: int | None = None
+        self._project_instructions_trusted: bool = True
         self._project_instruction_directories: tuple[Path, ...] = ()
         # Freeze each aggregate tool-result budget decision by
         # tool-use ID. A result already sent inline must never be replaced on a
@@ -951,6 +954,7 @@ class ContextBuilder:
         self._skill_snapshot_turn_id = ""
         self._extension_system_prompt_override = None
         self._prepared_environment_snapshot = None
+        self._prepared_project_instruction_settings = None
         self._git_status_authority = None
         self._environment_project_doc_text = ""
         self._environment_project_guidelines = ""
@@ -1281,24 +1285,45 @@ class ContextBuilder:
 
         snapshot = config if isinstance(config, dict) else {}
         raw_markers = snapshot.get("project_root_markers")
-        self._project_root_markers = (
+        next_markers = (
             tuple(str(value) for value in raw_markers if isinstance(value, str))
             if isinstance(raw_markers, list)
             else None
         )
         raw_fallbacks = snapshot.get("project_doc_fallback_filenames")
-        self._project_doc_fallback_filenames = (
+        next_fallbacks = (
             tuple(str(value) for value in raw_fallbacks if isinstance(value, str))
             if isinstance(raw_fallbacks, list)
             else ()
         )
         raw_max_bytes = snapshot.get("project_doc_max_bytes")
         try:
-            self._project_doc_max_bytes = (
+            next_max_bytes = (
                 max(0, int(raw_max_bytes)) if raw_max_bytes is not None else None
             )
         except (TypeError, ValueError):
-            self._project_doc_max_bytes = None
+            next_max_bytes = None
+        raw_trusted = snapshot.get("project_trusted")
+        next_trusted = True if raw_trusted is None else bool(raw_trusted)
+
+        changed = (
+            next_markers != self._project_root_markers
+            or next_fallbacks != self._project_doc_fallback_filenames
+            or next_max_bytes != self._project_doc_max_bytes
+            or next_trusted != self._project_instructions_trusted
+        )
+        self._project_root_markers = next_markers
+        self._project_doc_fallback_filenames = next_fallbacks
+        self._project_doc_max_bytes = next_max_bytes
+        self._project_instructions_trusted = next_trusted
+        if changed:
+            self._environment_project_doc_text = ""
+            self._environment_project_directory = None
+            self._prepared_project_instruction_settings = None
+            self._latest_project_instruction_warnings = ()
+            self._latest_project_instruction_warning_key = None
+            self._prepared_prompt_parts = None
+            self._prepared_prompt_state = None
 
     def set_extension_system_prompt(self, prompt: str | None) -> None:
         """Apply the current turn's MiniCode extension system-prompt override."""
@@ -1358,11 +1383,20 @@ class ContextBuilder:
                 # prompt assembly; clearing earlier lets that accounting load
                 # and cache the bundle under the wrong lifecycle reason.
                 instruction_discovery.clear_guideline_cache()
-        resolved_workspace = workspace_root if workspace_root is not None else self._workspace_root
+        resolved_workspace = (
+            (workspace_root if workspace_root is not None else self._workspace_root)
+            if self._project_instructions_trusted
+            else None
+        )
+        effective_additional_dirs = (
+            self._project_instruction_directories
+            if self._project_instructions_trusted
+            else ()
+        )
         if getattr(instruction_discovery.load_project_guidelines, "__module__", "") != instruction_discovery.__name__:
             return instruction_discovery.load_project_guidelines(
                 resolved_workspace,
-                additional_directories=self._project_instruction_directories,
+                additional_directories=effective_additional_dirs,
                 load_reason=reason,
                 project_root_markers=self._project_root_markers,
                 project_doc_fallback_filenames=self._project_doc_fallback_filenames,
@@ -1371,7 +1405,7 @@ class ContextBuilder:
             )
         bundle = instruction_discovery.load_project_guideline_bundle(
             resolved_workspace,
-            additional_directories=self._project_instruction_directories,
+            additional_directories=effective_additional_dirs,
             load_reason=reason,
             project_root_markers=self._project_root_markers,
             project_doc_fallback_filenames=self._project_doc_fallback_filenames,
@@ -2250,27 +2284,49 @@ class ContextBuilder:
                 self._last_host_user_instructions = user
                 self._has_loaded_host_user_instructions = True
 
-        snapshot_changed = self._prepared_environment_snapshot is not snapshot
+        current_settings = (
+            self._project_root_markers,
+            self._project_doc_fallback_filenames,
+            self._project_doc_max_bytes,
+            self._project_instructions_trusted,
+        )
+        snapshot_changed = (
+            self._prepared_environment_snapshot is not snapshot
+            or self._prepared_project_instruction_settings != current_settings
+        )
         if snapshot_changed:
+            # Clear stale project instructions before reloading so a failed or
+            # cancelled reload cannot leak instructions from an earlier budget
+            # or trust state (matches Codex agents_md_manager.rs:88).
+            self._environment_project_doc_text = ""
+            self._environment_project_directory = None
+            self._prepared_environment_snapshot = None
+            self._prepared_project_instruction_settings = None
+            self._latest_project_instruction_warnings = ()
+            self._latest_project_instruction_warning_key = None
+
             max_bytes = self._project_doc_max_bytes if self._project_doc_max_bytes is not None else 32 * 1024
-            project = await load_environment_project_instructions(
-                snapshot,
-                project_root_markers=self._project_root_markers,
-                fallback_filenames=self._project_doc_fallback_filenames,
-                max_bytes=max_bytes,
-            )
-            self._environment_project_doc_text = project.text
-            self._environment_project_directory = project.directory
+            if self._project_instructions_trusted:
+                project = await load_environment_project_instructions(
+                    snapshot,
+                    project_root_markers=self._project_root_markers,
+                    fallback_filenames=self._project_doc_fallback_filenames,
+                    max_bytes=max_bytes,
+                    project_trusted=True,
+                )
+                self._environment_project_doc_text = project.text
+                self._environment_project_directory = project.directory
+                warnings = tuple(getattr(project, "warnings", ()) or ())
+                selection_key = tuple(
+                    (item.selection.environment_id, item.selection.cwd)
+                    for item in snapshot.turn_environments()
+                )
+                self._latest_project_instruction_warnings = warnings
+                self._latest_project_instruction_warning_key = (
+                    (selection_key, max_bytes, warnings) if warnings else None
+                )
             self._prepared_environment_snapshot = snapshot
-            warnings = tuple(getattr(project, "warnings", ()) or ())
-            selection_key = tuple(
-                (item.selection.environment_id, item.selection.cwd)
-                for item in snapshot.turn_environments()
-            )
-            self._latest_project_instruction_warnings = warnings
-            self._latest_project_instruction_warning_key = (
-                (selection_key, max_bytes, warnings) if warnings else None
-            )
+            self._prepared_project_instruction_settings = current_settings
 
         previous_guidelines = self._environment_project_guidelines
         next_guidelines = "\n\n--- project-doc ---\n\n".join(
@@ -2491,7 +2547,7 @@ class ContextBuilder:
         matched_rules = ""
         self._project_instruction_directories = ()
         environment_snapshot = self._execution_environment_snapshot()
-        if workspace_root is not None and environment_snapshot is None:
+        if workspace_root is not None and environment_snapshot is None and self._project_instructions_trusted:
             from backend.agent.instruction_discovery import load_matching_project_rules
 
             resolved_workspace_root = Path(workspace_root).resolve()
@@ -5086,6 +5142,7 @@ class ContextBuilder:
         self._executor_observed_files.clear()
         self._compaction_count = 0
         self._prepared_environment_snapshot = None
+        self._prepared_project_instruction_settings = None
         self._environment_project_doc_text = ""
         self._environment_project_guidelines = ""
         self._environment_project_directory = None

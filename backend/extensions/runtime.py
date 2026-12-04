@@ -13,7 +13,9 @@ has been replaced.  Every API/context operation checks the generation guard.
 from __future__ import annotations
 
 import copy
+import hashlib
 import inspect
+import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -717,6 +719,12 @@ class ExtensionAPI:
                 merged = {**asdict(tool), **kwargs}
                 tool = merged
         definition = ExtensionToolDefinition.from_value(tool)
+        from backend.extensions.types import next_extension_tool_revision
+        from dataclasses import replace as _dc_replace
+
+        definition = _dc_replace(
+            definition, registration_revision=next_extension_tool_revision()
+        )
         self._extension.tools[definition.name] = definition
         self._runner.refresh_tools()
 
@@ -993,6 +1001,37 @@ class ExtensionToolAdapter(BaseTool):
             parameters=dict(self.definition.parameters),
             strict=bool(self.definition.metadata.get("strict", False)),
         )
+
+    @property
+    def approval_revision(self) -> str:
+        """Bind pending approvals to this exact extension tool registration and handler."""
+        import hashlib
+
+        payload = {
+            "registration_revision": int(getattr(self.definition, "registration_revision", 0) or 0),
+            "execute_id": id(self.definition.execute),
+            "prepare_arguments_id": id(self.definition.prepare_arguments) if self.definition.prepare_arguments is not None else 0,
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.definition.parameters,
+            "read_only": self.is_read_only(),
+            "destructive": bool(self.destructive),
+            "open_world": bool(self.open_world),
+            "mutates_workspace": bool(self.mutates_workspace),
+            "mutates_external_state": bool(self.mutates_external_state),
+            "side_effect_kind": self.get_side_effect_kind(),
+            "permission": str(getattr(self.permission, "value", self.permission)),
+            "extension_path": self._runner.extension_for_tool(self.name),
+        }
+        canonical = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return f"ext:{payload['registration_revision']}:{digest}"
 
     def to_runtime_metadata(self) -> dict[str, Any]:
         metadata = dict(super().to_runtime_metadata())

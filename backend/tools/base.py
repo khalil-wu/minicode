@@ -740,6 +740,11 @@ class BaseTool(ABC):
         """Stable identity written into durable permission rules."""
         return self.name
 
+    @property
+    def approval_revision(self) -> str:
+        """Revision identity binding an approval to the exact registered tool definition."""
+        return ""
+
     def model_schema(self) -> ToolSchema:
         """Compact schema shown only to the model.
 

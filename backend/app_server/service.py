@@ -1086,7 +1086,13 @@ def _extract_transcript_turns(
                     call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
                 )
                 raw_status = str(call.get("status") or "").strip().lower()
-                is_error = bool(call.get("isError") or call.get("is_error")) or raw_status in {"failed", "error"}
+                is_error = bool(call.get("isError") or call.get("is_error")) or raw_status in {
+                    "failed",
+                    "error",
+                    "cancelled",
+                    "interrupted",
+                    "timeout",
+                }
                 v2_status = (
                     "failed"
                     if is_error
@@ -3026,7 +3032,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         """Cancel any active turn tasks owned by this service session."""
         for active in list(self._active_turns.values()):
             active.cancel_event.set()
-            if active.task is not None and not active.task.done():
+            if (
+                active.task is not None
+                and not active.task.done()
+                and not active.interrupt_dispatched
+                and not active.finalizing
+            ):
+                active.interrupt_dispatched = True
                 active.task.cancel()
         tasks = [a.task for a in self._active_turns.values() if a.task is not None]
         if tasks:
@@ -5299,7 +5311,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             active.accepting_steer = False
             active.turn_input_queue.seal_and_drain_commands()
             active.cancel_event.set()
-            if active.task is not None and not active.task.done():
+            if (
+                active.task is not None
+                and not active.task.done()
+                and not active.interrupt_dispatched
+                and not active.finalizing
+            ):
+                active.interrupt_dispatched = True
                 active.task.cancel()
         return {}
 

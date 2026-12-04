@@ -227,6 +227,7 @@ async def _authorize_final_tool_request(
         except (ValueError, ConnectionError) as exc:
             return FinalToolAuthorization(error=str(exc), error_kind="mcp_unavailable")
     policy_identity = tool.policy_identity if tool is not None else tc.name
+    tool_revision = str(getattr(tool, "approval_revision", "") or "").strip() if tool is not None else ""
     from backend.agent.tool_environments import execution_context_for_call, execution_environment_identity
     from backend.environments.errors import ExecutorError
 
@@ -242,7 +243,10 @@ async def _authorize_final_tool_request(
                 if tool.environment_id == "local" and tool.permission_scope is None
                 and tool_ctx.sandbox_policy is not None else None))
     bound_request = _bound_final_tool_request(tc)
-    if bound_request is not None and bound_request.policy_identity != policy_identity:
+    if bound_request is not None and (
+        bound_request.policy_identity != policy_identity
+        or (bound_request.tool_revision and bound_request.tool_revision != tool_revision)
+    ):
         return FinalToolAuthorization(request=bound_request,
             error="The tool identity changed while this request was pending; submit the action again.",
             error_kind="approval_stale")
@@ -328,7 +332,12 @@ async def _authorize_final_tool_request(
             return FinalToolAuthorization(error=str(exc), error_kind="worktree_context_unavailable")
 
     try:
-        request = FinalExecutableToolRequest.freeze(tc, policy_identity=policy_identity, environment_identity=environment_identity)
+        request = FinalExecutableToolRequest.freeze(
+            tc,
+            policy_identity=policy_identity,
+            environment_identity=environment_identity,
+            tool_revision=tool_revision,
+        )
         if isinstance(tool, (MCPToolProxy, BrowserControlTool, CreateWorktreeTool)):
             request = replace(request, prepared_tool=tool)
     except Exception as exc:
@@ -346,7 +355,12 @@ async def _authorize_final_tool_request(
             old_escalation = canonical.pop("with_escalated_permissions")
             canonical.setdefault("sandbox_permissions", "require_escalated" if old_escalation else "use_default")
             tc.arguments = canonical
-            request = FinalExecutableToolRequest.freeze(tc, policy_identity=policy_identity, environment_identity=environment_identity)
+            request = FinalExecutableToolRequest.freeze(
+                tc,
+                policy_identity=policy_identity,
+                environment_identity=environment_identity,
+                tool_revision=tool_revision,
+            )
         if (bound_request is not None and bound_request.exec_policy is not None
                 and bound_request.environment_identity == environment_identity and bound_request.matches_arguments(tc.arguments)):
             request = bound_request
@@ -1303,14 +1317,16 @@ async def _run_authorized_tool(
                 status="blocked",
                 error_kind="security_boundary",
             )
+        bound_req = _bound_final_tool_request(tc)
         if tm:
             try:
                 managed = tm.create(
                     kind="tool_run",
                     awaitable=tool_registry.execute(
                         tc.name, execution_args, context=tool_ctx,
-                        expected_policy_identity=_bound_final_tool_request(tc).policy_identity if _bound_final_tool_request(tc) is not None else "",
-                        prepared_tool=_bound_final_tool_request(tc).prepared_tool if _bound_final_tool_request(tc) is not None else None,
+                        expected_policy_identity=bound_req.policy_identity if bound_req is not None else "",
+                        expected_tool_revision=bound_req.tool_revision if bound_req is not None else "",
+                        prepared_tool=bound_req.prepared_tool if bound_req is not None else None,
                     ),
                 )
                 # This caller owns the execution, unlike independent manager
@@ -1324,8 +1340,9 @@ async def _run_authorized_tool(
         else:
             result = await tool_registry.execute(
                 tc.name, execution_args, context=tool_ctx,
-                expected_policy_identity=_bound_final_tool_request(tc).policy_identity if _bound_final_tool_request(tc) is not None else "",
-                prepared_tool=_bound_final_tool_request(tc).prepared_tool if _bound_final_tool_request(tc) is not None else None,
+                expected_policy_identity=bound_req.policy_identity if bound_req is not None else "",
+                expected_tool_revision=bound_req.tool_revision if bound_req is not None else "",
+                prepared_tool=bound_req.prepared_tool if bound_req is not None else None,
             )
     finally:
         if owner_token is not None:

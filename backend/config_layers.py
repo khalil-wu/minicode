@@ -178,6 +178,7 @@ class ConfigLayerStack:
     requirements: ConfigRequirements = field(default_factory=ConfigRequirements)
     startup_warnings: tuple[str, ...] = ()
     managed_policy_errors: tuple[str, ...] = ()
+    project_trusted: bool = True
 
     def __post_init__(self) -> None:
         if self.managed_policy_errors:
@@ -280,6 +281,7 @@ class ConfigLayerStack:
             )
         else:
             merged.pop("project_root_markers", None)
+        merged["project_trusted"] = bool(self.project_trusted)
         return merged
 
     def policy_config(self) -> dict[str, Any] | None:
@@ -304,6 +306,7 @@ class ConfigLayerStack:
                 for layer in self.layers
             ],
             "requirements": _json_safe(self.requirements.raw),
+            "project_trusted": bool(self.project_trusted),
         }
         encoded = json.dumps(
             payload,
@@ -438,11 +441,13 @@ def load_config_layers_state(
         else:
             _deep_merge(effective_before_project, layer.config)
 
+    project_trusted = True
     if cwd is not None:
         resolved_cwd = Path(cwd).expanduser().resolve()
         markers = _project_root_markers(effective_before_project)
         project_root = _find_project_root(resolved_cwd, markers)
         resolver = trust_resolver or _default_trust_resolver
+        project_trusted = bool(resolver(resolved_cwd))
         for directory in _directories_between(project_root, resolved_cwd):
             project_config_dir = directory / ".minicode"
             if not project_config_dir.is_dir() or project_config_dir.resolve() == root:
@@ -493,6 +498,7 @@ def load_config_layers_state(
         requirements,
         tuple(warnings),
         tuple(str(item) for item in managed_policy_errors if str(item)),
+        project_trusted=project_trusted,
     )
 
 

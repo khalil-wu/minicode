@@ -1886,7 +1886,8 @@ async def execute_serial(
                     policy_identity=captured_tool.policy_identity if captured_tool is not None else tc.name,
                     environment_identity=(execution_environment_identity(tool_ctx)
                         if captured_tool is not None and captured_tool.requires_execution_environment
-                        and tool_ctx.permission.environment_scope is not None else None))
+                        and tool_ctx.permission.environment_scope is not None else None),
+                    tool_revision=str(getattr(captured_tool, "approval_revision", "") or "").strip() if captured_tool is not None else "")
                 _bind_final_tool_request(tc, approval_request)
             approval_event = AgentEvent.approval_request(
                 tool_call_id=tc.id,
@@ -2075,6 +2076,51 @@ async def execute_serial(
                     ):
                         yield event
                     return
+
+                if approval_request.prepared_tool is None and tool_registry is not None:
+                    live_tool = tool_registry.get_tool(tc.name)
+                    live_identity = live_tool.policy_identity if live_tool is not None else ""
+                    live_revision = (
+                        str(getattr(live_tool, "approval_revision", "") or "").strip()
+                        if live_tool is not None
+                        else ""
+                    )
+                    if (
+                        live_tool is None
+                        or (approval_request.policy_identity and live_identity != approval_request.policy_identity)
+                        or (approval_request.tool_revision and live_revision != approval_request.tool_revision)
+                    ):
+                        yield final_tool_call_event()
+                        tool_call_emitted = True
+                        result = _rejection_result(
+                            tc,
+                            (
+                                "The tool definition changed while approval was pending. "
+                                "The changed tool was not executed; submit the action again for approval."
+                            ),
+                            display_summary="Approval became stale",
+                            result_kind=result_kind_for_tool(tc.name, tool_registry),
+                            error_kind="approval_stale",
+                            user_summary="等待审批期间工具定义发生变化，操作已拒绝。",
+                            projection="approval",
+                            model_observation=(
+                                "The tool registration changed while awaiting approval. It was not executed; "
+                                "issue a new call if the action is still needed."
+                            ),
+                        )
+                        async for event in _finalize_tool_result(
+                            tc,
+                            result,
+                            ctx=ctx,
+                            state=state,
+                            diff=diff,
+                            iteration_id=iteration_id,
+                            turn_id=turn_id,
+                            tool_ctx=tool_ctx,
+                            tool_registry=tool_registry,
+                        ):
+                            yield event
+                        return
 
                 generic_updated_input = approval.get("updated_input")
                 if generic_updated_input is None:

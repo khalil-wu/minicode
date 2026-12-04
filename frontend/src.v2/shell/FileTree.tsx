@@ -32,6 +32,7 @@ import type { FileTreeRevealRequest } from "../stores/types";
 import { desktop, isDesktop, fsListTree, fsSearchFiles, trustWorkspace } from "../desktop/runtime";
 import { workspaceHasConversation, workspaceRequestOwner } from "../protocol/workspace-owner";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { requestCloseEditorTab } from "../lib/editor-tab-close";
 import {
   type GitStatus,
   type ContextMenuState,
@@ -1284,7 +1285,14 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
                         className="file-tree-open-editor-close"
                         aria-label={tr("从已打开列表关闭 {name}", { name: label })}
                         title={tr("从已打开列表关闭 {name}", { name: label })}
-                        onClick={() => useAppStore.getState().closeEditorTab(tab.path)}
+                        onClick={() => {
+                          void requestCloseEditorTab(tab.path, {
+                            workingDirectory,
+                            allowPinned: true,
+                            expectedId: tab.id,
+                            tr,
+                          });
+                        }}
                       >
                         <X size={12} />
                       </button>
