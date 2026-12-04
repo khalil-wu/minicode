@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type ManagedSettingsTarget } from "../desktop/runtime";
+import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
+import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
@@ -16,7 +17,7 @@ import { publishReviewDeepLink, requestPullRequestSelection, toggleChangesPanel 
 import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
-import { installDesktopVoiceControl } from "../desktop/voice-control";
+import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDesktopVoiceControlState } from "../desktop/voice-control";
 import { captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
 import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
@@ -526,6 +527,135 @@ export const useDesktopEvents = () => {
       timerId = window.setTimeout(cleanup, timeoutMs);
       cancelPendingDeepLinkSwitch = cleanup;
     };
+    const removeTraceListener = desktopRuntime?.help?.onTraceStateChanged?.((trace: DesktopHelpTraceState) => {
+      window.dispatchEvent(new CustomEvent("desktop:trace-state", { detail: trace }));
+      if (trace.state === "recording") {
+        pushToast(
+          getAppLocale() === "en-US"
+            ? (trace.startup ? "Recording startup performance trace…" : "Recording performance trace…")
+            : (trace.startup ? "正在录制启动性能 Trace…" : "正在录制性能 Trace…"),
+          "info",
+          5000,
+        );
+      } else if (trace.state === "awaitingDetails") {
+        pushToast(
+          getAppLocale() === "en-US"
+            ? "Performance trace saved. Open Help or Settings to reveal."
+            : "性能 Trace 已保存，可在帮助或设置中导出查看。",
+          "success",
+          5000,
+        );
+      } else if (trace.lastError) {
+        pushToast(trace.lastError, "error", 6000);
+      }
+    });
+    const decodeDataUrlImageFile = (dataUrl: string, mimeHint: string | undefined, defaultBaseName: string): File | null => {
+      const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(dataUrl);
+      if (!match) return null;
+      const mimeType = mimeHint || match[1] || "image/png";
+      const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+      const rawName = defaultBaseName.replace(/[\\/:*?"<>|]/g, "_").trim() || "image";
+      const fileName = /\.[a-z0-9]{2,5}$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+      const binary = atob(match[2]);
+      const bytes = new Uint8Array(binary.length);
+      for (let idx = 0; idx < binary.length; idx += 1) bytes[idx] = binary.charCodeAt(idx);
+      return new File([bytes], fileName, { type: mimeType });
+    };
+    const removeAttachImageListener = desktopRuntime?.embeddedBrowser?.onAttachImage?.((payload: BrowserAttachImagePayload) => {
+      if (!payload?.dataUrl || typeof payload.dataUrl !== "string") return;
+      try {
+        const file = decodeDataUrlImageFile(payload.dataUrl, payload.mimeType, payload.fileName || payload.alt || "browser-image");
+        if (!file) return;
+        const store = useAppStore.getState();
+        const targetCid = typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+        if (targetCid) {
+          if (store.sideChats[targetCid]) {
+            uploadComposerFiles([file], targetCid);
+          } else {
+            const targetWorkspaceRoot = store.conversations.find((item) => item.id === targetCid)?.workspaceRoot
+              ?? (store.conversationId === targetCid ? store.workingDirectory : "");
+            uploadComposerFiles([file], undefined, {
+              conversationId: targetCid,
+              draftId: null,
+              workspaceRoot: targetWorkspaceRoot || "",
+            });
+          }
+          if (store.conversationId === targetCid) {
+            window.dispatchEvent(new Event("composer:focus"));
+          }
+        } else {
+          uploadComposerFiles([file]);
+          window.dispatchEvent(new Event("composer:focus"));
+        }
+      } catch (reason) {
+        pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+      }
+    });
+    const handledSelectionIds = new Set<string>();
+    const rememberSelectionId = (key: string) => {
+      if (handledSelectionIds.has(key)) return false;
+      handledSelectionIds.add(key);
+      if (handledSelectionIds.size > 64) {
+        const oldest = handledSelectionIds.values().next().value;
+        if (oldest !== undefined) handledSelectionIds.delete(oldest);
+      }
+      return true;
+    };
+    const handleRegionScreenshot = (payload: RegionScreenshotSelectionPayload | null | undefined) => {
+      if (!payload) return;
+      const dedupeKey = payload.id
+        || (payload.capturedAt !== undefined
+          ? `${payload.capturedAt}:${payload.destination}:${(payload.imageDataUrl ?? "").slice(-24)}`
+          : "");
+      if (dedupeKey && !rememberSelectionId(dedupeKey)) return;
+      const store = useAppStore.getState();
+      if (store.settingsOpen) store.toggleSettings();
+      if (payload.destination === "new") {
+        store.startConversationDraft(currentNewConversationOptions(store));
+      }
+      if (payload.imageDataUrl && typeof payload.imageDataUrl === "string") {
+        try {
+          const file = decodeDataUrlImageFile(
+            payload.imageDataUrl,
+            payload.mimeType,
+            `region-screenshot-${Date.now()}`,
+          );
+          if (file) {
+            uploadComposerFiles([file]);
+          }
+        } catch (reason) {
+          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+        }
+      }
+      window.dispatchEvent(new Event("composer:focus"));
+    };
+    const removeRegionScreenshotListener = desktopRuntime?.regionScreenshot?.onSelectionShortcut?.(handleRegionScreenshot);
+    let regionScreenshotAlive = true;
+    void desktopRuntime?.regionScreenshot?.consumePendingSelection?.()
+      .then((pending) => {
+        if (!regionScreenshotAlive || !pending) return;
+        const items = Array.isArray(pending) ? pending : [pending];
+        for (const item of items) handleRegionScreenshot(item);
+      })
+      .catch(() => {});
+
+    // W8DT1-10: Keep display awake while streaming or an active realtime voice call runs.
+    let lastDisplaySleepBlocked = false;
+    const syncDisplaySleepBlock = () => {
+      const powerApi = desktopRuntime?.power;
+      if (!powerApi?.setDisplaySleepBlock) return;
+      const state = useAppStore.getState();
+      const voiceActive = Boolean(getDesktopVoiceControlState()?.active);
+      const shouldBlock = Boolean(state.isStreaming || voiceActive);
+      if (shouldBlock === lastDisplaySleepBlocked) return;
+      lastDisplaySleepBlocked = shouldBlock;
+      void powerApi.setDisplaySleepBlock(shouldBlock)?.catch?.(() => {});
+    };
+    syncDisplaySleepBlock();
+    const removeDisplaySleepStoreSub = useAppStore.subscribe((state, previous) => {
+      if (state.isStreaming !== previous.isStreaming) syncDisplaySleepBlock();
+    });
+    const removeDisplaySleepVoiceSub = subscribeDesktopVoiceControlState(syncDisplaySleepBlock);
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
       const target = payload.target;
@@ -733,7 +863,17 @@ export const useDesktopEvents = () => {
       for (const event of Object.keys(handlers)) {
         window.removeEventListener(event, listener);
       }
+      regionScreenshotAlive = false;
       removeDeepLinkListener?.();
+      removeTraceListener?.();
+      removeAttachImageListener?.();
+      removeRegionScreenshotListener?.();
+      removeDisplaySleepStoreSub();
+      removeDisplaySleepVoiceSub();
+      if (lastDisplaySleepBlocked) {
+        lastDisplaySleepBlocked = false;
+        void desktopRuntime?.power?.setDisplaySleepBlock?.(false)?.catch?.(() => {});
+      }
       cancelPendingDeepLinkSwitch?.();
       removeMenuState();
       removeImagePreviewContext();

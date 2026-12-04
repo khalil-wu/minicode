@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Square } from 'lucide-react'
+import { ArrowLeft, RefreshCw, Square } from '../../lib/icons'
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { fetchBackgroundCommand, stopBackgroundCommand, type BackgroundCommandDetail } from '../../protocol/conversation-resources'

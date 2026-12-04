@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({ upload: vi.fn(), send: vi.fn(), materialize: v
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "mini-session" }), useWebSocketConnection() {} }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), uploadAttachment: mocks.upload }));
 vi.mock("../chat/sendChatMessage", async load => ({ ...await load<typeof import("../chat/sendChatMessage")>(), sendChatMessage: mocks.send }));
-vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
+vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast, ToastContainer: () => null }));
 const pending = <T,>() => {
   let resolve!: (value: T) => void, reject!: (reason: Error) => void;
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
@@ -331,4 +331,46 @@ it.each(["existing-a", null])("cold reopen retains the latched Appshot target an
   expect(quickChatThreadTarget(cold.attachments)).toEqual(shortcut(target).threadTarget);
   expect(cold.attachments[1].miniQuickChat).toMatchObject({ targetLatched: true, threadTarget: shortcut(target).threadTarget });
   f.owner.removeAttachment(useAppStore.getState().attachments[1].id); capture.resolve(image()); expect(await attaching).toBe(false);
+});
+
+it("W11DESK-11 & SKL-03: MiniQuickChat consumes miniQuickChat.onOverlayAction for focus and continue-in-main actions", async () => {
+  const { render } = await import("@testing-library/react");
+  const { MiniQuickChat } = await import("./MiniQuickChat");
+  let emitOverlay: ((event: { action: string; conversationId?: string; prompt?: string }) => void) | null = null;
+  const hide = vi.fn(async () => {});
+  const switchSpy = vi.fn();
+  useAppStore.setState({ requestConversationSwitch: switchSpy, draft: "" });
+  const focusSpy = vi.fn();
+  window.addEventListener("composer:focus", focusSpy);
+  const f = fixture();
+  try {
+    const view = render(
+      <MiniQuickChat
+        api={{
+          platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+          preferences: { get: vi.fn(async () => ({}) as never), onChanged: () => () => {} },
+          windowControls: { captureUnloadIntent: () => ({ id: "1", action: "close", ignoreCache: false }), resumeUnload: async () => true },
+          appshots: f.api,
+          miniQuickChat: {
+            hide,
+            resize: vi.fn(async () => {}),
+            onFocus: () => () => {},
+            onVisibilityChanged: () => () => {},
+            onOverlayAction: (cb) => { emitOverlay = cb; return () => { emitOverlay = null; }; },
+          },
+        }}
+      />,
+    );
+    expect(emitOverlay).toBeTypeOf("function");
+    emitOverlay!({ action: "focus-quick-chat" });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    emitOverlay!({ action: "continue-in-main", conversationId: "thread-mini-42", prompt: "Follow up from mini" });
+    expect(useAppStore.getState().draft).toBe("Follow up from mini");
+    expect(switchSpy).toHaveBeenCalledWith("thread-mini-42");
+    expect(hide).toHaveBeenCalledOnce();
+    view.unmount();
+  } finally {
+    window.removeEventListener("composer:focus", focusSpy);
+  }
 });

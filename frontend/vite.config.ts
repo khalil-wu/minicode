@@ -177,7 +177,7 @@ export default defineConfig(async ({ command, mode }) => {
               { name: "react-vendor", test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 80 },
               { name: "motion-vendor", test: /[\\/]node_modules[\\/](?:framer-motion|motion|motion-dom|motion-utils)[\\/]/, priority: 75 },
               { name: "runtime-vendor", test: /[\\/]node_modules[\\/](?:zod|culori|@noble[\\/]hashes|zustand)[\\/]/, priority: 70 },
-              { name: "elk-vendor", test: /[\\/]node_modules[\\/].*[\\/]elkjs[\\/]/, priority: 65 },
+              { name: "elk-vendor", test: /[\\/]node_modules[\\/](?:.*[\\/])?elkjs[\\/]/, priority: 65 },
               { name: "composer-richtext-vendor", test: /[\\/]node_modules[\\/](?:prosemirror-[^\\/]+|orderedmap|rope-sequence|w3c-keyname)[\\/]/, priority: 60 },
               { name: "interaction-vendor", test: /[\\/]node_modules[\\/](?:@dnd-kit|@tanstack)[\\/]/, priority: 55 },
               { name: "monaco-react", test: /[\\/]node_modules[\\/].*[\\/]@monaco-editor[\\/]react[\\/]/, priority: 50 },
@@ -241,7 +241,31 @@ export default defineConfig(async ({ command, mode }) => {
                 },
                 priority: 45,
               },
-              { name: "terminal-vendor", test: /[\\/]node_modules[\\/].*[\\/]@xterm[\\/]/, priority: 45 },
+              {
+                name: "markdown-renderer",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  return (
+                    normalized.endsWith("/src.v2/chat/messages/MarkdownRenderer.tsx")
+                    || normalized.endsWith("/src.v2/lib/markdown-clipboard.ts")
+                    || normalized.includes("/src.v2/chat/visualizations/")
+                  );
+                },
+                priority: 44,
+              },
+              {
+                name: "icon-artwork",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  return (
+                    normalized.endsWith("/src.v2/chat/components/user-attachment-artwork.json")
+                    || normalized.endsWith("/src.v2/lib/file-tree-icons.tsx")
+                    || normalized.endsWith("/src.v2/lib/codex-source-icons.tsx")
+                  );
+                },
+                priority: 44,
+              },
+              { name: "terminal-vendor", test: /[\\/]node_modules[\\/](?:.*[\\/])?@xterm[\\/]/, priority: 45 },
             ],
           },
         },

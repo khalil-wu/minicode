@@ -2,7 +2,7 @@ import { useI18n, type TranslationKey } from "../i18n";
 /**
  * Shared components and styles for SidebarRight tabs.
  */
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from '../lib/icons'
 import { Children, useState } from 'react'
 import type { ActivityBrowserItem } from './activitySidebarState'
 import { StatusIcon, statusIconColor, type StatusIconStatus } from '../components/icons'

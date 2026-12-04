@@ -89,9 +89,75 @@ const runtimeMocks = vi.hoisted(() => ({
   })),
   removeBookmarks: vi.fn(async () => true),
   openExternal: vi.fn(async () => true),
+  commentOverlay: vi.fn(async (payload: Record<string, unknown>) => {
+    if (payload.action === "list") return { ok: true, sessions: [], comments: [] };
+    if (payload.action === "open") {
+      return {
+        ok: true,
+        sessionId: "sess-1",
+        url: "https://example.com/",
+        text: String(payload.text || ""),
+        primaryAnchor: payload.primaryAnchor,
+        additionalAnchors: [],
+      };
+    }
+    if (payload.action === "add-anchor") {
+      return {
+        ok: true,
+        sessionId: "sess-1",
+        url: "https://example.com/",
+        text: "",
+        primaryAnchor: { id: "a1", selector: ".hero-cta", text: ".hero-cta" },
+        additionalAnchors: [payload.anchor],
+      };
+    }
+    if (payload.action === "submit-direct") {
+      return {
+        ok: true,
+        comment: {
+          id: "comment-1",
+          url: "https://example.com/",
+          text: String(payload.text || ""),
+          primaryAnchor: { id: "a1", selector: ".hero-cta", text: ".hero-cta" },
+          additionalAnchors: [{ id: "a2", selector: ".footer-link", text: ".footer-link" }],
+          createdAt: Date.now(),
+        },
+        comments: [],
+      };
+    }
+    return { ok: true };
+  }),
+  designOverlay: vi.fn(async (payload: Record<string, unknown>) => {
+    if (payload.action === "list") return { ok: true, enabled: false, selectedSelector: "", entries: [] };
+    if (payload.action === "upsert") {
+      return {
+        ok: true,
+        enabled: true,
+        selectedSelector: String(payload.selector || ".hero"),
+        entries: [{ selector: String(payload.selector || ".hero"), styles: payload.styles || {} }],
+      };
+    }
+    return { ok: true, enabled: true, selectedSelector: String(payload.selector || ""), entries: [] };
+  }),
+  recover: vi.fn(async () => ({ ok: true, recoveredUrl: "https://example.com/" })),
+  downloads: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  downloadAction: vi.fn(async () => ({ ok: true })),
+  onDownloadsChanged: vi.fn((_cb: (records: Array<Record<string, unknown>>) => void) => () => {}),
+  onDownloadPeek: vi.fn((_cb: (record: Record<string, unknown>) => void) => () => {}),
+  cursorArrived: vi.fn(async () => ({ ok: true })),
+  releaseAgentControl: vi.fn(async () => 1),
+  onCursorState: vi.fn((_cb: (state: Record<string, unknown>) => void) => () => {}),
+  cuaPip: { current: null as null | Record<string, unknown> },
+  pets: { current: null as null | Record<string, unknown> },
 }));
 const nativeListeners = new Set<(event: EmbeddedBrowserState) => void>();
+const downloadListListeners = new Set<(records: Array<Record<string, unknown>>) => void>();
+const downloadPeekListeners = new Set<(record: Record<string, unknown>) => void>();
+const cursorStateListeners = new Set<(state: Record<string, unknown>) => void>();
 const emitNative = (event: EmbeddedBrowserState) => { for (const listener of [...nativeListeners]) listener(event); };
+const emitDownloadsChanged = (records: Array<Record<string, unknown>>) => { for (const listener of [...downloadListListeners]) listener(records); };
+const emitDownloadPeek = (record: Record<string, unknown>) => { for (const listener of [...downloadPeekListeners]) listener(record); };
+const emitCursorState = (state: Record<string, unknown>) => { for (const listener of [...cursorStateListeners]) listener(state); };
 const feedbackMocks = vi.hoisted(() => ({ send: vi.fn(async (_options: Record<string, unknown>) => true) }));
 vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: feedbackMocks.send }));
 
@@ -99,7 +165,20 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../desktop/runtime")>();
   return {
     ...actual,
-    desktop: () => ({ embeddedBrowser: { pageCommand: runtimeMocks.pageCommand, getSitePolicy: vi.fn(async () => null) }, browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
+    desktop: () => ({ embeddedBrowser: {
+      pageCommand: runtimeMocks.pageCommand,
+      getSitePolicy: vi.fn(async () => null),
+      commentOverlay: runtimeMocks.commentOverlay,
+      designOverlay: runtimeMocks.designOverlay,
+      recover: runtimeMocks.recover,
+      downloads: runtimeMocks.downloads,
+      downloadAction: runtimeMocks.downloadAction,
+      onDownloadsChanged: runtimeMocks.onDownloadsChanged,
+      onDownloadPeek: runtimeMocks.onDownloadPeek,
+      cursorArrived: runtimeMocks.cursorArrived,
+      releaseAgentControl: runtimeMocks.releaseAgentControl,
+      onCursorState: runtimeMocks.onCursorState,
+    }, ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), ...(runtimeMocks.pets.current ? { pets: runtimeMocks.pets.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
       defaultTaskDirectory: "C:/browser-tasks", defaultPermissionMode: "bypass", defaultWorkspaceFullView: false,
     }) } }),
     browserBookmarksList: runtimeMocks.bookmarks,
@@ -333,7 +412,15 @@ describe("BrowserPanel", () => {
     recentOpen.artifact.mockImplementation(() => { useAppStore.getState().setRightStackTab("preview"); return true; });
     feedbackMocks.send.mockReset().mockResolvedValue(true);
     nativeListeners.clear();
+    downloadListListeners.clear();
+    downloadPeekListeners.clear();
+    cursorStateListeners.clear();
+    runtimeMocks.cuaPip.current = null;
+    runtimeMocks.pets.current = null;
     runtimeMocks.onEvent.mockImplementation(callback => { nativeListeners.add(callback); return () => { nativeListeners.delete(callback); }; });
+    runtimeMocks.onDownloadsChanged.mockImplementation(callback => { downloadListListeners.add(callback); return () => { downloadListListeners.delete(callback); }; });
+    runtimeMocks.onDownloadPeek.mockImplementation(callback => { downloadPeekListeners.add(callback); return () => { downloadPeekListeners.delete(callback); }; });
+    runtimeMocks.onCursorState.mockImplementation(callback => { cursorStateListeners.add(callback); return () => { cursorStateListeners.delete(callback); }; });
     runtimeMocks.onSettingsChanged.mockImplementation((_callback) => () => {});
     __resetOpenWebInBrowserForTests();
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
@@ -2726,5 +2813,436 @@ describe("BrowserPanel", () => {
     ]);
     act(() => notifyBrowserBookmarksUpdated());
     expect(await screen.findByText("Chrome Favorite")).toBeTruthy();
+  });
+
+  it("W11DESK-02: drives embeddedBrowser.commentOverlay open, multi-anchor add, and direct submit into chat", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-comment", "Comment Page", "https://example.com/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Comment Page" });
+
+    fireEvent.click(screen.getByRole("button", { name: "页内评论气泡" }));
+    const overlay = await screen.findByRole("region", { name: "页内评论气泡" });
+    await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-comment",
+      conversationId: "conv-browser",
+      action: "list",
+    })));
+
+    const selectorInput = within(overlay).getByRole("textbox", { name: "评论锚点选择器" });
+    fireEvent.change(selectorInput, { target: { value: ".hero-cta" } });
+    fireEvent.submit(selectorInput.closest("form")!);
+    await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      action: "open",
+      primaryAnchor: expect.objectContaining({ selector: ".hero-cta" }),
+    })));
+
+    fireEvent.change(selectorInput, { target: { value: ".footer-link" } });
+    fireEvent.submit(selectorInput.closest("form")!);
+    await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      action: "add-anchor",
+      sessionId: "sess-1",
+      anchor: expect.objectContaining({ selector: ".footer-link" }),
+    })));
+
+    const commentBox = within(overlay).getByRole("textbox", { name: "评论气泡内容" });
+    fireEvent.change(commentBox, { target: { value: "请把按钮间距调大 8px" } });
+    fireEvent.click(within(overlay).getByRole("button", { name: /立即发送到聊天/ }));
+    await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      action: "submit-direct",
+      sessionId: "sess-1",
+      text: "请把按钮间距调大 8px",
+    })));
+    await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledWith(expect.objectContaining({
+      backendContent: expect.stringContaining(".hero-cta"),
+    })));
+
+    // W10FW4-06: Switching to a tab with no active comment overlay sessions clears stale draft/session state.
+    act(() => emitNative({ ...page("tab-clean", "Clean Page", "https://clean.example/", true), type: "page" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Clean Page" }));
+    fireEvent.click(screen.getByRole("button", { name: "页内评论气泡" }));
+    await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-clean",
+      action: "list",
+    })));
+    expect(document.querySelector('[data-comment-session-id]')).toBeNull();
+  });
+
+  it("W11DESK-03: drives embeddedBrowser.designOverlay set-enabled, multi-element upsert, and direct send to agent", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-design", "Design Page", "https://example.com/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Design Page" });
+
+    fireEvent.click(screen.getByRole("button", { name: "样式调优" }));
+    const panel = await screen.findByRole("region", { name: "样式调优" });
+    await waitFor(() => expect(runtimeMocks.designOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-design",
+      conversationId: "conv-browser",
+      action: "set-enabled",
+      enabled: true,
+    })));
+
+    const selectorInput = within(panel).getByRole("textbox", { name: "目标元素选择器" });
+    fireEvent.change(selectorInput, { target: { value: ".hero-card" } });
+    fireEvent.submit(selectorInput.closest("form")!);
+    const marginTop = await within(panel).findByRole("textbox", { name: "margin-top" });
+    fireEvent.change(marginTop, { target: { value: "20px" } });
+
+    await waitFor(() => expect(runtimeMocks.designOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      action: "upsert",
+      selector: ".hero-card",
+      styles: expect.objectContaining({ marginTop: "20px" }),
+    })));
+
+    fireEvent.click(within(panel).getByRole("button", { name: /发送给 Agent/ }));
+    await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledWith(expect.objectContaining({
+      backendContent: expect.stringContaining(".hero-card"),
+    })));
+  });
+
+  it("W11DESK-04: renders download progress ring, dual-section popover actions, and completion peek bubble", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-dl", "Download Page", "https://example.com/", true)]);
+    runtimeMocks.downloads.mockResolvedValueOnce([
+      {
+        id: "dl-active",
+        filename: "installer.dmg",
+        url: "https://example.com/installer.dmg",
+        state: "progressing",
+        receivedBytes: 512,
+        totalBytes: 1024,
+        speedBytesPerSec: 128,
+        remainingMs: 4000,
+        canPause: true,
+        canCancel: true,
+        canResume: false,
+        fileExists: false,
+        unacknowledged: false,
+      },
+      {
+        id: "dl-done",
+        filename: "report.pdf",
+        url: "https://example.com/report.pdf",
+        state: "completed",
+        receivedBytes: 2048,
+        totalBytes: 2048,
+        canResume: false,
+        fileExists: true,
+        unacknowledged: true,
+      },
+    ]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Download Page" });
+
+    const dlBtn = await waitFor(() => {
+      const btn = document.querySelector<HTMLButtonElement>('[data-browser-downloads-trigger="true"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(dlBtn.querySelector(".mc-browser-downloads-ring")).not.toBeNull();
+    expect(dlBtn.querySelector(".mc-browser-downloads-badge")?.textContent).toBe("1");
+
+    // Emit download peek before opening popover
+    act(() => emitDownloadPeek({
+      id: "dl-done",
+      filename: "report.pdf",
+      url: "https://example.com/report.pdf",
+      state: "completed",
+      receivedBytes: 2048,
+      totalBytes: 2048,
+      canResume: false,
+      fileExists: true,
+      unacknowledged: true,
+    }));
+    const peek = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-download-peek="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(within(peek).getByText("report.pdf")).toBeTruthy();
+
+    fireEvent.click(dlBtn);
+    await waitFor(() => expect(runtimeMocks.downloadAction).toHaveBeenCalledWith({ action: "acknowledge" }));
+    const popover = document.querySelector<HTMLElement>('[data-browser-downloads-popover="true"]')!;
+    expect(within(popover).getByText("installer.dmg")).toBeTruthy();
+    expect(within(popover).getByText("report.pdf")).toBeTruthy();
+
+    fireEvent.click(within(popover).getByRole("button", { name: "暂停 installer.dmg" }));
+    await waitFor(() => expect(runtimeMocks.downloadAction).toHaveBeenCalledWith({ action: "pause", id: "dl-active" }));
+
+    fireEvent.click(within(popover).getByRole("button", { name: "清空已完成" }));
+    await waitFor(() => expect(runtimeMocks.downloadAction).toHaveBeenCalledWith({ action: "clear" }));
+  });
+
+  it("W11DESK-05: renders structured diagnostic error page, unresponsive banner, and crash recovery calling embeddedBrowser.recover", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-err", "Error Page", "https://broken.example/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Error Page" });
+
+    act(() => emitNative({
+      ...page("tab-err", "Error Page", "https://broken.example/", true),
+      type: "load-error",
+      loadError: {
+        category: "dns",
+        errorCode: -105,
+        errorDescription: "ERR_NAME_NOT_RESOLVED",
+        validatedURL: "https://broken.example/",
+        title: "找不到服务器 IP",
+        message: "无法解析域名 broken.example",
+        navigationGeneration: 3,
+      },
+    }));
+    const dnsPage = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-error-category="dns"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(within(dnsPage).getByText("找不到服务器 IP")).toBeTruthy();
+    fireEvent.click(within(dnsPage).getByRole("button", { name: "重试恢复" }));
+    await waitFor(() => expect(runtimeMocks.recover).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-err",
+      conversationId: "conv-browser",
+      url: "https://broken.example/",
+      navigationGeneration: 3,
+    })));
+
+    // Desktop confirms recovery before page later becomes unresponsive
+    act(() => emitNative({
+      ...page("tab-err", "Error Page", "https://broken.example/", true),
+      type: "recovered",
+    }));
+    // Unresponsive banner
+    act(() => emitNative({
+      ...page("tab-err", "Error Page", "https://broken.example/", true),
+      type: "unresponsive",
+      unresponsive: true,
+    }));
+    const banner = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-unresponsive="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(within(banner).getByText(/暂时无响应/)).toBeTruthy();
+
+    // Crash recovery page
+    act(() => emitNative({
+      ...page("tab-err", "Error Page", "https://broken.example/", true),
+      type: "crashed",
+      crashed: { reason: "oom", exitCode: 137, url: "https://broken.example/", at: Date.now() },
+    }));
+    const crashPage = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-error-category="crashed"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(within(crashPage).getByRole("button", { name: "一键恢复标签页" }));
+    await waitFor(() => expect(runtimeMocks.recover).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-err",
+      conversationId: "conv-browser",
+      url: "https://broken.example/",
+    })));
+  });
+
+  it("W11DESK-08: displays auto-fading zoomBanner on zoom-changed with reset-100% and triggers copy-screenshot command", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-zoom", "Zoom Page", "https://example.com/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Zoom Page" });
+
+    act(() => emitNative({
+      ...page("tab-zoom", "Zoom Page", "https://example.com/", true),
+      type: "zoom-changed",
+      zoomFactor: 1.25,
+    }));
+
+    const banner = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-zoom-banner="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(within(banner).getByText("125%")).toBeTruthy();
+    fireEvent.click(within(banner).getByRole("button", { name: /重置/ }));
+    await waitFor(() => expect(runtimeMocks.pageCommand).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-zoom",
+      conversationId: "conv-browser",
+      action: "zoom",
+      zoomFactor: 1,
+    })));
+
+    fireEvent.click(screen.getByRole("button", { name: "复制页面截图" }));
+    await waitFor(() => expect(runtimeMocks.pageCommand).toHaveBeenCalledWith(expect.objectContaining({
+      id: "tab-zoom",
+      conversationId: "conv-browser",
+      action: "copy-screenshot",
+    })));
+
+    // W10FW4-07: Surface toast error when copy-screenshot reports copied: false
+    const toastSpy = vi.spyOn(toastModule, "pushToast");
+    runtimeMocks.pageCommand.mockResolvedValueOnce({ copied: false, error: "Clipboard unavailable" } as never);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "复制页面截图" }));
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("Clipboard unavailable", "error"));
+    } finally {
+      toastSpy.mockRestore();
+    }
+  });
+
+  it("W11DESK-07 & W10FW4-03: renders Agent control bar OUTSIDE surfaceRef, ACKs cursorArrived, clears on takeover & conversation switch", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-cua", "Agent Page", "https://agent.example/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Agent Page" });
+
+    act(() => emitNative({
+      ...page("tab-cua", "Agent Page", "https://agent.example/", true),
+      type: "browser-use-viewport",
+      viewport: { width: 1280, height: 720, locked: true },
+    }));
+    act(() => emitCursorState({
+      id: "tab-cua",
+      conversationId: "conv-browser",
+      visible: true,
+      x: 160,
+      y: 92,
+      moveSequence: 7,
+      animateMovement: false,
+      action: "click",
+      label: "Clicking Checkout",
+    }));
+
+    const cursorEl = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-ai-cursor="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(cursorEl.getAttribute("data-move-sequence")).toBe("7");
+    expect(cursorEl.textContent).toContain("Clicking Checkout");
+    await waitFor(() => expect(runtimeMocks.cursorArrived).toHaveBeenCalledWith({
+      id: "tab-cua",
+      conversation_id: "conv-browser",
+      moveSequence: 7,
+    }));
+
+    const controlBar = document.querySelector<HTMLElement>('[data-browser-agent-control-bar="true"]')!;
+    const surface = document.querySelector<HTMLElement>(".mc-browser-surface")!;
+    expect(controlBar).not.toBeNull();
+    // W10FW4-03: Control bar MUST sit outside surfaceRef so native WebContentsView never occludes it.
+    expect(surface.contains(controlBar)).toBe(false);
+    expect(controlBar.querySelector('[data-browser-ai-viewport="1280x720"]')).not.toBeNull();
+
+    // Switching conversations clears stale agent control state immediately.
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-other", "Other Page", "https://other.example/", true)]);
+    act(() => useAppStore.setState({ conversationId: "conv-other" }));
+    await waitFor(() => expect(document.querySelector('[data-browser-agent-control-bar="true"]')).toBeNull());
+
+    // Switch back and verify Take over button calls releaseAgentControl.
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-cua", "Agent Page", "https://agent.example/", true)]);
+    act(() => useAppStore.setState({ conversationId: "conv-browser" }));
+    await screen.findByRole("tab", { name: "Agent Page" });
+    act(() => emitNative({
+      ...page("tab-cua", "Agent Page", "https://agent.example/", true),
+      type: "browser-use-viewport",
+      viewport: { width: 1280, height: 720, locked: true },
+    }));
+    const barAgain = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-agent-control-bar="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(barAgain.querySelector<HTMLButtonElement>('[data-browser-takeover-control="true"]')!);
+    await waitFor(() => expect(runtimeMocks.releaseAgentControl).toHaveBeenCalledWith({
+      conversation_id: "conv-browser",
+    }));
+    await waitFor(() => expect(document.querySelector('[data-browser-agent-control-bar="true"]')).toBeNull());
+  });
+
+  it("W11DESK-14 & W10FW4-04: drives desktop.cuaPip show(force:true), Move to sidebar, Send to pet, togglePosition, and hide controls", async () => {
+    let pipState = {
+      visible: false,
+      position: "bottom-right",
+      width: 360,
+      height: 240,
+      conversationId: null as string | null,
+      hiddenGlobally: false,
+      hiddenConversations: [] as string[],
+    };
+    const showPip = vi.fn(async (payload: { conversationId?: string; force?: boolean }) => {
+      pipState = { ...pipState, visible: true, conversationId: payload.conversationId ?? null };
+      return pipState;
+    });
+    const hidePip = vi.fn(async () => {
+      pipState = { ...pipState, visible: false };
+      return pipState;
+    });
+    const togglePosition = vi.fn(async () => {
+      pipState = { ...pipState, position: "top-left" };
+      return pipState;
+    });
+    const setHiddenForChat = vi.fn(async (cid: string, hidden: boolean) => {
+      pipState = { ...pipState, hiddenConversations: hidden ? [cid] : [] };
+      return pipState;
+    });
+    const setHiddenGlobally = vi.fn(async (hidden: boolean) => {
+      pipState = { ...pipState, hiddenGlobally: hidden };
+      return pipState;
+    });
+    const toggleMini = vi.fn(async () => ({ miniOpen: true }));
+    runtimeMocks.pets.current = {
+      getState: vi.fn(async () => ({ miniOpen: false })),
+      toggleMini,
+    };
+    runtimeMocks.cuaPip.current = {
+      getState: vi.fn(async () => pipState),
+      show: showPip,
+      hide: hidePip,
+      pushFrame: vi.fn(async () => true),
+      togglePosition,
+      setHiddenForChat,
+      setHiddenGlobally,
+      onStateChanged: vi.fn(() => () => {}),
+    };
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-pip", "PiP Page", "https://pip.example/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: false, rightStackTab: "tasks" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "PiP Page" });
+
+    const pipBtn = document.querySelector<HTMLButtonElement>('[data-cua-pip-trigger="true"]')!;
+    expect(pipBtn).not.toBeNull();
+    fireEvent.click(pipBtn);
+    const popover = document.querySelector<HTMLElement>('[data-cua-pip-popover="true"]')!;
+    expect(popover).not.toBeNull();
+
+    fireEvent.click(within(popover).getByRole("button", { name: "显示画中画窗口" }));
+    await waitFor(() => expect(showPip).toHaveBeenCalledWith({ conversationId: "conv-browser", force: true }));
+
+    fireEvent.click(popover.querySelector<HTMLButtonElement>("[data-cua-pip-position]")!);
+    await waitFor(() => expect(togglePosition).toHaveBeenCalledOnce());
+
+    fireEvent.click(within(popover).getByRole("switch", { name: "本对话禁用画中画" }));
+    await waitFor(() => expect(setHiddenForChat).toHaveBeenCalledWith("conv-browser", true));
+
+    fireEvent.click(within(popover).getByRole("switch", { name: "全局隐藏画中画" }));
+    await waitFor(() => expect(setHiddenGlobally).toHaveBeenCalledWith(true));
+
+    // Move to sidebar hides PiP and opens right browser sidebar
+    fireEvent.click(within(popover).getByRole("button", { name: "移至侧栏" }));
+    await waitFor(() => expect(hidePip).toHaveBeenCalled());
+    expect(useAppStore.getState().rightPanelOpen).toBe(true);
+    expect(useAppStore.getState().rightStackTab).toBe("browser");
+
+    // Reopen popover and click Send to pet -> fallback hides PiP and opens pet mini window
+    fireEvent.click(pipBtn);
+    const popover2 = document.querySelector<HTMLElement>('[data-cua-pip-popover="true"]')!;
+    fireEvent.click(within(popover2).getByRole("button", { name: "发往宠物" }));
+    await waitFor(() => expect(toggleMini).toHaveBeenCalledOnce());
   });
 });

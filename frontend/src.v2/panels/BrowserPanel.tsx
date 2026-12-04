@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUp,
   Bug,
+  Camera,
   Crosshair,
   ExternalLink,
   FileDiff,
@@ -13,10 +14,12 @@ import {
   Globe2,
   LoaderCircle,
   MessageSquarePlus,
+  Minus,
   MoreHorizontal,
   Network,
   Plus,
   RefreshCw,
+  RotateCcw,
   Scan,
   Search,
   Settings2,
@@ -48,7 +51,11 @@ import {
   onEmbeddedBrowserEvent,
   onEmbeddedBrowserSettingsChanged,
   openExternal,
+  type BrowserCrashInfo,
   type BrowserHistoryVisit,
+  type BrowserLoadError,
+  type BrowserOverlayAnchor,
+  type BrowserSavedComment,
   type EmbeddedBrowserState,
 } from "../desktop/runtime";
 import { normalizeBrowserInput, parseHttpUrl, parseLocalFileUrl } from "../lib/network-target";
@@ -73,7 +80,12 @@ import "./BrowserPanel.css";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { BrowserDeviceToolbar, BrowserDeviceResizeHandles, browserDeviceLayout, BrowserFindBar, BrowserPageActions, BrowserSiteInfo, DEFAULT_DEVICE_VIEWPORT, type BrowserDeviceLayout, type BrowserDeviceViewport } from "./BrowserPageActions";
 import { BrowserDesignPanel } from "./BrowserDesignPanel";
+import { BrowserCommentOverlay } from "./BrowserCommentOverlay";
+import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
+import { BrowserErrorSurface } from "./BrowserErrorSurface";
+import { BrowserAgentControlBar, BrowserAgentCursorLayer, BrowserCuaPipControl, type BrowserAgentViewportLock } from "./BrowserAgentControlOverlay";
 import { PreviewServerManager } from "./PreviewServerManager";
+import { pushToast } from "../overlays/ToastContainer";
 import { captureBrowserAnnotationAttachments } from "./browser-annotation-capture";
 import { liveConversationWorkbenchState } from "../stores/ui-slice";
 import { formatShortcut, matchesShortcut } from "../lib/keyboard-shortcuts";
@@ -110,6 +122,9 @@ interface BrowserTab {
   canGoForward: boolean;
   faviconUrl?: string;
   error?: string;
+  loadError?: BrowserLoadError | null;
+  unresponsive?: boolean;
+  crashed?: BrowserCrashInfo | null;
 }
 
 type InspectorKind = "console" | "network";
@@ -136,7 +151,7 @@ function formatBrowserAnnotationCaptureError(error: unknown): string {
   return stripped;
 }
 
-const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container';
+const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
 const COMPOSER_REGION = ".workbench-primary .chat-pane-composer-region";
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
 const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}`;
@@ -302,6 +317,30 @@ export function formatUnfocusedBrowserAddress(rawUrl: string): string {
 }
 
 const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): BrowserTab => {
+  if (event.type === "unresponsive") {
+    return { ...tab, unresponsive: true };
+  }
+  if (event.type === "responsive") {
+    return { ...tab, unresponsive: false };
+  }
+  if (event.type === "crashed") {
+    return {
+      ...tab,
+      loading: false,
+      unresponsive: false,
+      crashed: event.crashed ?? { reason: "crashed", url: event.url || tab.url },
+      error: event.error || "页面进程意外崩溃。",
+    };
+  }
+  if (event.type === "recovered") {
+    return {
+      ...tab,
+      error: undefined,
+      loadError: null,
+      unresponsive: false,
+      crashed: null,
+    };
+  }
   const nextUrl = event.url === "about:blank" ? "" : event.url || tab.url;
   const urlChanged = Boolean(event.url && event.url !== (tab.url || "about:blank"));
   const settledPendingNavigation = event.type !== "error"
@@ -318,7 +357,10 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
     canGoBack: event.canGoBack,
     canGoForward: event.canGoForward,
     faviconUrl: event.faviconUrl ?? tab.faviconUrl,
-    error: event.type === "error" ? event.error || "页面加载失败。" : undefined,
+    error: event.type === "error" ? event.error || event.loadError?.message || "页面加载失败。" : undefined,
+    loadError: event.type === "error" ? (event.loadError ?? tab.loadError ?? null) : (event.loadError ?? null),
+    unresponsive: event.unresponsive ?? false,
+    crashed: event.crashed ?? null,
   };
 };
 
@@ -395,6 +437,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [inspectorError, setInspectorError] = useState("");
   const [settingsPage, setSettingsPage] = useState<string | null>(null);
   const [designModePage, setDesignModePage] = useState<string | null>(null);
+  const [commentBubblePage, setCommentBubblePage] = useState<string | null>(null);
+  const [zoomBanner, setZoomBanner] = useState<{ tabId: string; percent: number } | null>(null);
+  const [aiViewportByTab, setAiViewportByTab] = useState<Record<string, BrowserAgentViewportLock | null>>({});
+  const [agentControlByTab, setAgentControlByTab] = useState<Record<string, boolean>>({});
+  const [agentCursorVisible, setAgentCursorVisible] = useState(false);
+  const [agentCursorResetSeq, setAgentCursorResetSeq] = useState(0);
+  const zoomBannerTimerRef = useRef<number | null>(null);
+  const zoomBannerHoveredRef = useRef(false);
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const deviceResizeActive = useRef(false);
@@ -594,6 +644,56 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const inspectorOpen = inspectorPage === pageKey;
   const settingsOpen = settingsPage === pageKey;
   const designModeOpen = designModePage === pageKey;
+  const commentBubbleOpen = commentBubblePage === pageKey;
+
+  const scheduleZoomBannerHide = useCallback(() => {
+    if (zoomBannerTimerRef.current !== null) {
+      window.clearTimeout(zoomBannerTimerRef.current);
+      zoomBannerTimerRef.current = null;
+    }
+    zoomBannerTimerRef.current = window.setTimeout(() => {
+      if (!zoomBannerHoveredRef.current) setZoomBanner(null);
+    }, 2500);
+  }, []);
+
+  const applyBrowserZoom = useCallback((percent: number) => {
+    const clamped = Math.max(25, Math.min(500, Math.round(percent)));
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand || !activeIdRef.current || !ownerRef.current) return;
+    void api.pageCommand({
+      id: activeIdRef.current,
+      conversationId: ownerRef.current,
+      action: "zoom",
+      zoomFactor: clamped / 100,
+    }).then((res) => {
+      const nextPercent = res?.zoomPercent ?? Math.round((res?.zoomFactor ?? clamped / 100) * 100);
+      setZoomBanner({ tabId: activeIdRef.current, percent: nextPercent });
+      scheduleZoomBannerHide();
+    }).catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
+  }, [scheduleZoomBannerHide]);
+
+  const handleCopyScreenshot = useCallback(() => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand || !activeIdRef.current || !ownerRef.current) return;
+    void api.pageCommand({
+      id: activeIdRef.current,
+      conversationId: ownerRef.current,
+      action: "copy-screenshot",
+    }).then((res) => {
+      if (res?.copied === false) {
+        pushToast(res.error || (locale === "en-US" ? "Failed to copy page screenshot" : "复制页面截图失败"), "error");
+        return;
+      }
+      pushToast(locale === "en-US" ? "Page screenshot copied to clipboard" : "已复制页面截图到剪贴板", "success");
+    }).catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
+  }, [locale]);
+
+  useLayoutEffect(() => {
+    setAiViewportByTab({});
+    setAgentControlByTab({});
+    setAgentCursorVisible(false);
+    setAgentCursorResetSeq((seq) => seq + 1);
+  }, [conversationId]);
 
   useLayoutEffect(() => {
     occlusion.current = null;
@@ -604,6 +704,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     setMoreMenuPosition(null);
     setInspectorPage(null);
     setDesignModePage(null);
+    setCommentBubblePage(null);
+    setZoomBanner(null);
+    if (zoomBannerTimerRef.current !== null) {
+      window.clearTimeout(zoomBannerTimerRef.current);
+      zoomBannerTimerRef.current = null;
+    }
     setInspectorLoading(false);
     setInspectorError("");
     setDiagnostics([]);
@@ -1086,6 +1192,34 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       // current-owner and user-dismissal checks while this panel is unmounted.
       if (event.type === "presentation-requested") return;
       if (event.type === "find-result" || event.type === "find-request" || event.type === "print-request") return;
+      if (event.type === "comment-overlay-opened" || event.type === "comment-overlay-updated" || event.type === "comment-overlay-saved" || event.type === "comment-overlay-direct-submit" || event.type === "comment-overlay-deleted" || event.type === "comment-overlay-closed" || event.type === "design-overlay-changed" || event.type === "attach-image" || event.type === "browser-use-viewport" || event.type === "browser-use-page-released" || event.type === "browser-use-cursor-arrived") {
+        if (event.type === "comment-overlay-opened" && event.id === activeIdRef.current) {
+          const active = tabsRef.current.find((tab) => tab.id === event.id);
+          if (active?.url) setCommentBubblePage(`${event.conversationId}:${event.id}:${active.url}`);
+        } else if (event.type === "browser-use-viewport") {
+          const vp = event.viewport && event.viewport.locked
+            ? { width: event.viewport.width, height: event.viewport.height, locked: true }
+            : null;
+          setAiViewportByTab((cur) => ({ ...cur, [event.id]: vp }));
+          if (vp) setAgentControlByTab((cur) => ({ ...cur, [event.id]: true }));
+        } else if (event.type === "browser-use-page-released") {
+          setAiViewportByTab((cur) => ({ ...cur, [event.id]: null }));
+          setAgentControlByTab((cur) => ({ ...cur, [event.id]: false }));
+        }
+        return;
+      }
+      if (event.type === "zoom-changed") {
+        if (event.id === activeIdRef.current) {
+          const percent = typeof event.zoomPercent === "number"
+            ? Math.round(event.zoomPercent)
+            : typeof event.zoomFactor === "number"
+              ? Math.round(event.zoomFactor * 100)
+              : 100;
+          setZoomBanner({ tabId: event.id, percent });
+          scheduleZoomBannerHide();
+        }
+        return;
+      }
       if (event.type === "numbered-shortcut" || event.type === "external-link-request") {
         const state = useAppStore.getState();
         if (browserOwnerId(state) !== event.conversationId || state.pendingConversationSwitchId
@@ -1653,7 +1787,82 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   useEffect(() => {
     window.requestAnimationFrame(syncBounds);
-  }, [designModeOpen, syncBounds]);
+  }, [designModeOpen, commentBubbleOpen, zoomBanner, activeTab.loadError, activeTab.crashed, aiViewportByTab, agentControlByTab, agentCursorVisible, syncBounds]);
+
+  const pickAnchorForCommentOverlay = useCallback(async (kind: "element" | "region"): Promise<BrowserOverlayAnchor | null> => {
+    if (!activeTab?.url) return null;
+    const owner = ownerRef.current;
+    const tabId = activeTab.id;
+    const result = await embeddedBrowserInspect(owner, tabId, kind);
+    if (!result?.ok) throw new Error(result?.error || "页面目标选取失败。");
+    const value = result.value as PickedElement | null | undefined;
+    if (!value) return null;
+    return {
+      id: `anchor_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      selector: value.selector || "body",
+      text: value.text || value.selector || (kind === "region" ? "选中的区域" : "选中元素"),
+      rect: value.rect,
+      source: value.source,
+    };
+  }, [activeTab?.id, activeTab?.url]);
+
+  const handleSubmitCommentBubble = useCallback(async (comment: BrowserSavedComment, mode: "attach" | "send") => {
+    const owner = serverConversationId;
+    if (!owner) return;
+    const anchors = comment.anchors?.length ? comment.anchors : [comment.primaryAnchor, ...(comment.additionalAnchors ?? [])].filter(Boolean);
+    const selectorSummary = anchors.map((item) => item.selector).filter(Boolean).join(", ");
+    const content = selectorSummary ? `[${selectorSummary}] ${comment.text}` : comment.text;
+    const contextRefs = anchors.map((anchor, index) => ({
+      kind: "browser_annotation" as const,
+      path: `browser-comment:${comment.id}:${index}`,
+      name: anchor.text || anchor.selector || "页面评论",
+      url: comment.url || activeTab.url,
+      selector: anchor.selector,
+      targetId: activeTab.id,
+      note: comment.text,
+    }));
+    if (mode === "attach") {
+      useAppStore.setState((state) => ({
+        selectedMentions: [...state.selectedMentions, ...contextRefs],
+        draft: state.draft ? `${state.draft.trimEnd()}\n\n${content}` : content,
+      }));
+      window.dispatchEvent(new Event("composer:focus"));
+      return;
+    }
+    await sendChatMessage({
+      displayContent: content,
+      backendContent: content,
+      conversationId: owner,
+      contextRefs,
+      allowWhileStreaming: true,
+      busyBehavior: feedbackBusyBehavior,
+      awaitAdmission: true,
+    });
+  }, [activeTab.id, activeTab.url, feedbackBusyBehavior, serverConversationId]);
+
+  const handleSendDesignDiff = useCallback((snippet: string) => {
+    const owner = serverConversationId;
+    if (!owner || !snippet.trim()) return;
+    const prompt = locale === "en-US"
+      ? `Apply these design tweaks for ${activeTab.url}:\n\n${snippet}`
+      : `请针对 ${activeTab.url} 应用以下页面样式微调：\n\n${snippet}`;
+    void sendChatMessage({
+      displayContent: prompt,
+      backendContent: prompt,
+      conversationId: owner,
+      contextRefs: [{
+        kind: "browser_annotation",
+        path: `browser-design:${Date.now().toString(36)}`,
+        name: locale === "en-US" ? "Design tweaks" : "样式调优",
+        url: activeTab.url,
+        targetId: activeTab.id,
+        note: snippet,
+      }],
+      allowWhileStreaming: true,
+      busyBehavior: feedbackBusyBehavior,
+      awaitAdmission: true,
+    });
+  }, [activeTab.id, activeTab.url, feedbackBusyBehavior, locale, serverConversationId]);
 
   if (!isDesktop()) {
     return (
@@ -1913,6 +2122,19 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         >
           <MessageSquarePlus size={16} />
         </button>
+        {desktop()?.embeddedBrowser?.commentOverlay && (
+          <button
+            type="button"
+            className="mc-browser-bubble-toggle"
+            aria-label={locale === "en-US" ? "Comment bubbles" : "页内评论气泡"}
+            title={locale === "en-US" ? "Toggle floating comment bubbles" : "打开页内浮动评论气泡"}
+            aria-pressed={commentBubbleOpen}
+            disabled={!activeTab.url}
+            onClick={() => setCommentBubblePage(commentBubbleOpen ? null : pageKey)}
+          >
+            <Crosshair size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="mc-browser-design-toggle"
@@ -1933,6 +2155,19 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         >
           <SlidersHorizontal size={16} />
         </button>
+        <button
+          type="button"
+          className="mc-browser-copy-screenshot"
+          aria-label={locale === "en-US" ? "Copy page screenshot" : "复制页面截图"}
+          title={locale === "en-US" ? "Copy page screenshot" : "复制页面截图"}
+          data-browser-copy-screenshot="true"
+          disabled={!activeTab.url}
+          onClick={handleCopyScreenshot}
+        >
+          <Camera size={15} />
+        </button>
+        <BrowserDownloadsControl onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
+        <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
         <PreviewServerManager onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
         <button ref={moreMenuButtonRef} type="button" aria-label={t("更多浏览器操作")} title={t("更多浏览器操作")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -2108,6 +2343,19 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
+      {commentBubbleOpen && activeTab.url && (
+        <BrowserCommentOverlay
+          conversationId={conversationId}
+          tabId={activeTab.id}
+          url={activeTab.url}
+          canSubmitToChat={Boolean(serverConversationId && isConnected)}
+          onPickElement={() => pickAnchorForCommentOverlay("element")}
+          onPickRegion={() => pickAnchorForCommentOverlay("region")}
+          onSubmitComment={handleSubmitCommentBubble}
+          onClose={() => setCommentBubblePage(null)}
+        />
+      )}
+
       {designModeOpen && activeTab.url && (
         <BrowserDesignPanel
           conversationId={conversationId}
@@ -2120,18 +2368,82 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               note: annotationNote ? `${annotationNote.trimEnd()}\n\n${snippet}` : snippet,
             });
           }}
+          onSendCssDiff={serverConversationId && isConnected ? handleSendDesignDiff : undefined}
           onClose={() => setDesignModePage(null)}
         />
       )}
 
-      {activeTab.error && (
-        <div className="mc-browser-error" role="alert">
-          <span>{activeTab.error}</span>
-          <button type="button" onClick={() => void navigate(activeTab.id, activeTab.draftUrl)}>{t("重试")}</button>
+      {(activeTab.error || activeTab.loadError || activeTab.unresponsive || activeTab.crashed) && (
+        <BrowserErrorSurface
+          conversationId={conversationId}
+          tabId={activeTab.id}
+          url={activeTab.url || activeTab.draftUrl}
+          fallbackError={activeTab.error}
+          loadError={activeTab.loadError}
+          unresponsive={activeTab.unresponsive}
+          crashed={activeTab.crashed}
+          onRetryFallback={() => void navigate(activeTab.id, activeTab.loadError?.validatedURL || activeTab.crashed?.url || activeTab.draftUrl)}
+          onDismiss={() => setTabs((current) => current.map((tab) => (
+            tab.id === activeTab.id ? { ...tab, error: undefined, loadError: null, unresponsive: false, crashed: null } : tab
+          )))}
+        />
+      )}
+
+      {zoomBanner && zoomBanner.tabId === activeTab.id && activeTab.url && (
+        <div
+          className="mc-browser-zoom-banner"
+          role="status"
+          data-browser-zoom-banner="true"
+          onMouseEnter={() => {
+            zoomBannerHoveredRef.current = true;
+            if (zoomBannerTimerRef.current !== null) {
+              window.clearTimeout(zoomBannerTimerRef.current);
+              zoomBannerTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            zoomBannerHoveredRef.current = false;
+            scheduleZoomBannerHide();
+          }}
+        >
+          <button type="button" aria-label={t("缩小")} onClick={() => applyBrowserZoom(zoomBanner.percent - 10)}>
+            <Minus size={13} />
+          </button>
+          <span className="mc-browser-zoom-banner-value">{zoomBanner.percent}%</span>
+          <button type="button" aria-label={t("放大")} onClick={() => applyBrowserZoom(zoomBanner.percent + 10)}>
+            <Plus size={13} />
+          </button>
+          <button type="button" className="mc-browser-zoom-banner-reset" onClick={() => applyBrowserZoom(100)}>
+            <RotateCcw size={12} />
+            <span>{locale === "en-US" ? "Reset" : "重置"}</span>
+          </button>
         </div>
       )}
 
+      {activeTab.url && (
+        <BrowserAgentControlBar
+          conversationId={conversationId}
+          aiViewport={aiViewportByTab[activeTab.id] ?? null}
+          agentControlled={Boolean(agentControlByTab[activeTab.id])}
+          cursorVisible={agentCursorVisible}
+          onAgentReleased={() => {
+            setAiViewportByTab((cur) => ({ ...cur, [activeTab.id]: null }));
+            setAgentControlByTab((cur) => ({ ...cur, [activeTab.id]: false }));
+            setAgentCursorVisible(false);
+            setAgentCursorResetSeq((seq) => seq + 1);
+          }}
+        />
+      )}
+
       <div ref={surfaceRef} className="mc-browser-surface" data-empty={!activeTab.url ? "true" : "false"} data-device={Boolean(viewport && activeTab.url)}>
+        {activeTab.url && (
+          <BrowserAgentCursorLayer
+            conversationId={conversationId}
+            tabId={activeTab.id}
+            resetSignal={agentCursorResetSeq}
+            onCursorVisibleChange={setAgentCursorVisible}
+          />
+        )}
         <div className="mc-browser-native-stage" style={{ position: "absolute", top: 0, bottom: 0, left: nativeStageInset, right: 0, pointerEvents: "none" }}>
         {viewport && activeTab.url && activeDeviceLayout && (viewport.presetId || "responsive") === "responsive" && <BrowserDeviceResizeHandles key={pageKey}
           viewport={viewport} layout={activeDeviceLayout} onChange={setViewport} onResizeActiveChange={setDeviceResizeActive} />}

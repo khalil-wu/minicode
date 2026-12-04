@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   ChevronDown,
   FileDiff,
@@ -10,17 +10,17 @@ import {
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
-import {
-  fetchWorkspaceGitStatus,
-  fetchWorkspaceGitWorktree,
-  switchWorkspaceGitWorktree,
-} from "../protocol/workspace";
+import { fetchWorkspaceGitStatus } from "../protocol/workspace";
 import { requestPullRequestCreate } from "../lib/changes-panel";
-import { requestTerminalTaskCommand } from "../lib/workspace-tasks";
+import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
+
+const GitBranchSwitcherModal = lazy(() =>
+  import("../overlays/GitBranchSwitcherModal").then((m) => ({ default: m.GitBranchSwitcherModal })),
+);
 
 interface DeliveryStatusSummary {
   is_git_repo: boolean;
@@ -28,8 +28,6 @@ interface DeliveryStatusSummary {
   remotes: string[];
   registration_id?: string;
 }
-
-const shellQuoteArg = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 export function HeaderGitActions() {
   const { locale } = useI18n();
@@ -41,8 +39,10 @@ export function HeaderGitActions() {
   ));
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [switcherMode, setSwitcherMode] = useState<GitBranchSwitcherMode | null>(null);
 
   const branch = workspaceGit?.branch || conversationBranch || "";
+  const isDetachedWorktree = Boolean(workspaceGit?.isWorktree && !branch);
   const confirmedNonGitRepo = Boolean(workspaceGit !== null && !branch && !workspaceGit.isWorktree);
   if (!workingDirectory || confirmedNonGitRepo) return null;
 
@@ -133,95 +133,19 @@ export function HeaderGitActions() {
     }
   };
 
-  const handleCreateBranch = async () => {
+  const handleCreateBranch = () => {
     if (busy) return;
-    const nextBranch = await showPrompt({
-      title: isEn ? "Create Git branch" : "新建 Git 分支",
-      message: isEn ? "Enter a new branch name to create and check out:" : "输入新分支名称并立即切换：",
-      placeholder: "codex/my-feature",
-      confirmLabel: isEn ? "Create & switch" : "创建并切换",
-    });
-    const trimmed = nextBranch?.trim() ?? "";
-    if (!trimmed) return;
-    setBusy(true);
-    try {
-      const status = await loadDeliveryStatus();
-      if (!status.is_git_repo) {
-        pushToast(isEn ? "Current folder is not a Git repository." : "当前文件夹不是 Git 仓库。", "error");
-        return;
-      }
-      const response = await fetchWithTimeout(
-        buildDeliveryUrl(),
-        {
-          method: "POST",
-          headers: authHeaders({ "content-type": "application/json" }),
-          body: JSON.stringify({
-            action: "branch",
-            branch: trimmed,
-            expected_branch: status.branch,
-            expected_registration_id: status.registration_id ?? "",
-          }),
-        },
-        { timeoutMs: 60000 },
-      );
-      if (!response.ok) {
-        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      }
-      await refreshGitSnapshot();
-      pushToast(isEn ? `Switched to new branch ${trimmed}` : `已创建并切换到分支 ${trimmed}`, "success");
-    } catch (reason) {
-      pushToast(reason instanceof Error ? reason.message : (isEn ? "Failed to create branch" : "创建分支失败"), "error");
-    } finally {
-      setBusy(false);
-    }
+    setSwitcherMode("create");
   };
 
-  const handleSwitchBranch = async () => {
+  const handleSwitchBranch = () => {
     if (busy) return;
-    setBusy(true);
-    try {
-      const branchesUrl = new URL("/api/workspace/git/branches", apiBase());
-      branchesUrl.searchParams.set("workspace_root", workingDirectory);
-      appendWorkspaceOwner(branchesUrl, workspaceRequestOwner());
-      const [branchPayload, worktreePayload] = await Promise.all([
-        fetchWithTimeout(branchesUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetchWorkspaceGitWorktree(workingDirectory).catch(() => null),
-      ]);
-      const branches = Array.isArray((branchPayload as { branches?: unknown } | null)?.branches)
-        ? ((branchPayload as { branches: string[] }).branches)
-        : [];
-      const candidates = branches.filter((item) => item && item !== branch).slice(0, 8);
-      const hint = candidates.length > 0
-        ? (isEn ? `Available branches: ${candidates.join(", ")}` : `可选分支：${candidates.join("、")}`)
-        : (isEn ? "Enter an existing branch name to switch to:" : "输入要切换的已有分支名称：");
-      const picked = await showPrompt({
-        title: isEn ? "Switch Git branch" : "切换 Git 分支",
-        message: hint,
-        defaultValue: candidates[0] ?? "",
-        placeholder: "main",
-        confirmLabel: isEn ? "Switch branch" : "切换分支",
-      });
-      const target = picked?.trim() ?? "";
-      if (!target || target === branch) return;
-      const matchingWorktree = worktreePayload?.worktrees?.find((wt) => wt.branch === target && wt.path);
-      if (matchingWorktree?.path) {
-        const switched = await switchWorkspaceGitWorktree(workingDirectory, matchingWorktree.path);
-        const nextRoot = switched?.project?.root_path || matchingWorktree.path;
-        if (nextRoot) {
-          useAppStore.getState().setWorkingDirectory(nextRoot);
-        }
-        await refreshGitSnapshot();
-        pushToast(isEn ? `Switched to worktree branch ${target}` : `已切换到分支 ${target}`, "success");
-        return;
-      }
-      useAppStore.getState().openTerminal();
-      requestTerminalTaskCommand(`git switch -- ${shellQuoteArg(target)}`);
-      pushToast(isEn ? `Running git switch ${target} in terminal` : `已在终端执行 git switch ${target}`, "info");
-    } catch (reason) {
-      pushToast(reason instanceof Error ? reason.message : (isEn ? "Failed to switch branch" : "切换分支失败"), "error");
-    } finally {
-      setBusy(false);
-    }
+    setSwitcherMode("switch");
+  };
+
+  const handleWorkHere = () => {
+    if (busy) return;
+    setSwitcherMode("work-here");
   };
 
   const handleCreatePullRequest = () => {
@@ -249,14 +173,22 @@ export function HeaderGitActions() {
       label: isEn ? "Create branch…" : "新建分支…",
       icon: <GitBranch size={14} />,
       disabled: busy,
-      onClick: () => { void handleCreateBranch(); },
+      onClick: handleCreateBranch,
     },
     {
       label: isEn ? "Switch branch…" : "切换分支…",
       icon: <GitBranch size={14} />,
       disabled: busy,
-      onClick: () => { void handleSwitchBranch(); },
+      onClick: handleSwitchBranch,
     },
+    ...(isDetachedWorktree
+      ? [{
+          label: isEn ? "Work here (create branch)…" : "在此创建分支（Work here）…",
+          icon: <GitBranch size={14} />,
+          disabled: busy,
+          onClick: handleWorkHere,
+        }]
+      : []),
     { label: "", separator: true },
     {
       label: isEn ? "Create Pull Request…" : "创建 Pull Request…",
@@ -294,7 +226,11 @@ export function HeaderGitActions() {
         }}
       >
         <GitBranch size={14} aria-hidden="true" />
-        {branch && <span className="mc-header-git-actions-branch">{branch}</span>}
+        {(branch || isDetachedWorktree) && (
+          <span className="mc-header-git-actions-branch">
+            {branch || (isEn ? "Detached HEAD" : "游离 HEAD")}
+          </span>
+        )}
         <ChevronDown size={12} aria-hidden="true" />
       </button>
       {anchor && (
@@ -307,6 +243,15 @@ export function HeaderGitActions() {
           items={items}
           onClose={() => setAnchor(null)}
         />
+      )}
+      {switcherMode && (
+        <Suspense fallback={null}>
+          <GitBranchSwitcherModal
+            workspaceRoot={workingDirectory}
+            initialMode={switcherMode}
+            onClose={() => setSwitcherMode(null)}
+          />
+        </Suspense>
       )}
     </>
   );

@@ -210,11 +210,164 @@ export interface BrowserActionResult {
   screenshot: BrowserScreenshotResult;
 }
 
+export type BrowserLoadErrorCategory =
+  | "dns"
+  | "offline"
+  | "refused"
+  | "timeout"
+  | "certificate"
+  | "ssl"
+  | "blocked"
+  | "generic";
+
+export interface BrowserLoadError {
+  category: BrowserLoadErrorCategory;
+  errorCode: number;
+  errorDescription: string;
+  validatedURL: string;
+  title: string;
+  message: string;
+  suggestions: string[];
+  navigationGeneration?: number;
+  timestamp?: number;
+}
+
+export interface BrowserCrashInfo {
+  reason: string;
+  exitCode?: number;
+  url?: string;
+  timestamp?: number;
+}
+
+export interface BrowserOverlayAnchor {
+  id: string;
+  selector: string;
+  text?: string;
+  tagName?: string;
+  rect?: { x: number; y: number; width: number; height: number };
+  source?: { path: string; line: number; column?: number };
+}
+
+export interface BrowserCommentOverlaySession {
+  sessionId: string;
+  url: string;
+  text: string;
+  primaryAnchor: BrowserOverlayAnchor;
+  additionalAnchors: BrowserOverlayAnchor[];
+  previewDataUrl?: string | null;
+  previewWidth?: number;
+  previewHeight?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BrowserSavedComment {
+  id: string;
+  url: string;
+  text: string;
+  primaryAnchor: BrowserOverlayAnchor;
+  additionalAnchors: BrowserOverlayAnchor[];
+  anchors: BrowserOverlayAnchor[];
+  previewDataUrl?: string | null;
+  previewWidth?: number;
+  previewHeight?: number;
+  createdAt: number;
+  updatedAt: number;
+  submitDirectly?: boolean;
+}
+
+export interface BrowserDesignChangeset {
+  selector: string;
+  styles: Record<string, string>;
+  tagName?: string;
+  className?: string;
+  updatedAt?: number;
+}
+
+export interface BrowserDesignOverlayState {
+  enabled: boolean;
+  activeSelector: string | null;
+  changesets: BrowserDesignChangeset[];
+  css?: string;
+}
+
+export interface BrowserAttachImagePayload {
+  url: string;
+  alt?: string;
+  mimeType: string;
+  fileName?: string;
+  dataUrl: string;
+  byteLength?: number;
+  conversationId?: string;
+  id?: string;
+}
+
+export interface BrowserUseCursorState {
+  id?: string;
+  conversationId?: string;
+  visible: boolean;
+  x: number;
+  y: number;
+  moveSequence: number;
+  animateMovement?: boolean;
+  action?: string | null;
+  label?: string;
+}
+
+export interface ManagedBrowserExtension {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  path: string;
+  enabled: boolean;
+  permissions: string[];
+  loadedAt?: number;
+  loaded?: boolean;
+  managed?: boolean;
+}
+
+export interface BrowserExtensionsSnapshot {
+  supported: boolean;
+  toolbarVisible: boolean;
+  extensions: ManagedBrowserExtension[];
+  warning?: string;
+}
+
 export interface EmbeddedBrowserState {
   id: string;
   conversationId: string;
   conversation_id?: string;
-  type: "page" | "loading" | "updated" | "error" | "new-tab-request" | "closed" | "presentation-requested" | "find-result" | "find-request" | "print-request" | "numbered-shortcut" | "external-link-request" | "pointer-down";
+  type:
+    | "page"
+    | "loading"
+    | "updated"
+    | "error"
+    | "new-tab-request"
+    | "closed"
+    | "presentation-requested"
+    | "find-result"
+    | "find-request"
+    | "print-request"
+    | "numbered-shortcut"
+    | "external-link-request"
+    | "pointer-down"
+    | "zoom-changed"
+    | "unresponsive"
+    | "responsive"
+    | "crashed"
+    | "recovered"
+    | "comment-overlay-opened"
+    | "comment-overlay-updated"
+    | "comment-overlay-saved"
+    | "comment-overlay-direct-submit"
+    | "comment-overlay-deleted"
+    | "comment-overlay-closed"
+    | "design-overlay-changed"
+    | "attach-image"
+    | "browser-use-viewport"
+    | "browser-use-page-released"
+    | "browser-use-cursor-arrived";
   url: string;
   title: string;
   faviconUrl?: string;
@@ -224,11 +377,27 @@ export interface EmbeddedBrowserState {
   active?: boolean;
   insertToRightOfTabId?: string;
   error?: string;
+  loadError?: BrowserLoadError | null;
+  unresponsive?: boolean;
+  crashed?: BrowserCrashInfo | null;
+  navigationGeneration?: number;
+  recoveredUrl?: string;
   requestedUrl?: string;
   findResult?: { requestId: number; matches: number; activeMatchOrdinal: number; finalUpdate: boolean };
   findDirection?: "next" | "previous";
   numberedShortcut?: { target: "tabs" | "sidebar"; index: number };
   zoomFactor?: number;
+  zoomPercent?: number;
+  commentOverlay?: BrowserCommentOverlaySession;
+  comment?: BrowserSavedComment;
+  comments?: BrowserSavedComment[];
+  commentId?: string;
+  sessionId?: string;
+  designOverlay?: BrowserDesignOverlayState;
+  viewport?: { width: number; height: number; locked?: boolean } | null;
+  captureSurface?: { width: number; height: number } | null;
+  releasedControlId?: string | null;
+  moveSequence?: number;
 }
 
 export interface EmbeddedBrowserBounds {
@@ -248,11 +417,44 @@ export interface EmbeddedBrowserInspectionResult {
   error?: string;
 }
 
-export type BrowserDownload = { id: string; filename: string; url: string; path: string; state: string; receivedBytes: number; totalBytes: number; startedAt: number; canPause: boolean; canResume: boolean; canCancel: boolean; fileExists: boolean };
+export type BrowserDownload = {
+  id: string;
+  filename: string;
+  url: string;
+  path: string;
+  state: string;
+  receivedBytes: number;
+  totalBytes: number;
+  startedAt: number;
+  updatedAt?: number;
+  speedBytesPerSec?: number;
+  remainingMs?: number | null;
+  unacknowledged?: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  canCancel: boolean;
+  fileExists: boolean;
+};
+export type BrowserDownloadAction =
+  | "open-folder"
+  | "openFolder"
+  | "open"
+  | "reveal"
+  | "copy-url"
+  | "copyUrl"
+  | "copy-path"
+  | "copyPath"
+  | "remove"
+  | "pause"
+  | "resume"
+  | "cancel"
+  | "clear"
+  | "acknowledge";
 export type BrowserPageCommand = { id: string; conversationId: string } & (
   | { action: "find"; text: string; forward?: boolean; findNext?: boolean }
   | { action: "zoom"; zoomFactor?: number }
   | { action: "print" | "screenshot" | "site-info" }
+  | { action: "copy-screenshot"; rect?: { x: number; y: number; width: number; height: number }; viewport?: { width: number; height: number } }
   | { action: "devtools"; open?: boolean; toggle?: boolean }
   | { action: "design-inspect"; selector: string }
   | { action: "design-apply"; selector: string; styles: Record<string, string> }
@@ -468,6 +670,10 @@ export interface DesktopPreferences extends DictationPreferences {
   popoutWindowProjectlessDefault: boolean;
   confettiEnabled: boolean;
   autoDownloadUpdates: boolean;
+  autoInstallUpdatesWhenIdle?: boolean;
+  miniQuickChatEnabled?: boolean;
+  miniQuickChatHotkey?: string | null;
+  screenContextEnabled?: boolean;
   defaultTerminalLocation: "bottom" | "right";
   macMenuBarEnabled: boolean;
   preventSleepWhileRunning: boolean;
@@ -629,6 +835,114 @@ export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;
 };
 
+export interface DesktopVoiceControlCommand {
+  type: "toggle-microphone-mute" | "toggle-output-mute" | "stop" | "end-call";
+  reason?: string;
+}
+
+export interface DesktopVoiceControlEvent {
+  type: "control";
+  action: "toggle-microphone-mute" | "toggle-output-mute" | "stop" | "set-dictation-mute";
+  claimId: string;
+  muted?: boolean;
+  threadId?: string;
+  hostId?: string;
+  reason?: string;
+}
+
+export interface DesktopVoiceControlState {
+  active: boolean;
+  claimId?: string | null;
+  threadId?: string | null;
+  phase?: string;
+  mutedByDictation?: boolean;
+  screenContextEnabled?: boolean;
+}
+
+export interface QuickChatHotkeyState {
+  enabled: boolean;
+  configuredHotkey: string | null;
+  registeredAccelerator: string | null;
+  conflict?: { desired: string; conflicts?: string[]; reason?: string } | null;
+  platform?: string;
+}
+
+export interface DesktopHelpTraceState {
+  state: "idle" | "recording" | "awaitingDetails" | "uploading";
+  startup?: boolean;
+  startedAt?: number | null;
+  lastTracePath?: string | null;
+  lastError?: string | null;
+}
+
+export interface DesktopTaskMetricsSnapshot {
+  capturedAt: string;
+  mainPid: number;
+  processes: Array<{
+    pid: number;
+    type?: string;
+    name?: string;
+    cpuPercent?: number;
+    memoryKB?: number;
+  }>;
+}
+
+export interface OpenSourceLicensesPage {
+  text: string | null;
+  offset: number;
+  limit: number;
+  bytesRead: number;
+  totalBytes: number;
+  hasMore: boolean;
+  nextOffset: number;
+  missing?: boolean;
+}
+
+export interface RegionScreenshotHotkeysState {
+  hotkeys: {
+    screenshotToCurrentChat: string | null;
+    screenshotToNewChat: string | null;
+  };
+  status?: Record<string, { registered?: boolean; error?: string | null }>;
+  defaults?: {
+    screenshotToCurrentChat: string;
+    screenshotToNewChat: string;
+  };
+  platform?: string;
+}
+
+export interface RegionScreenshotSelectionPayload {
+  id?: string;
+  type?: string;
+  destination: "current" | "new";
+  capturedAt?: number;
+  createdHiddenWindow?: boolean;
+  captureMode?: string;
+  imageDataUrl?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+}
+
+export type CuaPipPosition = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+
+export interface CuaPipState {
+  visible: boolean;
+  position: CuaPipPosition;
+  width?: number;
+  height?: number;
+  conversationId?: string | null;
+  hiddenGlobally: boolean;
+  hiddenConversations: string[];
+  hasFrame?: boolean;
+}
+
+export interface MiniQuickChatOverlayAction {
+  action: "focus-quick-chat" | "toggle-quick-chat" | "continue-in-main" | "open-thread" | string;
+  conversationId?: string;
+  prompt?: string;
+}
+
 export interface RuntimeConfigSnapshot {
   revision?: number;
   reattach?: boolean;
@@ -658,10 +972,43 @@ export type InitialSettingsTarget =
 export interface MiniCodeDesktop {
   getRuntimeConfig?(): RuntimeConfigSnapshot | null;
   onRuntimeUpdated?(callback: (snapshot: RuntimeConfigSnapshot) => void): (() => void) | void;
-  quickChat?: { open(): Promise<boolean> };
+  quickChat?: {
+    open(): Promise<boolean>;
+    toggle?(): Promise<{ state: string; visible: boolean; focused: boolean; restoredExternalFocus?: boolean }>;
+    getHotkeyState?(): Promise<QuickChatHotkeyState>;
+    setHotkey?(hotkey: string | null): Promise<QuickChatHotkeyState>;
+  };
   appshots?: AppshotsComposerApi & {
     setHotkey(hotkey: AppshotHotkey | null): Promise<{ success: true; state: AppshotState } | { success: false; error: string; state: AppshotState }>;
     acceptIntro(): Promise<AppshotState>;
+  };
+  regionScreenshot?: {
+    getHotkeys(): Promise<RegionScreenshotHotkeysState>;
+    setHotkeys(patch: Partial<RegionScreenshotHotkeysState["hotkeys"]>): Promise<RegionScreenshotHotkeysState>;
+    triggerSelection(payload?: { destination?: "current" | "new"; skipNativeCapture?: boolean }): Promise<{ ok: boolean; cancelled?: boolean; delivered?: boolean; destination?: "current" | "new"; hasImage?: boolean }>;
+    consumePendingSelection?(): Promise<RegionScreenshotSelectionPayload | RegionScreenshotSelectionPayload[] | null>;
+    onSelectionShortcut(callback: (payload: RegionScreenshotSelectionPayload) => void): () => void;
+    onHotkeysChanged(callback: (state: RegionScreenshotHotkeysState) => void): () => void;
+  };
+  cuaPip?: {
+    show(payload?: { conversationId?: string; title?: string; force?: boolean }): Promise<CuaPipState>;
+    hide(): Promise<CuaPipState>;
+    moveToPet?(payload?: { conversationId?: string }): Promise<CuaPipState | { ok: boolean } | void>;
+    pushFrame?(frame: { conversationId?: string; title?: string; dataUrl: string; width?: number; height?: number; cursor?: BrowserUseCursorState }): Promise<{ delivered: boolean }>;
+    getState(): Promise<CuaPipState>;
+    setHiddenGlobally(hidden: boolean): Promise<CuaPipState>;
+    setHiddenForChat(conversationId: string, hidden?: boolean): Promise<CuaPipState>;
+    togglePosition(): Promise<CuaPipState>;
+    onStateChanged(callback: (state: CuaPipState) => void): () => void;
+  };
+  help?: {
+    openAbout(): Promise<boolean | void>;
+    openTaskManager(): Promise<boolean | void>;
+    getTaskMetrics(): Promise<DesktopTaskMetricsSnapshot>;
+    toggleTrace(): Promise<DesktopHelpTraceState>;
+    getTraceState(): Promise<DesktopHelpTraceState>;
+    restartRecordStartup(): Promise<{ scheduled: boolean; markerPath?: string }>;
+    onTraceStateChanged(callback: (state: DesktopHelpTraceState) => void): () => void;
   };
   taskPresence: {
     update(snapshot: DesktopTaskPresence): Promise<void>;
@@ -690,7 +1037,15 @@ export interface MiniCodeDesktop {
     release(payload: { claimId: string }): Promise<void>;
     ready(payload: { connected: boolean }): Promise<void>;
     reply(payload: { requestId: string; claimId: string; callId: string; value?: unknown; error?: string }): Promise<boolean>;
+    controlActive?(command: DesktopVoiceControlCommand | DesktopVoiceControlCommand["type"]): Promise<{ handled: boolean; active: boolean; action: string }>;
+    toggleMicrophoneMute?(): Promise<{ handled: boolean; active: boolean; action: string }>;
+    toggleOutputMute?(): Promise<{ handled: boolean; active: boolean; action: string }>;
+    endCall?(): Promise<{ handled: boolean; active: boolean; action: string }>;
+    setDictationActive?(active: boolean): Promise<DesktopVoiceControlState | void>;
+    getState?(): Promise<DesktopVoiceControlState>;
     onRequest(callback: (request: DesktopVoiceRequest) => void): () => void;
+    onControl?(callback: (event: DesktopVoiceControlEvent) => void): () => void;
+    onControlState?(callback: (state: DesktopVoiceControlState) => void): () => void;
   };
   dictation?: {
     getLocalRuntime(): Promise<{ apiBaseUrl: string; runtimeToken: string; revision: number }>;
@@ -764,7 +1119,7 @@ export interface MiniCodeDesktop {
   preferences: {
     getStartupStatus(): Promise<boolean | null>;
     openStartupSettings(): Promise<void>;
-    getOpenSourceLicenses(): Promise<string>;
+    getOpenSourceLicenses(options?: { offset?: number; limit?: number; full?: boolean }): Promise<string | OpenSourceLicensesPage>;
     pickNotificationSound(): Promise<{ name: string; bytes: number[] } | null>;
     importNotificationSound(payload: { name: string; wav: number[] }): Promise<DesktopPreferences>;
     previewNotificationSound(sound: NotificationSound): Promise<void>;
@@ -940,16 +1295,93 @@ export interface MiniCodeDesktop {
     listSitePermissions(): Promise<BrowserSitePermissions[]>;
     removeSitePermissions(request: { origin: string }): Promise<void>;
     pageCommand(payload: BrowserPageCommand): Promise<{
-      requestId?: number; matches?: number; activeMatchOrdinal?: number; zoomFactor?: number;
-      saved?: boolean; success?: boolean; origin?: string; hostname?: string; secure?: boolean;
+      requestId?: number; matches?: number; activeMatchOrdinal?: number; zoomFactor?: number; zoomPercent?: number;
+      saved?: boolean; copied?: boolean; success?: boolean; error?: string; origin?: string; hostname?: string; secure?: boolean;
       cookieCount?: number; devToolsOpened?: boolean;
       found?: boolean; selector?: string; tagName?: string; className?: string;
       computed?: Record<string, string>; inline?: Record<string, string>;
       applied?: Record<string, string>; resetCount?: number;
     }>;
+    commentOverlay?(payload: {
+      id: string;
+      conversationId: string;
+      action:
+        | "list"
+        | "open"
+        | "prepare"
+        | "add-anchor"
+        | "remove-anchor"
+        | "update-text"
+        | "capture-preview"
+        | "hover-anchor"
+        | "clear-highlight"
+        | "save"
+        | "submit"
+        | "submit-direct"
+        | "delete-comment"
+        | "close"
+        | "cancel";
+      sessionId?: string;
+      commentId?: string;
+      primaryAnchor?: Partial<BrowserOverlayAnchor>;
+      anchor?: Partial<BrowserOverlayAnchor> | null;
+      additionalAnchors?: Array<Partial<BrowserOverlayAnchor>>;
+      anchorId?: string;
+      selector?: string;
+      text?: string;
+      rect?: { x: number; y: number; width: number; height: number };
+      viewport?: { width: number; height: number };
+      capturePreview?: boolean;
+      previewDataUrl?: string;
+      submitDirectly?: boolean;
+    }): Promise<Record<string, unknown>>;
+    designOverlay?(payload: {
+      id: string;
+      conversationId: string;
+      action: "list" | "get-state" | "export-css" | "set-enabled" | "select" | "inspect" | "upsert" | "apply" | "delete" | "reset-selector" | "clear" | "reset-all";
+      enabled?: boolean;
+      selector?: string;
+      styles?: Record<string, string>;
+    }): Promise<{
+      ok?: boolean;
+      stale?: boolean;
+      destroyed?: boolean;
+      found?: boolean;
+      selector?: string;
+      tagName?: string;
+      className?: string;
+      computed?: Record<string, string>;
+      inline?: Record<string, string>;
+      applied?: Record<string, string>;
+      resetCount?: number;
+      inspected?: { found?: boolean; selector?: string; tagName?: string; className?: string; computed?: Record<string, string>; inline?: Record<string, string> };
+      designOverlay?: BrowserDesignOverlayState;
+      enabled?: boolean;
+      activeSelector?: string | null;
+      changesets?: BrowserDesignChangeset[];
+      css?: string;
+    }>;
+    recover?(payload: {
+      id: string;
+      conversationId: string;
+      url?: string;
+      navigationGeneration?: number;
+    }): Promise<{ ok: boolean; reason?: string; recoveredUrl?: string; target?: EmbeddedBrowserState; navigationGeneration?: number }>;
     downloads(): Promise<BrowserDownload[]>;
-    downloadAction(payload: { action: "open-folder" | "open" | "reveal" | "remove" | "pause" | "resume" | "cancel"; id?: string }): Promise<string>;
+    downloadAction(payload: { action: BrowserDownloadAction; id?: string }): Promise<string>;
+    openDownloadFolder?(id?: string): Promise<string>;
+    revealDownload?(id: string): Promise<string>;
+    copyDownloadUrl?(id: string): Promise<string>;
+    copyDownloadPath?(id: string): Promise<string>;
+    cancelDownload?(id: string): Promise<string>;
+    pauseDownload?(id: string): Promise<string>;
+    resumeDownload?(id: string): Promise<string>;
+    removeDownload?(id: string): Promise<string>;
+    clearDownloads?(): Promise<string>;
+    acknowledgeDownloads?(id?: string): Promise<string>;
     onDownloadsChanged(callback: (records: BrowserDownload[]) => void): () => void;
+    onDownloadPeek?(callback: (record: BrowserDownload) => void): () => void;
+    onAttachImage?(callback: (payload: BrowserAttachImagePayload) => void): () => void;
     capture(payload: BrowserCaptureRequest): Promise<BrowserCaptureImage>;
     getBrowsingDataSummary?(timeRange?: BrowserDataTimeRange): Promise<BrowserDataSummary>;
     clearBrowsingData(request?: BrowserClearDataRequest): Promise<boolean>;
@@ -968,6 +1400,17 @@ export interface MiniCodeDesktop {
     clearSiteData(payload: { id: string; conversationId: string }): Promise<boolean>;
     close(payload: { id: string; conversationId: string }): Promise<boolean>;
     closeConversation(conversationId: string): Promise<number>;
+    cursorArrived?(payload: { id: string; conversation_id: string; moveSequence: number }): Promise<{ ok: boolean; moveSequence?: number; matchedWaiter?: boolean }>;
+    setCursorState?(payload: Partial<BrowserUseCursorState> & { id: string; conversation_id: string }): Promise<{ ok: boolean; cursor?: BrowserUseCursorState }>;
+    setViewport?(payload: { id: string; conversation_id: string; locked?: boolean; width?: number; height?: number }): Promise<{ ok: boolean }>;
+    releaseAgentControl?(payload: { conversation_id: string; control?: { id?: string; turnId?: string } }): Promise<number>;
+    onCursorState?(callback: (payload: BrowserUseCursorState) => void): () => void;
+    listExtensions?(): Promise<BrowserExtensionsSnapshot>;
+    loadExtension?(payload: { path: string }): Promise<BrowserExtensionsSnapshot & { ok: boolean; extension?: ManagedBrowserExtension; warning?: string }>;
+    removeExtension?(payload: { id: string }): Promise<BrowserExtensionsSnapshot & { ok: boolean; id: string }>;
+    setExtensionEnabled?(payload: { id: string; enabled: boolean }): Promise<BrowserExtensionsSnapshot & { ok: boolean; id: string; previousId?: string; enabled: boolean }>;
+    setExtensionsToolbarVisible?(payload: { visible: boolean } | boolean): Promise<BrowserExtensionsSnapshot & { ok: boolean; toolbarVisible: boolean }>;
+    onExtensionsChanged?(callback: (snapshot: BrowserExtensionsSnapshot) => void): () => void;
     onEvent(callback: (payload: EmbeddedBrowserState) => void): (() => void) | void;
   };
 }
@@ -990,6 +1433,7 @@ export interface MiniQuickChatDesktop {
     resize(bounds: { width: number; height: number }): Promise<void>;
     onFocus(callback: () => void): () => void;
     onVisibilityChanged(callback: (visible: boolean) => void): () => void;
+    onOverlayAction?(callback: (event: MiniQuickChatOverlayAction) => void): () => void;
   };
 }
 

@@ -33,12 +33,31 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
     const focus = () => window.dispatchEvent(new Event("composer:focus"));
     const stopFocus = api.miniQuickChat.onFocus(focus);
     const stopVisibility = api.miniQuickChat.onVisibilityChanged(visible => { if (visible) focus(); });
+    const stopOverlayAction = api.miniQuickChat.onOverlayAction?.((event) => {
+      if (!event?.action) return;
+      if (event.action === "focus-quick-chat") {
+        focus();
+        return;
+      }
+      if (event.action === "toggle-quick-chat") {
+        return;
+      }
+      if (event.prompt && typeof event.prompt === "string") {
+        useAppStore.getState().setDraft(event.prompt);
+      }
+      if (event.action === "continue-in-main" || event.action === "open-thread") {
+        if (event.conversationId) {
+          useAppStore.getState().requestConversationSwitch(event.conversationId);
+        }
+        void api.miniQuickChat.hide().catch(() => {});
+      }
+    });
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       event.preventDefault(); void api.miniQuickChat.hide();
     };
     window.addEventListener("keydown", escape);
-    return () => { stopFocus(); stopVisibility(); window.removeEventListener("keydown", escape); };
+    return () => { stopFocus(); stopVisibility(); stopOverlayAction?.(); window.removeEventListener("keydown", escape); };
   }, [api]);
   useEffect(() => {
     const route = { allowed: availability.allowed === true, canAccept, isNewChatRoute: true,

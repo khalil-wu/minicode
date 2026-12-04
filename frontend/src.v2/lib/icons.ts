@@ -58,6 +58,7 @@ export {
   Bug,
   CalendarClock,
   Cable,
+  Camera,
   CheckCircle,
   CheckCircle2,
   Circle,
@@ -124,6 +125,7 @@ export {
   Pause,
   Pencil,
   PencilLine,
+  PictureInPicture2,
   Play,
   Puzzle,
   Quote,
@@ -168,7 +170,7 @@ export { Activity, AlertTriangle, Ban, CheckCheck, ClipboardPaste, Cookie, Cross
 
 export { ImageView } from "./codex-source-icons";
 
-export type { LucideIcon } from "lucide-react";
+export type { LucideIcon, LucideProps } from "lucide-react";
 
 export { EnableWordWrap } from "./file-viewer-source-icons";
 export { DisableWordWrap } from "./file-viewer-source-icons";

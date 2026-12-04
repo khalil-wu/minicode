@@ -2,7 +2,7 @@ import { useI18n, type TranslationKey } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FollowUpBehavior, SendShortcut } from "../stores/types";
-import { desktop, isDesktop } from "../desktop/runtime";
+import { desktop, isDesktop, type DesktopHelpTraceState, type QuickChatHotkeyState, type RegionScreenshotHotkeysState } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";
@@ -105,6 +105,9 @@ export const GeneralTab = ({
       </SettingsGroup>
 
       {isDesktop() && <PopoutWindowPreferences active={active} />}
+      {isDesktop() && <QuickChatHotkeyPreferences active={active} />}
+      {isDesktop() && <RegionScreenshotHotkeyPreferences active={active} />}
+      {isDesktop() && <DesktopHelpDiagnosticsPreferences active={active} />}
       {isDesktop() && <ToysPreferences />}
     </div>
   );
@@ -357,6 +360,26 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       <SettingsRow title={t("开源许可证")} description={t("已打包依赖的第三方声明。") }>
         <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{t("查看")}</button>
       </SettingsRow>
+      <SettingsRow
+        title={locale === "en-US" ? "Auto-install updates when idle" : "空闲时自动安装更新"}
+        description={locale === "en-US"
+          ? "Automatically install downloaded updates when no active tasks or unsaved edits are running."
+          : "在没有活跃任务或未保存编辑时，自动安装已下载的应用更新。"}
+      >
+        <button
+          type="button"
+          className="settings-toggle"
+          role="switch"
+          aria-label={locale === "en-US" ? "Auto-install updates when idle" : "空闲时自动安装更新"}
+          aria-checked={Boolean(preferences.autoInstallUpdatesWhenIdle)}
+          data-active={Boolean(preferences.autoInstallUpdatesWhenIdle)}
+          data-auto-install-updates-idle="true"
+          disabled={!active || Boolean(pendingKeys?.has("autoInstallUpdatesWhenIdle"))}
+          onClick={() => void update({ autoInstallUpdatesWhenIdle: !Boolean(preferences.autoInstallUpdatesWhenIdle) })}
+        >
+          <span />
+        </button>
+      </SettingsRow>
       <PluginsFeaturePreference active={active} />
     </SettingsGroup>
 
@@ -408,6 +431,381 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
       <button type="button" className="settings-toggle" role="switch" aria-label={t("默认将弹出窗口设为独立聊天")}
         aria-checked={preferences.popoutWindowProjectlessDefault} data-active={preferences.popoutWindowProjectlessDefault}
         onClick={() => void update({ popoutWindowProjectlessDefault: !preferences.popoutWindowProjectlessDefault })}><span /></button>
+    </SettingsRow>
+  </SettingsGroup>;
+};
+
+const QuickChatHotkeyPreferences = ({ active }: { active: boolean }) => {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const quickChatApi = desktop()?.quickChat;
+  const [hotkeyState, setHotkeyState] = useState<QuickChatHotkeyState | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [captureError, setCaptureError] = useState("");
+
+  useEffect(() => {
+    if (!active) { setCapturing(false); return; }
+    if (!quickChatApi?.getHotkeyState) return;
+    let alive = true;
+    void quickChatApi.getHotkeyState()
+      .then((next) => { if (alive) setHotkeyState(next); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [active, quickChatApi]);
+
+  const saveHotkey = async (hotkey: string | null) => {
+    if (!quickChatApi?.setHotkey) return;
+    setCapturing(false);
+    setSaving(true);
+    setCaptureError("");
+    try {
+      const next = await quickChatApi.setHotkey(hotkey);
+      setHotkeyState(next);
+    } catch (reason) {
+      setCaptureError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!capturing || !active) return;
+    const capture = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") { setCapturing(false); return; }
+      const binding = shortcutFromEvent(event);
+      if (!binding) return;
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !/^F\d+$/.test(event.key)) {
+        setCaptureError(t("快捷键需要 Ctrl/Cmd、Alt 或功能键。"));
+        return;
+      }
+      void saveHotkey(toElectronAccelerator(binding));
+    };
+    window.addEventListener("keydown", capture, true);
+    return () => window.removeEventListener("keydown", capture, true);
+  }, [active, capturing, t]);
+
+  if (!quickChatApi?.getHotkeyState && !quickChatApi?.setHotkey) return null;
+  const effectiveHotkey = hotkeyState?.configuredHotkey || hotkeyState?.registeredAccelerator || null;
+  const conflict = hotkeyState?.conflict ?? null;
+
+  return <SettingsGroup title={isEn ? "Quick Chat Overlay" : "快速聊天浮层"}>
+    <SettingsRow
+      title={isEn ? "Global Quick Chat hotkey" : "快速聊天全局热键"}
+      description={<>
+        {isEn
+          ? "Summon or hide the Mini Quick Chat floating overlay from anywhere."
+          : "在任意应用中全局唤起或隐藏 Mini 快速聊天浮层。"}
+        {conflict && (
+          <span className="settings-popout-error" role="alert" data-quick-chat-hotkey-conflict="true">
+            {isEn
+              ? `Hotkey conflict for ${conflict.desired}${hotkeyState?.registeredAccelerator ? ` (using fallback ${hotkeyState.registeredAccelerator})` : ""}.`
+              : `热键 ${conflict.desired} 存在冲突${hotkeyState?.registeredAccelerator ? `（已自动回退至 ${hotkeyState.registeredAccelerator}）` : ""}。`}
+          </span>
+        )}
+        {captureError && <span className="settings-popout-error" role="alert">{captureError}</span>}
+      </>}
+    >
+      <div className="settings-popout-shortcut" data-shortcut-recording={capturing || undefined} data-quick-chat-hotkey-control="true">
+        <span>
+          {capturing
+            ? t("按下快捷键…")
+            : effectiveHotkey
+              ? formatShortcutForDisplay(effectiveHotkey.replace("CommandOrControl", "Mod"))
+              : t("关闭")}
+        </span>
+        <button
+          type="button"
+          className="settings-icon-button"
+          aria-label={isEn ? "Set global Quick Chat hotkey" : "设置快速聊天全局热键"}
+          disabled={saving || !quickChatApi.setHotkey}
+          onClick={() => { setCaptureError(""); setCapturing(!capturing); }}
+        >
+          <SettingsHotkeySourceIcon icon="pencil" />
+        </button>
+        {effectiveHotkey && (
+          <button
+            type="button"
+            className="settings-icon-button"
+            aria-label={isEn ? "Clear global Quick Chat hotkey" : "清除快速聊天全局热键"}
+            disabled={saving || !quickChatApi.setHotkey}
+            onClick={() => void saveHotkey("")}
+          >
+            <SettingsHotkeySourceIcon icon="trash" />
+          </button>
+        )}
+        {quickChatApi.setHotkey && (
+          <button
+            type="button"
+            className="settings-action-button"
+            aria-label={isEn ? "Restore default Quick Chat hotkey" : "恢复默认快速聊天热键"}
+            disabled={saving}
+            onClick={() => void saveHotkey(null)}
+          >
+            {isEn ? "Default" : "恢复默认"}
+          </button>
+        )}
+        {quickChatApi.toggle && (
+          <button
+            type="button"
+            className="settings-action-button"
+            onClick={() => void quickChatApi.toggle?.().catch((reason) => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}
+          >
+            {isEn ? "Toggle" : "唤起"}
+          </button>
+        )}
+      </div>
+    </SettingsRow>
+  </SettingsGroup>;
+};
+
+const RegionScreenshotHotkeyPreferences = ({ active }: { active: boolean }) => {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const screenshotApi = desktop()?.regionScreenshot;
+  const [snapshot, setSnapshot] = useState<RegionScreenshotHotkeysState | null>(null);
+  const [capturingKey, setCapturingKey] = useState<"screenshotToCurrentChat" | "screenshotToNewChat" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [captureError, setCaptureError] = useState("");
+
+  useEffect(() => {
+    if (!active) { setCapturingKey(null); return; }
+    if (!screenshotApi?.getHotkeys) return;
+    let alive = true;
+    void screenshotApi.getHotkeys()
+      .then((next) => { if (alive && next) setSnapshot(next); })
+      .catch(() => {});
+    const unsub = screenshotApi.onHotkeysChanged?.((next) => {
+      if (alive && next) setSnapshot(next);
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [active, screenshotApi]);
+
+  const saveHotkey = async (key: "screenshotToCurrentChat" | "screenshotToNewChat", accelerator: string | null) => {
+    if (!screenshotApi?.setHotkeys) return;
+    setCapturingKey(null);
+    setSaving(true);
+    setCaptureError("");
+    try {
+      const next = await screenshotApi.setHotkeys({ [key]: accelerator });
+      if (next) setSnapshot(next);
+    } catch (reason) {
+      setCaptureError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!capturingKey || !active) return;
+    const capture = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") { setCapturingKey(null); return; }
+      const binding = shortcutFromEvent(event);
+      if (!binding) return;
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !/^F\d+$/.test(event.key)) {
+        setCaptureError(t("快捷键需要 Ctrl/Cmd、Alt 或功能键。"));
+        return;
+      }
+      void saveHotkey(capturingKey, toElectronAccelerator(binding));
+    };
+    window.addEventListener("keydown", capture, true);
+    return () => window.removeEventListener("keydown", capture, true);
+  }, [active, capturingKey, t]);
+
+  if (!screenshotApi?.getHotkeys && !screenshotApi?.setHotkeys) return null;
+
+  const rows: Array<{
+    key: "screenshotToCurrentChat" | "screenshotToNewChat";
+    destination: "current" | "new";
+    title: string;
+    description: string;
+    editLabel: string;
+    clearLabel: string;
+    triggerLabel: string;
+  }> = [
+    {
+      key: "screenshotToCurrentChat",
+      destination: "current",
+      title: isEn ? "Region screenshot to current chat" : "区域截图发送到当前对话",
+      description: isEn ? "Capture a screen region and attach it to the active chat composer." : "框选屏幕区域并直接附加到当前对话输入框。",
+      editLabel: isEn ? "Set screenshot-to-current-chat hotkey" : "设置区域截图到当前对话热键",
+      clearLabel: isEn ? "Clear screenshot-to-current-chat hotkey" : "清除区域截图到当前对话热键",
+      triggerLabel: isEn ? "Capture now" : "立即截图",
+    },
+    {
+      key: "screenshotToNewChat",
+      destination: "new",
+      title: isEn ? "Region screenshot to new chat" : "区域截图发送到新对话",
+      description: isEn ? "Capture a screen region, open a fresh chat draft, and attach the screenshot." : "框选屏幕区域后新建对话草稿并自动附加截图。",
+      editLabel: isEn ? "Set screenshot-to-new-chat hotkey" : "设置区域截图到新对话热键",
+      clearLabel: isEn ? "Clear screenshot-to-new-chat hotkey" : "清除区域截图到新对话热键",
+      triggerLabel: isEn ? "Capture to new" : "截图并新建",
+    },
+  ];
+
+  return (
+    <SettingsGroup title={isEn ? "Region Screenshot Hotkeys" : "区域截图热键"}>
+      {rows.map((row) => {
+        const value = snapshot?.hotkeys?.[row.key] ?? null;
+        const statusError = snapshot?.status?.[row.key]?.error ?? "";
+        const recording = capturingKey === row.key;
+        return (
+          <SettingsRow
+            key={row.key}
+            title={row.title}
+            description={<>
+              {row.description}
+              {statusError && (
+                <span className="settings-popout-error" role="alert" data-region-screenshot-conflict={row.key}>
+                  {statusError}
+                </span>
+              )}
+              {recording && captureError && <span className="settings-popout-error" role="alert">{captureError}</span>}
+            </>}
+          >
+            <div className="settings-popout-shortcut" data-shortcut-recording={recording || undefined} data-region-screenshot-hotkey={row.key}>
+              <span>
+                {recording
+                  ? t("按下快捷键…")
+                  : value
+                    ? formatShortcutForDisplay(value.replace("CommandOrControl", "Mod"))
+                    : t("关闭")}
+              </span>
+              <button
+                type="button"
+                className="settings-icon-button"
+                aria-label={row.editLabel}
+                disabled={saving}
+                onClick={() => { setCaptureError(""); setCapturingKey(recording ? null : row.key); }}
+              >
+                <SettingsHotkeySourceIcon icon="pencil" />
+              </button>
+              {value && (
+                <button
+                  type="button"
+                  className="settings-icon-button"
+                  aria-label={row.clearLabel}
+                  disabled={saving}
+                  onClick={() => void saveHotkey(row.key, null)}
+                >
+                  <SettingsHotkeySourceIcon icon="trash" />
+                </button>
+              )}
+              {screenshotApi?.triggerSelection && (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  disabled={saving}
+                  onClick={() => void screenshotApi.triggerSelection({ destination: row.destination })}
+                >
+                  {row.triggerLabel}
+                </button>
+              )}
+            </div>
+          </SettingsRow>
+        );
+      })}
+    </SettingsGroup>
+  );
+};
+
+const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const helpApi = desktop()?.help;
+  const [traceState, setTraceState] = useState<DesktopHelpTraceState>({ state: "idle" });
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!active || !helpApi) return;
+    let alive = true;
+    void helpApi.getTraceState().then((next) => { if (alive && next) setTraceState(next); }).catch(() => {});
+    const unsubscribe = helpApi.onTraceStateChanged((next) => {
+      if (alive && next) setTraceState(next);
+    });
+    return () => { alive = false; unsubscribe?.(); };
+  }, [active, helpApi]);
+
+  if (!helpApi) return null;
+
+  const isRecording = traceState.state === "recording";
+  const isAwaiting = traceState.state === "awaitingDetails";
+
+  return <SettingsGroup title={isEn ? "Help & Diagnostics" : "帮助与诊断"}>
+    <SettingsRow
+      title={isEn ? "About & Task Manager" : "关于与进程任务管理器"}
+      description={isEn
+        ? "Inspect build metadata or monitor real-time CPU and memory usage across processes."
+        : "查看应用版本信息，或打开进程任务管理器监控各进程 CPU 与内存占用。"}
+    >
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="settings-action-button"
+          onClick={() => void helpApi.openAbout().catch((reason) => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}
+        >
+          {isEn ? "About MiniCode" : "关于 MiniCode"}
+        </button>
+        <button
+          type="button"
+          className="settings-action-button"
+          onClick={() => void helpApi.openTaskManager().catch((reason) => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}
+        >
+          {isEn ? "Task Manager" : "任务管理器"}
+        </button>
+      </div>
+    </SettingsRow>
+    <SettingsRow
+      title={isEn ? "Performance & Startup Trace" : "性能与启动 Trace 录制"}
+      description={<span data-help-trace-status={traceState.state}>
+        {isRecording
+          ? (isEn ? "Recording performance trace… Click Stop to finish and export." : "正在录制性能 Trace… 点击停止以完成并导出。")
+          : isAwaiting
+            ? (isEn ? "Trace captured and ready to reveal." : "Trace 已保存，点击可导出定位。")
+            : (isEn ? "Capture a performance trace or restart to record startup timing." : "录制运行时性能 Trace，或重启应用并录制启动耗时。")}
+      </span>}
+    >
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="settings-action-button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const next = await helpApi.toggleTrace();
+              if (next) setTraceState(next);
+            } catch (reason) {
+              pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {isRecording
+            ? (isEn ? "Stop Trace" : "停止 Trace")
+            : isAwaiting
+              ? (isEn ? "Reveal Trace" : "导出 Trace")
+              : (isEn ? "Record Trace" : "开始录制 Trace")}
+        </button>
+        <button
+          type="button"
+          className="settings-action-button"
+          disabled={busy || isRecording}
+          onClick={() => void helpApi.restartRecordStartup().catch((reason) => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}
+        >
+          {isEn ? "Restart & Record Startup" : "重启并录制启动 Trace"}
+        </button>
+      </div>
     </SettingsRow>
   </SettingsGroup>;
 };

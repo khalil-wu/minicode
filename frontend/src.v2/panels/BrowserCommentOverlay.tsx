@@ -1,0 +1,438 @@
+import { useCallback, useEffect, useState } from "react";
+import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
+import { useI18n } from "../i18n";
+import {
+  desktop,
+  onEmbeddedBrowserEvent,
+  type BrowserCommentOverlaySession,
+  type BrowserOverlayAnchor,
+  type BrowserSavedComment,
+} from "../desktop/runtime";
+import { pushToast } from "../overlays/ToastContainer";
+
+export interface BrowserCommentOverlayProps {
+  conversationId: string;
+  tabId: string;
+  url: string;
+  canSubmitToChat: boolean;
+  onPickElement: () => Promise<BrowserOverlayAnchor | null>;
+  onPickRegion: () => Promise<BrowserOverlayAnchor | null>;
+  onSubmitComment: (comment: BrowserSavedComment, mode: "attach" | "send") => Promise<void> | void;
+  onClose: () => void;
+}
+
+export function BrowserCommentOverlay({
+  conversationId,
+  tabId,
+  url,
+  canSubmitToChat,
+  onPickElement,
+  onPickRegion,
+  onSubmitComment,
+  onClose,
+}: BrowserCommentOverlayProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const [session, setSession] = useState<BrowserCommentOverlaySession | null>(null);
+  const [savedComments, setSavedComments] = useState<BrowserSavedComment[]>([]);
+  const [draftText, setDraftText] = useState("");
+  const [manualSelector, setManualSelector] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  const callOverlay = useCallback(async (payload: Omit<Parameters<NonNullable<NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"]["commentOverlay"]>>[0], "id" | "conversationId">) => {
+    const fn = desktop()?.embeddedBrowser?.commentOverlay;
+    if (!fn) throw new Error(isEn ? "Comment overlay IPC is unavailable." : "当前环境不支持页面评论气泡 IPC。");
+    return fn({ id: tabId, conversationId, ...payload });
+  }, [conversationId, isEn, tabId]);
+
+  useEffect(() => {
+    let active = true;
+    // W10FW4-06: Clear stale session/draft state immediately when switching tab, conversation, or URL.
+    setSession(null);
+    setDraftText("");
+    setError("");
+    setSavedComments([]);
+    const fn = desktop()?.embeddedBrowser?.commentOverlay;
+    if (!fn) return () => { active = false; };
+    void fn({ id: tabId, conversationId, action: "list" }).then((res) => {
+      if (!active || !res) return;
+      const sessions = Array.isArray(res.sessions) ? (res.sessions as BrowserCommentOverlaySession[]) : [];
+      const comments = Array.isArray(res.comments) ? (res.comments as BrowserSavedComment[]) : [];
+      setSavedComments(comments);
+      if (sessions.length > 0) {
+        const latest = sessions[sessions.length - 1];
+        setSession(latest);
+        setDraftText(latest.text || "");
+      } else {
+        setSession(null);
+        setDraftText("");
+      }
+    }).catch(() => {});
+
+    const unsubscribe = onEmbeddedBrowserEvent((event) => {
+      if (event.id !== tabId || event.conversationId !== conversationId) return;
+      if (event.type === "comment-overlay-opened" || event.type === "comment-overlay-updated") {
+        if (event.commentOverlay) {
+          setSession(event.commentOverlay);
+          setDraftText(event.commentOverlay.text || "");
+        }
+      } else if (event.type === "comment-overlay-saved") {
+        if (Array.isArray(event.comments)) setSavedComments(event.comments);
+        setSession((cur) => (cur && event.comment && cur.sessionId === event.comment.id ? null : cur));
+      } else if (event.type === "comment-overlay-direct-submit") {
+        setSession((cur) => (cur && event.comment && cur.sessionId === event.comment.id ? null : cur));
+      } else if (event.type === "comment-overlay-deleted") {
+        if (Array.isArray(event.comments)) setSavedComments(event.comments);
+      } else if (event.type === "comment-overlay-closed") {
+        setSession((cur) => (cur && (!event.sessionId || cur.sessionId === event.sessionId) ? null : cur));
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [conversationId, tabId, url]);
+
+  const openOrAddAnchor = async (picker: "element" | "region") => {
+    setBusy(picker);
+    setError("");
+    try {
+      const picked = picker === "element" ? await onPickElement() : await onPickRegion();
+      if (!picked) return;
+      if (!session) {
+        const opened = await callOverlay({ action: "open", primaryAnchor: picked, text: draftText });
+        if (opened && typeof opened.sessionId === "string") {
+          setSession(opened as unknown as BrowserCommentOverlaySession);
+        }
+      } else {
+        const updated = await callOverlay({ action: "add-anchor", sessionId: session.sessionId, anchor: picked });
+        if (updated && typeof updated.sessionId === "string") {
+          setSession(updated as unknown as BrowserCommentOverlaySession);
+        }
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openFromManualSelector = async () => {
+    const selector = manualSelector.trim();
+    if (!selector) return;
+    setBusy("selector");
+    setError("");
+    try {
+      const anchor: Partial<BrowserOverlayAnchor> = { id: `sel-${Date.now().toString(36)}`, selector, text: selector };
+      if (!session) {
+        const opened = await callOverlay({ action: "open", primaryAnchor: anchor, text: draftText });
+        if (opened && typeof opened.sessionId === "string") {
+          setSession(opened as unknown as BrowserCommentOverlaySession);
+        }
+      } else {
+        const updated = await callOverlay({ action: "add-anchor", sessionId: session.sessionId, anchor });
+        if (updated && typeof updated.sessionId === "string") {
+          setSession(updated as unknown as BrowserCommentOverlaySession);
+        }
+      }
+      setManualSelector("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDraftChange = (nextText: string) => {
+    setDraftText(nextText);
+    if (session) {
+      void callOverlay({ action: "update-text", sessionId: session.sessionId, text: nextText }).catch(() => {});
+    }
+  };
+
+  const handleHoverAnchor = (anchor: BrowserOverlayAnchor | null) => {
+    if (anchor) {
+      void callOverlay({ action: "hover-anchor", anchor }).catch(() => {});
+    } else {
+      void callOverlay({ action: "clear-highlight" }).catch(() => {});
+    }
+  };
+
+  const handleRemoveAnchor = async (anchor: BrowserOverlayAnchor) => {
+    if (!session) return;
+    setError("");
+    try {
+      const updated = await callOverlay({
+        action: "remove-anchor",
+        sessionId: session.sessionId,
+        anchorId: anchor.id,
+        selector: anchor.selector,
+      });
+      if (updated && typeof updated.sessionId === "string") {
+        setSession(updated as unknown as BrowserCommentOverlaySession);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const handleRefreshPreview = async () => {
+    if (!session) return;
+    setBusy("preview");
+    setError("");
+    try {
+      const updated = await callOverlay({ action: "capture-preview", sessionId: session.sessionId });
+      if (updated && typeof updated.sessionId === "string") {
+        setSession(updated as unknown as BrowserCommentOverlaySession);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleFinalize = async (mode: "save" | "submit-direct") => {
+    if (!session) return;
+    const text = draftText.trim();
+    if (!text) return;
+    setBusy(mode);
+    setError("");
+    try {
+      const result = await callOverlay({
+        action: mode,
+        sessionId: session.sessionId,
+        text,
+        submitDirectly: mode === "submit-direct",
+      });
+      const comment = result.comment as BrowserSavedComment | undefined;
+      if (Array.isArray(result.comments)) {
+        setSavedComments(result.comments as BrowserSavedComment[]);
+      }
+      setSession(null);
+      setDraftText("");
+      if (comment) {
+        if (mode === "submit-direct") {
+          await onSubmitComment(comment, "send");
+        } else {
+          pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
+        }
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCancelSession = async () => {
+    if (!session) {
+      onClose();
+      return;
+    }
+    setBusy("cancel");
+    try {
+      await callOverlay({ action: "cancel", sessionId: session.sessionId });
+      setSession(null);
+      setDraftText("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteSaved = async (commentId: string) => {
+    try {
+      const res = await callOverlay({ action: "delete-comment", commentId });
+      if (Array.isArray(res.comments)) setSavedComments(res.comments as BrowserSavedComment[]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const anchors: Array<{ item: BrowserOverlayAnchor; primary: boolean }> = session
+    ? [
+        { item: session.primaryAnchor, primary: true },
+        ...session.additionalAnchors.map((item) => ({ item, primary: false })),
+      ]
+    : [];
+
+  return (
+    <section
+      className="mc-browser-comment-overlay"
+      role="region"
+      aria-label={isEn ? "Page comment bubbles" : "页内评论气泡"}
+      data-browser-comment-overlay="true"
+    >
+      <div className="mc-browser-comment-overlay-header">
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <MessageSquarePlus size={14} aria-hidden="true" />
+          <strong>{isEn ? "Comment Bubbles" : "页内评论气泡"}</strong>
+          {savedComments.length > 0 && (
+            <span className="mc-browser-comment-count" data-comment-count={savedComments.length}>
+              {savedComments.length}
+            </span>
+          )}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          <button
+            type="button"
+            className="mc-browser-comment-btn"
+            disabled={busy !== null}
+            onClick={() => void openOrAddAnchor("element")}
+          >
+            {busy === "element" ? <LoaderCircle size={13} className="mc-browser-spin" /> : <Crosshair size={13} />}
+            <span>{session ? (isEn ? "Add element" : "追加元素") : (isEn ? "Pick element" : "选点评论")}</span>
+          </button>
+          <button
+            type="button"
+            className="mc-browser-comment-btn"
+            disabled={busy !== null}
+            onClick={() => void openOrAddAnchor("region")}
+          >
+            {busy === "region" ? <LoaderCircle size={13} className="mc-browser-spin" /> : <Scan size={13} />}
+            <span>{session ? (isEn ? "Add region" : "追加区域") : (isEn ? "Select region" : "框选区域")}</span>
+          </button>
+          <button
+            type="button"
+            className="mc-browser-comment-close"
+            aria-label={isEn ? "Close comment bubbles" : "关闭评论气泡"}
+            onClick={onClose}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="mc-browser-comment-error" role="alert">{error}</div>}
+
+      <form
+        className="mc-browser-comment-selector-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void openFromManualSelector();
+        }}
+      >
+        <input
+          type="text"
+          value={manualSelector}
+          onChange={(event) => setManualSelector(event.target.value)}
+          placeholder={isEn ? "Add CSS selector anchor (e.g. .hero-cta)" : "输入 CSS 选择器添加锚点（例如 .hero-cta）"}
+          aria-label={isEn ? "Comment anchor selector" : "评论锚点选择器"}
+          spellCheck={false}
+        />
+        <button type="submit" disabled={!manualSelector.trim() || busy !== null}>
+          {session ? (isEn ? "Add anchor" : "添加锚点") : (isEn ? "Start bubble" : "创建气泡")}
+        </button>
+      </form>
+
+      {session && (
+        <div className="mc-browser-comment-session" data-comment-session-id={session.sessionId}>
+          <div className="mc-browser-comment-anchors" role="list" aria-label={isEn ? "Comment anchors" : "评论锚点列表"}>
+            {anchors.map(({ item, primary }) => (
+              <span
+                key={item.id || item.selector}
+                role="listitem"
+                className="mc-browser-comment-anchor-chip"
+                data-primary-anchor={primary ? "true" : undefined}
+                onMouseEnter={() => handleHoverAnchor(item)}
+                onMouseLeave={() => handleHoverAnchor(null)}
+              >
+                <Crosshair size={11} aria-hidden="true" />
+                <span>{item.text || item.selector}</span>
+                {!primary && (
+                  <button
+                    type="button"
+                    aria-label={isEn ? `Remove anchor ${item.selector}` : `移除锚点 ${item.selector}`}
+                    onClick={() => void handleRemoveAnchor(item)}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+
+          {session.previewDataUrl && (
+            <div className="mc-browser-comment-preview" data-comment-preview="true">
+              <img src={session.previewDataUrl} alt={isEn ? "Region preview" : "区域截图预览"} />
+              <button
+                type="button"
+                className="mc-browser-comment-btn"
+                disabled={busy !== null}
+                onClick={() => void handleRefreshPreview()}
+              >
+                <RefreshCw size={12} className={busy === "preview" ? "mc-browser-spin" : undefined} />
+                <span>{isEn ? "Retake preview" : "重新截图"}</span>
+              </button>
+            </div>
+          )}
+
+          <textarea
+            value={draftText}
+            onChange={(event) => handleDraftChange(event.target.value)}
+            placeholder={isEn ? "Describe the change or issue for this element…" : "描述此元素需要修改或确认的问题…"}
+            aria-label={isEn ? "Comment bubble draft" : "评论气泡内容"}
+            rows={2}
+          />
+
+          <div className="mc-browser-comment-session-actions">
+            <button type="button" className="mc-browser-comment-btn" disabled={busy !== null} onClick={() => void handleCancelSession()}>
+              {isEn ? "Cancel" : "取消"}
+            </button>
+            <button
+              type="button"
+              className="mc-browser-comment-btn"
+              disabled={!draftText.trim() || busy !== null}
+              onClick={() => void handleFinalize("save")}
+            >
+              {isEn ? "Pin bubble" : "保存气泡"}
+            </button>
+            <button
+              type="button"
+              className="mc-browser-comment-btn mc-browser-comment-btn-primary"
+              disabled={!draftText.trim() || !canSubmitToChat || busy !== null}
+              onClick={() => void handleFinalize("submit-direct")}
+            >
+              <ArrowUp size={13} />
+              <span>{isEn ? "Send to chat" : "立即发送到聊天"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {savedComments.length > 0 && (
+        <div className="mc-browser-comment-saved-list" data-saved-comments="true">
+          {savedComments.map((comment) => (
+            <div key={comment.id} className="mc-browser-comment-saved-item">
+              <div className="mc-browser-comment-saved-copy">
+                <strong>{comment.primaryAnchor?.selector || comment.url}</strong>
+                <p>{comment.text}</p>
+              </div>
+              <div className="mc-browser-comment-saved-actions">
+                <button
+                  type="button"
+                  className="mc-browser-comment-btn"
+                  disabled={!canSubmitToChat}
+                  onClick={() => void onSubmitComment(comment, "attach")}
+                >
+                  {isEn ? "Add to chat" : "加入对话"}
+                </button>
+                <button
+                  type="button"
+                  className="mc-browser-comment-btn"
+                  aria-label={isEn ? "Delete comment bubble" : "删除评论气泡"}
+                  onClick={() => void handleDeleteSaved(comment.id)}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

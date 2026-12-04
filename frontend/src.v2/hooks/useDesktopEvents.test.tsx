@@ -1129,4 +1129,247 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("send-feedback", onFeedback);
     }
   });
+
+  it("W11DESK-08 & W11DESK-09: consumes embeddedBrowser.onAttachImage into Composer uploads and help.onTraceStateChanged notifications", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    let emitAttachImage: ((payload: Record<string, unknown>) => void) | null = null;
+    let emitTraceState: ((state: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    const traceEvents: CustomEvent[] = [];
+    const onTraceEvent = (event: Event) => traceEvents.push(event as CustomEvent);
+    window.addEventListener("composer:focus", focusSpy);
+    window.addEventListener("desktop:trace-state", onTraceEvent);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        embeddedBrowser: {
+          onAttachImage: (cb: (payload: Record<string, unknown>) => void) => {
+            emitAttachImage = cb;
+            return () => { emitAttachImage = null; };
+          },
+        },
+        help: {
+          onTraceStateChanged: (cb: (state: Record<string, unknown>) => void) => {
+            emitTraceState = cb;
+            return () => { emitTraceState = null; };
+          },
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      const view = render(<Harness />);
+      expect(emitAttachImage).toBeTypeOf("function");
+      expect(emitTraceState).toBeTypeOf("function");
+
+      act(() => {
+        emitAttachImage!({
+          url: "https://example.com/chart.png",
+          alt: "Revenue chart",
+          mimeType: "image/png",
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        });
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      const uploadedFiles = uploadSpy.mock.calls[0][0] as File[];
+      expect(uploadedFiles).toHaveLength(1);
+      expect(uploadedFiles[0].name).toBe("Revenue chart.png");
+      expect(uploadedFiles[0].type).toBe("image/png");
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emitTraceState!({ state: "recording", startup: true });
+      });
+      expect(traceEvents.at(-1)?.detail).toEqual({ state: "recording", startup: true });
+      expect(settingsMocks.toast).toHaveBeenCalledWith(expect.stringContaining("Trace"), "info", 5000);
+      view.unmount();
+    } finally {
+      uploadSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+      window.removeEventListener("desktop:trace-state", onTraceEvent);
+    }
+  });
+
+  it("W11DESK-15: consumes regionScreenshot.onSelectionShortcut for both current chat and new chat draft creation + Composer image upload", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    const startDraftSpy = vi.spyOn(useAppStore.getState(), "startConversationDraft");
+    let emitSelection: ((payload: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    window.addEventListener("composer:focus", focusSpy);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        regionScreenshot: {
+          getHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          setHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          triggerSelection: vi.fn(async () => ({ ok: true })),
+          onSelectionShortcut: (cb: (payload: Record<string, unknown>) => void) => {
+            emitSelection = cb;
+            return () => { emitSelection = null; };
+          },
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      const view = render(<Harness />);
+      expect(emitSelection).toBeTypeOf("function");
+
+      act(() => {
+        emitSelection!({
+          destination: "current",
+          imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mimeType: "image/png",
+          width: 320,
+          height: 200,
+        });
+      });
+      expect(startDraftSpy).not.toHaveBeenCalled();
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect((uploadSpy.mock.calls[0][0] as File[])[0].type).toBe("image/png");
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emitSelection!({
+          destination: "new",
+          imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mimeType: "image/png",
+          width: 640,
+          height: 480,
+        });
+      });
+      expect(startDraftSpy).toHaveBeenCalledTimes(1);
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(focusSpy).toHaveBeenCalledTimes(2);
+      view.unmount();
+    } finally {
+      uploadSpy.mockRestore();
+      startDraftSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+    }
+  });
+
+  it("W10FW4-07 & W8DT1-10: consumes cold-start pending region screenshot with dedupe, isolates onAttachImage by conversationId, and toggles power.setDisplaySleepBlock", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    const setDisplaySleepBlock = vi.fn(async () => null);
+    let emitSelection: ((payload: Record<string, unknown>) => void) | null = null;
+    let emitAttachImage: ((payload: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    window.addEventListener("composer:focus", focusSpy);
+
+    const pendingShot = {
+      id: "cold-shot-1",
+      destination: "current",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      mimeType: "image/png",
+      width: 200,
+      height: 100,
+    };
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        power: { setDisplaySleepBlock },
+        embeddedBrowser: {
+          onAttachImage: (cb: (payload: Record<string, unknown>) => void) => {
+            emitAttachImage = cb;
+            return () => { emitAttachImage = null; };
+          },
+        },
+        regionScreenshot: {
+          getHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          setHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          triggerSelection: vi.fn(async () => ({ ok: true })),
+          consumePendingSelection: vi.fn(async () => pendingShot),
+          onSelectionShortcut: (cb: (payload: Record<string, unknown>) => void) => {
+            emitSelection = cb;
+            return () => { emitSelection = null; };
+          },
+          onHotkeysChanged: vi.fn(() => () => {}),
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    useAppStore.setState({
+      conversationId: "conv-active",
+      workingDirectory: "/repo-active",
+      conversations: [
+        { id: "conv-active", title: "Active", workspaceRoot: "/repo-active", updatedAt: "2026-12-04" },
+        { id: "conv-other", title: "Other", workspaceRoot: "/repo-other", updatedAt: "2026-12-04" },
+      ],
+      isStreaming: false,
+    });
+
+    try {
+      const view = render(<Harness />);
+      // Cold-start pending screenshot is consumed automatically
+      await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+      // Replaying the same selection id over onSelectionShortcut is deduplicated
+      act(() => emitSelection!(pendingShot));
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+      // onAttachImage for a different conversationId binds explicit owner and does NOT steal focus
+      focusSpy.mockClear();
+      act(() => {
+        emitAttachImage!({
+          conversationId: "conv-other",
+          url: "https://example.com/pic.png",
+          fileName: "isolated.png",
+          mimeType: "image/png",
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        });
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(uploadSpy).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        undefined,
+        { conversationId: "conv-other", draftId: null, workspaceRoot: "/repo-other" },
+      );
+      expect(focusSpy).not.toHaveBeenCalled();
+
+      // W8DT1-10: streaming toggles power.setDisplaySleepBlock(true -> false) and releases on unmount
+      expect(setDisplaySleepBlock).not.toHaveBeenCalled();
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(setDisplaySleepBlock).toHaveBeenCalledTimes(1);
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(true);
+      act(() => useAppStore.setState({ isStreaming: false }));
+      expect(setDisplaySleepBlock).toHaveBeenCalledTimes(2);
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(false);
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(true);
+      view.unmount();
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(false);
+    } finally {
+      useAppStore.setState({ isStreaming: false });
+      uploadSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+    }
+  });
 });

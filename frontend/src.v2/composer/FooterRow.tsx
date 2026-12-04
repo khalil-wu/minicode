@@ -1,6 +1,11 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, Globe, ListChecks, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, X, Zap } from "../lib/icons";
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Check, Folder, GitBranch, Globe, ListChecks, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, X, Zap } from "../lib/icons";
+import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
+
+const GitBranchSwitcherModal = lazy(() =>
+  import("../overlays/GitBranchSwitcherModal").then((m) => ({ default: m.GitBranchSwitcherModal })),
+);
 import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "./serviceTierState";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import type { SendButtonState } from "../lib/send-state";
@@ -145,6 +150,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const [modelView, setModelView] = useState<ModelPickerView>("simple");
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [localAddOpen, setLocalAddOpen] = useState(false);
+  const [branchSwitcherMode, setBranchSwitcherMode] = useState<GitBranchSwitcherMode | null>(null);
+  const workspaceGit = useAppStore((s) => s.workspaceGit);
   const contextSuggestionsRef = useRef(contextSuggestions);
   contextSuggestionsRef.current = contextSuggestions;
   const addOpen = contextSuggestions ? Boolean(contextSuggestions.state) : localAddOpen;
@@ -822,6 +829,24 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
               <X size={13} />
             </button>
           )}
+          {!minimal && Boolean(workingDirectory) && Boolean(workspaceGit?.branch || workspaceGit?.isWorktree) && (
+            <button
+              type="button"
+              className="composer-plan-chip"
+              data-testid="composer-branch-switcher"
+              disabled={Boolean(pendingConversationSwitchId)}
+              aria-label={workspaceGit?.branch
+                ? pick(`切换 Git 分支（当前 ${workspaceGit.branch}）`, `Switch Git branch (current ${workspaceGit.branch})`)
+                : pick("游离 HEAD：在此创建分支", "Detached HEAD: Work here")}
+              title={workspaceGit?.branch
+                ? pick(`当前分支：${workspaceGit.branch}（点击切换或新建）`, `Current branch: ${workspaceGit.branch} (click to switch or create)`)
+                : pick("当前 Worktree 处于游离 HEAD，点击在此创建分支", "Detached HEAD worktree — click to create a branch here")}
+              onClick={() => setBranchSwitcherMode(workspaceGit?.branch ? "switch" : "work-here")}
+            >
+              <GitBranch size={13} />
+              <span>{workspaceGit?.branch || pick("在此创建分支", "Work here")}</span>
+            </button>
+          )}
 
         </div>
 
@@ -911,6 +936,15 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         ) : null}
          <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
       </div>
+      {branchSwitcherMode && workingDirectory && (
+        <Suspense fallback={null}>
+          <GitBranchSwitcherModal
+            workspaceRoot={workingDirectory}
+            initialMode={branchSwitcherMode}
+            onClose={() => setBranchSwitcherMode(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 });
