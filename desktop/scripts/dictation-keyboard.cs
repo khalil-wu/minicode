@@ -16,12 +16,14 @@ namespace MiniCode {
     static readonly Dictionary<string, Shortcut> Shortcuts = new Dictionary<string, Shortcut>();
     static readonly HashSet<string> Down = new HashSet<string>();
     static readonly HashSet<uint> IgnoreUntilUp = new HashSet<uint>();
+    static readonly HashSet<uint> NonModifierKeys = new HashSet<uint>();
+    static readonly HashSet<string> CancelledUntilUp = new HashSet<string>();
     static IntPtr Hook;
     static uint ThreadId;
     static bool Active;
     static bool Suspended;
 
-    class Shortcut { public uint Vk; public uint Modifiers; public int Id; public bool Bare; }
+    class Shortcut { public uint Vk; public uint Modifiers; public int Id; public bool Bare; public bool SideSpecific; }
     delegate IntPtr HookProc(int code, IntPtr message, IntPtr data);
     [StructLayout(LayoutKind.Sequential)] struct KeyboardData { public uint vk, scan, flags, time; public UIntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] struct Message { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; }
@@ -50,11 +52,20 @@ namespace MiniCode {
 
     static void Emit(object value) { lock(OutputLock) { Console.WriteLine(Json.Serialize(value)); Console.Out.Flush(); } }
     static uint LogicalKey(uint vk) { return vk == 162 || vk == 163 ? 17u : vk == 160 || vk == 161 ? 16u : vk == 164 || vk == 165 ? 18u : vk == 92 ? 91u : vk; }
+    static bool IsSideSpecificModifierVk(uint vk) { return vk == 160u || vk == 161u || vk == 162u || vk == 163u || vk == 164u || vk == 165u || vk == 92u; }
+    static bool MatchesShortcutVk(uint rawVk, Shortcut shortcut) {
+      if (shortcut.SideSpecific || IsSideSpecificModifierVk(shortcut.Vk)) return rawVk == shortcut.Vk;
+      return LogicalKey(rawVk) == shortcut.Vk;
+    }
     static uint Modifiers() {
       return ((GetAsyncKeyState(18) & 0x8000) != 0 ? 1u : 0u) | ((GetAsyncKeyState(17) & 0x8000) != 0 ? 2u : 0u)
         | ((GetAsyncKeyState(16) & 0x8000) != 0 ? 4u : 0u) | (((GetAsyncKeyState(91) | GetAsyncKeyState(92)) & 0x8000) != 0 ? 8u : 0u);
     }
-    static uint ModifierFor(uint vk) { return vk == 18 ? 1u : vk == 17 ? 2u : vk == 16 ? 4u : vk == 91 ? 8u : 0u; }
+    static uint ModifierFor(uint vk) {
+      uint logical = LogicalKey(vk);
+      return logical == 18 ? 1u : logical == 17 ? 2u : logical == 16 ? 4u : logical == 91 ? 8u : 0u;
+    }
+    static bool IsModifierVk(uint vk) { return ModifierFor(vk) != 0u; }
     static Dictionary<string, object> Target() {
       IntPtr foreground = GetForegroundWindow(); uint pid;
       uint thread = GetWindowThreadProcessId(foreground, out pid);
@@ -62,22 +73,77 @@ namespace MiniCode {
       if (!GetGUIThreadInfo(thread, ref gui)) throw new Win32Exception(Marshal.GetLastWin32Error());
       return new Dictionary<string, object> { {"foreground", foreground.ToInt64().ToString()}, {"pid", pid}, {"focus", gui.focus.ToInt64().ToString()} };
     }
+    static void CancelActiveBareShortcuts(uint timestamp) {
+      if (Down.Count == 0) return;
+      var toCancel = new List<string>();
+      foreach (var entry in Shortcuts) {
+        if (entry.Value.Bare && Down.Contains(entry.Key)) toCancel.Add(entry.Key);
+      }
+      foreach (string name in toCancel) {
+        Down.Remove(name);
+        CancelledUntilUp.Add(name);
+        Emit(new { kind="key", hotkey=name, phase="cancel", timestamp=timestamp });
+      }
+    }
     static IntPtr OnKeyboard(int code, IntPtr message, IntPtr pointer) {
       if (code < 0) return CallNextHookEx(Hook, code, message, pointer);
       KeyboardData data = (KeyboardData)Marshal.PtrToStructure(pointer, typeof(KeyboardData));
       if ((data.flags & 0x10) != 0) return CallNextHookEx(Hook, code, message, pointer);
       bool down = message.ToInt32() == 0x100 || message.ToInt32() == 0x104;
       bool up = message.ToInt32() == 0x101 || message.ToInt32() == 0x105;
-      uint vk = LogicalKey(data.vk);
-      if (IgnoreUntilUp.Contains(vk)) { if (up) IgnoreUntilUp.Remove(vk); return CallNextHookEx(Hook, code, message, pointer); }
+      uint rawVk = data.vk;
+      uint vk = LogicalKey(rawVk);
+      if (!IsModifierVk(rawVk)) {
+        if (down) {
+          NonModifierKeys.Add(rawVk);
+          // Holding a bare modifier (e.g. Ctrl / RightControl) while pressing any
+          // regular key (Ctrl+C/V/Z/S) cancels dictation and passes the chord through.
+          CancelActiveBareShortcuts(data.time);
+        } else if (up) {
+          NonModifierKeys.Remove(rawVk);
+        }
+      }
+      if (IgnoreUntilUp.Contains(rawVk) || (rawVk != 92u && IgnoreUntilUp.Contains(vk))) {
+        if (up) {
+          IgnoreUntilUp.Remove(rawVk);
+          if (rawVk != 92u) IgnoreUntilUp.Remove(vk);
+        }
+        return CallNextHookEx(Hook, code, message, pointer);
+      }
       if (Active && !Suspended && vk == 27 && down) { Emit(new { kind="escape" }); return new IntPtr(1); }
       foreach (var entry in Shortcuts) {
         Shortcut shortcut = entry.Value;
-        if (vk != shortcut.Vk) continue;
+        if (!MatchesShortcutVk(rawVk, shortcut)) continue;
+        if (shortcut.Bare) {
+          if (up) {
+            CancelledUntilUp.Remove(entry.Key);
+            if (Down.Remove(entry.Key)) Emit(new { kind="key", hotkey=entry.Key, phase="up", timestamp=data.time });
+          } else if (down && !Suspended && !CancelledUntilUp.Contains(entry.Key)
+            && NonModifierKeys.Count == 0 && (Modifiers() & ~ModifierFor(rawVk)) == shortcut.Modifiers) {
+            if (Down.Add(entry.Key)) Emit(new { kind="key", hotkey=entry.Key, phase="down", timestamp=data.time, target=Target() });
+          }
+          // Never swallow bare modifier keys; always forward to the OS so Ctrl+C/V/Z/S work normally.
+          return CallNextHookEx(Hook, code, message, pointer);
+        }
         if (up && Down.Remove(entry.Key)) { Emit(new { kind="key", hotkey=entry.Key, phase="up", timestamp=data.time }); return new IntPtr(1); }
-        if (Suspended || !down || (Modifiers() & ~ModifierFor(vk)) != shortcut.Modifiers) continue;
+        if (Suspended || !down || (Modifiers() & ~ModifierFor(rawVk)) != shortcut.Modifiers) continue;
         if (Down.Add(entry.Key)) Emit(new { kind="key", hotkey=entry.Key, phase="down", timestamp=data.time, target=Target() });
         return new IntPtr(1);
+      }
+      // If another modifier is pressed/released while a bare shortcut is held and no longer matches its modifiers, cancel it.
+      if (IsModifierVk(rawVk) && down && Down.Count > 0) {
+        uint currentModifiers = Modifiers();
+        var mismatched = new List<string>();
+        foreach (var entry in Shortcuts) {
+          Shortcut shortcut = entry.Value;
+          if (!shortcut.Bare || !Down.Contains(entry.Key)) continue;
+          if ((currentModifiers & ~ModifierFor(shortcut.Vk)) != shortcut.Modifiers) mismatched.Add(entry.Key);
+        }
+        foreach (string name in mismatched) {
+          Down.Remove(name);
+          CancelledUntilUp.Add(name);
+          Emit(new { kind="key", hotkey=name, phase="cancel", timestamp=data.time });
+        }
       }
       return CallNextHookEx(Hook, code, message, pointer);
     }
@@ -86,7 +152,8 @@ namespace MiniCode {
       foreach (string name in new [] {"hold", "toggle"}) {
         object raw = command[name]; if (raw == null) continue;
         var value = (Dictionary<string, object>)raw;
-        result[name] = new Shortcut { Vk=Convert.ToUInt32(value["vk"]), Modifiers=Convert.ToUInt32(value["modifiers"]), Bare=(bool)value["bare"], Id=id++ };
+        bool sideSpecific = value.ContainsKey("sideSpecific") && value["sideSpecific"] != null && Convert.ToBoolean(value["sideSpecific"]);
+        result[name] = new Shortcut { Vk=Convert.ToUInt32(value["vk"]), Modifiers=Convert.ToUInt32(value["modifiers"]), Bare=(bool)value["bare"], SideSpecific=sideSpecific, Id=id++ };
       }
       return result;
     }
@@ -99,15 +166,23 @@ namespace MiniCode {
       Unregister(previous);
       try { Register(next); if (Suspended) Unregister(next); }
       catch { Unregister(next); if (!Suspended) Register(previous); throw; }
-      Shortcuts.Clear(); foreach (var entry in next) Shortcuts.Add(entry.Key, entry.Value); Down.Clear();
+      Shortcuts.Clear(); foreach (var entry in next) Shortcuts.Add(entry.Key, entry.Value); Down.Clear(); CancelledUntilUp.Clear(); NonModifierKeys.Clear();
       IgnorePressedKeys();
     }
     static void IgnorePressedKeys() {
-      foreach (var entry in Shortcuts) if ((GetAsyncKeyState((int)entry.Value.Vk) & 0x8000) != 0) IgnoreUntilUp.Add(entry.Value.Vk);
+      foreach (var entry in Shortcuts) {
+        Shortcut shortcut = entry.Value;
+        if (!shortcut.SideSpecific && shortcut.Vk == 91u) {
+          if ((GetAsyncKeyState(91) & 0x8000) != 0) IgnoreUntilUp.Add(91u);
+          if ((GetAsyncKeyState(92) & 0x8000) != 0) IgnoreUntilUp.Add(92u);
+        } else if ((GetAsyncKeyState((int)shortcut.Vk) & 0x8000) != 0) {
+          IgnoreUntilUp.Add(shortcut.Vk);
+        }
+      }
     }
     static void SetSuspended(bool value) {
       if (Suspended == value) return;
-      if (value) { Unregister(Shortcuts); Suspended=true; Down.Clear(); }
+      if (value) { Unregister(Shortcuts); Suspended=true; Down.Clear(); CancelledUntilUp.Clear(); NonModifierKeys.Clear(); }
       else {
         try { Register(Shortcuts); } catch { Unregister(Shortcuts); throw; }
         IgnorePressedKeys(); Suspended=false;

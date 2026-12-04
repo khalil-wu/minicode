@@ -217,6 +217,13 @@ class RealtimeVoiceManager {
     }
     if (this.active?.record.windowInstanceId === windowInstanceId) this.active = null;
   }
+
+  getRestartBlockers() {
+    const blockers = [];
+    if (this.active) blockers.push("voice.session");
+    if (this.transfer) blockers.push("voice.transfer");
+    return blockers;
+  }
 }
 
 module.exports = { RealtimeVoiceManager };

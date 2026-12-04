@@ -2,9 +2,11 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const { isIP } = require("node:net");
 const { randomUUID } = require("node:crypto");
 const {
   MCP_ANNOTATION_BINDING_NAME,
+  MCP_ANNOTATION_WORLD_NAME,
   SITE_AUTH_WINDOW_MS,
   buildMcpAnnotationRuntimeScript,
 } = require("./mcp-annotation-runtime");
@@ -22,8 +24,9 @@ const REQUIRED_PORTS = ["navigate", "notifyMcpAppsHostContext", "notifyMcpAppsTo
 const ALLOWED_PORTS = new Set([...REQUIRED_PORTS, "applyAutofillCandidate", "getCurrentPath",
   "notifyMcpAppsMcpNotification", "prepareEnvironment", "runUserCode", "screenshot", "stop"]);
 const VISUALIZATION_RESOURCES = ["blob:", "data:", "https://persistent.oaistatic.com/plugins/visualize/",
-  "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://esm.sh", "https://fonts.bunny.net",
-  "https://fonts.googleapis.com", "https://fonts.gstatic.com", "https://unpkg.com"].join(" ");
+  "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://cdn.tailwindcss.com",
+  "https://esm.sh", "https://fonts.bunny.net", "https://fonts.googleapis.com",
+  "https://fonts.gstatic.com", "https://unpkg.com"].join(" ");
 const VISUALIZATION_PARENT_CSP = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "form-action 'none'",
   `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${VISUALIZATION_RESOURCES}`,
   `style-src 'unsafe-inline' ${VISUALIZATION_RESOURCES}`, `img-src ${VISUALIZATION_RESOURCES}`,
@@ -40,6 +43,152 @@ const originOf = url => `${url.protocol}//${url.host}`;
 const safeParseUrl = value => {
   if (typeof value !== "string" || !value) return null;
   try { return new URL(value); } catch { return null; }
+};
+const normalizeHostname = value => String(value || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+const parseIpv4Host = host => {
+  const parts = host.split(".").map(part => Number(part));
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+  return parts;
+};
+const extractIpv4FromMappedIpv6 = normalized => {
+  if (!normalized.startsWith("::ffff:")) return null;
+  const tail = normalized.slice("::ffff:".length);
+  const dotted = parseIpv4Host(tail);
+  if (dotted) return dotted;
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (!hexMatch) return null;
+  const hi = Number.parseInt(hexMatch[1], 16);
+  const lo = Number.parseInt(hexMatch[2], 16);
+  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+};
+const isLoopbackIpv4 = ipv4 => ipv4[0] === 127 || ipv4[0] === 0;
+const isPrivateIpv4 = ipv4 => {
+  const [a, b] = ipv4;
+  return a === 10
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && (b === 0 || b === 168))
+    || (a === 198 && (b === 18 || b === 19 || b === 51))
+    || (a === 203 && b === 0)
+    || a >= 224;
+};
+const isLoopbackHost = hostname => {
+  const normalized = normalizeHostname(hostname);
+  if (!normalized) return false;
+  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
+  if (isIP(normalized) === 6) {
+    if (normalized === "::1" || normalized === "::") return true;
+    const mapped = extractIpv4FromMappedIpv6(normalized);
+    if (mapped) return isLoopbackIpv4(mapped);
+    return false;
+  }
+  const ipv4 = parseIpv4Host(normalized);
+  return ipv4 ? isLoopbackIpv4(ipv4) : false;
+};
+const isPrivateNetworkHost = hostname => {
+  const normalized = normalizeHostname(hostname);
+  if (!normalized || isLoopbackHost(normalized)) return false;
+  if (
+    normalized.endsWith(".local")
+    || normalized.endsWith(".internal")
+    || normalized.endsWith(".lan")
+    || normalized.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (isIP(normalized) === 6) {
+    const mapped = extractIpv4FromMappedIpv6(normalized);
+    if (mapped) return isPrivateIpv4(mapped);
+    return normalized.startsWith("fc")
+      || normalized.startsWith("fd")
+      || /^fe[89ab]/.test(normalized)
+      || normalized.startsWith("ff")
+      || normalized.startsWith("2001:db8:");
+  }
+  const ipv4 = parseIpv4Host(normalized);
+  return ipv4 ? isPrivateIpv4(ipv4) : false;
+};
+const normalizePermissionDeclarations = input => {
+  const src = input && typeof input === "object"
+    ? (input.permissionDeclarations && typeof input.permissionDeclarations === "object"
+      ? input.permissionDeclarations
+      : input.permissions && typeof input.permissions === "object"
+        ? input.permissions
+        : input)
+    : {};
+  return {
+    "local-network": Boolean(src["local-network"] ?? src.localNetwork),
+    "loopback-network": Boolean(src["loopback-network"] ?? src.loopbackNetwork),
+  };
+};
+const normalizeAllowedOrigins = input => {
+  const rawList = Array.isArray(input)
+    ? input
+    : Array.isArray(input?.allowedOrigins)
+      ? input.allowedOrigins
+      : Array.isArray(input?.permissionDeclarations?.allowedOrigins)
+        ? input.permissionDeclarations.allowedOrigins
+        : Array.isArray(input?.permissions?.allowedOrigins)
+          ? input.permissions.allowedOrigins
+          : null;
+  if (!rawList) return null;
+  const normalized = [];
+  for (const entry of rawList) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    if (trimmed === "*") {
+      normalized.push({ wildcardAll: true });
+      continue;
+    }
+    const wildcardMatch = /^(https?|wss?):\/\/\*\.([a-z0-9.-]+)(?::(\d+))?$/i.exec(trimmed);
+    if (wildcardMatch) {
+      normalized.push({
+        protocol: `${wildcardMatch[1].toLowerCase()}:`,
+        hostSuffix: `.${wildcardMatch[2].toLowerCase()}`,
+        port: wildcardMatch[3] || "",
+      });
+      continue;
+    }
+    const parsed = safeParseUrl(trimmed);
+    if (parsed && ["http:", "https:", "ws:", "wss:"].includes(parsed.protocol)) {
+      normalized.push({
+        protocol: parsed.protocol,
+        origin: originOf(parsed),
+        hostname: normalizeHostname(parsed.hostname),
+        port: parsed.port || "",
+      });
+    }
+  }
+  return normalized;
+};
+const protocolsCompatible = (ruleProtocol, requestProtocol) => {
+  if (ruleProtocol === requestProtocol) return true;
+  if (ruleProtocol === "https:" && requestProtocol === "wss:") return true;
+  if (ruleProtocol === "http:" && requestProtocol === "ws:") return true;
+  return false;
+};
+const isOriginAllowedByList = (url, allowedOrigins) => {
+  if (!Array.isArray(allowedOrigins)) return true;
+  const reqHost = normalizeHostname(url.hostname);
+  const reqPort = url.port || "";
+  for (const rule of allowedOrigins) {
+    if (rule.wildcardAll) return true;
+    if (!protocolsCompatible(rule.protocol, url.protocol)) continue;
+    if (rule.hostSuffix) {
+      if (reqHost.endsWith(rule.hostSuffix) && (!rule.port || rule.port === reqPort)) return true;
+      continue;
+    }
+    if (rule.hostname === reqHost && rule.port === reqPort) return true;
+  }
+  return false;
+};
+const isSameFrameOrigin = (url, frameOrigin) => {
+  const frameUrl = safeParseUrl(frameOrigin);
+  if (!frameUrl) return false;
+  if (originOf(url) === frameOrigin) return true;
+  return protocolsCompatible(frameUrl.protocol, url.protocol) && url.host === frameUrl.host;
 };
 const sameDocument = (left, right) => {
   const a = safeParseUrl(left), b = safeParseUrl(right);
@@ -128,8 +277,55 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       if (!url) { callback({ cancel: true }); return; }
       const supported = ["http:", "https:", "ws:", "wss:", "data:", "blob:", "about:", `${MCP_APP_SCHEME}:`].includes(url.protocol);
       const surface = guests.get(request.webContentsId)?.surface;
-      callback({ cancel: !supported || request.resourceType === "mainFrame"
-        && (surface?.kind !== "mcp" || !sameDocument(surface.src, request.url)) });
+      if (!supported) {
+        callback({ cancel: true });
+        return;
+      }
+      if (request.resourceType === "mainFrame") {
+        callback({ cancel: surface?.kind !== "mcp" || !sameDocument(surface.src, request.url) });
+        return;
+      }
+      if (["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+        if (!surface || surface.kind !== "mcp") {
+          callback({ cancel: true });
+          return;
+        }
+        if (isSameFrameOrigin(url, surface.frameOrigin)) {
+          callback({ cancel: false });
+          return;
+        }
+        if (isLoopbackHost(url.hostname)) {
+          if (!surface.permissionDeclarations?.["loopback-network"]) {
+            recordDiagnostic(surface.id, {
+              type: "network-blocked",
+              reason: "loopback-network-denied",
+              url: request.url.slice(0, 300),
+            });
+            callback({ cancel: true });
+            return;
+          }
+        } else if (isPrivateNetworkHost(url.hostname)) {
+          if (!surface.permissionDeclarations?.["local-network"]) {
+            recordDiagnostic(surface.id, {
+              type: "network-blocked",
+              reason: "local-network-denied",
+              url: request.url.slice(0, 300),
+            });
+            callback({ cancel: true });
+            return;
+          }
+        }
+        if (surface.allowedOrigins !== null && !isOriginAllowedByList(url, surface.allowedOrigins)) {
+          recordDiagnostic(surface.id, {
+            type: "network-blocked",
+            reason: "origin-not-allowed",
+            url: request.url.slice(0, 300),
+          });
+          callback({ cancel: true });
+          return;
+        }
+      }
+      callback({ cancel: false });
     });
     isolated.protocol.handle(MCP_APP_SCHEME, request => {
       const url = safeParseUrl(request.url);
@@ -148,18 +344,39 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
   }
 
   function visualizationSession(partition) {
-    if (visualizationSessions.has(partition)) return visualizationSessions.get(partition);
+    if (visualizationSessions.has(partition)) return visualizationSessions.get(partition).session;
     const isolated = session.fromPartition(partition);
+    const onWillDownload = (event, item) => { event.preventDefault(); item.cancel(); };
     isolated.setPermissionCheckHandler(() => false);
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    isolated.on("will-download", (event, item) => { event.preventDefault(); item.cancel(); });
+    isolated.on("will-download", onWillDownload);
     isolated.webRequest.onBeforeRequest((request, callback) => {
       const url = safeParseUrl(request.url);
       if (!url) { callback({ cancel: true }); return; }
       const supported = ["http:", "https:", "ws:", "wss:", "data:", "blob:", "about:", `${VISUALIZATION_SCHEME}:`].includes(url.protocol);
       const surface = guests.get(request.webContentsId)?.surface;
-      callback({ cancel: !supported || request.resourceType === "mainFrame"
-        && (surface?.kind !== "visualization" || !sameDocument(surface.src, request.url)) });
+      if (!supported) {
+        callback({ cancel: true });
+        return;
+      }
+      if (request.resourceType === "mainFrame") {
+        callback({ cancel: surface?.kind !== "visualization" || !sameDocument(surface.src, request.url) });
+        return;
+      }
+      if (["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+        if (isLoopbackHost(url.hostname) || isPrivateNetworkHost(url.hostname)) {
+          if (surface?.id) {
+            recordDiagnostic(surface.id, {
+              type: "network-blocked",
+              reason: "visualization-local-network-denied",
+              url: request.url.slice(0, 300),
+            });
+          }
+          callback({ cancel: true });
+          return;
+        }
+      }
+      callback({ cancel: false });
     });
     isolated.protocol.handle(VISUALIZATION_SCHEME, request => {
       const url = safeParseUrl(request.url);
@@ -180,8 +397,26 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
         "Permissions-Policy": "camera=(), microphone=(), geolocation=(), clipboard-write=()",
       } });
     });
-    visualizationSessions.set(partition, isolated);
+    visualizationSessions.set(partition, { session: isolated, onWillDownload });
     return isolated;
+  }
+
+  function disposeVisualizationSession(partition) {
+    const entry = visualizationSessions.get(partition);
+    if (!entry) return;
+    const stillInUse = [...surfaces.values()].some(
+      surface => surface.kind === "visualization" && surface.partition === partition,
+    );
+    if (stillInUse) return;
+    visualizationSessions.delete(partition);
+    const { session: isolated, onWillDownload } = entry;
+    try { isolated.removeListener?.("will-download", onWillDownload); } catch {}
+    try { isolated.webRequest?.onBeforeRequest?.(null); } catch {}
+    try { isolated.setPermissionCheckHandler?.(null); } catch {}
+    try { isolated.setPermissionRequestHandler?.(null); } catch {}
+    try { isolated.protocol?.unhandle?.(VISUALIZATION_SCHEME); } catch {}
+    try { void isolated.clearStorageData?.()?.catch?.(() => {}); } catch {}
+    try { void isolated.clearCache?.()?.catch?.(() => {}); } catch {}
   }
 
   function prepareMcpApp(ownerId, frameUrl, backendUrl, options = {}) {
@@ -195,23 +430,56 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
     const connectorHash = hostMatch[1];
     const partition = `${MCP_APP_CONNECTOR_PARTITION_PREFIX}${connectorHash}`;
     const isolatedSession = getMcpSession(partition);
-    const permissionDeclarations = {
-      "local-network": Boolean(options?.permissions?.["local-network"]),
-      "loopback-network": Boolean(options?.permissions?.["loopback-network"]),
-    };
+    const permissionDeclarations = normalizePermissionDeclarations(options);
+    const allowedOrigins = normalizeAllowedOrigins(options);
     const id = randomUUID(), src = `${MCP_APP_SCHEME}://view/${id}`;
     surfaces.set(id, { kind: "mcp", id, ownerId, connectorHash, frameUrl: url.href,
-      frameOrigin: originOf(url), src, partition, session: isolatedSession, permissionDeclarations });
+      frameOrigin: originOf(url), src, partition, session: isolatedSession,
+      permissionDeclarations, allowedOrigins, annotationState: null });
     return { id, src, partition };
   }
 
-  function setMcpPermissionDeclarations(ownerId, id, permissions = {}) {
+  function buildAnnotationControlExpression(state) {
+    if (!state || typeof state !== "object") return null;
+    if (state.action === "prepareScreenshot") {
+      return "globalThis.__minicodeMcpAnnotationControl?.prepareScreenshot?.() ?? false";
+    }
+    if (state.action === "clearScreenshot") {
+      return "globalThis.__minicodeMcpAnnotationControl?.clearScreenshot?.() ?? false";
+    }
+    const sanitized = {};
+    if ("mode" in state) sanitized.mode = state.mode === "comment" || state.mode === "design" ? state.mode : "off";
+    if ("markersVisible" in state) sanitized.markersVisible = Boolean(state.markersVisible);
+    if (Array.isArray(state.markers)) sanitized.markers = state.markers;
+    return `(() => { const ctrl = globalThis.__minicodeMcpAnnotationControl; if (!ctrl) return false; ctrl.setState(${JSON.stringify(sanitized)}); return true; })()`;
+  }
+
+  async function setMcpAnnotationState(ownerId, id, state = {}) {
     const surface = surfaces.get(id);
     if (!surface || surface.kind !== "mcp" || surface.ownerId !== ownerId) return false;
-    surface.permissionDeclarations = {
-      "local-network": Boolean(permissions?.["local-network"]),
-      "loopback-network": Boolean(permissions?.["loopback-network"]),
-    };
+    if (!state || typeof state !== "object") return false;
+    surface.annotationState = { ...(surface.annotationState || {}), ...state };
+    const bound = [...guests.values()].find(entry => entry.surface === surface);
+    if (!bound || typeof bound.applyAnnotationState !== "function") {
+      return true;
+    }
+    return bound.applyAnnotationState(state);
+  }
+
+  function setMcpPermissionDeclarations(ownerId, id, declarations = {}) {
+    const surface = surfaces.get(id);
+    if (!surface || surface.kind !== "mcp" || surface.ownerId !== ownerId) return false;
+    surface.permissionDeclarations = normalizePermissionDeclarations(declarations);
+    const hasAllowedOrigins = Boolean(
+      declarations && typeof declarations === "object" && (
+        Object.prototype.hasOwnProperty.call(declarations, "allowedOrigins")
+        || Object.prototype.hasOwnProperty.call(declarations.permissionDeclarations || {}, "allowedOrigins")
+        || Object.prototype.hasOwnProperty.call(declarations.permissions || {}, "allowedOrigins")
+      )
+    );
+    if (hasAllowedOrigins) {
+      surface.allowedOrigins = normalizeAllowedOrigins(declarations);
+    }
     return true;
   }
 
@@ -252,10 +520,15 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
     const surface = surfaces.get(id);
     if (surface?.ownerId !== ownerId) return;
     surfaces.delete(id);
+    surfaceDiagnostics.delete(id);
     const queue = pendingGuests.get(surface.session);
-    if (!queue) return;
-    for (let i = queue.length - 1; i >= 0; i--) {
-      if (queue[i].surface === surface) removePending(surface.session, queue[i]);
+    if (queue) {
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (queue[i].surface === surface) removePending(surface.session, queue[i]);
+      }
+    }
+    if (surface.kind === "visualization") {
+      disposeVisualizationSession(surface.partition);
     }
   }
 
@@ -438,19 +711,29 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       guest.setWindowOpenHandler(() => ({ action: "deny" }));
       guest.on("will-navigate", (event, target) => { if (!sameDocument(surface.src, event.url ?? target)) event.preventDefault(); });
       guest.on("will-frame-navigate", event => {
-        const protocol = safeParseUrl(event.url)?.protocol;
-        const allowed = event.isMainFrame ? sameDocument(surface.src, event.url)
+        const parsed = safeParseUrl(event.url);
+        const protocol = parsed?.protocol;
+        let allowed = event.isMainFrame ? sameDocument(surface.src, event.url)
           : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
+        if (allowed && !event.isMainFrame && surface.kind === "visualization" && (protocol === "http:" || protocol === "https:")) {
+          if (isLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname)) allowed = false;
+        }
         if (!allowed) event.preventDefault();
       });
       guest.on("will-redirect", (event, target) => {
         const url = event.url ?? target;
-        const protocol = safeParseUrl(url)?.protocol;
-        const allowed = event.isMainFrame ? sameDocument(surface.src, url)
+        const parsed = safeParseUrl(url);
+        const protocol = parsed?.protocol;
+        let allowed = event.isMainFrame ? sameDocument(surface.src, url)
           : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
+        if (allowed && !event.isMainFrame && surface.kind === "visualization" && (protocol === "http:" || protocol === "https:")) {
+          if (isLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname)) allowed = false;
+        }
         if (!allowed) event.preventDefault();
       });
       let debuggerAttached = false;
+      const isolatedContextIds = new Set();
+      const isolatedContextByFrame = new Map();
       const attachMcpAnnotationRuntime = () => {
         if (surface.kind !== "mcp" || guest.isDestroyed?.()) return;
         let dbg = null;
@@ -461,18 +744,127 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
           debuggerAttached = true;
           const scriptSource = buildMcpAnnotationRuntimeScript();
           const sendCmd = (method, params) => {
-            if (guest.isDestroyed?.()) return Promise.resolve();
-            try { return dbg.sendCommand(method, params); } catch { return Promise.resolve(); }
+            if (guest.isDestroyed?.()) return Promise.resolve(null);
+            try { return Promise.resolve(dbg.sendCommand(method, params)); } catch { return Promise.resolve(null); }
+          };
+          const selectTargetFrameId = (frameTree) => {
+            if (!frameTree || typeof frameTree !== "object") return null;
+            const child = Array.isArray(frameTree.childFrames) ? frameTree.childFrames[0] : null;
+            return child?.frame?.id || frameTree.frame?.id || null;
+          };
+          const injectIntoFrameIsolatedWorld = async (frameId) => {
+            if (!frameId || guest.isDestroyed?.()) return null;
+            const created = await sendCmd("Page.createIsolatedWorld", {
+              frameId,
+              worldName: MCP_ANNOTATION_WORLD_NAME,
+              grantUniveralAccess: false,
+            });
+            const contextId = created?.executionContextId;
+            if (typeof contextId !== "number") return null;
+            isolatedContextIds.add(contextId);
+            isolatedContextByFrame.set(frameId, contextId);
+            await sendCmd("Runtime.evaluate", {
+              expression: scriptSource,
+              contextId,
+              includeCommandLineAPI: false,
+            });
+            if (surface.annotationState) {
+              const expr = buildAnnotationControlExpression(surface.annotationState);
+              if (expr) {
+                await sendCmd("Runtime.evaluate", {
+                  expression: expr,
+                  contextId,
+                  includeCommandLineAPI: false,
+                  returnByValue: true,
+                });
+              }
+            }
+            return contextId;
+          };
+          const ensureIsolatedContext = async () => {
+            if (isolatedContextIds.size > 0) {
+              return [...isolatedContextIds].at(-1);
+            }
+            const treeRes = await sendCmd("Page.getFrameTree");
+            const frameId = selectTargetFrameId(treeRes?.frameTree);
+            if (!frameId) return null;
+            return injectIntoFrameIsolatedWorld(frameId);
+          };
+          bound.applyAnnotationState = async (state) => {
+            const expr = buildAnnotationControlExpression(state);
+            if (!expr || guest.isDestroyed?.()) return false;
+            const contextId = await ensureIsolatedContext();
+            if (typeof contextId !== "number") return false;
+            const evalRes = await sendCmd("Runtime.evaluate", {
+              expression: expr,
+              contextId,
+              includeCommandLineAPI: false,
+              returnByValue: true,
+            });
+            return Boolean(evalRes?.result?.value ?? true);
           };
           void Promise.resolve()
             .then(() => sendCmd("Runtime.enable"))
-            .then(() => sendCmd("Runtime.addBinding", { name: MCP_ANNOTATION_BINDING_NAME }))
+            .then(() => sendCmd("Runtime.addBinding", {
+              name: MCP_ANNOTATION_BINDING_NAME,
+              executionContextName: MCP_ANNOTATION_WORLD_NAME,
+            }))
             .then(() => sendCmd("Page.enable"))
-            .then(() => sendCmd("Page.addScriptToEvaluateOnNewDocument", { source: scriptSource }))
-            .then(() => sendCmd("Runtime.evaluate", { expression: scriptSource, includeCommandLineAPI: false }))
+            .then(() => sendCmd("Page.addScriptToEvaluateOnNewDocument", {
+              source: scriptSource,
+              worldName: MCP_ANNOTATION_WORLD_NAME,
+            }))
+            .then(() => sendCmd("Page.getFrameTree"))
+            .then(treeRes => {
+              const frameId = selectTargetFrameId(treeRes?.frameTree);
+              return frameId ? injectIntoFrameIsolatedWorld(frameId) : null;
+            })
             .catch(() => {});
           dbg.on("message", (_dbgEvent, method, params) => {
+            if (method === "Runtime.executionContextCreated") {
+              const ctx = params?.context;
+              if (ctx && ctx.name === MCP_ANNOTATION_WORLD_NAME && typeof ctx.id === "number") {
+                isolatedContextIds.add(ctx.id);
+                const frameId = ctx.auxData?.frameId;
+                if (frameId) isolatedContextByFrame.set(frameId, ctx.id);
+              }
+              return;
+            }
+            if (method === "Runtime.executionContextDestroyed") {
+              const destroyedId = params?.executionContextId;
+              if (typeof destroyedId === "number") {
+                isolatedContextIds.delete(destroyedId);
+                for (const [fId, cId] of isolatedContextByFrame) {
+                  if (cId === destroyedId) isolatedContextByFrame.delete(fId);
+                }
+              }
+              return;
+            }
+            if (method === "Runtime.executionContextsCleared") {
+              isolatedContextIds.clear();
+              isolatedContextByFrame.clear();
+              return;
+            }
+            if (method === "Page.frameNavigated") {
+              const frameId = params?.frame?.id;
+              if (frameId && params?.frame?.parentId) {
+                void injectIntoFrameIsolatedWorld(frameId).catch(() => {});
+              }
+              return;
+            }
             if (method !== "Runtime.bindingCalled" || params?.name !== MCP_ANNOTATION_BINDING_NAME) return;
+            // Enforce isolated-world provenance so untrusted main-world page code cannot forge host events.
+            if (
+              typeof params?.executionContextId !== "number"
+              || !isolatedContextIds.has(params.executionContextId)
+            ) {
+              recordDiagnostic(surface.id, {
+                type: "annotation-bridge-rejected",
+                reason: "non_isolated_execution_context",
+                executionContextId: params?.executionContextId ?? null,
+              });
+              return;
+            }
             let parsed;
             try { parsed = JSON.parse(String(params.payload || "{}")); } catch { return; }
             if (!parsed || typeof parsed !== "object") return;
@@ -492,6 +884,8 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       };
       attachMcpAnnotationRuntime();
       guest.once("destroyed", () => {
+        isolatedContextIds.clear();
+        isolatedContextByFrame.clear();
         if (debuggerAttached) {
           try {
             if (!guest.isDestroyed?.() && guest.debugger?.isAttached?.()) {
@@ -501,6 +895,9 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
         }
         guests.delete(guest.id);
         userActivations.delete(guest);
+        if (surface.kind === "visualization" && !surfaces.has(surface.id)) {
+          disposeVisualizationSession(surface.partition);
+        }
       });
     };
     owner.on("will-attach-webview", onWillAttachWebview);
@@ -547,6 +944,7 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       release,
       clearData: clearMcpAppData,
       setPermissionDeclarations: setMcpPermissionDeclarations,
+      setAnnotationState: setMcpAnnotationState,
       getDiagnostics: getSurfaceDiagnostics,
     },
     visualizations: {
@@ -554,6 +952,7 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       release,
       consumeUserGesture,
       getDiagnostics: getSurfaceDiagnostics,
+      getActiveSessionCount: () => visualizationSessions.size,
       registration: () => ({ messagePorts: true, ordinaryVisualization: true }),
     },
   };

@@ -569,3 +569,201 @@ test("actual Command Prompt PTY executes input from the cold selected setting", 
 test("actual Git Bash PTY executes Source login interactive command from the cold setting", { skip: process.platform !== "win32" }, async (t) => {
   await realShellRoundtrip(t, "gitBash");
 });
+
+test("high-throughput PTY output batches IPC chunks, preserves exact cursor continuity, bounds chunked scrollback, and flushes cleanly on exit", async (t) => {
+  let onData;
+  let onExit;
+  let pausedCount = 0;
+  let resumedCount = 0;
+  const sent = [];
+  manager.init({
+    pty: {
+      spawn: () => ({
+        pid: 8842,
+        process: "sh",
+        write: () => {},
+        resize: () => {},
+        kill: () => { onExit?.({ exitCode: 0 }); },
+        pause: () => { pausedCount += 1; },
+        resume: () => { resumedCount += 1; },
+        onData: (cb) => { onData = cb; },
+        onExit: (cb) => { onExit = cb; },
+      }),
+    },
+    sanitizedPtyEnv: () => ({}),
+    assertTrustedPath: (cwd) => cwd,
+    getWindowByInstanceId: () => ({
+      isDestroyed: () => false,
+      webContents: { send: (channel, payload) => sent.push({ channel, payload }) },
+    }),
+    outputBatchMs: 20,
+    outputBatchFlushChars: 64 * 1024,
+    immediateBurstChunks: 2,
+  });
+
+  const conversationId = "conv_perf12_batch";
+  const spawned = manager.spawnSession(process.cwd(), conversationId, "perf-window");
+  t.after(async () => {
+    await manager.killSession(spawned.session_id, conversationId, "perf-window");
+  });
+
+  // Emit 300 rapid chunks (each 100 chars = 30,000 chars total)
+  let expected = "";
+  for (let i = 0; i < 300; i += 1) {
+    const chunk = `L${String(i).padStart(4, "0")}:${"x".repeat(94)}`;
+    expected += chunk;
+    onData(chunk);
+  }
+  // Before the 20ms batch timer fires, only the 2 immediate burst chunks should have been sent (dramatic IPC reduction)
+  const sentBeforeFlush = sent.filter(entry => entry.channel === "minicode:pty:data");
+  assert.equal(sentBeforeFlush.length, 2);
+
+  // Wait for 16-20ms batch flush
+  await new Promise(resolve => setTimeout(resolve, 45));
+  const dataEvents = sent.filter(entry => entry.channel === "minicode:pty:data").map(entry => entry.payload);
+  assert.ok(dataEvents.length <= 5, `expected <= 5 batched IPC messages for 300 chunks, got ${dataEvents.length}`);
+  let reassembled = "";
+  let cursor = 0;
+  for (const event of dataEvents) {
+    assert.equal(event.startCursor, cursor);
+    assert.equal(event.endCursor, cursor + event.data.length);
+    cursor = event.endCursor;
+    reassembled += event.data;
+  }
+  assert.equal(reassembled, expected);
+
+  // Trigger high-water backpressure (> 256KB = 262,144 chars) and verify genuine async pause/drain/resume
+  const huge = "Z".repeat(270_000) + "TAIL_MARKER";
+  const countBeforeHuge = sent.filter(entry => entry.channel === "minicode:pty:data").length;
+  onData(huge);
+  // pause() must remain active synchronously rather than being immediately undone by a full sync flush
+  assert.equal(pausedCount, 1);
+  assert.equal(resumedCount, 0);
+  assert.equal(sent.filter(entry => entry.channel === "minicode:pty:data").length, countBeforeHuge);
+
+  // Wait for frame-capped (64KB/tick) async draining to bring pendingChars <= lowWater (64KB) and complete
+  const drainDeadline = Date.now() + 2000;
+  while (Date.now() < drainDeadline) {
+    const currentData = sent.filter(entry => entry.channel === "minicode:pty:data").map(entry => entry.payload);
+    const totalCursor = currentData.length ? currentData.at(-1).endCursor : 0;
+    if (totalCursor >= expected.length + huge.length && resumedCount >= 1) break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(pausedCount, 1);
+  assert.equal(resumedCount, 1);
+  const allAfterHuge = sent.filter(entry => entry.channel === "minicode:pty:data").map(entry => entry.payload);
+  const hugeFrames = allAfterHuge.slice(countBeforeHuge);
+  assert.ok(hugeFrames.length >= 4, `expected multi-frame 64KB draining for 270KB payload, got ${hugeFrames.length}`);
+  assert.ok(hugeFrames.every(frame => frame.data.length <= 64 * 1024), "every async frame must stay within 64KB cap");
+  let fullCursor = 0;
+  let fullStream = "";
+  for (const frame of allAfterHuge) {
+    assert.equal(frame.startCursor, fullCursor);
+    assert.equal(frame.endCursor, fullCursor + frame.data.length);
+    fullCursor = frame.endCursor;
+    fullStream += frame.data;
+  }
+  assert.equal(fullStream, expected + huge);
+
+  const snap = manager.snapshotSession(spawned.session_id, 200_000, conversationId, "perf-window");
+  assert.equal(snap.output.length, 200_000);
+  assert.equal(snap.output.endsWith("TAIL_MARKER"), true);
+  assert.equal(snap.output_end_cursor, expected.length + huge.length);
+
+  // Queued output emitted right before onExit must flush strictly BEFORE the exit banner and minicode:pty:exit
+  onData("pre-exit-1");
+  onData("pre-exit-2");
+  onData("pre-exit-3");
+  onExit({ exitCode: 0 });
+  const exitIndex = sent.findIndex(entry => entry.channel === "minicode:pty:exit");
+  assert.ok(exitIndex > 0);
+  const allDataBeforeExit = sent.slice(0, exitIndex).filter(e => e.channel === "minicode:pty:data").map(e => e.payload.data).join("");
+  assert.ok(allDataBeforeExit.includes("pre-exit-1pre-exit-2pre-exit-3\r\n[Process exited with code 0]\r\n"));
+  assert.equal(manager.acknowledgeExitedSession(spawned.session_id, conversationId, "perf-window"), true);
+});
+
+test("restartSession accepts an optional cwd override, validates directory existence before replacing, and preserves 2-arg compatibility", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-pty-restart-cwd-"));
+  const oldDir = path.join(root, "deleted-worktree");
+  const restoredDir = path.join(root, "restored-worktree");
+  const secondDir = path.join(root, "second-worktree");
+  const notADir = path.join(root, "regular-file.txt");
+  fs.mkdirSync(oldDir);
+  fs.mkdirSync(restoredDir);
+  fs.mkdirSync(secondDir);
+  fs.writeFileSync(notADir, "file");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const spawnedCwds = [];
+  let pid = 700;
+  manager.init({
+    pty: {
+      spawn: (_shell, _args, opts) => {
+        spawnedCwds.push(opts.cwd);
+        let onExitCb;
+        return {
+          pid: pid++,
+          process: "sh",
+          write: () => {},
+          resize: () => {},
+          kill: () => { onExitCb?.({ exitCode: 0 }); },
+          onData: () => {},
+          onExit: (cb) => { onExitCb = cb; },
+        };
+      },
+    },
+    sanitizedPtyEnv: () => ({}),
+    assertTrustedPath: (cwd) => {
+      if (cwd.includes("untrusted")) throw new Error("Untrusted cwd");
+      return cwd;
+    },
+    getWindowByInstanceId: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
+  });
+
+  const conv = "conv_restart_override";
+  const initial = manager.spawnSession(oldDir, conv, "win-restart");
+  t.after(async () => {
+    await manager.killConversation(conv, false, "win-restart");
+  });
+
+  // Simulate old worktree deleted on disk
+  fs.rmSync(oldDir, { recursive: true, force: true });
+
+  // Missing directory or file path rejects BEFORE killing the existing session
+  await assert.rejects(
+    () => manager.restartSession(initial.session_id, conv, "win-restart", { cwd: path.join(root, "missing-dir") }),
+    /does not exist/,
+  );
+  await assert.rejects(
+    () => manager.restartSession(initial.session_id, conv, "win-restart", notADir),
+    /not a directory/,
+  );
+  await assert.rejects(
+    () => manager.restartSession(initial.session_id, conv, "win-restart", { cwd: path.join(root, "untrusted") }),
+    /Untrusted cwd/,
+  );
+  assert.deepEqual(
+    manager.listSessions(conv, undefined, "win-restart").map(s => s.session_id),
+    [initial.session_id],
+  );
+
+  // Valid { cwd } override switches to restored worktree
+  const replaced = await manager.restartSession(initial.session_id, conv, "win-restart", { cwd: restoredDir });
+  assert.notEqual(replaced.session_id, initial.session_id);
+  assert.equal(replaced.cwd, restoredDir);
+
+  // Valid string cwd override also works
+  const replacedAgain = await manager.restartSession(replaced.session_id, conv, "win-restart", secondDir);
+  assert.equal(replacedAgain.cwd, secondDir);
+
+  // Legacy 2-arg call (no options) preserves current session cwd
+  const kept = await manager.restartSession(replacedAgain.session_id, conv, "win-restart");
+  assert.equal(kept.cwd, secondDir);
+  assert.deepEqual(spawnedCwds, [oldDir, restoredDir, secondDir, secondDir]);
+
+  // Preload + IPC wiring forwards optional 3rd restart parameter while preserving 2-arg invocation
+  const preloadSrc = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
+  const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  assert.match(preloadSrc, /restart:\s*\(sessionId,\s*conversationId,\s*options\)\s*=>/);
+  assert.match(ipcSrc, /ipcMain\.handle\("minicode:pty:restart",[\s\S]*?\(_event,\s*sessionId,\s*conversationId,\s*options\)\s*=>/);
+});

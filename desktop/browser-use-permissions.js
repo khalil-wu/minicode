@@ -1,16 +1,96 @@
 "use strict";
 
+const fs = require("node:fs");
+const path = require("node:path");
+
 const RESOURCES = ["origin", "download", "upload", "fullCdp", "webMcp"];
 const POLICY_KEYS = { origin: "access", download: "downloads", upload: "uploads", fullCdp: "full_cdp_access" };
 const APPROVAL_KEYS = { origin: "approvalMode", download: "downloadApprovalMode", upload: "uploadApprovalMode" };
+const HISTORY_APPROVAL_MODES = ["alwaysAsk", "neverAsk", "disabled"];
+const ACTION_APPROVAL_MODES = ["alwaysAsk", "neverAsk"];
 
 function defaultBrowserUsePermissions() {
   return {
     approvalMode: "alwaysAsk", downloadApprovalMode: "alwaysAsk", uploadApprovalMode: "alwaysAsk",
-    iabHistoryApprovalMode: "alwaysAsk", fullCdpAccessEnabled: false, webMcpEnabled: true,
+    iabHistoryApprovalMode: "alwaysAsk", chromeHistoryApprovalMode: "alwaysAsk",
+    fullCdpAccessEnabled: false, fullCdpApprovalMode: "alwaysAsk", webMcpEnabled: true,
     defaultOriginPolicy: {}, origins: {},
     rules: Object.fromEntries(RESOURCES.map(resource => [resource, { allowed: [], denied: [] }])),
   };
+}
+
+function readBrowserUseRequirements({
+  env = process.env,
+  managedSettingsDir = env?.MINICODE_MANAGED_SETTINGS_DIR || "",
+  requirementsFile = env?.MINICODE_REQUIREMENTS_FILE || "",
+} = {}) {
+  let allowGlobalPersistentApproval = true;
+  let allowFullCdp = true;
+
+  if (typeof managedSettingsDir === "string" && managedSettingsDir.trim()) {
+    const dir = managedSettingsDir.trim();
+    for (const fileName of ["managed-settings.json", "settings.json", "requirements.json"]) {
+      const candidate = path.join(dir, fileName);
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        if (!parsed || typeof parsed !== "object") continue;
+        const section = parsed.browserUse ?? parsed.browser_use ?? parsed.requirements?.browserUse ?? parsed.requirements?.browser_use ?? parsed;
+        if (section?.allowGlobalPersistentApproval === false || section?.allow_global_persistent_approval === false) {
+          allowGlobalPersistentApproval = false;
+        }
+        if (section?.allowFullCdp === false || section?.allow_full_cdp === false || section?.allow_full_cdp_access === false) {
+          allowFullCdp = false;
+        }
+      } catch {
+        // Ignore unreadable/malformed managed policy file
+      }
+    }
+  }
+
+  if (typeof requirementsFile === "string" && requirementsFile.trim() && fs.existsSync(requirementsFile.trim())) {
+    try {
+      const raw = fs.readFileSync(requirementsFile.trim(), "utf8");
+      if (/^\s*allow_global_persistent_approval\s*=\s*false\b/m.test(raw)) {
+        allowGlobalPersistentApproval = false;
+      }
+      if (/^\s*(?:allow_full_cdp|allow_full_cdp_access)\s*=\s*false\b/m.test(raw)) {
+        allowFullCdp = false;
+      }
+    } catch {
+      // Ignore unreadable requirements file
+    }
+  }
+
+  return { allowGlobalPersistentApproval, allowFullCdp };
+}
+
+function normalizeBrowserUseRequirements(requirements) {
+  if (!requirements || typeof requirements !== "object") {
+    return { allowGlobalPersistentApproval: true, allowFullCdp: true };
+  }
+  const section = requirements.browserUse ?? requirements.browser_use ?? requirements;
+  return {
+    allowGlobalPersistentApproval:
+      section?.allowGlobalPersistentApproval !== false
+      && section?.allow_global_persistent_approval !== false,
+    allowFullCdp:
+      section?.allowFullCdp !== false
+      && section?.allow_full_cdp !== false
+      && section?.allow_full_cdp_access !== false,
+  };
+}
+
+function assertGlobalPersistentApprovalAllowed(policy) {
+  if (!policy.allowGlobalPersistentApproval) {
+    throw new Error("Global persistent Browser Use approvals are disabled by enterprise policy.");
+  }
+}
+
+function assertFullCdpAllowed(policy) {
+  if (!policy.allowFullCdp) {
+    throw new Error("Full CDP access is disabled by enterprise policy.");
+  }
 }
 
 function parseOriginPattern(value) {
@@ -60,9 +140,16 @@ function matchesOriginPattern(pattern, value) {
 }
 
 function permissionDocument(settings) {
-  const document = settings.browserUse ?? defaultBrowserUsePermissions();
-  for (const key of [...Object.values(APPROVAL_KEYS), "iabHistoryApprovalMode"]) {
-    const values = key === "iabHistoryApprovalMode" ? ["alwaysAsk", "neverAsk", "disabled"] : ["alwaysAsk", "neverAsk"];
+  const raw = settings.browserUse ?? defaultBrowserUsePermissions();
+  const document = (raw.chromeHistoryApprovalMode === undefined || raw.fullCdpApprovalMode === undefined)
+    ? {
+      ...raw,
+      chromeHistoryApprovalMode: raw.chromeHistoryApprovalMode ?? "alwaysAsk",
+      fullCdpApprovalMode: raw.fullCdpApprovalMode ?? "alwaysAsk",
+    }
+    : raw;
+  for (const key of [...Object.values(APPROVAL_KEYS), "fullCdpApprovalMode", "iabHistoryApprovalMode", "chromeHistoryApprovalMode"]) {
+    const values = key.endsWith("HistoryApprovalMode") ? HISTORY_APPROVAL_MODES : ACTION_APPROVAL_MODES;
     if (!values.includes(document[key])) throw new Error(`Saved Browser Use ${key} is invalid.`);
   }
   if (typeof document.fullCdpAccessEnabled !== "boolean" || typeof document.webMcpEnabled !== "boolean") {
@@ -77,7 +164,7 @@ function permissionDocument(settings) {
   }
   for (const policy of [document.defaultOriginPolicy, ...Object.values(document.origins)]) {
     if (!policy || typeof policy !== "object" || Object.entries(policy).some(([key, value]) =>
-      !Object.values(POLICY_KEYS).includes(key) || !["allow", "deny"].includes(value))) {
+      !Object.values(POLICY_KEYS).includes(key) || !["allow", "deny", "ask"].includes(value))) {
       throw new Error("Saved Browser Use origin policy is invalid.");
     }
   }
@@ -94,66 +181,97 @@ function configuredPolicy(document, value, resource) {
     canonicalKey: parseOriginPattern(pattern).canonicalKey }));
   const counts = new Map();
   for (const { canonicalKey } of entries) counts.set(canonicalKey, (counts.get(canonicalKey) ?? 0) + 1);
+  let askMatched = false;
   let permissive;
   for (const entry of entries) {
     if (!matchesOriginPattern(entry.pattern, value)) continue;
     if (entry.policy[key] === "deny") return "deny";
+    if (entry.policy[key] === "ask") {
+      askMatched = true;
+      continue;
+    }
     if (counts.get(entry.canonicalKey) === 1 && entry.policy[key] != null) permissive = entry.policy[key];
   }
+  if (askMatched) return "ask";
   return permissive ?? document.defaultOriginPolicy[key] ?? null;
 }
 
-function browserUseDecision(document, value, resource) {
-  if (resource === "history") return document.iabHistoryApprovalMode === "disabled" ? "deny"
-    : document.iabHistoryApprovalMode === "neverAsk" ? "allow" : "ask";
+function historyDecision(mode, policy) {
+  if (mode === "disabled") return "deny";
+  if (mode === "neverAsk") return policy.allowGlobalPersistentApproval ? "allow" : "ask";
+  return "ask";
+}
+
+function browserUseDecision(document, value, resource, requirements) {
+  const policy = normalizeBrowserUseRequirements(requirements);
+  if (resource === "history") return historyDecision(document.iabHistoryApprovalMode, policy);
+  if (resource === "chromeHistory") return historyDecision(document.chromeHistoryApprovalMode ?? "alwaysAsk", policy);
   if (!RESOURCES.includes(resource)) throw new Error("Unsupported Browser Use permission resource.");
   if (!URL.parse(value) || !["http:", "https:"].includes(new URL(value).protocol)) return "deny";
   if (configuredPolicy(document, value, "origin") === "deny") return "deny";
-  if (resource === "fullCdp" && !document.fullCdpAccessEnabled) return "deny";
+  if (resource === "fullCdp" && (!document.fullCdpAccessEnabled || !policy.allowFullCdp)) return "deny";
   const rules = document.rules[resource];
   if (rules.denied.some(pattern => matchesOriginPattern(pattern, value))) return "deny";
-  if (configuredPolicy(document, value, resource) === "deny") return "deny";
+  const sitePolicy = configuredPolicy(document, value, resource);
+  if (sitePolicy === "deny") return "deny";
   if (rules.allowed.some(pattern => matchesOriginPattern(pattern, value))) return "allow";
   if (resource === "webMcp") return document.webMcpEnabled ? "allow" : "deny";
-  if (resource === "fullCdp") return "ask";
-  return document[APPROVAL_KEYS[resource]] === "neverAsk" ? "allow" : "ask";
+  if (sitePolicy === "ask") return "ask";
+  if (resource === "fullCdp") {
+    return document.fullCdpApprovalMode === "neverAsk" && policy.allowGlobalPersistentApproval ? "allow" : "ask";
+  }
+  return document[APPROVAL_KEYS[resource]] === "neverAsk" && policy.allowGlobalPersistentApproval ? "allow" : "ask";
 }
 
-function defaultValue(document, resource) {
+function defaultValue(document, resource, requirements) {
+  const policy = normalizeBrowserUseRequirements(requirements);
   if (resource === "webMcp") return document.webMcpEnabled ? "allow" : "block";
+  if (resource === "fullCdp" && (!document.fullCdpAccessEnabled || !policy.allowFullCdp)) return "block";
   if (document.defaultOriginPolicy[POLICY_KEYS[resource]] === "deny") return "block";
-  return resource === "fullCdp" ? "allow" : document[APPROVAL_KEYS[resource]] === "neverAsk" ? "allow" : "ask";
+  if (resource === "fullCdp") {
+    return document.fullCdpApprovalMode === "neverAsk" && policy.allowGlobalPersistentApproval ? "allow" : "ask";
+  }
+  return document[APPROVAL_KEYS[resource]] === "neverAsk" && policy.allowGlobalPersistentApproval ? "allow" : "ask";
 }
 
 function siteValue(document, pattern, resource) {
   const rules = document.rules[resource];
   if (rules.denied.includes(pattern) || document.origins[pattern]?.[POLICY_KEYS[resource]] === "deny") return "block";
   if (rules.allowed.includes(pattern)) return "allow";
-  if (document.origins[pattern]?.[POLICY_KEYS[resource]] === "allow") return resource === "fullCdp" ? "allow" : "ask";
+  if (["ask", "allow"].includes(document.origins[pattern]?.[POLICY_KEYS[resource]])) return "ask";
   return "default";
 }
 
-function browserUseState(document) {
+function browserUseState(document, requirements) {
+  const policy = normalizeBrowserUseRequirements(requirements);
   const patterns = new Set(Object.keys(document.origins));
   for (const rules of Object.values(document.rules)) for (const pattern of [...rules.allowed, ...rules.denied]) patterns.add(pattern);
+  const effectiveHistoryMode = (mode) => mode === "neverAsk" && !policy.allowGlobalPersistentApproval ? "alwaysAsk" : mode;
   return {
-    iabHistoryApprovalMode: document.iabHistoryApprovalMode, fullCdpAccessEnabled: document.fullCdpAccessEnabled,
+    iabHistoryApprovalMode: effectiveHistoryMode(document.iabHistoryApprovalMode),
+    chromeHistoryApprovalMode: effectiveHistoryMode(document.chromeHistoryApprovalMode ?? "alwaysAsk"),
+    fullCdpAccessEnabled: Boolean(document.fullCdpAccessEnabled && policy.allowFullCdp),
     webMcpEnabled: document.webMcpEnabled,
-    defaults: Object.fromEntries(RESOURCES.map(resource => [resource, defaultValue(document, resource)])),
+    defaults: Object.fromEntries(RESOURCES.map(resource => [resource, defaultValue(document, resource, policy)])),
     sites: [...patterns].sort().map(origin => ({ origin, values: Object.fromEntries(RESOURCES.map(resource => [resource, siteValue(document, origin, resource)])) })),
   };
 }
 
-function updateBrowserUsePermissions(document, request) {
-  const next = structuredClone(document);
+function updateBrowserUsePermissions(document, request, requirements) {
+  const policy = normalizeBrowserUseRequirements(requirements);
+  const next = structuredClone(permissionDocument({ browserUse: document }));
   if (request.operation === "preferences") {
     for (const key of ["fullCdpAccessEnabled", "webMcpEnabled"]) if (request[key] !== undefined) {
       if (typeof request[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
+      if (key === "fullCdpAccessEnabled" && request[key] === true) assertFullCdpAllowed(policy);
       next[key] = request[key];
     }
-    if (request.iabHistoryApprovalMode !== undefined) {
-      if (!["alwaysAsk", "neverAsk", "disabled"].includes(request.iabHistoryApprovalMode)) throw new Error("Unsupported browser history approval mode.");
-      next.iabHistoryApprovalMode = request.iabHistoryApprovalMode;
+    for (const key of ["iabHistoryApprovalMode", "chromeHistoryApprovalMode"]) {
+      if (request[key] !== undefined) {
+        if (!HISTORY_APPROVAL_MODES.includes(request[key])) throw new Error("Unsupported browser history approval mode.");
+        if (request[key] === "neverAsk") assertGlobalPersistentApprovalAllowed(policy);
+        next[key] = request[key];
+      }
     }
     return next;
   }
@@ -162,8 +280,11 @@ function updateBrowserUsePermissions(document, request) {
     assertValue(resource, value, false);
     if (resource === "webMcp") next.webMcpEnabled = value === "allow";
     else {
+      if (value === "allow") assertGlobalPersistentApprovalAllowed(policy);
+      if (resource === "fullCdp" && value !== "block") assertFullCdpAllowed(policy);
       next.defaultOriginPolicy[POLICY_KEYS[resource]] = value === "block" ? "deny" : "allow";
       if (APPROVAL_KEYS[resource]) next[APPROVAL_KEYS[resource]] = value === "allow" ? "neverAsk" : "alwaysAsk";
+      if (resource === "fullCdp") next.fullCdpApprovalMode = value === "allow" ? "neverAsk" : "alwaysAsk";
     }
     return next;
   }
@@ -181,9 +302,6 @@ function updateBrowserUsePermissions(document, request) {
   if (request.operation !== "site") throw new Error("Unsupported Browser Use permission operation.");
   for (const [resource, value] of Object.entries(request.values)) {
     assertValue(resource, value, true);
-    if (value === "ask" && APPROVAL_KEYS[resource] && next[APPROVAL_KEYS[resource]] === "neverAsk") {
-      throw new Error("A site cannot require approval while the default always allows this action.");
-    }
     const rules = next.rules[resource];
     rules.allowed = rules.allowed.filter(pattern => pattern !== origin);
     rules.denied = rules.denied.filter(pattern => pattern !== origin);
@@ -191,7 +309,9 @@ function updateBrowserUsePermissions(document, request) {
     if (key) {
       next.origins[origin] ??= {};
       if (value === "default") delete next.origins[origin][key];
-      else next.origins[origin][key] = value === "block" ? "deny" : "allow";
+      else if (value === "block") next.origins[origin][key] = "deny";
+      else if (value === "ask") next.origins[origin][key] = "ask";
+      else next.origins[origin][key] = "allow";
       if (!Object.keys(next.origins[origin]).length) delete next.origins[origin];
     }
     if (value === "allow") rules.allowed.push(origin);
@@ -201,10 +321,10 @@ function updateBrowserUsePermissions(document, request) {
 }
 
 function assertValue(resource, value, site) {
-  if (!RESOURCES.includes(resource) || ![...(site ? ["default"] : []), "allow", "block", ...(APPROVAL_KEYS[resource] ? ["ask"] : [])].includes(value)) {
+  if (!RESOURCES.includes(resource) || ![...(site ? ["default"] : []), "allow", "block", ...(resource !== "webMcp" ? ["ask"] : [])].includes(value)) {
     throw new Error("Unsupported Browser Use permission setting.");
   }
 }
 
 module.exports = { RESOURCES, defaultBrowserUsePermissions, parseOriginPattern, matchesOriginPattern, permissionDocument,
-  browserUseDecision, browserUseState, updateBrowserUsePermissions };
+  browserUseDecision, browserUseState, updateBrowserUsePermissions, readBrowserUseRequirements, normalizeBrowserUseRequirements };

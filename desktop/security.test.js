@@ -39,8 +39,8 @@ test("runtime bootstrap accepts the owned main frame before URL commit and rejec
     { sender: webContents, senderFrame: { url: "" } },
     { sender: { mainFrame }, senderFrame: mainFrame },
   ]) {
-    assert.throws(() => bootstrap(foreign), { code: "ERR_UNTRUSTED_IPC_SENDER" });
-    assert.equal(foreign.returnValue, undefined);
+    assert.doesNotThrow(() => bootstrap(foreign));
+    assert.equal(foreign.returnValue, null);
   }
   const consumed = { sender: webContents, senderFrame: mainFrame };
   listeners.get("minicode:window:initialNavigation:consume")(consumed);
@@ -50,7 +50,96 @@ test("runtime bootstrap accepts the owned main frame before URL commit and rejec
   assert.deepEqual({ ...event.returnValue }, { ...runtime, initialNavigation: null });
   assert.equal(Object.hasOwn(runtime, "initialNavigation"), false);
   win.isDestroyed = () => true;
-  assert.throws(() => bootstrap(event), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const destroyedEvent = { sender: webContents, senderFrame: mainFrame };
+  assert.doesNotThrow(() => bootstrap(destroyedEvent));
+  assert.equal(destroyedEvent.returnValue, null);
+});
+
+test("sync IPC channels always assign fallback returnValue on untrusted sender or error and startLinkDrag uses a real temp link file", (t) => {
+  const listeners = new Map();
+  const dragCalls = [];
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-sync-ipc-"));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const sampleFile = path.join(tempRoot, "note.txt");
+  fs.writeFileSync(sampleFile, "hello", "utf8");
+  security.init({ initialRoots: [tempRoot] });
+
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          ipcMain: { on(channel, handler) { listeners.set(channel, handler); }, handle() {} },
+          nativeImage: { createFromDataURL: (url) => ({ dataUrl: url, isEmpty: () => false }) },
+          app: { getPath: () => tempRoot },
+        };
+      }
+      if (name === "./security") return security;
+      return require(name);
+    },
+  });
+  const mainFrame = { url: "file:///minicode/index.html" };
+  const webContents = {
+    id: 42,
+    mainFrame,
+    getURL: () => mainFrame.url,
+    startDrag: (options) => { dragCalls.push(options); },
+  };
+  const win = { webContents, isDestroyed: () => false };
+  moduleBox.exports.init({
+    getWindowForSender: (sender) => (sender === webContents ? win : null),
+    getWindowRecord: () => ({ windowInstanceId: "sync-test-window" }),
+    getRuntimeConfig: () => ({ apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000" }),
+    captureUnloadIntent: () => { throw new Error("boom"); },
+    threadCatalogStore: { getInitialSidebarBootstrap: () => ({ hosts: ["local"], threads: [] }) },
+    embeddedBrowserManager: { readDraggedImageForOwner: () => { throw new Error("boom"); } },
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  const foreignCases = [
+    ["minicode:runtime:get", [], null],
+    ["minicode:window:initialNavigation:consume", [], false],
+    ["minicode:window:unload:capture", [], null],
+    ["minicode:sidebar:bootstrap", [], { hosts: [], threads: [] }],
+    ["minicode:preferences:initializeSidebarWidth", [320], null],
+    ["minicode:fs:startDrag", [{ path: sampleFile }], false],
+    ["minicode:fs:startLinkDrag", [{ url: "https://example.com", title: "Example" }], false],
+    ["minicode:fs:readDraggedImage", ["https://example.com/a.png"], null],
+  ];
+  for (const [channel, args, expected] of foreignCases) {
+    const foreignEvent = { sender: webContents, senderFrame: {} };
+    assert.doesNotThrow(() => listeners.get(channel)(foreignEvent, ...args), channel);
+    assert.deepEqual(JSON.parse(JSON.stringify(foreignEvent.returnValue)), expected, channel);
+  }
+
+  // Handler throwing inside trusted sender also populates fallback without throwing
+  const errUnload = { sender: webContents, senderFrame: mainFrame };
+  assert.doesNotThrow(() => listeners.get("minicode:window:unload:capture")(errUnload));
+  assert.equal(errUnload.returnValue, null);
+
+  const errImg = { sender: webContents, senderFrame: mainFrame };
+  assert.doesNotThrow(() => listeners.get("minicode:fs:readDraggedImage")(errImg, "https://example.com/a.png"));
+  assert.equal(errImg.returnValue, null);
+
+  // startLinkDrag writes a real temp .webloc/.url/.desktop file instead of passing file: ""
+  const linkEvent = { sender: webContents, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(linkEvent, { url: "https://example.com/docs?a=1&b=2", title: "Example Docs" });
+  assert.equal(linkEvent.returnValue, true);
+  assert.equal(dragCalls.length, 1);
+  assert.ok(typeof dragCalls[0].file === "string" && dragCalls[0].file.length > 0);
+  assert.equal(fs.existsSync(dragCalls[0].file), true);
+  assert.equal(fs.readFileSync(dragCalls[0].file, "utf8").includes("https://example.com/docs?a=1"), true);
+  const expectedExt = process.platform === "darwin" ? ".webloc" : process.platform === "win32" ? ".url" : ".desktop";
+  assert.equal(path.extname(dragCalls[0].file), expectedExt);
+  fs.rmSync(path.dirname(dragCalls[0].file), { recursive: true, force: true });
+});
+
+test("desktop package build.files covers the entire runtime module closure", () => {
+  const { verifyPackagedRuntimeClosure } = require("./scripts/verify-release-before-pack");
+  const result = verifyPackagedRuntimeClosure(__dirname);
+  assert.equal(result.missing.length, 0);
+  assert.ok(result.totalChecked >= 70);
 });
 
 test("sandboxed renderer preload only imports Electron's supported bridge", () => {
@@ -547,4 +636,149 @@ test("preserves valid leading and trailing spaces in filenames and spaced direct
   assert.equal(fs.existsSync(trailingSpaceFile), false);
   assert.equal(fs.existsSync(normalFile), true);
   assert.equal(fs.readFileSync(normalFile, "utf8"), "NORMAL FILE MUST REMAIN\n");
+});
+
+test("startup-env sanitizes npm pollution, merges Codex Chromium switches, and loads login shell PATH with fallback", async () => {
+  const startupEnv = require("./startup-env");
+
+  const polluted = {
+    PATH: "/usr/bin",
+    INIT_CWD: "/tmp/init",
+    npm_command: "run",
+    npm_config_registry: "https://registry.npmjs.org",
+    npm_lifecycle_event: "dev",
+    npm_package_name: "minicode",
+    PNPM_PACKAGE_NAME: "minicode",
+    MINICODE_BACKEND_PORT: "8765",
+  };
+  const removed = startupEnv.sanitizeProcessEnv(polluted);
+  assert.equal("INIT_CWD" in polluted, false);
+  assert.equal("npm_command" in polluted, false);
+  assert.equal("npm_config_registry" in polluted, false);
+  assert.equal("npm_lifecycle_event" in polluted, false);
+  assert.equal("npm_package_name" in polluted, false);
+  assert.equal("PNPM_PACKAGE_NAME" in polluted, false);
+  assert.equal(polluted.MINICODE_BACKEND_PORT, "8765");
+  assert.ok(removed.length >= 6);
+
+  const switches = new Map([["enable-blink-features", "ExistingFeature"]]);
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) || "",
+    removeSwitch: name => { switches.delete(name); },
+    appendSwitch: (name, value) => { switches.set(name, value); },
+  };
+  startupEnv.applyCodexChromiumSwitches(commandLine);
+  const blinkFeatures = switches.get("enable-blink-features").split(",");
+  assert.ok(blinkFeatures.includes("ExistingFeature"));
+  assert.ok(blinkFeatures.includes("WebMCP"));
+  assert.ok(blinkFeatures.includes("FocusgroupV2"));
+  const enabledFeatures = switches.get("enable-features").split(",");
+  assert.ok(enabledFeatures.includes("DevToolsWebMCPSupport"));
+
+  const packagedEnv = { PATH: "/usr/bin", MINICODE_CONFIG_DIR: "/custom/minicode" };
+  const loaded = await startupEnv.loadLoginShellEnvironment({
+    platform: "darwin",
+    isPackaged: true,
+    env: packagedEnv,
+    execFileFn: (_file, args, _opts, cb) => {
+      const markerMatch = String(args.at(-1) || "").match(/__MINICODE_ENV_[a-f0-9]+__/);
+      assert.ok(markerMatch);
+      const marker = markerMatch[0];
+      const payload = `banner\n${marker}PATH=/opt/homebrew/bin:/usr/local/bin\0MINICODE_CONFIG_DIR=/shell/override\0CUSTOM_TOOL=ok\0${marker}tail`;
+      cb(null, payload, "");
+      return { kill() {} };
+    },
+  });
+  assert.equal(loaded.status, "loaded");
+  assert.ok(packagedEnv.PATH.includes("/opt/homebrew/bin"));
+  assert.ok(packagedEnv.PATH.includes("/usr/bin"));
+  assert.equal(packagedEnv.MINICODE_CONFIG_DIR, "/custom/minicode");
+  assert.equal(packagedEnv.CUSTOM_TOOL, "ok");
+
+  const logs = [];
+  const timeoutEnv = { PATH: "/usr/bin" };
+  const timedOut = await startupEnv.loadLoginShellEnvironment({
+    platform: "linux",
+    isPackaged: true,
+    env: timeoutEnv,
+    timeoutMs: 25,
+    logger: msg => logs.push(msg),
+    execFileFn: (_file, _args, _opts, cb) => {
+      const err = Object.assign(new Error("killed"), { killed: true, signal: "SIGKILL" });
+      cb(err, "", "");
+      return { kill() {} };
+    },
+  });
+  assert.equal(timedOut.status, "timed_out");
+  assert.equal(timeoutEnv.PATH, "/usr/bin");
+  assert.ok(logs.some(line => line.includes("timed_out")));
+});
+
+test("main.js exits immediately on single-instance lock loss before any disk init or whenReady", () => {
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const calls = [];
+  const forbiddenRequires = [];
+  const fakeApp = {
+    isPackaged: false,
+    setPath: (name, value) => calls.push(["setPath", name, value]),
+    getPath: name => `/tmp/mock-${name}`,
+    requestSingleInstanceLock: () => { calls.push(["requestSingleInstanceLock"]); return false; },
+    quit: () => calls.push(["quit"]),
+    exit: code => calls.push(["exit", code]),
+    whenReady: () => { calls.push(["whenReady"]); return new Promise(() => {}); },
+    on: event => calls.push(["on", event]),
+    commandLine: {
+      getSwitchValue: () => "",
+      removeSwitch: () => {},
+      appendSwitch: name => calls.push(["appendSwitch", name]),
+    },
+  };
+  const wrapper = `(function(exports, require, module, __filename, __dirname) {\n${source}\n})`;
+  const fn = vm.runInThisContext(wrapper, { filename: path.join(__dirname, "main.js") });
+  const mod = { exports: {} };
+  fn(mod.exports, name => {
+    if (name === "electron") return { app: fakeApp };
+    if (name === "./package.json") return { name: "minicode-desktop" };
+    if (name === "./startup-env") return require("./startup-env");
+    if (name === "node:fs" || name === "node:crypto" || name === "node:path") return require(name);
+    forbiddenRequires.push(name);
+    throw new Error(`Unexpected require after lock loss: ${name}`);
+  }, mod, path.join(__dirname, "main.js"), __dirname);
+  assert.deepEqual(forbiddenRequires, []);
+  assert.deepEqual(calls.map(entry => entry[0]), ["setPath", "requestSingleInstanceLock", "quit", "exit"]);
+  assert.equal(calls[3][1], 0);
+});
+
+test("desktop package extraResources exclude Python caches and test artifacts from bundled-skills and skills", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+  for (const fromPath of ["../bundled-skills", "../skills"]) {
+    const entry = pkg.build.extraResources.find(item => item.from === fromPath);
+    assert.ok(entry, `missing extraResources entry for ${fromPath}`);
+    assert.ok(Array.isArray(entry.filter), `missing filter array for ${fromPath}`);
+    for (const pattern of ["!**/__pycache__/**", "!**/*.pyc", "!**/tests/**", "!**/*.test.*"]) {
+      assert.ok(entry.filter.includes(pattern), `${fromPath} filter missing ${pattern}`);
+    }
+  }
+});
+
+test("linux bwrap protected read metadata names match exact cross-layer contract order", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "native-network", "linux", "read_metadata_names.rs"),
+    "utf8",
+  );
+  const block = source.match(/const\s+MINICODE_READ_METADATA_NAMES[\s\S]*?=\s*&\[([\s\S]*?)\];/);
+  assert.ok(block, "MINICODE_READ_METADATA_NAMES slice definition must exist");
+  const names = Array.from(block[1].matchAll(/"([^"]+)"/g), match => match[1]);
+  assert.deepEqual(names, [
+    ".git",
+    ".minicode",
+    ".codex",
+    ".agents",
+    ".aws",
+    ".mcp.json",
+    ".gitconfig",
+    ".gitmodules",
+    "settings.json",
+    "settings.local.json",
+  ]);
 });

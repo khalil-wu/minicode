@@ -3,9 +3,10 @@
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-function createDictationSetupWindow({ BrowserWindow, screen, hotkeys, getFrontendTarget, getLocale, onError }) {
+function createDictationSetupWindow({ BrowserWindow, screen, hotkeys, getFrontendTarget, getLocale, onError, isAppQuitting = () => false, nativeTheme }) {
   let window;
   let opening;
+  let allowClose = false;
   const owns = sender => window && !window.isDestroyed() && sender === window.webContents ? window : null;
   const focused = (current, value) => void hotkeys.setSetupFocused(value).catch(reason => {
     onError(reason);
@@ -26,12 +27,23 @@ function createDictationSetupWindow({ BrowserWindow, screen, hotkeys, getFronten
   return {
     getWindowForSender: owns,
     syncLocale() { sendLocale(window); },
+    prepareClose() { allowClose = true; },
+    cancelClose() { allowClose = false; },
+    dispose() {
+      allowClose = true;
+      const current = window;
+      window = undefined;
+      hotkeys.setSetupWindow(undefined);
+      if (current && !current.isDestroyed()) current.destroy();
+    },
     async open() {
+      allowClose = false;
       if (opening) { const current = await opening; show(current); return; }
       if (window && !window.isDestroyed()) { show(window); return; }
       opening = (async () => {
+        const backgroundColor = nativeTheme?.shouldUseDarkColors ? "#111317" : "#ffffff";
         const current = window = new BrowserWindow({ ...bounds(), show: false, resizable: false, maximizable: false,
-          title: "Dictate anywhere", titleBarStyle: "hiddenInset", backgroundColor: "#ffffff",
+          title: "Dictate anywhere", titleBarStyle: "hiddenInset", backgroundColor,
           webPreferences: { preload: path.join(__dirname, "dictation-setup-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false,
             additionalArguments: ["--minicode-dictation-locale=" + getLocale()] } });
         const senderId = current.webContents.id;
@@ -44,7 +56,11 @@ function createDictationSetupWindow({ BrowserWindow, screen, hotkeys, getFronten
         current.on("focus", () => focused(current, true));
         current.on("blur", () => focused(current, false));
         current.on("hide", () => focused(current, false));
-        current.on("close", event => { event.preventDefault(); current.hide(); });
+        current.on("close", event => {
+          if (allowClose || isAppQuitting()) return;
+          event.preventDefault();
+          current.hide();
+        });
         current.on("closed", () => {
           focused(current, false); hotkeys.releaseWindow(senderId);
           if (window === current) { window = undefined; hotkeys.setSetupWindow(undefined); }

@@ -3,9 +3,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const vm = require("node:vm");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { browserUseDocument } = require("./tests/browser-use-fixtures");
 const { parseOriginPattern, matchesOriginPattern, permissionDocument, browserUseDecision,
-  browserUseState, updateBrowserUsePermissions } = require("./browser-use-permissions");
+  browserUseState, updateBrowserUsePermissions, readBrowserUseRequirements } = require("./browser-use-permissions");
 const { createBrowserCaptureSigner, publicBrowserCommand } = require("./browser-command-capture");
 const { assertRawCdpMethod, rawCdpSubjectUrls } = require("./browser-cdp-policy");
 const { webMcpExpression } = require("./browser-webmcp");
@@ -67,9 +70,74 @@ test("permission mutations preserve independent resources and remove an all-defa
     values: { origin: "default", download: "default", upload: "default", webMcp: "default", fullCdp: "default" } });
   assert.deepEqual(browserUseState(document).sites, []);
   document = updateBrowserUsePermissions(document, { operation: "default", resource: "origin", value: "allow" });
-  assert.throws(() => updateBrowserUsePermissions(document, { operation: "site", origin: "https://example.com",
-    values: { origin: "ask" } }), /default always allows/);
+  assert.equal(browserUseDecision(document, "https://other.example", "origin"), "allow");
+  // Per-site "ask" override must be allowed even when global default is "neverAsk" ("allow")
+  document = updateBrowserUsePermissions(document, { operation: "site", origin: "https://example.com",
+    values: { origin: "ask" } });
+  assert.equal(browserUseDecision(document, "https://example.com/pay", "origin"), "ask");
+  assert.equal(browserUseState(document).sites.find(s => s.origin === "https://example.com").values.origin, "ask");
+  assert.equal(browserUseDecision(document, "https://other.example", "origin"), "allow");
   assert.throws(() => permissionDocument({ browserUse: { ...document, iabHistoryApprovalMode: "invented" } }), /Saved Browser Use/);
+  assert.throws(() => permissionDocument({ browserUse: { ...document, chromeHistoryApprovalMode: "invented" } }), /Saved Browser Use/);
+});
+
+test("fullCdp UI aligns with decision, chromeHistoryApprovalMode works, and managed requirements enforce enterprise policy", (t) => {
+  // 1. fullCdp UI defaults align with runtime decisions across disabled/enabled/allow/block/site-ask
+  let doc = browserUseDocument();
+  assert.equal(browserUseState(doc).defaults.fullCdp, "block");
+  assert.equal(browserUseDecision(doc, "https://example.com", "fullCdp"), "deny");
+
+  doc = updateBrowserUsePermissions(doc, { operation: "preferences", fullCdpAccessEnabled: true });
+  assert.equal(browserUseState(doc).defaults.fullCdp, "ask");
+  assert.equal(browserUseDecision(doc, "https://example.com", "fullCdp"), "ask");
+
+  doc = updateBrowserUsePermissions(doc, { operation: "default", resource: "fullCdp", value: "allow" });
+  assert.equal(browserUseState(doc).defaults.fullCdp, "allow");
+  assert.equal(browserUseDecision(doc, "https://example.com", "fullCdp"), "allow");
+
+  doc = updateBrowserUsePermissions(doc, { operation: "site", origin: "https://sensitive.example", values: { fullCdp: "ask" } });
+  assert.equal(browserUseDecision(doc, "https://sensitive.example/app", "fullCdp"), "ask");
+  assert.equal(browserUseState(doc).sites.find(s => s.origin === "https://sensitive.example").values.fullCdp, "ask");
+  assert.equal(browserUseDecision(doc, "https://other.example/app", "fullCdp"), "allow");
+
+  // 2. chromeHistoryApprovalMode controls chromeHistory decisions independently of iabHistoryApprovalMode
+  assert.equal(browserUseDecision(doc, "", "chromeHistory"), "ask");
+  doc = updateBrowserUsePermissions(doc, { operation: "preferences", chromeHistoryApprovalMode: "neverAsk", iabHistoryApprovalMode: "disabled" });
+  assert.equal(browserUseDecision(doc, "", "chromeHistory"), "allow");
+  assert.equal(browserUseDecision(doc, "", "history"), "deny");
+  assert.equal(browserUseState(doc).chromeHistoryApprovalMode, "neverAsk");
+
+  // Legacy saved document without chromeHistoryApprovalMode or fullCdpApprovalMode still validates safely
+  const legacy = structuredClone(browserUseDocument());
+  delete legacy.chromeHistoryApprovalMode;
+  delete legacy.fullCdpApprovalMode;
+  const normalizedLegacy = permissionDocument({ browserUse: legacy });
+  assert.equal(normalizedLegacy.chromeHistoryApprovalMode, "alwaysAsk");
+  assert.equal(normalizedLegacy.fullCdpApprovalMode, "alwaysAsk");
+
+  // 3. Managed requirements.browserUse blocks setting neverAsk/global allow and downgrades saved neverAsk at runtime
+  const restricted = { browserUse: { allowGlobalPersistentApproval: false } };
+  assert.throws(() => updateBrowserUsePermissions(browserUseDocument(), { operation: "preferences", iabHistoryApprovalMode: "neverAsk" }, restricted), /enterprise policy/);
+  assert.throws(() => updateBrowserUsePermissions(browserUseDocument(), { operation: "preferences", chromeHistoryApprovalMode: "neverAsk" }, restricted), /enterprise policy/);
+  assert.throws(() => updateBrowserUsePermissions(browserUseDocument(), { operation: "default", resource: "origin", value: "allow" }, restricted), /enterprise policy/);
+  assert.throws(() => updateBrowserUsePermissions(browserUseDocument(), { operation: "default", resource: "fullCdp", value: "allow" }, restricted), /enterprise policy/);
+  assert.equal(browserUseDecision(doc, "", "chromeHistory", restricted), "ask");
+  assert.equal(browserUseDecision(doc, "https://other.example/app", "fullCdp", restricted), "ask");
+  assert.equal(browserUseState(doc, restricted).chromeHistoryApprovalMode, "alwaysAsk");
+  assert.equal(browserUseState(doc, restricted).defaults.fullCdp, "ask");
+
+  const noCdp = { browserUse: { allowFullCdp: false } };
+  assert.throws(() => updateBrowserUsePermissions(browserUseDocument(), { operation: "preferences", fullCdpAccessEnabled: true }, noCdp), /enterprise policy/);
+  assert.equal(browserUseDecision(doc, "https://other.example/app", "fullCdp", noCdp), "deny");
+  assert.equal(browserUseState(doc, noCdp).defaults.fullCdp, "block");
+
+  // 4. readBrowserUseRequirements parses requirements.toml accurately
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-browser-req-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const reqFile = path.join(tmpDir, "requirements.toml");
+  fs.writeFileSync(reqFile, "[browser_use]\nallow_global_persistent_approval = false\nallow_full_cdp = false\n", "utf8");
+  const parsedReq = readBrowserUseRequirements({ requirementsFile: reqFile, managedSettingsDir: "" });
+  assert.deepEqual(parsedReq, { allowGlobalPersistentApproval: false, allowFullCdp: false });
 });
 
 function capturedCommand() {
@@ -132,11 +200,22 @@ test("raw CDP exposes affected origins and keeps browser navigation, uploads, an
   for (const method of ["Input.dispatchKeyEvent", "Browser.setDownloadBehavior", "Network.getAllCookies"]) {
     assert.throws(() => assertRawCdpMethod(method), /not supported through raw CDP/);
   }
+  assert.throws(() => assertRawCdpMethod("Fetch.enable", { patterns: [] }), /non-Document/);
+  assert.throws(() => assertRawCdpMethod("Fetch.enable", { patterns: [{ resourceType: "", urlPattern: "*" }] }), /non-Document/);
   assert.throws(() => assertRawCdpMethod("Fetch.enable", { patterns: [{ urlPattern: "*" }] }), /non-Document/);
   assert.doesNotThrow(() => assertRawCdpMethod("Fetch.enable", { patterns: [{ resourceType: "Image", urlPattern: "*" }] }));
+  assert.throws(() => assertRawCdpMethod("Page.setDocumentContent", { frameId: "1", html: "<p>x</p>" }), /not supported/);
+  assert.throws(() => assertRawCdpMethod("Network.getResponseBody", { requestId: "1" }), /not supported/);
+  assert.throws(() => assertRawCdpMethod("Fetch.continueRequest", { requestId: "1", headers: [{ name: "Cookie", value: "a=b" }] }), /not supported/);
+  assert.doesNotThrow(() => assertRawCdpMethod("Fetch.continueRequest", { requestId: "1", url: "https://example.com/ok" }));
   assert.throws(() => assertRawCdpMethod("Tracing.start", { traceConfig: { enableSystrace: true } }), /not supported/);
   assert.throws(() => assertRawCdpMethod("Page.reload", { scriptToEvaluateOnLoad: "original" }), /not supported/);
   assert.doesNotThrow(() => assertRawCdpMethod("Runtime.evaluate", { expression: "document.title" }));
+
+  // fullCdp default UI state aligns with fullCdpAccessEnabled === false
+  const disabledDoc = browserUseDocument();
+  assert.equal(disabledDoc.fullCdpAccessEnabled, false);
+  assert.equal(browserUseState(disabledDoc).defaults.fullCdp, "block");
 });
 
 function webMcpFrame(arity = 2) {

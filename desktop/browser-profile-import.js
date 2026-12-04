@@ -103,6 +103,77 @@ function listChromiumExtensions(profilePath) {
   return results;
 }
 
+function parseBooleanPolicyFlag(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(normalized)) return true;
+    if (["0", "false", "no", "off"].includes(normalized)) return false;
+  }
+  return null;
+}
+
+function isExternalBrowserImportAllowed({
+  env = process.env,
+  managedSettingsDir = env?.MINICODE_MANAGED_SETTINGS_DIR || "",
+  requirementsFile = env?.MINICODE_REQUIREMENTS_FILE || "",
+  preferences = null,
+} = {}) {
+  const disableEnv = parseBooleanPolicyFlag(env?.MINICODE_DISABLE_BROWSER_PROFILE_IMPORT);
+  if (disableEnv === true) return false;
+  const allowEnv = parseBooleanPolicyFlag(env?.MINICODE_ALLOW_BROWSER_PROFILE_IMPORT);
+  if (allowEnv === false) return false;
+
+  if (preferences && typeof preferences === "object") {
+    if (preferences.allowExternalBrowserImport === false || preferences.allowBrowserProfileImport === false) {
+      return false;
+    }
+    if (preferences.disableBrowserProfileImport === true) {
+      return false;
+    }
+  }
+
+  if (typeof managedSettingsDir === "string" && managedSettingsDir.trim()) {
+    const baseDir = managedSettingsDir.trim();
+    for (const filename of ["managed-settings.json", "settings.json"]) {
+      const candidate = path.join(baseDir, filename);
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        if (!parsed || typeof parsed !== "object") continue;
+        if (
+          parsed.allowBrowserProfileImport === false
+          || parsed.allowExternalBrowserImport === false
+          || parsed.disableBrowserProfileImport === true
+          || parsed.browser?.allowProfileImport === false
+          || parsed.browser?.allowExternalImport === false
+          || parsed.browser?.disableProfileImport === true
+        ) {
+          return false;
+        }
+      } catch {
+        // Ignore unreadable/malformed managed policy file
+      }
+    }
+  }
+
+  if (typeof requirementsFile === "string" && requirementsFile.trim() && fs.existsSync(requirementsFile.trim())) {
+    try {
+      const raw = fs.readFileSync(requirementsFile.trim(), "utf8");
+      if (
+        /^\s*(?:allow_browser_profile_import|allow_external_browser_import)\s*=\s*false\b/m.test(raw)
+        || /^\s*disable_browser_profile_import\s*=\s*true\b/m.test(raw)
+      ) {
+        return false;
+      }
+    } catch {
+      // Ignore unreadable requirements file
+    }
+  }
+
+  return true;
+}
+
 function createBrowserProfileImporter({
   history,
   bookmarks = null,
@@ -110,6 +181,7 @@ function createBrowserProfileImporter({
   roots = null,
   temporaryRoot = os.tmpdir(),
   isImportAllowed = () => true,
+  getChromeHistoryDecision = null,
 }) {
   function resolvedRoots() {
     if (Array.isArray(roots)) return roots;
@@ -177,9 +249,6 @@ function createBrowserProfileImporter({
     if (!wantHistory && !wantBookmarks && !wantCookies && !wantPasswords && !wantExtensions) {
       throw new Error("Select at least one browser data category to import");
     }
-    if (wantCookies || wantPasswords) {
-      throw new Error("Encrypted cookie and password imports are not supported without platform keychain decryption");
-    }
     if (wantExtensions && request?.allowUnverifiedExtensions !== true) {
       throw new Error("Importing browser extensions requires explicit allowUnverifiedExtensions confirmation");
     }
@@ -189,7 +258,13 @@ function createBrowserProfileImporter({
     const response = { source: profile.source, profilePath: profile.profilePath };
 
     if (wantHistory) {
-      if (!profile.hasHistory) {
+      const chromeHistoryDecision = typeof getChromeHistoryDecision === "function" ? getChromeHistoryDecision() : "ask";
+      if (chromeHistoryDecision === "deny") {
+        if (!wantBookmarks && !wantCookies && !wantPasswords && !wantExtensions) {
+          throw new Error("External browser history access is disabled in Browser Use permissions.");
+        }
+        response.history = { status: "skipped", reason: "chrome_history_disabled", discovered: 0, imported: 0, skippedInvalid: 0, failed: 0 };
+      } else if (!profile.hasHistory) {
         response.history = { status: "skipped", reason: "no_history_database", discovered: 0, imported: 0, skippedInvalid: 0, failed: 0 };
       } else {
         const directory = await fs.promises.mkdtemp(path.join(temporaryRoot, "minicode-browser-import-"));
@@ -217,18 +292,41 @@ function createBrowserProfileImporter({
             }
             entries.push({ url: url.href, title: row.title, visitTime });
           }
-          const result = history.importVisits(entries);
+          const result = history.importVisits(entries, { originBrowser: profile.source });
           response.history = { status: "completed", discovered: rows.length, ...result, skippedInvalid, failed: 0 };
         } finally { await fs.promises.rm(directory, { recursive: true }); }
       }
     }
 
     if (wantBookmarks) {
-      const items = readChromiumBookmarks(profile.profilePath);
-      const importedCount = typeof bookmarks?.importBookmarks === "function"
-        ? await bookmarks.importBookmarks(items)
-        : items.length;
-      response.bookmarks = { status: "completed", discovered: items.length, imported: importedCount, items };
+      if (!profile.hasBookmarks) {
+        response.bookmarks = { status: "skipped", reason: "no_bookmarks_file", discovered: 0, imported: 0, skippedExisting: 0, items: [] };
+      } else {
+        const items = readChromiumBookmarks(profile.profilePath);
+        if (typeof bookmarks?.importBookmarks !== "function") {
+          response.bookmarks = {
+            status: "skipped",
+            reason: "bookmark_store_unavailable",
+            discovered: items.length,
+            imported: 0,
+            skippedExisting: 0,
+            items,
+          };
+        } else {
+          const result = await bookmarks.importBookmarks(items, { source: profile.source });
+          const importedCount = typeof result === "number" ? result : (Number(result?.imported) || 0);
+          const skippedExisting = typeof result === "object" && result !== null
+            ? (Number(result.skippedExisting) || 0)
+            : Math.max(0, items.length - importedCount);
+          response.bookmarks = {
+            status: "completed",
+            discovered: items.length,
+            imported: importedCount,
+            skippedExisting,
+            items,
+          };
+        }
+      }
     }
 
     if (wantExtensions) {
@@ -259,11 +357,16 @@ function createBrowserProfileImporter({
     return response;
   }
 
-  return { listImportableBrowserProfiles, importBrowserProfile };
+  return {
+    listImportableBrowserProfiles,
+    importBrowserProfile,
+    isImportAllowed: () => (typeof isImportAllowed === "function" ? isImportAllowed() !== false : true),
+  };
 }
 
 module.exports = {
   createBrowserProfileImporter,
+  isExternalBrowserImportAllowed,
   chromeUserDataRoot,
   chromiumUserDataRoots,
   readChromiumBookmarks,

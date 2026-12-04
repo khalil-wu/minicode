@@ -53,6 +53,11 @@
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "copyright": "Copyright (c) MiniCode",
     "asar": true,
+    "asarUnpack": [
+      "workspace-search-worker.js",
+      "chat-search-worker.js",
+      "thread-catalog-store.js"
+    ],
     "protocols": [
       {
         "name": "MiniCode",
@@ -83,6 +88,7 @@
     ],
     "files": [
       "main.js",
+      "startup-env.js",
       "task-presence.js",
       "build/trayTemplate.png",
       "dictation-hotkeys.js",
@@ -94,6 +100,7 @@
       "preferences.js",
     "reasoning-effort-options.json",
     "dock-icon.js",
+    "build/icon.ico",
     "build/icon.png",
     "build/dock-icon-light.png",
     "build/dock-icon-dark.png",
@@ -101,6 +108,7 @@
       "open-targets.js",
       "native-open-file-extensions.json",
       "browser-history.js",
+      "browser-bookmarks.js",
       "browser-profile-import.js",
       "pet-manager.js",
       "pet-action-bridge.js",
@@ -143,7 +151,13 @@
       "!node_modules/node-pty/third_party/conpty/**/win10-arm64/**",
       "mcp-app-sandbox.js",
       "mcp-app-preload.js",
+      "mcp-annotation-runtime.js",
       "sandbox-services.js",
+      "deep-link.js",
+      "folder-file-count.js",
+      "thread-catalog-store.js",
+      "workspace-search-worker.js",
+      "chat-search-worker.js",
       "visualization-preload.js",
       "visualization-sandbox/bootstrap.html",
       "visualization-sandbox/bootstrap.js",
@@ -170,7 +184,16 @@
       },
       {
         "from": "../bundled-skills",
-        "to": "bundled-skills"
+        "to": "bundled-skills",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/tests/**",
+          "!**/*.test.*"
+        ]
       },
       {
         "from": ".tmp/release-identity.json",
@@ -234,7 +257,16 @@
       },
       {
         "from": "../skills",
-        "to": "skills"
+        "to": "skills",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/tests/**",
+          "!**/*.test.*"
+        ]
       },
       {
         "from": "python-runtime",

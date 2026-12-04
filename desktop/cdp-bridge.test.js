@@ -60,4 +60,16 @@ test("CDP discovery accepts only same-host loopback websocket targets", () => {
   assert.equal(validateWebSocketDebuggerUrl("ws://127.0.0.1:9999/devtools/page-1", endpoint), "");
   assert.equal(validateWebSocketDebuggerUrl("http://127.0.0.1:9222/devtools/page-1", endpoint), "");
   assert.equal(validateWebSocketDebuggerUrl("ws://localhost:9222/devtools/page-1", endpoint), "");
+
+  // When discovery endpoint is localhost, Chrome commonly returns 127.0.0.1 or [::1] WebSocket URLs
+  const localhostEndpoint = "http://localhost:9222";
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://127.0.0.1:9222/devtools/page-1", localhostEndpoint),
+    "ws://127.0.0.1:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://[::1]:9222/devtools/page-1", localhostEndpoint),
+    "ws://[::1]:9222/devtools/page-1",
+  );
+  assert.equal(validateWebSocketDebuggerUrl("ws://192.168.1.2:9222/devtools/page-1", localhostEndpoint), "");
 });

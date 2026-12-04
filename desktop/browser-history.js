@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
 const PERSIST_DEBOUNCE_MS = 150;
 
@@ -143,17 +143,22 @@ function schedulePersist() {
   persistTimer.unref?.();
 }
 
-function init(file) {
+function init(file, { logger } = {}) {
   if (dirty && historyFile && parentExists(historyFile)) {
-    flushSync();
+    try { flushSync(); } catch { dirty = false; }
   } else {
     clearPersistTimer();
     dirty = false;
   }
   generation++;
-  historyFile = file;
-  currentState = { file, committedRevision: 0, lastSyncedPayload: null };
-  visits = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  historyFile = typeof file === "string" ? file : "";
+  currentState = { file: historyFile, committedRevision: 0, lastSyncedPayload: null };
+  const { value } = readJsonFileWithRecovery(historyFile, {
+    fallback: () => [],
+    validate: Array.isArray,
+    logger,
+  });
+  visits = value.filter((entry) => entry && typeof entry === "object" && typeof entry.url === "string" && entry.url.trim());
   rebuildIndex();
 }
 
@@ -174,10 +179,26 @@ function updateTitle(id, title) {
   schedulePersist();
 }
 
-function search({ text = "", source = "all" } = {}) {
+function isExternalImportedVisit(visit) {
+  return Boolean(visit && (visit.imported === true || typeof visit.originBrowser === "string" && visit.originBrowser.trim()));
+}
+
+function search({ text = "", source = "all", includeIab = true, includeExternal = true } = {}) {
   const query = text.trim().toLocaleLowerCase();
-  return visits.filter((visit) => (source === "all" || visit.source === source)
-    && `${visit.title} ${visit.url}`.toLocaleLowerCase().includes(query));
+  const normalizedSource = String(source || "all").trim().toLowerCase();
+  return visits.filter((visit) => {
+    const external = isExternalImportedVisit(visit);
+    if (external && !includeExternal) return false;
+    if (!external && !includeIab) return false;
+    if (normalizedSource === "chrome" || normalizedSource === "external") {
+      if (!external) return false;
+    } else if (normalizedSource === "iab") {
+      if (external) return false;
+    } else if (normalizedSource !== "all" && visit.source !== source) {
+      return false;
+    }
+    return `${visit.title} ${visit.url}`.toLocaleLowerCase().includes(query);
+  });
 }
 
 function remove(ids) {
@@ -197,14 +218,21 @@ function clear(options = {}) {
   return true;
 }
 
-function importVisits(entries) {
+function importVisits(entries, { originBrowser = "" } = {}) {
   const existing = new Set(visits.map(visit => `${visit.url}\0${visit.visitTime}`));
   const imported = [];
+  const normalizedOrigin = typeof originBrowser === "string" ? originBrowser.trim() : "";
   for (const entry of entries) {
     const key = `${entry.url}\0${entry.visitTime}`;
     if (existing.has(key)) continue;
     existing.add(key);
-    imported.push({ ...entry, id: crypto.randomUUID(), source: "other" });
+    imported.push({
+      ...entry,
+      id: crypto.randomUUID(),
+      source: "other",
+      imported: true,
+      ...(normalizedOrigin ? { originBrowser: normalizedOrigin } : {}),
+    });
   }
   if (imported.length) {
     visits = [...imported, ...visits].sort((left, right) => right.visitTime - left.visitTime);

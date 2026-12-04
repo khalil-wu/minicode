@@ -9,7 +9,7 @@ const RECONNECT_MAX_ATTEMPTS = 10;
 
 const NATIVE_CHANNELS = new Set([
   "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:openPreferredPath", "minicode:openPath", "minicode:revealPath",
-  "minicode:attachments:importRemoteFile",
+  "minicode:attachments:importRemoteFile", "minicode:attachments:countFolderFiles",
   "minicode:fs:listTree", "minicode:fs:readFile", "minicode:fs:searchFiles", "minicode:fs:deletePath",
   "minicode:pty:spawn", "minicode:pty:write", "minicode:pty:resize", "minicode:pty:kill", "minicode:pty:restart",
   "minicode:pty:killConversation", "minicode:pty:list", "minicode:pty:snapshot", "minicode:pty:clear", "minicode:pty:ackExit",
@@ -31,16 +31,38 @@ class RemoteDesktop {
     this.reconnectStates = new Map();
     this.manualDisconnects = new Set();
     this.sshAuthPausedIds = new Set();
+    this.sshAuthPausedErrors = new Map();
     this.systemSuspended = false;
     this.closingAll = false;
   }
 
-  broadcast() {
-    const connections = this.hosts.list().map(item => (
+  markSshAuthPaused(id, error) {
+    this.sshAuthPausedIds.add(id);
+    const message = error instanceof Error ? error.message : String(error || "").trim();
+    this.sshAuthPausedErrors.set(id, message || "SSH authentication failed");
+  }
+
+  clearSshAuthPaused(id) {
+    this.sshAuthPausedIds.delete(id);
+    this.sshAuthPausedErrors.delete(id);
+  }
+
+  decorateConnections(list) {
+    return list.map(item => (
       this.sshAuthPausedIds.has(item.id) && item.status === "disconnected"
-        ? { ...item, status: "ssh_authentication_paused" }
+        ? {
+            ...item,
+            status: "disconnected",
+            disconnectReason: "ssh_authentication_paused",
+            authPaused: true,
+            error: this.sshAuthPausedErrors.get(item.id) || "SSH authentication failed",
+          }
         : item
     ));
+  }
+
+  broadcast() {
+    const connections = this.decorateConnections(this.hosts.list());
     for (const window of this.windows.getMainWindows()) window.webContents.send("minicode:connections:changed", connections);
   }
 
@@ -71,7 +93,7 @@ class RemoteDesktop {
       if (this.closingAll || this.systemSuspended || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return;
       void this.connectHost(id, { isReconnect: true }).catch((error) => {
         if (isSshAuthenticationError(error)) {
-          this.sshAuthPausedIds.add(id);
+          this.markSshAuthPaused(id, error);
           this.clearReconnect(id);
           this.broadcast();
           return;
@@ -106,7 +128,7 @@ class RemoteDesktop {
   retrySshAuthenticationPausedConnections() {
     if (this.closingAll || this.systemSuspended) return;
     for (const id of [...this.sshAuthPausedIds]) {
-      this.sshAuthPausedIds.delete(id);
+      this.clearSshAuthPaused(id);
       this.scheduleReconnect(id, { immediate: true });
     }
   }
@@ -130,7 +152,7 @@ class RemoteDesktop {
       await this.hosts.refreshing;
       if (reconnect && this.hosts.catalog.some(item => item.id === id)) await this.connectHost(id);
     }
-    return this.hosts.list();
+    return this.decorateConnections(this.hosts.list());
   }
   async list() { const connections = await this.refresh(); this.broadcast(); return connections; }
   discover(kind) { return this.hosts.discover(kind); }
@@ -146,6 +168,9 @@ class RemoteDesktop {
     if (this.windows.getMainWindows().some((window) => this.windows.getWindowRecord(window).remoteHostId === id)) {
       throw new Error("Close this connection's windows before removing it");
     }
+    this.clearReconnect(id);
+    this.clearSshAuthPaused(id);
+    this.manualDisconnects.delete(id);
     await this.hosts.remove(id);
     this.broadcast();
   }
@@ -157,7 +182,7 @@ class RemoteDesktop {
 
   async connectHost(id, { isReconnect = false } = {}) {
     this.manualDisconnects.delete(id);
-    this.sshAuthPausedIds.delete(id);
+    this.clearSshAuthPaused(id);
     this.clearReconnect(id);
     try {
       const connecting = this.hosts.connect(id);
@@ -176,7 +201,7 @@ class RemoteDesktop {
           if (host.closed) {
             this.bridge.unregisterRemoteHost(id, host);
             if (host.sshAuthPaused || (error && isSshAuthenticationError(error))) {
-              this.sshAuthPausedIds.add(id);
+              this.markSshAuthPaused(id, error);
               this.clearReconnect(id);
             } else if (error && !this.closingAll && !this.manualDisconnects.has(id)) {
               this.scheduleReconnect(id);
@@ -196,7 +221,13 @@ class RemoteDesktop {
           record.runtime = nextRuntime;
           if (sameHostReattach && typeof window.webContents?.send === "function") {
             // Codex parity: reattach same remote daemon without destroying drafts via full reload.
-            window.webContents.send("minicode:runtime:changed", nextRuntime);
+            window.webContents.send("minicode:runtime:changed", {
+              ...nextRuntime,
+              reattach: true,
+              windowOwnerId: record.windowOwnerId,
+              windowInstanceId: record.windowInstanceId,
+              windowBindingToken: record.windowBindingToken,
+            });
           } else {
             this.windows.reloadWindow(window);
           }
@@ -205,7 +236,7 @@ class RemoteDesktop {
       return host;
     } catch (error) {
       if (isSshAuthenticationError(error)) {
-        this.sshAuthPausedIds.add(id);
+        this.markSshAuthPaused(id, error);
       }
       throw error;
     } finally { this.broadcast(); }
@@ -225,7 +256,7 @@ class RemoteDesktop {
 
   async disconnect(id) {
     this.manualDisconnects.add(id);
-    this.sshAuthPausedIds.delete(id);
+    this.clearSshAuthPaused(id);
     this.clearReconnect(id);
     const host = this.hosts.hosts.get(id);
     if (host) await this.closeHost(host);
@@ -291,6 +322,7 @@ class RemoteDesktop {
     this.closingAll = true;
     for (const id of [...this.reconnectStates.keys()]) this.clearReconnect(id);
     this.sshAuthPausedIds.clear();
+    this.sshAuthPausedErrors.clear();
     await Promise.all([...this.hosts.hosts.values()].map(host => this.closeHost(host)));
   }
 

@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
 const HOTKEYS = ["DoubleCommand", "DoubleOption", "DoubleShift"];
 
@@ -158,12 +158,20 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
     dispatchPrimary();
   };
   const service = {
-    get: () => snapshot,
+    get: () => ({ ...snapshot, quickChatEnabled: getQuickChatEnabled() }),
+    syncFeatureState: () => publish({}),
     onStateChanged(listener) { stateListeners.add(listener); return () => stateListeners.delete(listener); },
     async initialize() {
       preferencesFile = path.join(app.getPath("userData"), "appshots-state.json");
       try {
-        if (fs.existsSync(preferencesFile)) saved = { ...saved, ...JSON.parse(await fs.promises.readFile(preferencesFile, "utf8")) };
+        if (fs.existsSync(preferencesFile)) {
+          const { value: loaded } = readJsonFileWithRecovery(preferencesFile, {
+            fallback: () => ({}),
+            validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
+            logger,
+          });
+          saved = { ...saved, ...loaded };
+        }
         publish({});
         if (platform !== "darwin") return snapshot;
         if (!worker) await startWorker();

@@ -76,6 +76,7 @@ test("the real preload and IPC initialize width before rendering and report fail
   assert.equal(exposed.desktop.preferences.initializeSidebarWidth(333.75).width, 333.75);
   preferences.init(file);
   assert.equal(exposed.desktop.preferences.initializeSidebarWidth(490).width, 333.75);
-  assert.throws(() => handlers.get("minicode:preferences:initializeSidebarWidth")({ ...event, senderFrame: {} }, 340),
-    { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const foreignEvent = { ...event, senderFrame: {} };
+  assert.doesNotThrow(() => handlers.get("minicode:preferences:initializeSidebarWidth")(foreignEvent, 340));
+  assert.equal(foreignEvent.returnValue, null);
 });

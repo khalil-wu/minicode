@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 const { FILE_OPEN_TARGET_IDS, fileOpenTarget, fileOpenTargets } = require("./open-targets");
 const { availableSounds, isNotificationSound } = require("./notification-sounds");
 const reasoningEffortOptions = require("./reasoning-effort-options.json");
@@ -45,6 +45,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   appshotDestination: "automatic",
   appshotAlwaysSendToMini: false,
   appshotSoundEnabled: true,
+  miniQuickChatEnabled: true,
   primaryNumberShortcutTarget: "tabs",
   externalBrowserLinkShortcut: "primary",
   dockIconPreference: "app-default",
@@ -91,6 +92,7 @@ const OPTIONS = {
   appshotDestination: ["automatic", "last-chat", "new-chat"],
   appshotAlwaysSendToMini: [true, false],
   appshotSoundEnabled: [true, false],
+  miniQuickChatEnabled: [true, false],
   primaryNumberShortcutTarget: ["tabs", "sidebar"],
   externalBrowserLinkShortcut: ["unassigned", "primary", "alt", "primaryShift"],
   dockIconPreference: ["app-default", "minicode-system"],
@@ -119,7 +121,10 @@ let preferences = { ...DEFAULT_PREFERENCES, defaultTaskDirectory: null };
 function init(file, defaults = {}) {
   preferencesFile = file;
   defaultTaskDirectory = defaults.defaultTaskDirectory ?? DEFAULT_PREFERENCES.defaultTaskDirectory;
-  const loaded = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  const { value: loaded } = readJsonFileWithRecovery(file, {
+    fallback: () => ({}),
+    validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
+  });
   preferences = { ...DEFAULT_PREFERENCES, ...defaults, defaultTaskDirectory: null, ...loaded };
   if (!isPlainStringMap(preferences.preferredViewers)) preferences.preferredViewers = {};
   if (!isPlainStringMap(preferences.preferredUrlViewers, key => key.startsWith(MCP_DEEP_LINK_SERVER_PREFIX) && key.length > MCP_DEEP_LINK_SERVER_PREFIX.length)) {
@@ -314,4 +319,14 @@ function needsCloseConfirmation(source) {
     || preferences.confirmBeforeClose === "keyboardOnly" && source === "keyboard";
 }
 
-module.exports = { init, getPreferences, initializeSidebarWidth, getDictationPreferences, setPreferences, migrateDictationPreferences, preferredFileOpenTarget, setPreferredFileOpenTarget, fileOpenTarget, fileOpenTargets, terminalShellTargets, resolveTerminalShell, shouldNotify, needsCloseConfirmation, DEFAULT_PREFERENCES };
+function readDesktopFeatureGate(gate, { preferencesSnapshot = getPreferences(), env = process.env } = {}) {
+  if (gate !== "1532120159") return false;
+  const disabledFlag = String(env?.MINICODE_DISABLE_MINI_QUICK_CHAT ?? "").trim().toLowerCase();
+  if (disabledFlag === "1" || disabledFlag === "true") return false;
+  const enabledFlag = String(env?.MINICODE_ENABLE_MINI_QUICK_CHAT ?? "").trim().toLowerCase();
+  if (enabledFlag === "0" || enabledFlag === "false") return false;
+  if (enabledFlag === "1" || enabledFlag === "true") return true;
+  return preferencesSnapshot?.miniQuickChatEnabled === true;
+}
+
+module.exports = { init, getPreferences, initializeSidebarWidth, getDictationPreferences, setPreferences, migrateDictationPreferences, preferredFileOpenTarget, setPreferredFileOpenTarget, fileOpenTarget, fileOpenTargets, terminalShellTargets, resolveTerminalShell, shouldNotify, needsCloseConfirmation, readDesktopFeatureGate, DEFAULT_PREFERENCES };

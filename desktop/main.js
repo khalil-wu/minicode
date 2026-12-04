@@ -2,6 +2,32 @@ const { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
+const {
+  sanitizeProcessEnv,
+  applyCodexChromiumSwitches,
+  loadLoginShellEnvironment,
+} = require("./startup-env");
+
+// Configure isolated userData before claiming the single-instance lock so
+// separate test/dev profiles do not collide, then bail out immediately on lock
+// loss before any disk reads, subsystem wiring, or app.whenReady() execution.
+if (process.env.MINICODE_USER_DATA_DIR) {
+  app.setPath("userData", process.env.MINICODE_USER_DATA_DIR);
+} else {
+  app.setPath("userData", path.join(app.getPath("appData"), require("./package.json").name));
+}
+
+const singleInstanceLock = app.requestSingleInstanceLock();
+if (!singleInstanceLock) {
+  app.quit();
+  if (typeof app.exit === "function") app.exit(0);
+  return;
+}
+
+if (!app.isPackaged) {
+  sanitizeProcessEnv(process.env);
+}
+applyCodexChromiumSwitches(app.commandLine);
 
 // ---------------------------------------------------------------------------
 // Extracted modules
@@ -25,7 +51,8 @@ const { setupWindowsSandbox } = require("./windows-sandbox-setup");
 const { popupApplicationMenu } = require("./menu-popup");
 const desktopPreferences = require("./preferences");
 const browserHistory = require("./browser-history");
-const { createBrowserProfileImporter } = require("./browser-profile-import");
+const browserBookmarks = require("./browser-bookmarks");
+const { createBrowserProfileImporter, isExternalBrowserImportAllowed } = require("./browser-profile-import");
 const { createBrowserPersonalData } = require("./browser-personal-data");
 const { registerSandboxSchemes, createSandboxServices } = require("./sandbox-services");
 const { startGeneralMaintenance } = require("./general-maintenance");
@@ -55,6 +82,8 @@ const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPre
 const dictationSetup = createDictationSetupWindow({ BrowserWindow, screen, hotkeys: dictationHotkeys,
   getFrontendTarget: windowManager.getFrontendTarget,
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
+  isAppQuitting: () => appQuitRequested || quitCleanupStarted || rollbackPreparationInProgress,
+  nativeTheme,
   onError: error => appendDesktopLog(`[dictation] ${error.message}`) });
 const popoutWindow = createPopoutWindow({ globalShortcut, preferences: desktopPreferences,
   createNewWindow: windowManager.createNewWindow, getFocusedMainWindow: windowManager.getFocusedMainWindow,
@@ -63,8 +92,7 @@ const popoutWindow = createPopoutWindow({ globalShortcut, preferences: desktopPr
   onError: error => dialog.showErrorBox("Popout Window", error.message) });
 const dockIcon = createDockIcon({ app, nativeTheme, nativeImage, getPreferences: desktopPreferences.getPreferences });
 const miniQuickChat = createMiniQuickChat({ BrowserWindow, screen, windowManager,
-  // MiniCode has no Statsig/bootstrap producer for pu3n.Pe's 1532120159 gate.
-  readFeatureGate: () => false,
+  readFeatureGate: gate => desktopPreferences.readDesktopFeatureGate(gate),
   getRuntimeConfig: getBackendRuntimeConfig,
   getAppshotState: () => appshots.get(),
   frontmostWindow: () => appshots.frontmostWindow(),
@@ -255,23 +283,14 @@ if (process.env.MINICODE_ENABLE_EMBEDDED_BROWSER_CDP === "1") {
     process.env.MINICODE_BROWSER_DEBUG_PORT || "9222",
   );
 }
-if (process.env.MINICODE_USER_DATA_DIR) {
-  app.setPath("userData", process.env.MINICODE_USER_DATA_DIR);
-} else {
-  app.setPath("userData", path.join(app.getPath("appData"), require("./package.json").name));
-}
 desktopPreferences.init(path.join(app.getPath("userData"), "desktop-preferences.json"), {
   defaultTaskDirectory: process.env.MINICODE_DEFAULT_TASK_DIRECTORY || path.join(app.getPath("documents"), "MiniCode"),
 });
-browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"));
+browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"), { logger: appendDesktopLog });
+browserBookmarks.init(path.join(app.getPath("userData"), "browser-bookmarks.json"), { logger: appendDesktopLog });
 const threadCatalogStore = createThreadCatalogStore({ userData: app.getPath("userData") });
 const browserPersonalData = createBrowserPersonalData({ filePath: path.join(app.getPath("userData"), "browser-personal-data.enc"), safeStorage });
 crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
-
-const singleInstanceLock = app.requestSingleInstanceLock();
-if (!singleInstanceLock) {
-  app.quit();
-}
 
 // ---------------------------------------------------------------------------
 // Core functions retained in main.js
@@ -670,16 +689,20 @@ function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow()) {
     target: normalizedTarget,
     windowInstanceId: win ? windowManager.getWindowRecord(win)?.windowInstanceId ?? null : null,
   };
+  let isQueueHead = true;
   if (entry.windowInstanceId) {
     const queue = pendingDeepLinksByWindow.get(entry.windowInstanceId) || [];
     queue.push(entry);
     pendingDeepLinksByWindow.set(entry.windowInstanceId, queue);
+    isQueueHead = queue.length === 1;
   } else {
     unassignedPendingDeepLinks.push(entry);
   }
   if (win && !win.isDestroyed()) {
     windowManager.focusMainWindow(win);
-    win.webContents.send("minicode:deep-link", { id: entry.id, target: entry.target });
+    if (isQueueHead && typeof win.webContents?.send === "function") {
+      win.webContents.send("minicode:deep-link", { id: entry.id, target: entry.target });
+    }
   }
   return true;
 }
@@ -710,6 +733,10 @@ function acknowledgeDeepLink(id, win) {
   if (idx < 0) return false;
   queue.splice(idx, 1);
   if (queue.length === 0) pendingDeepLinksByWindow.delete(windowInstanceId);
+  const next = getPendingDeepLink(win);
+  if (next && win && !win.isDestroyed() && typeof win.webContents?.send === "function") {
+    win.webContents.send("minicode:deep-link", next);
+  }
   return true;
 }
 
@@ -827,7 +854,8 @@ function setApplicationMenuState(window, state) {
 function updateMenuItems(label) {
   const status = updater.getStatus();
   const version = status.version ? ` ${status.version}` : "";
-  const items = [{ label: label("检查更新…", "Check for Updates…"), click: () => { void updater.check(); } }];
+  const checkingOrDownloading = status.status === "checking" || status.status === "downloading";
+  const items = [{ label: label("检查更新…", "Check for Updates…"), enabled: !checkingOrDownloading, click: () => { void updater.check(); } }];
   if (status.status === "available") {
     items.push({ label: label(`下载更新${version}`, `Download Update${version}`), click: () => { void updater.download(); } });
   } else if (status.status === "downloading") {
@@ -1227,6 +1255,13 @@ async function createStartupFailureWindow(errorPayload) {
     },
   });
 
+  startupFailureWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  for (const eventName of ["will-navigate", "will-redirect"]) {
+    startupFailureWindow.webContents.on(eventName, (event) => {
+      event.preventDefault();
+    });
+  }
+
   startupFailureWindow.on("ready-to-show", () => {
     startupFailureWindow?.show();
     broadcastStartupFailureState();
@@ -1380,9 +1415,18 @@ windowManager.init({
         }
       }
     }
-    if (appQuitRequested && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) app.quit();
+    if ((appQuitRequested || process.platform !== "darwin") && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) {
+      dictationSetup.dispose();
+      app.quit();
+    }
   },
-  onMainWindowCloseCancelled: () => { appQuitRequested = false; miniQuickChat.cancelClose(); backendSidecar.resetStopRequested(); },
+  onMainWindowCloseCancelled: () => {
+    appQuitRequested = false;
+    quitCleanupStarted = false;
+    dictationSetup.cancelClose();
+    miniQuickChat.cancelClose();
+    backendSidecar.resetStopRequested();
+  },
   onDiagnosticIncident: recordDiagnosticIncident,
 });
 
@@ -1437,9 +1481,15 @@ ipcHandlers.init({
   onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); },
   popoutWindow,
   browserHistory,
+  browserBookmarks,
   threadCatalogStore,
   getMainWindows: windowManager.getMainWindows,
-  browserProfileImport: createBrowserProfileImporter({ history: browserHistory }),
+  browserProfileImport: createBrowserProfileImporter({
+    history: browserHistory,
+    bookmarks: browserBookmarks,
+    isImportAllowed: () => isExternalBrowserImportAllowed({ preferences: desktopPreferences.getPreferences() }),
+    getChromeHistoryDecision: () => embeddedBrowserManager.getChromeHistoryDecision(),
+  }),
   createNewWindow: windowManager.createNewWindow,
   focusMainWindow: windowManager.focusMainWindow,
   requestCloseWindow: windowManager.requestCloseWindow,
@@ -1465,6 +1515,16 @@ ipcHandlers.init({
   captureUnloadIntent: windowManager.captureUnloadIntent,
   resumeUnload: windowManager.resumeUnload,
   getStartupFailureWindow: () => startupFailureWindow,
+  forceQuitFromRecovery: () => {
+    dictationSetup.dispose();
+    if (desktopCleanupFailed || quitCleanupStarted) {
+      quitCleanupComplete = true;
+      if (typeof app.exit === "function") app.exit(0);
+      else app.quit();
+      return;
+    }
+    app.quit();
+  },
   showDesktopNotification,
   hideDesktopNotifications,
   getNotificationPermissionStatus,
@@ -1592,11 +1652,11 @@ async function attemptAppStartup(source = "startup") {
 // ---------------------------------------------------------------------------
 
 app.on("second-instance", (_event, argv) => {
-  const deepLink = argv.find(
+  const deepLinks = argv.filter(
     (arg) => typeof arg === "string" && arg.startsWith("minicode://"),
   );
-  if (deepLink) {
-    dispatchDeepLink(deepLink);
+  if (deepLinks.length > 0) {
+    for (const deepLink of deepLinks) dispatchDeepLink(deepLink);
   } else {
     const launchFile = extractLaunchFileTarget(argv);
     if (launchFile) dispatchDeepLink(launchFile);
@@ -1621,9 +1681,11 @@ let rollbackPreparationInProgress = false;
 
 async function drainDesktopResources() {
   try {
+    if (typeof updater !== "undefined" && updater?.dispose) updater.dispose();
     dockIcon.dispose();
     popoutWindow.dispose();
     taskPresence.dispose();
+    if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
     await dictationHotkeys.dispose();
     await miniQuickChat.dispose();
     await appshots.dispose();
@@ -1659,15 +1721,19 @@ async function prepareAutomaticRollback() {
   rollbackPreparationInProgress = true;
   backendSidecar.requestBackendStop();
   try {
+    if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
     miniQuickChat.prepareClose();
-    await closeWindowsAfterDraftCommit(windowManager.getAuxiliaryWindows());
-    await closeWindowsAfterDraftCommit(windowManager.getMainWindows());
+    await closeWindowsAfterDraftCommit(windowManager.getAuxiliaryWindows(), { timeoutMs: 10_000, forceOnTimeout: true });
+    await closeWindowsAfterDraftCommit(windowManager.getMainWindows(), { timeoutMs: 15_000, forceOnTimeout: false });
     await drainDesktopResources();
     const pythonCommand = app.isPackaged && process.platform === "win32"
       ? path.join(process.resourcesPath, "python-runtime", "python.exe") : PYTHON_COMMAND;
     return await updater.prepareRollbackData({ pythonCommand, backendRoot: getAppRoot(), stateRoot: app.getPath("userData") });
   } catch (error) {
     rollbackPreparationInProgress = false;
+    if (typeof dictationSetup !== "undefined" && dictationSetup?.cancelClose) dictationSetup.cancelClose();
+    miniQuickChat.cancelClose?.();
+    backendSidecar.resetStopRequested?.();
     throw error;
   }
 }
@@ -1676,7 +1742,9 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (rollbackPreparationInProgress) return;
   appQuitRequested = true;
+  dictationSetup.dispose();
   try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
+  try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
   backendSidecar.requestBackendStop();
   const windows = [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()];
   if (windows.length > 0) {
@@ -1691,8 +1759,13 @@ app.on("before-quit", (event) => {
     app.quit();
   }).catch(async (error) => {
     quitCleanupStarted = false;
+    appQuitRequested = false;
     appendDesktopLog(`[desktop] shutdown failed: ${error.message}`);
-    await createStartupFailureWindow(serializeError(error, "MiniCode could not finish shutting down its owned resources."));
+    try {
+      await createStartupFailureWindow(serializeError(error, "MiniCode could not finish shutting down its owned resources."));
+    } catch (windowError) {
+      appendDesktopLog(`[desktop] failed to show shutdown failure surface: ${windowError.message}`);
+    }
   });
 });
 
@@ -1725,7 +1798,12 @@ app.on("child-process-gone", (_event, details) => {
 // ---------------------------------------------------------------------------
 
 app.whenReady().then(async () => {
+  if (!singleInstanceLock) return;
   app.setAppUserModelId("MiniCode.Desktop");
+  await loadLoginShellEnvironment({
+    isPackaged: app.isPackaged,
+    logger: appendDesktopLog,
+  });
   dockIcon.initialize();
   sandboxServices = createSandboxServices({ session, ipcMain, logger: appendDesktopLog });
   mcpAppSandbox = sandboxServices.mcpAppSandbox;
@@ -1758,11 +1836,11 @@ app.whenReady().then(async () => {
     remoteDesktop?.retrySshAuthenticationPausedConnections?.();
   });
   appendDesktopLog("[desktop] app ready");
-  const initialDeepLink = process.argv.find(
+  const initialDeepLinks = process.argv.filter(
     (arg) => typeof arg === "string" && arg.startsWith("minicode://"),
   );
-  if (initialDeepLink) {
-    dispatchDeepLink(initialDeepLink);
+  if (initialDeepLinks.length > 0) {
+    for (const initialDeepLink of initialDeepLinks) dispatchDeepLink(initialDeepLink);
   } else {
     const launchFile = extractLaunchFileTarget(process.argv);
     if (launchFile) dispatchDeepLink(launchFile);
@@ -1776,6 +1854,7 @@ app.whenReady().then(async () => {
       logger: appendDesktopLog,
       getActivePtySessions: () => ptyManager.listActiveSessions(),
       getActiveDownloadIds: embeddedBrowserManager.getActiveDownloadIds,
+      getVoiceRestartBlockers: () => realtimeVoiceManager.getRestartBlockers(),
       prepareRollback: prepareAutomaticRollback,
       completeRollback: () => { rollbackPreparationInProgress = false; },
       getPreferences: desktopPreferences.getPreferences,

@@ -7,6 +7,7 @@
  */
 
 const MCP_ANNOTATION_BINDING_NAME = "__minicodeMcpAnnotationBridge";
+const MCP_ANNOTATION_WORLD_NAME = "minicode-mcp-annotation-isolated-world";
 const SITE_AUTH_WINDOW_MS = 5000;
 
 function buildMcpAnnotationRuntimeScript({
@@ -128,7 +129,15 @@ function buildMcpAnnotationRuntimeScript({
   };
 
   document.addEventListener("pointerdown", noteActivation, true);
-  document.addEventListener("keydown", noteActivation, true);
+  document.addEventListener("keydown", (event) => {
+    noteActivation();
+    if (event.key === "Escape" && mode !== "off") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setMode("off");
+      sendToHost({ type: "exit-annotation-mode" });
+    }
+  }, true);
 
   document.addEventListener("mousemove", (event) => {
     if (mode === "off" || screenshotHidden) return;
@@ -217,6 +226,7 @@ function buildMcpAnnotationRuntimeScript({
 
 module.exports = {
   MCP_ANNOTATION_BINDING_NAME,
+  MCP_ANNOTATION_WORLD_NAME,
   SITE_AUTH_WINDOW_MS,
   buildMcpAnnotationRuntimeScript,
 };

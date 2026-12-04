@@ -179,3 +179,12 @@ test("actual renderer dimensions set native integer bounds and scoped reload res
   const intent = f.windowManager.captureUnloadIntent(window); assert.equal(intent.action, "reload");
   assert.equal(f.windowManager.resumeUnload(window, intent.id), true); assert.equal(window.reloadCount, 1);
 });
+
+test("main.js wires readFeatureGate to desktopPreferences.readDesktopFeatureGate rather than hardcoded false", () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.equal(mainSource.includes("readFeatureGate: () => false"), false);
+  assert.match(mainSource, /readFeatureGate:\s*gate\s*=>\s*desktopPreferences\.readDesktopFeatureGate\(gate\)/);
+  const preferences = require("./preferences");
+  assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: true }, env: {} })), true);
+  assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: false }, env: {} })), false);
+});

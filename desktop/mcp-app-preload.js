@@ -25,13 +25,17 @@ ipcRenderer.on(MESSAGE_CHANNEL, (_event, message) => {
 });
 
 // Forward mouse 4th/5th side buttons to host window navigation (Codex DESKTOP-05).
-for (const type of ["mousedown", "auxclick"]) {
-  window.addEventListener(type, event => {
-    if (!event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
+// Suppress mousedown/auxclick and emit exactly once on mouseup to avoid double triggers.
+const handleMouseSideButton = event => {
+  if (!event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (event.type === "mouseup") {
     ipcRenderer.sendToHost("minicode:mcpApp:mouseNavigation", {
       direction: event.button === 3 ? "back" : "forward",
     });
-  }, true);
+  }
+};
+for (const type of ["mousedown", "mouseup", "auxclick"]) {
+  window.addEventListener(type, handleMouseSideButton, true);
 }

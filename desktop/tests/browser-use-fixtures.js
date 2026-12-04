@@ -5,7 +5,8 @@ const { publicBrowserCommand } = require("../browser-command-capture");
 
 function browserUseDocument() {
   return { approvalMode: "alwaysAsk", downloadApprovalMode: "alwaysAsk", uploadApprovalMode: "alwaysAsk",
-    iabHistoryApprovalMode: "alwaysAsk", fullCdpAccessEnabled: false, webMcpEnabled: true,
+    iabHistoryApprovalMode: "alwaysAsk", chromeHistoryApprovalMode: "alwaysAsk",
+    fullCdpAccessEnabled: false, fullCdpApprovalMode: "alwaysAsk", webMcpEnabled: true,
     defaultOriginPolicy: {}, origins: {}, rules: {
       origin: { allowed: [], denied: [] }, download: { allowed: [], denied: [] }, upload: { allowed: [], denied: [] },
       fullCdp: { allowed: [], denied: [] }, webMcp: { allowed: [], denied: [] },
@@ -13,8 +14,9 @@ function browserUseDocument() {
 }
 
 function browserUseSettings() {
-  return { iabHistoryApprovalMode: "alwaysAsk", fullCdpAccessEnabled: false, webMcpEnabled: true,
-    defaults: { origin: "ask", download: "ask", upload: "ask", fullCdp: "allow", webMcp: "allow" }, sites: [] };
+  return { iabHistoryApprovalMode: "alwaysAsk", chromeHistoryApprovalMode: "alwaysAsk",
+    fullCdpAccessEnabled: false, webMcpEnabled: true,
+    defaults: { origin: "ask", download: "ask", upload: "ask", fullCdp: "block", webMcp: "allow" }, sites: [] };
 }
 
 // The bridge unit tests substitute only the page provider. The original bridge

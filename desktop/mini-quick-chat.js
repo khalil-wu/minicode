@@ -138,9 +138,11 @@ function createMiniQuickChat({ BrowserWindow, screen, windowManager, readFeature
     },
     prepareClose,
     cancelClose() { disposing = false; },
-    async dispose() {
+    async dispose({ timeoutMs = 8_000 } = {}) {
       prepareClose();
-      if (window) await closeWindowsAfterDraftCommit([window]);
+      if (window && !window.isDestroyed()) {
+        await closeWindowsAfterDraftCommit([window], { timeoutMs, forceOnTimeout: true });
+      }
     },
   };
 }
