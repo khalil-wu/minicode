@@ -17,6 +17,20 @@ _COLLABORATION_MODES = {
 _SIDE_CHAT_BOUNDARY = (_RESOURCES / "side-chat-boundary.md").read_text(encoding="utf-8").rstrip("\n")
 _NO_CAPTURED_MESSAGES = object()
 
+MODEL_SWITCH_OPEN_TAG = "<model_switch>"
+MODEL_SWITCH_CLOSE_TAG = "</model_switch>"
+MODEL_SWITCH_CONTENT_KIND = "model_switch.instructions"
+
+
+def render_model_switch_instructions(model_instructions: str) -> str:
+    """Render Codex ``ModelSwitchInstructions`` (model_switch_instructions.rs:32-41)."""
+    return (
+        f"{MODEL_SWITCH_OPEN_TAG}\n"
+        "The user was previously using a different model. Please continue the conversation according to the following instructions:\n\n"
+        f"{model_instructions}\n"
+        f"{MODEL_SWITCH_CLOSE_TAG}"
+    )
+
 
 def codex_side_chat_instructions() -> str:
     """Verbatim desktop $Os instructions for a real side conversation."""

@@ -136,7 +136,60 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "inactive_context_windows", "history_notes_hint",
     "context_sampling_usage",
     "reference_context_item", "turn_context_items",
+    "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
 })
+
+
+def comp_hash_changed(previous_hash: Any, current_hash: Any) -> bool:
+    """Return True only when both models declare non-empty comp_hash values and they differ."""
+    prev = str(previous_hash or "").strip()
+    curr = str(current_hash or "").strip()
+    return bool(prev and curr and prev != curr)
+
+
+_NON_FALLBACK_COMPACTION_ERROR_MARKERS = (
+    "turn_aborted",
+    "turn aborted",
+    "interrupted",
+    "session_budget_exceeded",
+    "session budget exceeded",
+    "inference_hook_denied",
+    "inference hook denied",
+    "workspace_access_denied",
+    "workspace access denied",
+    "content_policy",
+    "content policy",
+    "response_incomplete",
+    "response incomplete",
+)
+
+
+def should_retry_compaction_with_current_model(
+    error: BaseException,
+    *,
+    previous_llm: Any,
+    current_llm: Any,
+) -> bool:
+    """Codex parity (compact_model_fallback.rs:10-36): decide whether previous-model compaction failure falls back."""
+    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, CompactionNoopError)):
+        return False
+    if previous_llm is None or current_llm is None or previous_llm is current_llm:
+        return False
+    prev_model = previous_llm.model_id() if isinstance(previous_llm, LLMAdapter) else str(getattr(getattr(previous_llm, "_settings", None), "model", "") or "")
+    curr_model = current_llm.model_id() if isinstance(current_llm, LLMAdapter) else str(getattr(getattr(current_llm, "_settings", None), "model", "") or "")
+    prev_provider = str(getattr(getattr(previous_llm, "_settings", None), "provider", "") or "")
+    curr_provider = str(getattr(getattr(current_llm, "_settings", None), "provider", "") or "")
+    if prev_model and curr_model and prev_model == curr_model and prev_provider == curr_provider:
+        return False
+
+    err_code = str(getattr(error, "error_code", "") or getattr(error, "code", "") or "").strip().lower()
+    err_type = str(getattr(error, "error_type", "") or getattr(error, "provider_error_type", "") or "").strip().lower()
+    err_name = type(error).__name__.lower()
+    err_msg = str(error or "").strip().lower()
+    combined = f"{err_name} {err_code} {err_type} {err_msg}"
+    if any(marker in combined for marker in _NON_FALLBACK_COMPACTION_ERROR_MARKERS):
+        return False
+    return True
 
 
 class CompactionNoopError(RuntimeError):
@@ -867,6 +920,11 @@ class ContextBuilder:
         self._turn_admissions: dict[str, dict[str, Any]] = {}
         self._reference_context_item: dict[str, Any] | None = None
         self._turn_context_items: list[dict[str, Any]] = []
+        self._previous_turn_settings: dict[str, Any] | None = None
+        self._prefix_model_slug: str | None = None
+        self._prefix_model_messages: Any = None
+        self._prefix_has_captured_model: bool = False
+        self._last_announced_model_slug: str | None = None
         self._background_commands: Any | None = None
         self._prepared_prompt_parts: PromptParts | None = None
         self._prepared_prompt_state: AgentState | None = None
@@ -1236,10 +1294,86 @@ class ContextBuilder:
     def reference_context_item(self) -> dict[str, Any] | None:
         return deepcopy(self._reference_context_item)
 
+    def previous_turn_settings(self) -> dict[str, Any] | None:
+        """Return the last sampled model settings (Codex previous_turn_settings parity)."""
+        if isinstance(self._previous_turn_settings, dict) and self._previous_turn_settings.get("model"):
+            return deepcopy(self._previous_turn_settings)
+        ref = self._reference_context_item
+        if isinstance(ref, dict) and ref.get("model"):
+            fallback: dict[str, Any] = {"model": str(ref["model"])}
+            if ref.get("comp_hash"):
+                fallback["comp_hash"] = str(ref["comp_hash"])
+            if ref.get("provider"):
+                fallback["provider"] = str(ref["provider"])
+            if ref.get("context_window"):
+                fallback["context_window"] = int(ref["context_window"])
+            if ref.get("auto_compact_token_limit") is not None:
+                fallback["auto_compact_token_limit"] = int(ref["auto_compact_token_limit"])
+            return fallback
+        return None
+
+    def record_turn_model_settings(
+        self,
+        *,
+        model: str | None = None,
+        provider: str | None = None,
+        comp_hash: str | None = None,
+        context_window: int | None = None,
+        auto_compact_token_limit: int | None = None,
+    ) -> None:
+        """Persist the actual sampled turn model/comp_hash/window for cross-turn switches."""
+        resolved_model = str(model or "").strip()
+        if not resolved_model and isinstance(self._llm, LLMAdapter):
+            resolved_model = str(self._llm.model_id() or "").strip()
+        if not resolved_model:
+            return
+        resolved_provider = str(
+            provider
+            or getattr(getattr(self._llm, "_settings", None), "provider", "")
+            or ""
+        ).strip()
+        resolved_comp_hash = str(comp_hash or "").strip() or None
+        if resolved_comp_hash is None:
+            info = self._context_window_model_info
+            if info is not None and getattr(info, "comp_hash", None):
+                resolved_comp_hash = str(info.comp_hash).strip() or None
+        resolved_window = context_window
+        if resolved_window is None:
+            resolved_window = (
+                self._model_context_window_config.model_context_window
+                or (self._budget.total if self._budget is not None else None)
+            )
+        resolved_auto_limit = auto_compact_token_limit
+        if resolved_auto_limit is None:
+            resolved_auto_limit = self._model_context_window_config.model_auto_compact_token_limit
+        entry: dict[str, Any] = {"model": resolved_model}
+        if resolved_provider:
+            entry["provider"] = resolved_provider
+        if resolved_comp_hash is not None:
+            entry["comp_hash"] = resolved_comp_hash
+        if resolved_window is not None:
+            entry["context_window"] = int(resolved_window)
+        if resolved_auto_limit is not None:
+            entry["auto_compact_token_limit"] = int(resolved_auto_limit)
+        self._previous_turn_settings = entry
+
     def _record_reference_context_item(self, state: AgentState) -> None:
         from backend.agent.reference_context import capture_turn_context_item
 
         item = capture_turn_context_item(self._tool_execution_context, state)
+        if item is not None:
+            exec_snap = (
+                self._tool_execution_context.model_execution
+                if self._tool_execution_context is not None
+                else None
+            )
+            self.record_turn_model_settings(
+                model=item.get("model"),
+                provider=getattr(exec_snap, "provider", None),
+                comp_hash=item.get("comp_hash"),
+            )
+        else:
+            self.record_turn_model_settings()
         if item is None or item == self._reference_context_item:
             return
         self._turn_context_items.append({"history_end": self.history_length, "context": item})
@@ -1798,13 +1932,89 @@ class ContextBuilder:
         self._compact_old_user_runtime_context_for_cache()
         self._refresh_active_user_runtime_context(active_state)
         self._sync_realtime_world_state()
-
+        self._sync_model_switch_world_state(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
         self._record_reference_context_item(active_state)
         # Freeze the transcript used by this request; subsequent runtime updates append.
         self._history_frozen_count = max(self._history_frozen_count, len(self._history))
         return messages
+
+    def _suppress_model_change_announcements(self) -> bool:
+        for cfg in (
+            getattr(getattr(self._tool_execution_context, "model_execution", None), "config", None),
+            self._context_window_source_config,
+        ):
+            flags = getattr(cfg, "feature_flags", None)
+            if flags is not None and callable(getattr(flags, "enabled", None)):
+                if flags.enabled("suppress_model_change_announcements", False):
+                    return True
+        if self._skill_config_stack is not None and callable(getattr(self._skill_config_stack, "effective_config", None)):
+            effective = self._skill_config_stack.effective_config()
+            if isinstance(effective, dict):
+                feats = effective.get("features")
+                if isinstance(feats, dict) and feats.get("suppress_model_change_announcements") is True:
+                    return True
+        return False
+
+    def _sync_model_switch_world_state(self, state: AgentState) -> None:
+        """Codex parity (world_state/model.rs & model_switch_instructions.rs): append <model_switch> on mid-session model change."""
+        del state
+        if not isinstance(self._llm, LLMAdapter):
+            return
+        current_slug = str(self._llm.model_id() or "").strip()
+        if not current_slug:
+            return
+        if not self._history:
+            return
+        prev_settings = self.previous_turn_settings() or {}
+        previous_model = str(
+            self._last_announced_model_slug
+            or prev_settings.get("model")
+            or self._prefix_model_slug
+            or ""
+        ).strip()
+        if not previous_model:
+            self._last_announced_model_slug = current_slug
+            return
+        if previous_model == current_slug:
+            self._last_announced_model_slug = current_slug
+            return
+        self._last_announced_model_slug = current_slug
+        if self._suppress_model_change_announcements():
+            return
+        from backend.agent.codex_prompts import (
+            MODEL_SWITCH_CONTENT_KIND,
+            codex_model_instructions,
+            render_model_switch_instructions,
+        )
+
+        model_messages, has_model = self._captured_prompt_model_messages()
+        if self._base_instructions is not None:
+            instructions = self._base_instructions
+        elif has_model:
+            instructions = codex_model_instructions(
+                current_slug,
+                self._role_personality,
+                model_messages=model_messages,
+            )
+        else:
+            instructions = build_stable_prompt(
+                model_slug=current_slug,
+                personality=self._role_personality,
+            )
+        if not str(instructions or "").strip():
+            return
+        rendered = render_model_switch_instructions(instructions)
+        self._history_store.append(
+            LLMMessage(
+                role="developer",
+                content=rendered,
+                content_kind=MODEL_SWITCH_CONTENT_KIND,
+                private_model_only=True,
+            ),
+            raw_content=rendered,
+        )
 
     def _sync_model_catalog(self, state: AgentState) -> None:
         from backend.agents.model_catalog import INVALIDATED_CATALOG, MODEL_CATALOG_KIND
@@ -2576,6 +2786,32 @@ class ContextBuilder:
         project_guidelines = self._get_project_guidelines(workspace_root)
         builder = PromptBuilderV2()
         model_messages, has_model = self._captured_prompt_model_messages()
+        current_model_slug = self._llm.model_id() if isinstance(self._llm, LLMAdapter) else ""
+        if self._history or self._previous_turn_settings is not None:
+            if self._prefix_model_slug is None:
+                prev_settings = self.previous_turn_settings() or {}
+                locked_slug = str(prev_settings.get("model") or current_model_slug or "").strip()
+                if locked_slug:
+                    self._prefix_model_slug = locked_slug
+                    if locked_slug == current_model_slug:
+                        self._prefix_model_messages = deepcopy(model_messages)
+                        self._prefix_has_captured_model = has_model
+                    else:
+                        self._prefix_model_messages = None
+                        self._prefix_has_captured_model = False
+            prompt_model_slug = self._prefix_model_slug or current_model_slug
+            if prompt_model_slug == current_model_slug:
+                prompt_model_messages, prompt_has_model = model_messages, has_model
+            else:
+                prompt_model_messages, prompt_has_model = self._prefix_model_messages, self._prefix_has_captured_model
+        else:
+            prompt_model_slug = current_model_slug
+            prompt_model_messages, prompt_has_model = model_messages, has_model
+            if current_model_slug:
+                self._prefix_model_slug = current_model_slug
+                self._prefix_model_messages = deepcopy(model_messages)
+                self._prefix_has_captured_model = has_model
+                self._last_announced_model_slug = current_model_slug
         sections = builder.build_sections(
             state=state,
             workspace_root=workspace_root,
@@ -2584,11 +2820,11 @@ class ContextBuilder:
             skill_context=self._build_skill_catalog(),
             memory_context=self._build_memory_context() if memory_context is None else memory_context,
             persistent_context=self._build_persistent_context(),
-            model_slug=self._llm.model_id() if isinstance(self._llm, LLMAdapter) else "",
+            model_slug=prompt_model_slug,
             personality=self._role_personality,
             base_instructions=self._base_instructions,
-            captured_model_messages=model_messages,
-            has_captured_model=has_model,
+            captured_model_messages=prompt_model_messages,
+            has_captured_model=prompt_has_model,
             include_host_context=environment_snapshot is None,
         )
         if self._tool_execution_context is not None and self._tool_execution_context.run_context.exec_policy_owner is not None:
@@ -4702,13 +4938,36 @@ class ContextBuilder:
             )
         )
         if use_native:
-            return await self._compact_native_context(
-                focus, restore_state, replacement_budget=replacement_budget,
-                replacement_llm=replacement_llm,
-                tool_schemas=tool_schemas,
-                request_metadata=request_metadata,
-                wait_for_background=wait_for_background,
-            )
+            try:
+                return await self._compact_native_context(
+                    focus, restore_state, replacement_budget=replacement_budget,
+                    replacement_llm=replacement_llm,
+                    tool_schemas=tool_schemas,
+                    request_metadata=request_metadata,
+                    wait_for_background=wait_for_background,
+                )
+            except Exception as exc:
+                if replacement_llm is not None and should_retry_compaction_with_current_model(
+                    exc, previous_llm=self._llm, current_llm=replacement_llm,
+                ):
+                    logger.warning(
+                        "Previous-model native compaction failed (%s); falling back to current model",
+                        exc,
+                    )
+                    self.bind_llm(replacement_llm)
+                    if replacement_budget is not None:
+                        self.bind_budget(replacement_budget)
+                    return await self.compact(
+                        focus=focus,
+                        restore_state=restore_state,
+                        replacement_budget=replacement_budget,
+                        replacement_llm=None,
+                        manual=manual,
+                        tool_schemas=tool_schemas,
+                        request_metadata=request_metadata,
+                        wait_for_background=wait_for_background,
+                    )
+                raise
         # A local summary can compact newer readable history, but may not
         # rewrite or discard an already-installed encrypted provider window.
         pinned_end = next((index + 1 for index in range(len(self._history) - 1, -1, -1)
@@ -4743,9 +5002,32 @@ class ContextBuilder:
         )
         # One summary sees the complete removed prefix, even when the cut is
         # inside a turn. User constraints also survive as admitted source text.
-        compressed_summary = await self._summarize_early(
-            early_messages, focus=focus, max_tokens=summary_limit,
-        )
+        try:
+            compressed_summary = await self._summarize_early(
+                early_messages, focus=focus, max_tokens=summary_limit,
+            )
+        except Exception as exc:
+            if replacement_llm is not None and should_retry_compaction_with_current_model(
+                exc, previous_llm=self._llm, current_llm=replacement_llm,
+            ):
+                logger.warning(
+                    "Previous-model local compaction failed (%s); falling back to current model",
+                    exc,
+                )
+                self.bind_llm(replacement_llm)
+                if replacement_budget is not None:
+                    self.bind_budget(replacement_budget)
+                return await self.compact(
+                    focus=focus,
+                    restore_state=restore_state,
+                    replacement_budget=replacement_budget,
+                    replacement_llm=None,
+                    manual=manual,
+                    tool_schemas=tool_schemas,
+                    request_metadata=request_metadata,
+                    wait_for_background=wait_for_background,
+                )
+            raise
         # Tool execution can append its real results while an extension's
         # compaction request is in flight. The live call message and every
         # result added after it remain owned by the execution/settlement path.
@@ -4758,8 +5040,10 @@ class ContextBuilder:
             ),
         )
         # Compaction changes the text projection, not ownership of user media.
-        # Keep durable references outside the model-written summary so another
-        # compaction or model switch can still rehydrate the originals.
+        # Keep durable attachment_refs outside the model-written summary so
+        # originals remain retrievable via read_artifact without cloning
+        # unbounded discarded images/PDFs into the compacted window
+        # (Codex compact.rs:729-785 parity).
         retained_refs = {
             ref["artifact_id"]: ref
             for message in pinned + recent
@@ -4770,8 +5054,6 @@ class ContextBuilder:
                 if ref["artifact_id"] not in retained_refs:
                     summary_message.attachment_refs.append(ref)
                     retained_refs[ref["artifact_id"]] = ref
-            summary_message.images.extend(message.images)
-            summary_message.documents.extend(message.documents)
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
@@ -4839,6 +5121,10 @@ class ContextBuilder:
         initial_tokens = estimate_llm_context_tokens(self._render_budget_messages(state, self._workspace_root_for_state(state))) + self._request_tool_schema_tokens
         self._turn_context_items.clear()
         self._reference_context_item = None
+        self._prefix_model_slug = None
+        self._prefix_model_messages = None
+        self._prefix_has_captured_model = False
+        self._last_announced_model_slug = None
         self._record_reference_context_item(state)
         self._context_window_state.last_response_total_tokens = initial_tokens
         self._context_window_state.last_usage_history_count = len(self._history)
@@ -4957,6 +5243,10 @@ class ContextBuilder:
         # next receiving build records it after rendering the full context.
         self._turn_context_items.clear()
         self._reference_context_item = None
+        self._prefix_model_slug = None
+        self._prefix_model_messages = None
+        self._prefix_has_captured_model = False
+        self._last_announced_model_slug = None
         window = next((window for message in reversed(history)
             for window in reversed(native_compaction_windows(message))), None)
         checkpoint = next((item for item in reversed(window["output"])
@@ -5101,26 +5391,39 @@ class ContextBuilder:
         return None
 
     async def _summarize_early(self, early: list[LLMMessage], focus: str = "", *, max_tokens: int | None = None) -> str:
+        from backend.agent.error_withholding import is_context_overflow_error
+
         previous_summary, current_messages = self._split_previous_compaction_summary(
             early
         )
         raw_text = format_compaction_history(current_messages)
         if previous_summary and not raw_text:
             return previous_summary
-        if self._llm is not None and raw_text:
+        if self._llm is None:
+            if raw_text:
+                raise RuntimeError("No LLM is bound to this context for compaction")
+            raise CompactionNoopError()
+        if not raw_text:
+            raise CompactionNoopError()
+
+        working_messages = list(current_messages)
+        while True:
+            raw_text = format_compaction_history(working_messages)
+            if previous_summary and not raw_text:
+                return previous_summary
+            if not raw_text:
+                raise CompactionNoopError()
+            prompt = build_compaction_prompt(
+                raw_text,
+                focus=focus,
+                previous_summary=previous_summary,
+                custom_prompt=self._resolve_custom_compaction_prompt(),
+            )
+            cache_messages = [
+                LLMMessage(role="system", content=COMPACTION_SYSTEM_PROMPT),
+                LLMMessage(role="user", content=prompt),
+            ]
             try:
-                prompt = build_compaction_prompt(
-                    raw_text,
-                    focus=focus,
-                    previous_summary=previous_summary,
-                    custom_prompt=self._resolve_custom_compaction_prompt(),
-                )
-
-                cache_messages = [
-                    LLMMessage(role="system", content=COMPACTION_SYSTEM_PROMPT),
-                    LLMMessage(role="user", content=prompt),
-                ]
-
                 # Compaction is a forked model task and is not
                 # served from a process-global result cache. Provider prefix
                 # caching still applies to the repeated message prefix.
@@ -5133,15 +5436,30 @@ class ContextBuilder:
                     return self._consume_compaction_output(output)
                 raise RuntimeError("Compaction model returned an empty summary")
             except Exception as exc:
+                # Codex parity (compact.rs:347-359): on ContextWindowExceeded during
+                # local compaction, drop the oldest history item and retry until it fits.
+                if is_context_overflow_error(exc):
+                    if len(working_messages) > 1:
+                        logger.warning(
+                            "Context window exceeded while compacting; removing oldest history item (%d -> %d). Error: %s",
+                            len(working_messages),
+                            len(working_messages) - 1,
+                            exc,
+                        )
+                        working_messages.pop(0)
+                        continue
+                    if previous_summary:
+                        logger.warning(
+                            "Context window exceeded during compaction with 1 remaining item; dropping previous summary and retrying."
+                        )
+                        previous_summary = ""
+                        continue
                 # A failed compaction must be visible to the caller. Returning
                 # the complete pre-compact transcript as a "summary" makes the
                 # context larger while hiding a retry failure from the circuit
                 # breaker.
                 logger.debug("LLM summarization failed: %s", exc)
                 raise
-        if raw_text:
-            raise RuntimeError("No LLM is bound to this context for compaction")
-        raise CompactionNoopError()
 
     @staticmethod
     def _split_previous_compaction_summary(
@@ -5209,6 +5527,11 @@ class ContextBuilder:
         self._turn_admissions.clear()
         self._turn_context_items.clear()
         self._reference_context_item = None
+        self._previous_turn_settings = None
+        self._prefix_model_slug = None
+        self._prefix_model_messages = None
+        self._prefix_has_captured_model = False
+        self._last_announced_model_slug = None
         self._request_tool_schema_tokens = 0
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
@@ -5426,6 +5749,9 @@ class ContextBuilder:
             **({"turn_admissions": admissions} if admissions else {}),
             "reference_context_item": deepcopy(self._reference_context_item),
             "turn_context_items": turn_context_items,
+            **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
+            **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
+            **({"last_announced_model_slug": self._last_announced_model_slug} if self._last_announced_model_slug is not None else {}),
             "persistent_notes": deepcopy(self._persistent_notes),
             "extension_state": extension_state,
             "extension_cursor": deepcopy(self.extension_cursor),
@@ -5808,6 +6134,12 @@ class ContextBuilder:
         self._turn_admissions = {str(key): dict(value) for key, value in snapshot.get("turn_admissions", {}).items()}
         self._reference_context_item = deepcopy(snapshot.get("reference_context_item"))
         self._turn_context_items = deepcopy(snapshot.get("turn_context_items", []))
+        raw_prev_turn = snapshot.get("previous_turn_settings")
+        self._previous_turn_settings = deepcopy(raw_prev_turn) if isinstance(raw_prev_turn, dict) else None
+        raw_prefix_slug = snapshot.get("prefix_model_slug")
+        self._prefix_model_slug = str(raw_prefix_slug).strip() or None if isinstance(raw_prefix_slug, str) else None
+        raw_announced_slug = snapshot.get("last_announced_model_slug")
+        self._last_announced_model_slug = str(raw_announced_slug).strip() or None if isinstance(raw_announced_slug, str) else None
         self.extension_state = deepcopy(snapshot.get("extension_state", {}))
         self.extension_cursor = dict(snapshot.get("extension_cursor", {}))
         self._history_frozen_metadata_present = "history_frozen_count" in snapshot

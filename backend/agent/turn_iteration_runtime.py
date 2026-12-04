@@ -257,17 +257,116 @@ class TurnIterationRuntime:
             if effective_config_stack is not None:
                 self.context.configure_project_instructions(effective_config_stack.project_instruction_config())
         model_events: list[AgentEvent] = []
-        if snapshot is not None and self.context._llm is not snapshot.llm and not self.context.auto_compaction_disabled:
-            target_budget = snapshot.config.token_budget
-            if (target_budget.total < self.context._budget.total
-                and self.context.token_usage > target_budget.total - target_budget.reserved_response_tokens):
-                before = context_ledger_snapshot(self.context)
-                summary = await self.context.compact(
-                    restore_state=self.state, replacement_budget=target_budget,
-                    replacement_llm=snapshot.llm,
-                    request_metadata=self.llm_request_metadata,
+        if snapshot is not None and not self.context.auto_compaction_disabled and self.context.history_length > 0:
+            from backend.agent.context import CompactionNoopError, comp_hash_changed
+            from backend.agent.token_budget_activation import resolve_model_context_window_config
+            from backend.llm.base import LLMAdapter
+
+            prev_settings = self.context.previous_turn_settings() or {}
+            in_turn_switch = self.context._llm is not None and self.context._llm is not snapshot.llm
+            prev_model = str(
+                prev_settings.get("model")
+                or (
+                    self.context._llm.model_id()
+                    if in_turn_switch and isinstance(self.context._llm, LLMAdapter)
+                    else ""
                 )
-                model_events.append(build_context_compacted_event(summary, before, context_ledger_snapshot(self.context)))
+            ).strip()
+            prev_provider = str(
+                prev_settings.get("provider")
+                or (
+                    getattr(getattr(self.context._llm, "_settings", None), "provider", "")
+                    if in_turn_switch
+                    else ""
+                )
+                or snapshot.provider
+            ).strip()
+            prev_comp_hash = prev_settings.get("comp_hash")
+            if prev_comp_hash is None and in_turn_switch:
+                prev_info = getattr(self.context, "_context_window_model_info", None)
+                prev_comp_hash = getattr(prev_info, "comp_hash", None) if prev_info is not None else None
+            current_comp_hash = (
+                getattr(snapshot.model_info, "comp_hash", None)
+                if snapshot.model_info is not None
+                else getattr(getattr(snapshot.llm, "_settings", None), "comp_hash", None)
+            )
+            current_model = str(snapshot.model or "").strip()
+
+            should_compact_for_comp_hash = comp_hash_changed(prev_comp_hash, current_comp_hash)
+            should_compact_for_downshift = False
+            if not should_compact_for_comp_hash and (
+                (prev_model and current_model and prev_model != current_model) or in_turn_switch
+            ):
+                new_window_cfg = resolve_model_context_window_config(snapshot.config, snapshot.model_info)
+                new_context_window = (
+                    new_window_cfg.model_context_window
+                    or (snapshot.config.token_budget.total if snapshot.config.token_budget else 0)
+                )
+                old_context_window = prev_settings.get("context_window")
+                if old_context_window is None and in_turn_switch and self.context._budget is not None:
+                    old_context_window = self.context._budget.total
+                if old_context_window and new_context_window and int(old_context_window) > int(new_context_window):
+                    active_tokens = self.context.token_usage
+                    scope = str(new_window_cfg.model_auto_compact_token_limit_scope or "total").strip().lower()
+                    if scope == "body_after_prefix":
+                        limit_reached = active_tokens >= int(new_context_window)
+                    else:
+                        auto_limit = new_window_cfg.model_auto_compact_token_limit
+                        if auto_limit is None:
+                            target_budget = snapshot.config.token_budget
+                            auto_limit = target_budget.total - target_budget.reserved_response_tokens
+                        limit_reached = active_tokens > int(auto_limit) or active_tokens >= int(new_context_window)
+                    should_compact_for_downshift = bool(limit_reached)
+
+            if should_compact_for_comp_hash or should_compact_for_downshift:
+                target_budget = snapshot.config.token_budget
+                previous_llm = self.context._llm if in_turn_switch else None
+                owned_previous_llm = None
+                if previous_llm is None and prev_model and prev_model != current_model:
+                    try:
+                        from backend.llm.model_registry import create_session_llm
+
+                        owned_previous_llm = create_session_llm(
+                            snapshot.config,
+                            provider_override=prev_provider or snapshot.provider,
+                            model_override=prev_model,
+                            model_runtime=snapshot.model_runtime,
+                        )
+                        previous_llm = owned_previous_llm
+                    except Exception as exc:
+                        logger.warning(
+                            "Unable to instantiate previous model %s/%s for pre-sampling compaction (%s); using current model",
+                            prev_provider,
+                            prev_model,
+                            exc,
+                        )
+                        previous_llm = snapshot.llm
+                try:
+                    if previous_llm is not None and previous_llm is not self.context._llm:
+                        self.context.bind_llm(previous_llm)
+                    before = context_ledger_snapshot(self.context)
+                    replacement_for_compact = (
+                        snapshot.llm if self.context._llm is not snapshot.llm else None
+                    )
+                    summary = await self.context.compact(
+                        restore_state=self.state,
+                        replacement_budget=target_budget,
+                        replacement_llm=replacement_for_compact,
+                        request_metadata=self.llm_request_metadata,
+                    )
+                    model_events.append(
+                        build_context_compacted_event(summary, before, context_ledger_snapshot(self.context))
+                    )
+                except CompactionNoopError:
+                    pass
+                finally:
+                    if owned_previous_llm is not None:
+                        close_fn = getattr(owned_previous_llm, "aclose", None)
+                        if callable(close_fn):
+                            try:
+                                await close_fn()
+                            except Exception:
+                                pass
         self.sync_active_session_model(snapshot)
         from backend.agent.shell_version import shell_version_for_environment
         run_context.shell_version = await shell_version_for_environment(run_context.turn_environments,

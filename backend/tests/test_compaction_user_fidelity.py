@@ -87,7 +87,8 @@ def test_source_manual_compaction_keeps_current_media_references_outside_the_mod
         builder.append_assistant("Inspected the original image.")
         await builder.compact(manual=True)
         summary = next(message for message in builder._history if message.content.startswith(COMPACTION_SUMMARY_PREFIX))
-        assert summary.images == [image]
+        assert summary.images == []
+        assert summary.documents == []
         assert summary.attachment_refs == [attachment]
         cold = ContextBuilder(llm=model)
         cold.load_snapshot(builder.export_snapshot())
@@ -326,6 +327,11 @@ def test_mixed_native_references_keep_order_identity_and_only_unstored_bytes(tmp
         if compact:
             builder.append_assistant("Progress")
             await builder.compact()
+            snapshot = builder.export_snapshot()
+            assert not any(m.get("images") or m.get("documents") for m in snapshot["history"])
+            summary = next(m for m in snapshot["history"] if str(m.get("content", "")).startswith(COMPACTION_SUMMARY_PREFIX))
+            assert [ref["artifact_id"] for ref in summary.get("attachment_refs", [])] == ["image-ref", "pdf-ref", "text-ref"]
+            return
         snapshot = builder.export_snapshot()
         media = next(m for m in snapshot["history"] if m.get("images") or m.get("documents"))
         assert media["images"][0] == {"media_type": "image/png", "artifact_id": "image-ref"}

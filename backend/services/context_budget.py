@@ -127,12 +127,34 @@ async def _run_normal_compaction(
     except CompactionNoopError as exc:
         # No eligible history was removed and no summarizer request failed.
         logger.info("Automatic compaction made no change: %s", exc)
+        yield AgentEvent(
+            "item.completed",
+            {
+                "item": {
+                    "id": compaction_id,
+                    "type": "context_compaction",
+                    "source": "automatic",
+                    "status": "completed",
+                }
+            },
+        )
         return
     except Exception as exc:
         logger.warning("Compaction failed: %s", exc)
         # Feed the circuit breaker in manage_context_budget.
         ctx.record_autocompact_failure()
         state.stopped_reason = "budget_exceeded"
+        yield AgentEvent(
+            "item.completed",
+            {
+                "item": {
+                    "id": compaction_id,
+                    "type": "context_compaction",
+                    "source": "automatic",
+                    "status": "failed",
+                }
+            },
+        )
         yield AgentEvent.error(
             message="上下文压缩失败。请重试或使用 /clear。",
             recoverable=True,

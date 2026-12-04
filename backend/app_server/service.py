@@ -5503,234 +5503,359 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     llm_updates["reasoning_effort"] = selected_effort
                 config = replace(config, llm=replace(config.llm, **llm_updates))
             llm_adapter = self.llm_factory(config) if callable(self.llm_factory) else None
+            owns_llm_adapter = False
             if llm_adapter is None:
                 llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
-            compact_memory_manager = None
-            thread_rt_for_compact = self.thread_runtime(store_id, tid)
-            compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
-            config = replace(config, memories=compact_mem_settings)
-            if config.feature_flags.enabled("memories") and compact_mem_settings.use_memories:
-                from backend.memory.manager import MemoryManager
+                owns_llm_adapter = True
+            compact_artifact_store = None
+            try:
+                compact_memory_manager = None
+                thread_rt_for_compact = self.thread_runtime(store_id, tid)
+                compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
+                config = replace(config, memories=compact_mem_settings)
+                if config.feature_flags.enabled("memories") and compact_mem_settings.use_memories:
+                    from backend.memory.manager import MemoryManager
 
-                compact_memory_manager = await to_thread_cancel_safe(
-                    MemoryManager.for_workspace,
-                    cwd,
-                    version=compact_mem_settings.version,
+                    compact_memory_manager = await to_thread_cancel_safe(
+                        MemoryManager.for_workspace,
+                        cwd,
+                        version=compact_mem_settings.version,
+                    )
+                context_builder = build_restored_context_builder(
+                    record,
+                    llm=llm_adapter,
+                    workspace_root=cwd,
+                    config=config,
+                    memory_manager=compact_memory_manager,
                 )
-            context_builder = build_restored_context_builder(
-                record,
-                llm=llm_adapter,
-                workspace_root=cwd,
-                config=config,
-                memory_manager=compact_memory_manager,
-            )
-            if context_builder.history_length == 0:
-                raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
-            pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
-            focus = str(params.get("focus") or "").strip()
-            compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
-            started_ms = int(time.time() * 1000)
-            started_sec = started_ms // 1000
+                if context_builder.history_length == 0:
+                    raise JsonRpcError(INVALID_PARAMS, f"Thread has no history to compact: {tid}")
+                pre_compact_snapshot = _strip_app_server_snapshot_keys(context_builder.export_snapshot())
+                focus = str(params.get("focus") or "").strip()
+                compact_turn_id = f"compact_{uuid.uuid4().hex[:8]}"
+                started_ms = int(time.time() * 1000)
+                started_sec = started_ms // 1000
 
-            from backend.agent.run_context import RunContext
-            from backend.app_server.turn_bridge import build_thread_permission_context
-            from backend.hooks.manager import load_hook_manager_for_workspace
-            from backend.permissions.checker import PermissionChecker
-            from backend.permissions.context import ToolExecutionContext
+                from backend.agent.context_compaction_hooks import run_context_compaction_hook
+                from backend.agent.provider_protocol import build_llm_request_metadata
+                from backend.agent.run_context import RunContext
+                from backend.app_server.turn_bridge import build_thread_permission_context
+                from backend.artifact.store import ArtifactStore
+                from backend.hooks.manager import HookEvent, load_hook_manager_for_workspace
+                from backend.permissions.checker import PermissionChecker
+                from backend.permissions.context import ToolExecutionContext
+                from backend.services.tool_registry_factory import build_tool_registry
 
-            async def _emit_compact_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
-                if event_type in {"hook.started", "hook.completed"} and isinstance(event_data.get("run"), Mapping):
-                    wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
-                    await session.notify(wire_method, {
-                        "threadId": tid,
-                        "turnId": compact_turn_id,
-                        "run": copy.deepcopy(dict(event_data["run"])),
-                    })
+                async def _notify_compact(method: str, payload: dict[str, Any]) -> None:
+                    await self._notify_thread_subscribers(tid, method, payload, trigger_session=session)
 
-            hook_manager = load_hook_manager_for_workspace(
-                cwd,
-                config_layer_stack=config.config_layer_stack,
-                session_id=tid,
-                owner_session_id=tid,
-            )
-            perm_checker = PermissionChecker(config.permissions, cwd)
-            perm_ctx = build_thread_permission_context(
-                record,
-                params,
-                permission_checker=perm_checker,
-                cwd=cwd,
-                thread_id=tid,
-            )
-            hook_context = ToolExecutionContext(
-                permission=perm_ctx,
-                session_id=tid,
-                conversation_id=tid,
-                workspace_root=cwd,
-                turn_id=compact_turn_id,
-                llm=llm_adapter,
-                emit_event=_emit_compact_hook_event,
-                run_context=RunContext(context_builder=context_builder, hook_manager=hook_manager),
-                metadata={
+                async def _emit_compact_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
+                    if event_type in {"hook.started", "hook.completed"} and isinstance(event_data.get("run"), Mapping):
+                        wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
+                        await _notify_compact(wire_method, {
+                            "threadId": tid,
+                            "turnId": compact_turn_id,
+                            "run": copy.deepcopy(dict(event_data["run"])),
+                        })
+
+                hook_manager = load_hook_manager_for_workspace(
+                    cwd,
+                    config_layer_stack=config.config_layer_stack,
+                    session_id=tid,
+                    owner_session_id=tid,
+                )
+                perm_checker = PermissionChecker(config.permissions, cwd)
+                perm_ctx = build_thread_permission_context(
+                    record,
+                    params,
+                    permission_checker=perm_checker,
+                    cwd=cwd,
+                    thread_id=tid,
+                )
+                compact_artifact_store = ArtifactStore()
+                compact_tool_registry = build_tool_registry(
+                    compact_artifact_store,
+                    workspace_root=cwd,
+                    config=config,
+                    llm_provider=llm_adapter,
+                    mcp_manager=self.mcp_manager,
+                )
+                compact_tool_schemas = compact_tool_registry.get_schemas(
+                    permission_checker=perm_checker,
+                    permission_context=perm_ctx,
+                )
+                hook_metadata = {
                     "hook_session_id": tid,
                     "conversation_id": tid,
                     "turn_id": compact_turn_id,
                     "run_id": compact_turn_id,
                     "model": config.llm.model,
                     "emit_hook_lifecycle_events": True,
-                },
-            )
-            hook_manager.bind_runtime(llm=llm_adapter, tool_registry=None, tool_context=hook_context)
-            context_builder.bind_hook_manager(hook_manager)
+                }
+                compact_request_metadata = build_llm_request_metadata(
+                    metadata=hook_metadata,
+                    session_id=tid,
+                    task_id=compact_turn_id,
+                    workspace_root=cwd,
+                    run_id=compact_turn_id,
+                    conversation_id=tid,
+                )
+                hook_context = ToolExecutionContext(
+                    permission=perm_ctx,
+                    permission_checker=perm_checker,
+                    tool_registry=compact_tool_registry,
+                    session_id=tid,
+                    conversation_id=tid,
+                    workspace_root=cwd,
+                    turn_id=compact_turn_id,
+                    llm=llm_adapter,
+                    emit_event=_emit_compact_hook_event,
+                    run_context=RunContext(context_builder=context_builder, hook_manager=hook_manager),
+                    metadata=hook_metadata,
+                )
+                hook_manager.bind_runtime(
+                    llm=llm_adapter,
+                    tool_registry=compact_tool_registry,
+                    tool_context=hook_context,
+                )
+                context_builder.bind_hook_manager(hook_manager)
+                context_builder._tool_execution_context = hook_context
 
-            turn_started_emitted = False
-            await self._notify_thread_status_changed(
-                tid,
-                {"type": "active", "activeFlags": []},
-                trigger_session=session,
-            )
-            await session.notify("turn/started", {
-                "threadId": tid,
-                "turn": {
-                    "id": compact_turn_id,
-                    "rootTurnId": compact_turn_id,
-                    "items": [],
-                    "itemsView": "full",
-                    "status": "inProgress",
-                    "error": None,
-                    "startedAt": started_sec,
-                    "completedAt": None,
-                    "durationMs": None,
-                },
-            })
-            turn_started_emitted = True
-            await session.notify("item/started", {
-                "threadId": tid,
-                "turnId": compact_turn_id,
-                "startedAtMs": started_ms,
-                "item": {
-                    "id": compact_turn_id,
-                    "type": "contextCompaction",
-                    "startedAtMs": started_ms,
-                    "completedAtMs": None,
-                },
-            })
-            try:
-                summary = await context_builder.compact(focus=focus, manual=True)
-            except CompactionNoopError as exc:
-                fail_ms = int(time.time() * 1000)
-                await session.notify("turn/completed", {
+                turn_started_emitted = False
+                item_started_emitted = False
+                await self._notify_thread_status_changed(
+                    tid,
+                    {"type": "active", "activeFlags": []},
+                    trigger_session=session,
+                )
+                await _notify_compact("turn/started", {
                     "threadId": tid,
                     "turn": {
                         "id": compact_turn_id,
                         "rootTurnId": compact_turn_id,
                         "items": [],
                         "itemsView": "full",
-                        "status": "failed",
-                        "error": {"message": str(exc) or "Nothing to compact"},
+                        "status": "inProgress",
+                        "error": None,
                         "startedAt": started_sec,
-                        "completedAt": fail_ms // 1000,
-                        "durationMs": max(0, fail_ms - started_ms),
+                        "completedAt": None,
+                        "durationMs": None,
+                    },
+                })
+                turn_started_emitted = True
+                pre_compact_hook = await run_context_compaction_hook(
+                    context_builder, HookEvent.PRE_COMPACT, trigger="manual"
+                )
+                if pre_compact_hook is not None and pre_compact_hook.prevent_continuation:
+                    stop_ms = int(time.time() * 1000)
+                    stop_msg = str(pre_compact_hook.stop_reason or "PreCompact hook prevented compaction")
+                    await _notify_compact("turn/completed", {
+                        "threadId": tid,
+                        "turn": {
+                            "id": compact_turn_id,
+                            "rootTurnId": compact_turn_id,
+                            "items": [],
+                            "itemsView": "full",
+                            "status": "failed",
+                            "error": {"message": stop_msg},
+                            "startedAt": started_sec,
+                            "completedAt": stop_ms // 1000,
+                            "durationMs": max(0, stop_ms - started_ms),
+                        },
+                    })
+                    await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
+                    raise JsonRpcError(INVALID_REQUEST, stop_msg)
+                await _notify_compact("item/started", {
+                    "threadId": tid,
+                    "turnId": compact_turn_id,
+                    "startedAtMs": started_ms,
+                    "item": {
+                        "id": compact_turn_id,
+                        "type": "contextCompaction",
+                        "startedAtMs": started_ms,
+                        "completedAtMs": None,
+                    },
+                })
+                item_started_emitted = True
+                try:
+                    summary = await context_builder.compact(
+                        focus=focus,
+                        manual=True,
+                        tool_schemas=compact_tool_schemas,
+                        request_metadata=compact_request_metadata,
+                    )
+                except CompactionNoopError as exc:
+                    fail_ms = int(time.time() * 1000)
+                    closed_item = {
+                        "id": compact_turn_id,
+                        "type": "contextCompaction",
+                        "startedAtMs": started_ms,
+                        "completedAtMs": fail_ms,
+                    }
+                    if item_started_emitted:
+                        await _notify_compact("item/completed", {
+                            "threadId": tid,
+                            "turnId": compact_turn_id,
+                            "completedAtMs": fail_ms,
+                            "item": closed_item,
+                        })
+                    await _notify_compact("turn/completed", {
+                        "threadId": tid,
+                        "turn": {
+                            "id": compact_turn_id,
+                            "rootTurnId": compact_turn_id,
+                            "items": [closed_item],
+                            "itemsView": "full",
+                            "status": "failed",
+                            "error": {"message": str(exc) or "Nothing to compact"},
+                            "startedAt": started_sec,
+                            "completedAt": fail_ms // 1000,
+                            "durationMs": max(0, fail_ms - started_ms),
+                        },
+                    })
+                    await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
+                    raise JsonRpcError(INVALID_PARAMS, str(exc) or "Nothing to compact") from exc
+                except JsonRpcError as exc:
+                    if turn_started_emitted:
+                        fail_ms = int(time.time() * 1000)
+                        closed_items: list[dict[str, Any]] = []
+                        if item_started_emitted:
+                            closed_item = {
+                                "id": compact_turn_id,
+                                "type": "contextCompaction",
+                                "startedAtMs": started_ms,
+                                "completedAtMs": fail_ms,
+                            }
+                            closed_items.append(closed_item)
+                            await _notify_compact("item/completed", {
+                                "threadId": tid,
+                                "turnId": compact_turn_id,
+                                "completedAtMs": fail_ms,
+                                "item": closed_item,
+                            })
+                        await _notify_compact("turn/completed", {
+                            "threadId": tid,
+                            "turn": {
+                                "id": compact_turn_id,
+                                "rootTurnId": compact_turn_id,
+                                "items": closed_items,
+                                "itemsView": "full",
+                                "status": "failed",
+                                "error": {"message": exc.message},
+                                "startedAt": started_sec,
+                                "completedAt": fail_ms // 1000,
+                                "durationMs": max(0, fail_ms - started_ms),
+                            },
+                        })
+                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
+                    raise
+                except Exception as exc:
+                    if turn_started_emitted:
+                        fail_ms = int(time.time() * 1000)
+                        closed_items = []
+                        if item_started_emitted:
+                            closed_item = {
+                                "id": compact_turn_id,
+                                "type": "contextCompaction",
+                                "startedAtMs": started_ms,
+                                "completedAtMs": fail_ms,
+                            }
+                            closed_items.append(closed_item)
+                            await _notify_compact("item/completed", {
+                                "threadId": tid,
+                                "turnId": compact_turn_id,
+                                "completedAtMs": fail_ms,
+                                "item": closed_item,
+                            })
+                        await _notify_compact("turn/completed", {
+                            "threadId": tid,
+                            "turn": {
+                                "id": compact_turn_id,
+                                "rootTurnId": compact_turn_id,
+                                "items": closed_items,
+                                "itemsView": "full",
+                                "status": "failed",
+                                "error": {"message": f"Context compaction failed: {exc}"},
+                                "startedAt": started_sec,
+                                "completedAt": fail_ms // 1000,
+                                "durationMs": max(0, fail_ms - started_ms),
+                            },
+                        })
+                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
+                    raise JsonRpcError(INTERNAL_ERROR, f"Context compaction failed: {exc}") from exc
+
+                saved_snapshot = context_builder.export_snapshot()
+                _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
+                summary_text = str(summary or "").strip()
+                _append_compaction_checkpoint(
+                    saved_snapshot,
+                    compaction_id=compact_turn_id,
+                    turn_id=compact_turn_id,
+                    snapshot=pre_compact_snapshot,
+                )
+                now_ms = int(time.time() * 1000)
+                compaction_item = {
+                    "id": compact_turn_id,
+                    "source": "manual",
+                    "status": "completed",
+                    "started_at": started_ms,
+                    "finished_at": now_ms,
+                }
+                committed = await to_thread_cancel_safe(
+                    self.repository.commit_compaction,
+                    tid,
+                    context_snapshot=saved_snapshot,
+                    state="compacted",
+                    summary=summary_text,
+                    expected_revision=record.revision,
+                    compaction_item=compaction_item,
+                    operation_turn_id=compact_turn_id,
+                )
+                if committed is None:
+                    raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
+                completed_v2_item = {
+                    "id": compact_turn_id,
+                    "type": "contextCompaction",
+                    "startedAtMs": started_ms,
+                    "completedAtMs": now_ms,
+                }
+                await _notify_compact("item/completed", {
+                    "threadId": tid,
+                    "turnId": compact_turn_id,
+                    "completedAtMs": now_ms,
+                    "item": completed_v2_item,
+                })
+                await _notify_compact("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
+                await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
+                await _notify_compact("turn/completed", {
+                    "threadId": tid,
+                    "turn": {
+                        "id": compact_turn_id,
+                        "rootTurnId": compact_turn_id,
+                        "items": [completed_v2_item],
+                        "itemsView": "full",
+                        "status": "completed",
+                        "error": None,
+                        "startedAt": started_sec,
+                        "completedAt": now_ms // 1000,
+                        "durationMs": max(0, now_ms - started_ms),
                     },
                 })
                 await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
-                raise JsonRpcError(INVALID_PARAMS, str(exc) or "Nothing to compact") from exc
-            except JsonRpcError as exc:
-                if turn_started_emitted:
-                    fail_ms = int(time.time() * 1000)
-                    await session.notify("turn/completed", {
-                        "threadId": tid,
-                        "turn": {
-                            "id": compact_turn_id,
-                            "rootTurnId": compact_turn_id,
-                            "items": [],
-                            "itemsView": "full",
-                            "status": "failed",
-                            "error": {"message": exc.message},
-                            "startedAt": started_sec,
-                            "completedAt": fail_ms // 1000,
-                            "durationMs": max(0, fail_ms - started_ms),
-                        },
-                    })
-                    await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
-                raise
-            except Exception as exc:
-                if turn_started_emitted:
-                    fail_ms = int(time.time() * 1000)
-                    await session.notify("turn/completed", {
-                        "threadId": tid,
-                        "turn": {
-                            "id": compact_turn_id,
-                            "rootTurnId": compact_turn_id,
-                            "items": [],
-                            "itemsView": "full",
-                            "status": "failed",
-                            "error": {"message": f"Context compaction failed: {exc}"},
-                            "startedAt": started_sec,
-                            "completedAt": fail_ms // 1000,
-                            "durationMs": max(0, fail_ms - started_ms),
-                        },
-                    })
-                    await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
-                raise JsonRpcError(INTERNAL_ERROR, f"Context compaction failed: {exc}") from exc
-
-            saved_snapshot = context_builder.export_snapshot()
-            _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
-            summary_text = str(summary or "").strip()
-            _append_compaction_checkpoint(
-                saved_snapshot,
-                compaction_id=compact_turn_id,
-                turn_id=compact_turn_id,
-                snapshot=pre_compact_snapshot,
-            )
-            now_ms = int(time.time() * 1000)
-            compaction_item = {
-                "id": compact_turn_id,
-                "source": "manual",
-                "status": "completed",
-                "started_at": started_ms,
-                "finished_at": now_ms,
-            }
-            committed = await to_thread_cancel_safe(
-                self.repository.commit_compaction,
-                tid,
-                context_snapshot=saved_snapshot,
-                state="compacted",
-                summary=summary_text,
-                expected_revision=record.revision,
-                compaction_item=compaction_item,
-                operation_turn_id=compact_turn_id,
-            )
-            if committed is None:
-                raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
-            completed_v2_item = {
-                "id": compact_turn_id,
-                "type": "contextCompaction",
-                "startedAtMs": started_ms,
-                "completedAtMs": now_ms,
-            }
-            await session.notify("item/completed", {
-                "threadId": tid,
-                "turnId": compact_turn_id,
-                "completedAtMs": now_ms,
-                "item": completed_v2_item,
-            })
-            await session.notify("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
-            await session.notify("turn/completed", {
-                "threadId": tid,
-                "turn": {
-                    "id": compact_turn_id,
-                    "rootTurnId": compact_turn_id,
-                    "items": [completed_v2_item],
-                    "itemsView": "full",
-                    "status": "completed",
-                    "error": None,
-                    "startedAt": started_sec,
-                    "completedAt": now_ms // 1000,
-                    "durationMs": max(0, now_ms - started_ms),
-                },
-            })
-            await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
-            return {"turnId": compact_turn_id, "summary": summary_text}
+                return {"turnId": compact_turn_id, "summary": summary_text}
+            finally:
+                if compact_artifact_store is not None:
+                    try:
+                        compact_artifact_store.shutdown()
+                    except Exception:
+                        pass
+                if owns_llm_adapter and llm_adapter is not None:
+                    close_fn = getattr(llm_adapter, "aclose", None)
+                    if callable(close_fn):
+                        try:
+                            await close_fn()
+                        except Exception:
+                            pass
         finally:
             guards.end(claim)
 
