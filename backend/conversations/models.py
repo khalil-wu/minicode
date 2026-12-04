@@ -179,6 +179,7 @@ class ConversationSummary:
     agent_mode_revision: int = 0
     conversation_type: ConversationType = DEFAULT_CONVERSATION_TYPE
     thread_source: str = "user"
+    ephemeral: bool = False
     memory_mode: ConversationMemoryMode = "enabled"
     memory_polluted: bool = False
     memory_pollution_sources: list[str] = field(default_factory=list)
@@ -242,6 +243,7 @@ class ConversationSummary:
             agent_mode_revision=_normalize_revision(payload.get("agent_mode_revision")),
             conversation_type=conversation_type,
             thread_source=payload.get("thread_source", "user"),
+            ephemeral=bool(payload.get("ephemeral", False)),
             memory_mode=normalize_memory_mode(
                 payload.get("memory_generation_mode", payload.get("memory_mode")),
                 conversation_type=conversation_type,
@@ -310,6 +312,7 @@ class ConversationRecord:
     creation_command_id: str = ""
     conversation_type: ConversationType = DEFAULT_CONVERSATION_TYPE
     thread_source: str = "user"
+    ephemeral: bool = False
     memory_mode: ConversationMemoryMode = "enabled"
     memory_polluted: bool = False
     memory_pollution_sources: list[str] = field(default_factory=list)
@@ -369,6 +372,7 @@ class ConversationRecord:
             agent_mode_revision=self.agent_mode_revision,
             conversation_type=self.conversation_type,
             thread_source=self.thread_source,
+            ephemeral=self.ephemeral,
             memory_mode=self.memory_mode,
             memory_polluted=self.memory_polluted,
             memory_pollution_sources=list(self.memory_pollution_sources),
@@ -450,6 +454,7 @@ class ConversationRecord:
             agent_mode_revision=_normalize_revision(payload.get("agent_mode_revision")),
             conversation_type=conversation_type,
             thread_source=payload.get("thread_source", "user"),
+            ephemeral=bool(payload.get("ephemeral", False)),
             memory_mode=normalize_memory_mode(
                 payload.get("memory_generation_mode", payload.get("memory_mode")),
                 conversation_type=conversation_type,

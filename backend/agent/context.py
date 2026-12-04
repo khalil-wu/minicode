@@ -128,6 +128,8 @@ def _sanitize_prompt_images(images: list[dict[str, Any]]) -> tuple[list[dict[str
 
 # ContextBuilder owns model history and its projection, while plan ownership,
 # UI state and task provenance belong to the enclosing conversation.
+_UNSET_SENTINEL = object()
+
 MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "context_schema_version", "guardian_evidence", "history", "history_frozen_count", "turn_admissions",
     "persistent_notes", "extension_state", "extension_cursor", "read_file_hashes", "compaction_count",
@@ -137,6 +139,11 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "context_sampling_usage",
     "reference_context_item", "turn_context_items",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
+    "prefix_tool_runtime_context", "last_emitted_tool_runtime_context",
+    "prefix_collaboration_mode", "last_emitted_collaboration_mode",
+    "prefix_permissions_instructions", "last_emitted_permissions_instructions",
+    "last_emitted_environment_state", "last_emitted_non_env_runtime",
+    "needs_post_compaction_environment_context",
 })
 
 
@@ -925,6 +932,20 @@ class ContextBuilder:
         self._prefix_model_messages: Any = None
         self._prefix_has_captured_model: bool = False
         self._last_announced_model_slug: str | None = None
+        self._prefix_tool_runtime_context: str | None = None
+        self._last_emitted_tool_runtime_context: str | None = None
+        self._prefix_collaboration_mode: str | None = None
+        self._last_emitted_collaboration_mode: str | None = None
+        self._prefix_permissions_instructions: str | None = None
+        self._last_emitted_permissions_instructions: str | None = None
+        self._last_emitted_environment_state: dict[str, Any] | None = None
+        self._last_emitted_non_env_runtime: str | None = None
+        self._needs_post_compaction_environment_context: bool = False
+        self._pending_environment_state: dict[str, Any] | None = None
+        self._pending_non_env_runtime: str | None = None
+        self._pending_prefix_tool_runtime_context: str | None = None
+        self._pending_prefix_collaboration_mode: str | None = None
+        self._pending_prefix_permissions_instructions: str | None = None
         self._background_commands: Any | None = None
         self._prepared_prompt_parts: PromptParts | None = None
         self._prepared_prompt_state: AgentState | None = None
@@ -1795,7 +1816,9 @@ class ContextBuilder:
                 part for part in (task_context, user_turn_content) if part.strip()
             )
         runtime_context = self._build_runtime_context_prefix(state).strip()
-        user_turn_content = self._build_user_turn_content(user_turn_content, state)
+        user_turn_content = self._build_user_turn_content(user_turn_content, state, runtime_context=runtime_context)
+        if runtime_context and "<environment_context>" in runtime_context:
+            self._needs_post_compaction_environment_context = False
         has_user_body = bool(
             user_turn_content.strip()
             or attachment_plan.images
@@ -1933,12 +1956,306 @@ class ContextBuilder:
         self._refresh_active_user_runtime_context(active_state)
         self._sync_realtime_world_state()
         self._sync_model_switch_world_state(active_state)
+        self._sync_world_state_deltas(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
+        self._commit_emitted_world_state_baselines()
         self._record_reference_context_item(active_state)
         # Freeze the transcript used by this request; subsequent runtime updates append.
         self._history_frozen_count = max(self._history_frozen_count, len(self._history))
         return messages
+
+    def _prompt_config_flag(
+        self,
+        name: str,
+        state: AgentState | None = None,
+        *,
+        default: bool = True,
+    ) -> bool:
+        """Resolve Codex prompt-assembly config gates with explicit precedence."""
+        if state is not None:
+            pc = self._prompt_context(state)
+            if isinstance(pc.get(name), bool):
+                return bool(pc[name])
+        for cfg in (
+            getattr(getattr(self._tool_execution_context, "model_execution", None), "config", None),
+            self._context_window_source_config,
+            self._agent_settings,
+        ):
+            if cfg is not None:
+                val = getattr(cfg, name, None)
+                if isinstance(val, bool):
+                    return val
+        if self._skill_config_stack is not None and callable(getattr(self._skill_config_stack, "effective_config", None)):
+            effective = self._skill_config_stack.effective_config()
+            if isinstance(effective, dict) and isinstance(effective.get(name), bool):
+                return bool(effective[name])
+        return default
+
+    def _resolve_environment_network_policy(self, state: AgentState) -> dict[str, Any] | None:
+        context = self._tool_execution_context
+        snapshot = self._execution_environment_snapshot()
+        if context is not None and snapshot is not None:
+            run_context = getattr(context, "run_context", None)
+            network_step = getattr(run_context, "network_step", None) if run_context is not None else None
+            primary = snapshot.primary()
+            if network_step is not None and primary is not None:
+                try:
+                    policy = network_step.policy_for(primary)
+                except Exception:
+                    policy = None
+                if policy is not None and isinstance(getattr(policy, "effective_policy", None), dict):
+                    return dict(policy.effective_policy)
+        for stack_owner in (
+            getattr(getattr(context, "model_execution", None), "config", None),
+            self._context_window_source_config,
+        ):
+            stack = getattr(stack_owner, "config_layer_stack", None)
+            reqs = getattr(stack, "requirements", None) if stack is not None else None
+            net = getattr(reqs, "network_constraints", None) if reqs is not None else None
+            if isinstance(net, dict) and net:
+                return dict(net)
+        if self._skill_config_stack is not None:
+            reqs = getattr(self._skill_config_stack, "requirements", None)
+            net = getattr(reqs, "network_constraints", None) if reqs is not None else None
+            if isinstance(net, dict) and net:
+                return dict(net)
+        prompt_context = self._prompt_context(state)
+        environment = prompt_context.get("environment")
+        for candidate in (
+            environment.get("network") if isinstance(environment, dict) else None,
+            prompt_context.get("network"),
+            prompt_context.get("network_policy"),
+        ):
+            if isinstance(candidate, dict):
+                return dict(candidate)
+        return None
+
+    def _resolve_environment_subagents(self, state: AgentState) -> str:
+        from backend.agent.environment_prompt import format_environment_subagents
+
+        prompt_context = self._prompt_context(state)
+        environment = prompt_context.get("environment")
+        for candidate in (
+            environment.get("subagents") if isinstance(environment, dict) else None,
+            prompt_context.get("subagents"),
+        ):
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+            if isinstance(candidate, (list, tuple)) and candidate:
+                return format_environment_subagents(list(candidate), v2=False)
+        context = self._tool_execution_context
+        run_context = getattr(context, "run_context", None) if context is not None else None
+        if run_context is None or getattr(run_context, "is_subagent", False):
+            return ""
+        agent_runtime = getattr(run_context, "agent_runtime", None)
+        if agent_runtime is None:
+            return ""
+        raw_subagents = getattr(agent_runtime, "_subagents", None)
+        if not isinstance(raw_subagents, dict) or not raw_subagents:
+            return ""
+        current_run_id = str(context.metadata.get("run_id") or "").strip() if context is not None else ""
+        current_session_id = str(getattr(context, "session_id", "") or "").strip() if context is not None else ""
+        current_conv_id = str(self._conversation_id or "").strip()
+        is_v2 = str(getattr(run_context, "multi_agent_version", "") or "").strip().lower() == "v2"
+        live_sessions = getattr(agent_runtime, "_subagent_sessions", None) or {}
+        terminal_statuses = {"closed", "cancelled", "failed", "completed", "error"}
+        entries: list[dict[str, str]] = []
+        for sub in list(raw_subagents.values()):
+            sub_id = str(getattr(sub, "subagent_id", "") or "").strip()
+            if not sub_id:
+                continue
+            status = str(getattr(sub, "status", "") or "").strip().lower()
+            is_open = (status not in terminal_statuses) or (sub_id in live_sessions)
+            if not is_open:
+                continue
+            parent_run = str(getattr(sub, "parent_run_id", "") or "").strip()
+            sub_session = str(getattr(sub, "session_id", "") or "").strip()
+            sub_conv = str((getattr(sub, "resume_config", None) or {}).get("conversation_id") or "").strip()
+            matches_owner = (
+                (current_run_id and parent_run == current_run_id)
+                or (current_conv_id and sub_conv == current_conv_id)
+                or (current_session_id and sub_session == current_session_id)
+            )
+            if not matches_owner:
+                continue
+            agent_path = str(getattr(sub, "agent_path", "") or "").strip()
+            nickname = str(getattr(sub, "nickname", "") or getattr(sub, "teammate_name", "") or "").strip()
+            entries.append({
+                "id": sub_id,
+                "name": agent_path or sub_id,
+                "agent_path": agent_path,
+                "nickname": nickname,
+            })
+        if not entries:
+            return ""
+        entries.sort(key=lambda item: (item["agent_path"], item["id"]))
+        return format_environment_subagents(entries, v2=is_v2)
+
+    def _current_permissions_instructions(self, state: AgentState) -> str | None:
+        if not self._prompt_config_flag("include_permissions_instructions", state, default=True):
+            return None
+        if self._tool_execution_context is None or self._tool_execution_context.run_context.exec_policy_owner is None:
+            return None
+        from backend.permissions.prompt import permission_instructions
+
+        return permission_instructions(self._tool_execution_context)
+
+    def _reference_collaboration_mode_block(self, ref: dict[str, Any]) -> str | None:
+        raw_collab = ref.get("collaboration_mode")
+        if not isinstance(raw_collab, dict):
+            return None
+        mode = "plan" if raw_collab.get("mode") == "plan" else "default"
+        raw_settings = raw_collab.get("settings")
+        dev_inst = (
+            raw_settings.get("developer_instructions")
+            if isinstance(raw_settings, dict) and isinstance(raw_settings.get("developer_instructions"), str)
+            else None
+        )
+        model_messages, _ = self._captured_prompt_model_messages()
+        return codex_collaboration_mode(
+            mode,
+            model_messages,
+            developer_instructions=dev_inst,
+            update_plan_enabled=self._prompt_config_flag("update_plan_enabled", default=True),
+        )
+
+    def _reference_permissions_changed(self, ref: dict[str, Any]) -> bool:
+        context = self._tool_execution_context
+        if context is None:
+            return False
+        from backend.agent.reference_context import capture_turn_context_item
+
+        current_ref = capture_turn_context_item(context, AgentState(user_message=""))
+        if not isinstance(current_ref, dict):
+            return False
+        for key in ("approval_policy", "approvals_reviewer", "permission_profile"):
+            if ref.get(key) != current_ref.get(key):
+                return True
+        return False
+
+    def _sync_world_state_deltas(self, state: AgentState) -> None:
+        """Codex WorldState parity (world_state/mod.rs): append dynamic deltas to history tail."""
+        prompt_context = self._prompt_context(state)
+        runtime_deltas = str(prompt_context.pop("runtime_deltas", "") or "").strip()
+        if runtime_deltas:
+            delta_body = (
+                "<tool_runtime_context>\n"
+                f"{runtime_deltas}\n"
+                "</tool_runtime_context>"
+            )
+            self._history_store.append(
+                LLMMessage(
+                    role="developer",
+                    content=delta_body,
+                    content_kind="world_state.runtime_deltas",
+                    private_model_only=True,
+                ),
+                raw_content=delta_body,
+            )
+
+        if self._history_frozen_count <= 0:
+            return
+
+        ref = self.reference_context_item()
+
+        # 1. Tool runtime guidance / deferred tools delta (append to tail, keep prefix immutable).
+        current_tool_ctx = self._build_tool_runtime_context_block(state).strip()
+        prev_tool_ctx = (
+            self._last_emitted_tool_runtime_context
+            if self._last_emitted_tool_runtime_context is not None
+            else self._prefix_tool_runtime_context
+        )
+        if prev_tool_ctx is not None and current_tool_ctx != prev_tool_ctx:
+            tail_tool_body = (
+                current_tool_ctx
+                if current_tool_ctx
+                else "<tool_runtime_context>\nAll dynamic tool runtime overrides have been cleared.\n</tool_runtime_context>"
+            )
+            self._history_store.append(
+                LLMMessage(
+                    role="developer",
+                    content=tail_tool_body,
+                    content_kind="world_state.tool_runtime_context",
+                    private_model_only=True,
+                ),
+                raw_content=tail_tool_body,
+            )
+            self._last_emitted_tool_runtime_context = current_tool_ctx
+
+        # 2. Collaboration mode delta (reconstructing baseline from reference_context_item on cold resume).
+        if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
+            current_collab = self._build_collaboration_mode_block(state)
+            if self._prefix_collaboration_mode is None and isinstance(ref, dict):
+                ref_collab = self._reference_collaboration_mode_block(ref)
+                if ref_collab is not None:
+                    self._prefix_collaboration_mode = ref_collab
+            prev_collab = (
+                self._last_emitted_collaboration_mode
+                if self._last_emitted_collaboration_mode is not None
+                else self._prefix_collaboration_mode
+            )
+            if prev_collab is not None and current_collab != prev_collab:
+                self._history_store.append(
+                    LLMMessage(
+                        role="developer",
+                        content=current_collab,
+                        content_kind="world_state.collaboration_mode",
+                        private_model_only=True,
+                    ),
+                    raw_content=current_collab,
+                )
+                self._last_emitted_collaboration_mode = current_collab
+
+        # 3. Permissions instructions delta (including cold-resume detection via reference_context_item).
+        current_perms = self._current_permissions_instructions(state)
+        if current_perms is not None:
+            prev_perms = (
+                self._last_emitted_permissions_instructions
+                if self._last_emitted_permissions_instructions is not None
+                else self._prefix_permissions_instructions
+            )
+            perms_changed = (
+                (prev_perms is not None and current_perms != prev_perms)
+                or (prev_perms is None and isinstance(ref, dict) and self._reference_permissions_changed(ref))
+            )
+            if perms_changed:
+                self._history_store.append(
+                    LLMMessage(
+                        role="developer",
+                        content=current_perms,
+                        content_kind="world_state.permissions",
+                        private_model_only=True,
+                    ),
+                    raw_content=current_perms,
+                )
+                self._last_emitted_permissions_instructions = current_perms
+
+    def _commit_emitted_world_state_baselines(self) -> None:
+        if self._pending_prefix_permissions_instructions is not None:
+            if self._prefix_permissions_instructions is None:
+                self._prefix_permissions_instructions = self._pending_prefix_permissions_instructions
+            if self._last_emitted_permissions_instructions is None:
+                self._last_emitted_permissions_instructions = self._pending_prefix_permissions_instructions
+            self._pending_prefix_permissions_instructions = None
+        if self._pending_prefix_collaboration_mode is not None:
+            if self._prefix_collaboration_mode is None:
+                self._prefix_collaboration_mode = self._pending_prefix_collaboration_mode
+            if self._last_emitted_collaboration_mode is None:
+                self._last_emitted_collaboration_mode = self._pending_prefix_collaboration_mode
+            self._pending_prefix_collaboration_mode = None
+        if self._pending_prefix_tool_runtime_context is not None:
+            if self._prefix_tool_runtime_context is None:
+                self._prefix_tool_runtime_context = self._pending_prefix_tool_runtime_context
+            if self._last_emitted_tool_runtime_context is None:
+                self._last_emitted_tool_runtime_context = self._pending_prefix_tool_runtime_context
+            self._pending_prefix_tool_runtime_context = None
+        if self._pending_environment_state is not None:
+            self._last_emitted_environment_state = deepcopy(self._pending_environment_state)
+            self._pending_environment_state = None
+        if self._pending_non_env_runtime is not None:
+            self._last_emitted_non_env_runtime = self._pending_non_env_runtime
+            self._pending_non_env_runtime = None
 
     def _suppress_model_change_announcements(self) -> bool:
         for cfg in (
@@ -1959,7 +2276,6 @@ class ContextBuilder:
 
     def _sync_model_switch_world_state(self, state: AgentState) -> None:
         """Codex parity (world_state/model.rs & model_switch_instructions.rs): append <model_switch> on mid-session model change."""
-        del state
         if not isinstance(self._llm, LLMAdapter):
             return
         current_slug = str(self._llm.model_id() or "").strip()
@@ -1990,6 +2306,7 @@ class ContextBuilder:
         )
 
         model_messages, has_model = self._captured_prompt_model_messages()
+        update_plan_enabled = self._prompt_config_flag("update_plan_enabled", state, default=True)
         if self._base_instructions is not None:
             instructions = self._base_instructions
         elif has_model:
@@ -1997,11 +2314,13 @@ class ContextBuilder:
                 current_slug,
                 self._role_personality,
                 model_messages=model_messages,
+                update_plan_enabled=update_plan_enabled,
             )
         else:
             instructions = build_stable_prompt(
                 model_slug=current_slug,
                 personality=self._role_personality,
+                update_plan_enabled=update_plan_enabled,
             )
         if not str(instructions or "").strip():
             return
@@ -2081,9 +2400,11 @@ class ContextBuilder:
         if self._extension_system_prompt_override is not None:
             system_content = self._extension_system_prompt_override
         plugin_instructions = self._build_plugin_instructions(state)
-        tool_runtime_instructions = self._build_tool_runtime_context_block(
-            state
-        ).strip()
+        if self._history_frozen_count > 0 and self._prefix_tool_runtime_context is not None:
+            tool_runtime_instructions = self._prefix_tool_runtime_context
+        else:
+            tool_runtime_instructions = self._build_tool_runtime_context_block(state).strip()
+            self._pending_prefix_tool_runtime_context = tool_runtime_instructions
         # ── End of system prompt ────────────────────────────────────────────────
         # Retrieval remains agentic: memory and document context enter through
         # explicit tool results instead of an implicit per-turn injection.
@@ -2097,7 +2418,10 @@ class ContextBuilder:
             chunks = (split_evidence_chunks(prompt_parts.memory_context) if memory.version is MemoryVersion.V2
                 else [prompt_parts.memory_context])
             messages.extend(LLMMessage(role="developer", content=chunk, content_kind="memories.instructions") for chunk in chunks)
-        if self._execution_environment_snapshot() is not None:
+        if (
+            self._execution_environment_snapshot() is not None
+            and self._prompt_config_flag("include_environment_context", state, default=True)
+        ):
             from backend.agent.environment_prompt import ENVIRONMENTS_INSTRUCTIONS
 
             messages.append(LLMMessage(role="developer", content=ENVIRONMENTS_INSTRUCTIONS))
@@ -2126,7 +2450,13 @@ class ContextBuilder:
             guidance = self._context_window_config.guidance_message
             if guidance:
                 messages.append(LLMMessage(role="developer", content=f"<context_window_guidance>\n{guidance}\n</context_window_guidance>"))
-        messages.append(LLMMessage(role="developer", content=self._build_collaboration_mode_block(state)))
+        if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
+            if self._history_frozen_count > 0 and self._prefix_collaboration_mode is not None:
+                collab_block = self._prefix_collaboration_mode
+            else:
+                collab_block = self._build_collaboration_mode_block(state)
+                self._pending_prefix_collaboration_mode = collab_block
+            messages.append(LLMMessage(role="developer", content=collab_block))
         if state.prompt_context.get("conversation_type") == "side_chat":
             messages.append(LLMMessage(role="developer", content=codex_side_chat_instructions()))
         context = self._tool_execution_context
@@ -2826,11 +3156,20 @@ class ContextBuilder:
             captured_model_messages=prompt_model_messages,
             has_captured_model=prompt_has_model,
             include_host_context=environment_snapshot is None,
+            update_plan_enabled=self._prompt_config_flag("update_plan_enabled", state, default=True),
         )
-        if self._tool_execution_context is not None and self._tool_execution_context.run_context.exec_policy_owner is not None:
+        if (
+            self._prompt_config_flag("include_permissions_instructions", state, default=True)
+            and self._tool_execution_context is not None
+            and self._tool_execution_context.run_context.exec_policy_owner is not None
+        ):
             from backend.permissions.prompt import permission_instructions
             from backend.agent.prompting import system_prompt_section
-            permissions = permission_instructions(self._tool_execution_context)
+            if self._history_frozen_count > 0 and self._prefix_permissions_instructions is not None:
+                permissions = self._prefix_permissions_instructions
+            else:
+                permissions = permission_instructions(self._tool_execution_context)
+                self._pending_prefix_permissions_instructions = permissions
             sections.insert(1, system_prompt_section("permissions", lambda: permissions, layer="context", cache_key=permissions))
         self._last_prompt_section_summary = summarize_prompt_sections(sections)
         state.prompt_context["prompt_section_summary"] = (
@@ -2886,11 +3225,17 @@ class ContextBuilder:
         self,
         user_message: str,
         state: AgentState,
+        *,
+        runtime_context: str | None = None,
     ) -> str:
-        runtime_context = self._build_runtime_context_prefix(state).strip()
-        if not runtime_context:
+        resolved_runtime = (
+            str(runtime_context).strip()
+            if runtime_context is not None
+            else self._build_runtime_context_prefix(state).strip()
+        )
+        if not resolved_runtime:
             return user_message
-        reminder = f"<system-reminder>\n{runtime_context}\n</system-reminder>"
+        reminder = f"<system-reminder>\n{resolved_runtime}\n</system-reminder>"
         # Keep trusted, turn-scoped runtime context in a leading
         # reminder attached to the real user turn.  The user text remains last,
         # which is especially important for short steers such as ``continue``:
@@ -2899,11 +3244,84 @@ class ContextBuilder:
         # cleanup never has to trust a user-authored tag merely by its spelling.
         return f"{reminder}\n\n{user_message}" if user_message.strip() else reminder
 
+    def _post_compaction_insertion_index(self) -> int | None:
+        """Codex parity (compact.rs:665-714): insert initial context before last real user, summary, or compaction item."""
+        last_real_user_index: int | None = None
+        last_user_or_summary_index: int | None = None
+        last_compaction_index: int | None = None
+        for index in range(len(self._history) - 1, -1, -1):
+            message = self._history[index]
+            if native_compaction_windows(message):
+                if last_compaction_index is None:
+                    last_compaction_index = index
+                continue
+            if message.role == "user" and not message.tool_call_id and not message.tool_calls and not self._is_durable_runtime_update(message):
+                content = str(message.content or "")
+                is_summary = content.startswith(COMPACTION_SUMMARY_PREFIX)
+                if (message.is_user_input and not is_summary) or message.input_origin == "agent":
+                    if last_real_user_index is None:
+                        last_real_user_index = index
+                        break
+                if last_user_or_summary_index is None:
+                    last_user_or_summary_index = index
+        if last_real_user_index is not None:
+            return last_real_user_index
+        if last_user_or_summary_index is not None:
+            return last_user_or_summary_index
+        return last_compaction_index
+
     def _refresh_active_user_runtime_context(self, state: AgentState) -> bool:
         """Refresh the active turn's trusted runtime reminder before each call."""
-        refreshed_runtime = self._build_runtime_context_prefix(state).strip()
-        if not refreshed_runtime:
-            return False
+        env_state_out: list[dict[str, Any]] = []
+        non_env_runtime = self._build_non_env_runtime_context_blocks(state)
+        self._pending_non_env_runtime = non_env_runtime
+
+        # Codex parity (compact.rs:655-714): after compaction, re-inject canonical
+        # <environment_context> strictly BEFORE the last real user message,
+        # summary message, or compaction item so the compaction/user item stays last.
+        if self._needs_post_compaction_environment_context and self._history:
+            env_xml = self._build_environment_context_xml(
+                state,
+                diff_against=None,
+                capture_state_out=env_state_out,
+            )
+            if env_state_out:
+                self._pending_environment_state = env_state_out[-1]
+            full_runtime = "\n\n".join(part for part in (env_xml, non_env_runtime) if part.strip()).strip()
+            self._needs_post_compaction_environment_context = False
+            if not full_runtime:
+                return False
+            insertion_index = self._post_compaction_insertion_index()
+            wrapper = f"<system-reminder>\n{full_runtime}\n</system-reminder>"
+            env_message = LLMMessage(
+                role="user",
+                content=wrapper,
+                runtime_context=full_runtime,
+            )
+            if insertion_index is not None:
+                self._history.insert(insertion_index, env_message)
+                self._history_store.rebuild_token_cache()
+            else:
+                self._history_store.append(env_message, raw_content=wrapper)
+            self._last_actual_prompt_tokens = 0
+            self._last_estimated_prompt_tokens = 0
+            self._invalidate_context_window_usage()
+            self._pending_runtime_context_update = ""
+            return True
+
+        diff_baseline = (
+            None
+            if (self._history_frozen_count == 0 and self._reference_context_item is None)
+            else self._last_emitted_environment_state
+        )
+        env_diff = self._build_environment_context_xml(
+            state,
+            diff_against=diff_baseline,
+            capture_state_out=env_state_out,
+        )
+        if env_state_out:
+            self._pending_environment_state = env_state_out[-1]
+
         current_request = str(getattr(state, "user_message", "") or "")
         active_index: int | None = None
         for index in range(len(self._history) - 1, -1, -1):
@@ -2919,8 +3337,11 @@ class ContextBuilder:
             ):
                 continue
             content = str(message.content or "")
+            if content.startswith(COMPACTION_SUMMARY_PREFIX):
+                continue
             if (
-                not str(message.runtime_context or "").strip()
+                not message.is_user_input
+                and not str(message.runtime_context or "").strip()
                 and current_request.strip()
                 and not content.rstrip().endswith(current_request.rstrip())
             ):
@@ -2931,24 +3352,42 @@ class ContextBuilder:
             return False
         active = self._history[active_index]
         if native_compaction_windows(active) or self._history_message_is_frozen(active_index):
+            # Only append a mid-turn runtime update when environment or non-env
+            # runtime state actually changed relative to what was already sent.
+            non_env_changed = (
+                self._last_emitted_non_env_runtime is not None
+                and non_env_runtime != self._last_emitted_non_env_runtime
+            )
+            delta_parts: list[str] = []
+            if env_diff.strip():
+                delta_parts.append(env_diff.strip())
+            if non_env_changed and non_env_runtime.strip():
+                delta_parts.append(non_env_runtime.strip())
+            delta_runtime = "\n\n".join(delta_parts).strip()
+            if not delta_runtime:
+                return False
             latest_runtime = str(active.runtime_context or "").strip()
             for later in reversed(self._history[active_index + 1 :]):
                 if self._is_durable_runtime_update(later):
                     latest_runtime = str(later.runtime_context or "").strip()
                     break
-            if latest_runtime == refreshed_runtime:
+            if latest_runtime == delta_runtime:
                 return False
-            wrapper = f"<system-reminder>\n{refreshed_runtime}\n</system-reminder>"
+            wrapper = f"<system-reminder>\n{delta_runtime}\n</system-reminder>"
             self._history_store.append(
                 LLMMessage(
                     role="user",
                     content=wrapper,
-                    runtime_context=refreshed_runtime,
+                    runtime_context=delta_runtime,
                 ),
                 raw_content=wrapper,
             )
             self._pending_runtime_context_update = ""
             return True
+
+        refreshed_runtime = "\n\n".join(
+            part for part in (env_diff, non_env_runtime) if part.strip()
+        ).strip()
         content = str(active.content or "")
         runtime_context = str(active.runtime_context or "").strip()
         user_text = (
@@ -2960,11 +3399,16 @@ class ContextBuilder:
             active.images or active.documents or active.attachment_refs
         ):
             return False
-        refreshed = (
-            f"<system-reminder>\n{refreshed_runtime}\n</system-reminder>"
-            if not user_text.strip()
-            else self._build_user_turn_content(user_text, state)
-        )
+        if not refreshed_runtime:
+            if not runtime_context:
+                return False
+            refreshed = user_text
+        else:
+            refreshed = (
+                f"<system-reminder>\n{refreshed_runtime}\n</system-reminder>"
+                if not user_text.strip()
+                else self._build_user_turn_content(user_text, state, runtime_context=refreshed_runtime)
+            )
         if refreshed == content and runtime_context == refreshed_runtime:
             return False
         self._history[active_index] = replace(
@@ -3081,15 +3525,29 @@ class ContextBuilder:
         remainder = leading[end + len(closing) :].lstrip()
         return body, remainder
 
-    def _build_runtime_context_prefix(self, state: AgentState) -> str:
+    def _build_non_env_runtime_context_blocks(self, state: AgentState) -> str:
         blocks = [
-            self._build_environment_context_xml(state),
             self._worktree_preference_context,
             ContextBuilder._build_agent_mode_block(state),
             ContextBuilder._build_permission_plan_block(state),
             ContextBuilder._build_turn_aborted_block(state),
         ]
         return "\n\n".join(block for block in blocks if block.strip())
+
+    def _build_runtime_context_prefix(
+        self,
+        state: AgentState,
+        *,
+        diff_against: dict[str, Any] | None | object = _UNSET_SENTINEL,
+    ) -> str:
+        effective_diff = (
+            self._last_emitted_environment_state
+            if diff_against is _UNSET_SENTINEL
+            else diff_against
+        )
+        env_xml = self._build_environment_context_xml(state, diff_against=effective_diff)
+        non_env = self._build_non_env_runtime_context_blocks(state)
+        return "\n\n".join(block for block in (env_xml, non_env) if block.strip())
 
     @staticmethod
     def _build_plugin_instructions(state: AgentState) -> str:
@@ -3172,16 +3630,57 @@ class ContextBuilder:
         value = getattr(state, "prompt_context", None)
         return value if isinstance(value, dict) else {}
 
-    def _build_environment_context_xml(self, state: AgentState) -> str:
+    def _build_environment_context_xml(
+        self,
+        state: AgentState,
+        *,
+        diff_against: dict[str, Any] | None = None,
+        capture_state_out: list[dict[str, Any]] | None = None,
+    ) -> str:
+        if not self._prompt_config_flag("include_environment_context", state, default=True):
+            return ""
+        include_time = self._prompt_config_flag("include_environment_context_time", state, default=True)
+        network = self._resolve_environment_network_policy(state)
+        subagents = self._resolve_environment_subagents(state)
         prompt_context = ContextBuilder._prompt_context(state)
         snapshot = self._execution_environment_snapshot()
         if snapshot is not None:
-            from backend.agent.environment_prompt import render_environment_context
+            from backend.agent.environment_prompt import (
+                build_turn_environment_state,
+                render_environment_context,
+            )
 
-            return render_environment_context(snapshot,
-                current_date=datetime.now().astimezone().strftime("%Y-%m-%d"),
-                timezone=self._session_timezone or "local",
-                shell_version=self._tool_execution_context.run_context.shell_version)
+            current_date = datetime.now().astimezone().strftime("%Y-%m-%d")
+            timezone = self._session_timezone or "local"
+            shell_version = (
+                self._tool_execution_context.run_context.shell_version
+                if self._tool_execution_context is not None
+                else None
+            )
+            if capture_state_out is not None:
+                capture_state_out.append(
+                    build_turn_environment_state(
+                        snapshot,
+                        current_date=current_date,
+                        timezone=timezone,
+                        shell_version=shell_version,
+                        include_time=include_time,
+                        network=network,
+                        subagents=subagents or None,
+                    )
+                )
+            return render_environment_context(
+                snapshot,
+                current_date=current_date,
+                timezone=timezone,
+                shell_version=shell_version,
+                include_time=include_time,
+                network=network,
+                subagents=subagents or None,
+                previous_state=diff_against,
+            )
+        from backend.agent.environment_prompt import extract_network_domains, render_network_context
+
         environment = prompt_context.get("environment")
         if not isinstance(environment, dict):
             environment = {}
@@ -3222,16 +3721,39 @@ class ContextBuilder:
             name: value for name, value in normalized_user_directories.items() if value
         }
 
-        current_date = str(
-            environment.get("current_date")
-            or prompt_context.get("current_date")
-            or datetime.now().astimezone().strftime("%Y-%m-%d")
+        raw_shell_version = (
+            environment.get("shell_version")
+            if "shell_version" in environment
+            else (
+                prompt_context.get("shell_version")
+                if "shell_version" in prompt_context
+                else (
+                    self._tool_execution_context.run_context.shell_version
+                    if self._tool_execution_context is not None
+                    else None
+                )
+            )
         )
-        timezone = str(
-            environment.get("timezone")
-            or prompt_context.get("timezone")
-            or self._session_timezone
-            or "local"
+        shell_version = str(raw_shell_version).strip() if isinstance(raw_shell_version, str) and raw_shell_version.strip() else None
+
+        current_date = (
+            str(
+                environment.get("current_date")
+                or prompt_context.get("current_date")
+                or datetime.now().astimezone().strftime("%Y-%m-%d")
+            )
+            if include_time
+            else None
+        )
+        timezone = (
+            str(
+                environment.get("timezone")
+                or prompt_context.get("timezone")
+                or self._session_timezone
+                or "local"
+            )
+            if include_time
+            else None
         )
 
         permission = environment.get("permission")
@@ -3281,6 +3803,39 @@ class ContextBuilder:
             else:
                 file_system_type = "computer"
 
+        domains = extract_network_domains(network)
+        network_rendered = render_network_context(domains[0], domains[1]) if domains is not None else None
+        editor_map = {
+            key: str(environment[key])
+            for key in ("primary_file", "active_tab_path")
+            if environment.get(key)
+        }
+        host_state = {
+            "mode": "host",
+            "cwd": cwd,
+            "shell": shell,
+            "shell_version": shell_version,
+            "current_date": current_date,
+            "timezone": timezone,
+            "user_directories": dict(normalized_user_directories),
+            "editor": editor_map,
+            "workspace_roots": list(normalized_roots),
+            "permission_mode": mode,
+            "permission_source": source,
+            "file_system_type": file_system_type,
+            "workspace_scope": workspace_scope,
+            "network": network_rendered,
+            "subagents": subagents or None,
+        }
+        if capture_state_out is not None:
+            capture_state_out.append(host_state)
+
+        prev = diff_against if isinstance(diff_against, dict) and diff_against.get("mode") == "host" else None
+        if prev is not None and prev == host_state:
+            return ""
+        shell_version_removed = prev is not None and prev.get("shell_version") is not None and shell_version is None
+        current_date_removed = prev is not None and prev.get("current_date") is not None and current_date is None
+
         if normalized_roots:
             root_lines = "\n".join(
                 f"      <root>{_xml_text(root)}</root>" for root in normalized_roots
@@ -3302,28 +3857,44 @@ class ContextBuilder:
             user_directories_block = "  <user_directories />"
 
         editor_fields = "\n".join(
-            f"    <{key}>{_xml_text(str(environment[key]))}</{key}>"
-            for key in ("primary_file", "active_tab_path")
-            if environment.get(key)
+            f"    <{key}>{_xml_text(value)}</{key}>"
+            for key, value in editor_map.items()
         )
-        editor_context = f"  <editor_context>\n{editor_fields}\n  </editor_context>\n" if editor_fields else ""
-        return (
-            "<environment_context>\n"
-            f"  <cwd>{_xml_text(cwd)}</cwd>\n"
-            f"  <shell>{_xml_text(shell)}</shell>\n"
-            f"  <current_date>{_xml_text(current_date)}</current_date>\n"
-            f"  <timezone>{_xml_text(timezone)}</timezone>\n"
-            f"{user_directories_block}\n"
-            f"{editor_context}"
-            "  <filesystem>\n"
-            f"{workspace_roots_block}\n"
-            f'    <permission_profile type="{_xml_text(mode)}" source="{_xml_text(source)}">\n'
-            f'      <file_system type="{_xml_text(file_system_type)}" '
-            f'workspace_scope="{_xml_text(workspace_scope)}" />\n'
-            "    </permission_profile>\n"
-            "  </filesystem>\n"
-            "</environment_context>"
-        )
+        lines = [
+            "<environment_context>",
+            f"  <cwd>{_xml_text(cwd)}</cwd>",
+            f"  <shell>{_xml_text(shell)}</shell>",
+        ]
+        if shell_version_removed:
+            lines.append('  <shell_version status="unavailable" />')
+        elif shell_version is not None:
+            lines.append(f"  <shell_version>{_xml_text(shell_version)}</shell_version>")
+        if current_date_removed:
+            lines.append('  <current_date status="unavailable" />')
+        elif current_date is not None:
+            lines.append(f"  <current_date>{_xml_text(current_date)}</current_date>")
+        if timezone is not None:
+            lines.append(f"  <timezone>{_xml_text(timezone)}</timezone>")
+        lines.append(user_directories_block)
+        if editor_fields:
+            lines.append(f"  <editor_context>\n{editor_fields}\n  </editor_context>")
+        if network_rendered is not None:
+            lines.append(f"  {network_rendered}")
+        lines.extend([
+            "  <filesystem>",
+            workspace_roots_block,
+            f'    <permission_profile type="{_xml_text(mode)}" source="{_xml_text(source)}">',
+            f'      <file_system type="{_xml_text(file_system_type)}" workspace_scope="{_xml_text(workspace_scope)}" />',
+            "    </permission_profile>",
+            "  </filesystem>",
+        ])
+        if subagents:
+            lines.append("  <subagents>")
+            for sub_line in subagents.splitlines():
+                lines.append(f"    {sub_line}")
+            lines.append("  </subagents>")
+        lines.append("</environment_context>")
+        return "\n".join(lines)
 
     def _build_collaboration_mode_block(self, state: AgentState) -> str:
         prompt_context = ContextBuilder._prompt_context(state)
@@ -3334,6 +3905,7 @@ class ContextBuilder:
             mode,
             model_messages,
             developer_instructions=custom_instructions if isinstance(custom_instructions, str) else None,
+            update_plan_enabled=self._prompt_config_flag("update_plan_enabled", state, default=True),
         )
 
     @staticmethod
@@ -3421,10 +3993,7 @@ class ContextBuilder:
         deferred_tools_prompt_block = str(
             prompt_context.get("deferred_tools_prompt_block") or ""
         ).strip()
-        runtime_deltas = str(
-            prompt_context.get("runtime_deltas") or ""
-        ).strip()
-        if not tool_runtime_guidance and not deferred_tools_prompt_block and not runtime_deltas:
+        if not tool_runtime_guidance and not deferred_tools_prompt_block:
             return ""
         parts = [
             "<tool_runtime_context>",
@@ -3434,8 +4003,6 @@ class ContextBuilder:
             parts.extend(["", tool_runtime_guidance])
         if deferred_tools_prompt_block:
             parts.extend(["", deferred_tools_prompt_block])
-        if runtime_deltas:
-            parts.extend(["", runtime_deltas])
         parts.append("</tool_runtime_context>")
         return "\n".join(parts)
 
@@ -5125,6 +5692,20 @@ class ContextBuilder:
         self._prefix_model_messages = None
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
+        self._prefix_tool_runtime_context = None
+        self._last_emitted_tool_runtime_context = None
+        self._prefix_collaboration_mode = None
+        self._last_emitted_collaboration_mode = None
+        self._prefix_permissions_instructions = None
+        self._last_emitted_permissions_instructions = None
+        self._last_emitted_environment_state = None
+        self._last_emitted_non_env_runtime = None
+        self._needs_post_compaction_environment_context = True
+        self._pending_environment_state = None
+        self._pending_non_env_runtime = None
+        self._pending_prefix_tool_runtime_context = None
+        self._pending_prefix_collaboration_mode = None
+        self._pending_prefix_permissions_instructions = None
         self._record_reference_context_item(state)
         self._context_window_state.last_response_total_tokens = initial_tokens
         self._context_window_state.last_usage_history_count = len(self._history)
@@ -5247,6 +5828,20 @@ class ContextBuilder:
         self._prefix_model_messages = None
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
+        self._prefix_tool_runtime_context = None
+        self._last_emitted_tool_runtime_context = None
+        self._prefix_collaboration_mode = None
+        self._last_emitted_collaboration_mode = None
+        self._prefix_permissions_instructions = None
+        self._last_emitted_permissions_instructions = None
+        self._last_emitted_environment_state = None
+        self._last_emitted_non_env_runtime = None
+        self._needs_post_compaction_environment_context = True
+        self._pending_environment_state = None
+        self._pending_non_env_runtime = None
+        self._pending_prefix_tool_runtime_context = None
+        self._pending_prefix_collaboration_mode = None
+        self._pending_prefix_permissions_instructions = None
         window = next((window for message in reversed(history)
             for window in reversed(native_compaction_windows(message))), None)
         checkpoint = next((item for item in reversed(window["output"])
@@ -5532,6 +6127,20 @@ class ContextBuilder:
         self._prefix_model_messages = None
         self._prefix_has_captured_model = False
         self._last_announced_model_slug = None
+        self._prefix_tool_runtime_context = None
+        self._last_emitted_tool_runtime_context = None
+        self._prefix_collaboration_mode = None
+        self._last_emitted_collaboration_mode = None
+        self._prefix_permissions_instructions = None
+        self._last_emitted_permissions_instructions = None
+        self._last_emitted_environment_state = None
+        self._last_emitted_non_env_runtime = None
+        self._needs_post_compaction_environment_context = False
+        self._pending_environment_state = None
+        self._pending_non_env_runtime = None
+        self._pending_prefix_tool_runtime_context = None
+        self._pending_prefix_collaboration_mode = None
+        self._pending_prefix_permissions_instructions = None
         self._request_tool_schema_tokens = 0
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
@@ -5752,6 +6361,15 @@ class ContextBuilder:
             **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
             **({"last_announced_model_slug": self._last_announced_model_slug} if self._last_announced_model_slug is not None else {}),
+            **({"prefix_tool_runtime_context": self._prefix_tool_runtime_context} if self._prefix_tool_runtime_context is not None else {}),
+            **({"last_emitted_tool_runtime_context": self._last_emitted_tool_runtime_context} if self._last_emitted_tool_runtime_context is not None else {}),
+            **({"prefix_collaboration_mode": self._prefix_collaboration_mode} if self._prefix_collaboration_mode is not None else {}),
+            **({"last_emitted_collaboration_mode": self._last_emitted_collaboration_mode} if self._last_emitted_collaboration_mode is not None else {}),
+            **({"prefix_permissions_instructions": self._prefix_permissions_instructions} if self._prefix_permissions_instructions is not None else {}),
+            **({"last_emitted_permissions_instructions": self._last_emitted_permissions_instructions} if self._last_emitted_permissions_instructions is not None else {}),
+            **({"last_emitted_environment_state": deepcopy(self._last_emitted_environment_state)} if self._last_emitted_environment_state is not None else {}),
+            **({"last_emitted_non_env_runtime": self._last_emitted_non_env_runtime} if self._last_emitted_non_env_runtime is not None else {}),
+            **({"needs_post_compaction_environment_context": True} if self._needs_post_compaction_environment_context else {}),
             "persistent_notes": deepcopy(self._persistent_notes),
             "extension_state": extension_state,
             "extension_cursor": deepcopy(self.extension_cursor),
@@ -6140,6 +6758,23 @@ class ContextBuilder:
         self._prefix_model_slug = str(raw_prefix_slug).strip() or None if isinstance(raw_prefix_slug, str) else None
         raw_announced_slug = snapshot.get("last_announced_model_slug")
         self._last_announced_model_slug = str(raw_announced_slug).strip() or None if isinstance(raw_announced_slug, str) else None
+        raw_prefix_tool = snapshot.get("prefix_tool_runtime_context")
+        self._prefix_tool_runtime_context = raw_prefix_tool if isinstance(raw_prefix_tool, str) else None
+        raw_last_tool = snapshot.get("last_emitted_tool_runtime_context")
+        self._last_emitted_tool_runtime_context = raw_last_tool if isinstance(raw_last_tool, str) else None
+        raw_prefix_collab = snapshot.get("prefix_collaboration_mode")
+        self._prefix_collaboration_mode = raw_prefix_collab if isinstance(raw_prefix_collab, str) else None
+        raw_last_collab = snapshot.get("last_emitted_collaboration_mode")
+        self._last_emitted_collaboration_mode = raw_last_collab if isinstance(raw_last_collab, str) else None
+        raw_prefix_perms = snapshot.get("prefix_permissions_instructions")
+        self._prefix_permissions_instructions = raw_prefix_perms if isinstance(raw_prefix_perms, str) else None
+        raw_last_perms = snapshot.get("last_emitted_permissions_instructions")
+        self._last_emitted_permissions_instructions = raw_last_perms if isinstance(raw_last_perms, str) else None
+        raw_last_env = snapshot.get("last_emitted_environment_state")
+        self._last_emitted_environment_state = deepcopy(raw_last_env) if isinstance(raw_last_env, dict) else None
+        raw_last_non_env = snapshot.get("last_emitted_non_env_runtime")
+        self._last_emitted_non_env_runtime = raw_last_non_env if isinstance(raw_last_non_env, str) else None
+        self._needs_post_compaction_environment_context = bool(snapshot.get("needs_post_compaction_environment_context", False))
         self.extension_state = deepcopy(snapshot.get("extension_state", {}))
         self.extension_cursor = dict(snapshot.get("extension_cursor", {}))
         self._history_frozen_metadata_present = "history_frozen_count" in snapshot

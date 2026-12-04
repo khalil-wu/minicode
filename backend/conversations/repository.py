@@ -626,12 +626,15 @@ class ConversationRepository:
         idempotency_key: str = "",
         activate: bool = False,
         attach_to_source: bool = False,
+        ephemeral: bool = False,
+        thread_source: str | None = None,
         transcript_override: list[dict[str, Any]] | None = None,
         context_snapshot_override: dict[str, Any] | None = None,
         clear_compaction: bool = False,
         cwd_override: str | None = None,
         permission_mode_override: str | None = None,
         app_server_policy_override: dict[str, Any] | None = None,
+        app_server_settings_override: dict[str, Any] | None = None,
         model_selection_override: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
         """Create an independent, replayable copy of a conversation.
@@ -643,6 +646,10 @@ class ConversationRepository:
         """
         if not isinstance(attach_to_source, bool):
             raise ValueError("attach_to_source must be boolean")
+        if not isinstance(ephemeral, bool):
+            raise ValueError("ephemeral must be boolean")
+        if attach_to_source and ephemeral:
+            raise ValueError("Cannot specify both attach_to_source and ephemeral")
         if idempotency_key:
             identity = f"clone:{idempotency_key}"
             clone_id = "conv_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
@@ -697,6 +704,9 @@ class ConversationRepository:
             clone.last_published_turn = ""
             clone.parent_conversation_id = source.id
             clone.attached_to_thread_id = source.id if attach_to_source else ""
+            clone.ephemeral = ephemeral
+            if thread_source is not None and str(thread_source).strip():
+                clone.thread_source = str(thread_source).strip()
             clone.parent_message_index = len(clone.transcript) - 1 if clone.transcript else None
             clone.fork_id = f"fork_{uuid.uuid4().hex[:16]}"
             clone.branch_kind = branch_kind
@@ -714,6 +724,10 @@ class ConversationRepository:
                 clone.permission_mode = str(permission_mode_override).strip()
             if app_server_policy_override is not None:
                 clone.context_snapshot["app_server_policy"] = copy.deepcopy(dict(app_server_policy_override))
+            if app_server_settings_override is not None:
+                existing_settings = dict(clone.context_snapshot.get("app_server_settings") or {})
+                existing_settings.update(copy.deepcopy(dict(app_server_settings_override)))
+                clone.context_snapshot["app_server_settings"] = existing_settings
             if model_selection_override is not None:
                 clone.model_selection = {
                     str(k): v
@@ -801,7 +815,7 @@ class ConversationRepository:
                 turn_params.delete(clone.id)
                 raise
             self._cache_record(clone)
-            if not attach_to_source:
+            if not attach_to_source and not ephemeral:
                 self.thread_sections.copy_thread_placement(source.id, clone.id)
             return clone
 
@@ -942,7 +956,12 @@ class ConversationRepository:
             "conversations": records,
         }
 
-    def save_conversation(self, record: ConversationRecord) -> ConversationRecord:
+    def save_conversation(
+        self,
+        record: ConversationRecord,
+        *,
+        read_receipt_update: dict[str, Any] | None = None,
+    ) -> ConversationRecord:
         with ExitStack() as ownership:
             if record.attached_to_thread_id:
                 if record.attached_to_thread_id != record.parent_conversation_id or record.attached_to_thread_id == record.id:
@@ -953,7 +972,7 @@ class ConversationRepository:
             ownership.enter_context(self._store_lock(record.id))
             record.updated_at = utc_now_iso()
             record.message_count = len(record.transcript)
-            self._commit_record(record)
+            self._commit_record(record, read_receipt_update=read_receipt_update)
             self._cache_record(record)
             return record
 
@@ -998,7 +1017,7 @@ class ConversationRepository:
         conversations = [
             copy.deepcopy(item)
             for item in (self._summary_index or {}).values()
-            if not item.attached_to_thread_id
+            if not item.attached_to_thread_id and not getattr(item, "ephemeral", False)
         ]
         if conversation_type is not None:
             normalized_type = normalize_conversation_type(conversation_type)
@@ -2456,6 +2475,8 @@ class ConversationRepository:
         cwd: str | None = None,
         permission_mode: str | None = None,
         app_server_policy: dict[str, Any] | None = None,
+        app_server_settings_updates: dict[str, Any] | None = None,
+        history_override: list[dict[str, Any]] | None = None,
         model_selection: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
         """Atomically apply resumed/updated app-server thread overrides and return the full record."""
@@ -2496,6 +2517,21 @@ class ConversationRepository:
                     record.context_snapshot = snapshot
                     changed = True
                     cwd_or_policy_changed = True
+            if app_server_settings_updates is not None:
+                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
+                existing_settings = dict(snapshot.get("app_server_settings") or {})
+                merged_settings = {**existing_settings, **copy.deepcopy(dict(app_server_settings_updates))}
+                if existing_settings != merged_settings:
+                    snapshot["app_server_settings"] = merged_settings
+                    record.context_snapshot = snapshot
+                    changed = True
+            if history_override is not None:
+                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
+                new_history = copy.deepcopy(list(history_override))
+                if snapshot.get("history") != new_history:
+                    snapshot["history"] = new_history
+                    record.context_snapshot = snapshot
+                    changed = True
             if model_selection is not None:
                 cleaned_selection = {
                     str(k): v

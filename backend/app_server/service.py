@@ -848,6 +848,11 @@ def _serialize_thread(
     payload["gitInfo"] = _serialize_git_info(summary_or_record)
     if isinstance(snapshot, dict) and "daybreak_enabled" in snapshot:
         payload["daybreakEnabled"] = snapshot["daybreak_enabled"]
+    if bool(getattr(summary_or_record, "ephemeral", False)):
+        payload["ephemeral"] = True
+    attached_parent = str(getattr(summary_or_record, "attached_to_thread_id", "") or "").strip()
+    if attached_parent:
+        payload["attachedToThreadId"] = attached_parent
     if include_turns and hasattr(summary_or_record, "transcript"):
         turns, _ = _transcript_to_turns_with_entries(
             getattr(summary_or_record, "transcript", []),
@@ -857,11 +862,135 @@ def _serialize_thread(
     return payload
 
 
+def _thread_pagination_cursors(
+    tid: str,
+    turns: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+) -> tuple[str | None, str | None]:
+    turns_backwards_cursor = (
+        _encode_pagination_cursor({
+            "v": 1,
+            "kind": "turns",
+            "threadId": tid,
+            "turnId": turns[-1]["id"],
+            "includeAnchor": True,
+        })
+        if turns
+        else None
+    )
+    items_backwards_cursor = (
+        _encode_pagination_cursor({
+            "v": 1,
+            "kind": "items",
+            "threadId": tid,
+            "turnIdFilter": None,
+            "turnId": entries[-1]["turnId"],
+            "itemId": entries[-1]["item"]["id"],
+            "includeAnchor": True,
+        })
+        if entries
+        else None
+    )
+    return turns_backwards_cursor, items_backwards_cursor
+
+
+def _paginate_thread_turns(
+    tid: str,
+    turns: list[dict[str, Any]],
+    *,
+    sort_dir: str = "desc",
+    items_view: str = "full",
+    page_size: int = _THREAD_TURNS_DEFAULT_LIMIT,
+    cursor_anchor: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not turns:
+        if cursor_anchor is not None:
+            raise JsonRpcError(INVALID_PARAMS, "Invalid cursor: anchor turn is no longer present")
+        return {"data": [], "nextCursor": None, "backwardsCursor": None}
+
+    anchor_idx: int | None = None
+    if cursor_anchor is not None:
+        anchor_tid = str(cursor_anchor.get("turnId") or "").strip()
+        anchor_idx = next((i for i, turn in enumerate(turns) if turn["id"] == anchor_tid), None)
+        if anchor_idx is None:
+            raise JsonRpcError(INVALID_PARAMS, "Invalid cursor: anchor turn is no longer present")
+
+    keyed_turns = list(enumerate(turns))
+    include_anchor = bool(cursor_anchor.get("includeAnchor", False)) if cursor_anchor is not None else False
+    if sort_dir == "asc":
+        if anchor_idx is not None:
+            keyed_turns = [
+                (i, t) for i, t in keyed_turns if (i >= anchor_idx if include_anchor else i > anchor_idx)
+            ]
+    else:
+        keyed_turns.reverse()
+        if anchor_idx is not None:
+            keyed_turns = [
+                (i, t) for i, t in keyed_turns if (i <= anchor_idx if include_anchor else i < anchor_idx)
+            ]
+
+    more_available = len(keyed_turns) > page_size
+    page_pairs = keyed_turns[:page_size]
+    backwards_cursor = (
+        _encode_pagination_cursor({
+            "v": 1,
+            "kind": "turns",
+            "threadId": tid,
+            "turnId": page_pairs[0][1]["id"],
+            "includeAnchor": True,
+        })
+        if page_pairs
+        else None
+    )
+    next_cursor = (
+        _encode_pagination_cursor({
+            "v": 1,
+            "kind": "turns",
+            "threadId": tid,
+            "turnId": page_pairs[-1][1]["id"],
+            "includeAnchor": False,
+        })
+        if more_available and page_pairs
+        else None
+    )
+    data = []
+    for _, raw_turn in page_pairs:
+        projected = copy.deepcopy(raw_turn)
+        projected["items"] = _project_turn_items_view(raw_turn.get("items", []), items_view)
+        projected["itemsView"] = items_view
+        data.append(projected)
+    return {"data": data, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
+
+
+def _discover_instruction_sources(cwd: Path | str | None, config: Any | None = None) -> list[str]:
+    if not cwd:
+        return []
+    try:
+        from backend.agent.instruction_discovery import load_project_guideline_bundle
+
+        stack = getattr(config, "config_layer_stack", None) if config is not None else None
+        effective = stack.effective_config() if stack is not None and callable(getattr(stack, "effective_config", None)) else {}
+        bundle = load_project_guideline_bundle(
+            workspace_dir=Path(cwd),
+            project_root_markers=effective.get("project_root_markers") if isinstance(effective, Mapping) else None,
+            project_doc_fallback_filenames=effective.get("project_doc_fallback_filenames") if isinstance(effective, Mapping) else None,
+            project_doc_max_bytes=effective.get("project_doc_max_bytes") if isinstance(effective, Mapping) else None,
+        )
+        return [str(block.path) for block in bundle.blocks]
+    except Exception:
+        return []
+
+
 def _build_thread_lifecycle_response(
     thread: dict[str, Any],
     *,
     config: Any | None = None,
     record: Any | None = None,
+    instruction_sources: list[str] | None = None,
+    turns_backwards_cursor: str | None = None,
+    items_backwards_cursor: str | None = None,
+    include_cursors: bool = False,
+    initial_turns_page: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     selection = dict(thread.get("modelSelection") or {})
     model = str(thread.get("model") or selection.get("model") or "").strip()
@@ -874,10 +1003,19 @@ def _build_thread_lifecycle_response(
             model_provider = str(getattr(config.llm, "provider", "") or "").strip()
         if not effort:
             effort = str(getattr(config.llm, "reasoning_effort", "") or "").strip()
+    settings_snap = (
+        _build_thread_settings_snapshot(record, config=config)
+        if record is not None
+        else {}
+    )
     resp: dict[str, Any] = {
         "thread": thread,
         "disabledPluginIds": _extract_disabled_plugin_ids(record),
         "reasoningEffort": effort or None,
+        "serviceTier": settings_snap.get("serviceTier"),
+        "approvalsReviewer": settings_snap.get("approvalsReviewer") or "user",
+        "collaborationMode": settings_snap.get("collaborationMode"),
+        "instructionSources": list(instruction_sources) if instruction_sources is not None else [],
     }
     if model:
         resp["model"] = model
@@ -891,6 +1029,11 @@ def _build_thread_lifecycle_response(
         resp["approvalPolicy"] = thread["approvalPolicy"]
     if "sandbox" in thread:
         resp["sandbox"] = thread["sandbox"]
+    if include_cursors:
+        resp["turnsBackwardsCursor"] = turns_backwards_cursor
+        resp["itemsBackwardsCursor"] = items_backwards_cursor
+    if initial_turns_page is not None:
+        resp["initialTurnsPage"] = initial_turns_page
     return resp
 
 
@@ -3803,6 +3946,46 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        raw_exclude_turns = params.get("excludeTurns", False)
+        if not isinstance(raw_exclude_turns, bool):
+            raise JsonRpcError(INVALID_PARAMS, "excludeTurns must be a boolean")
+        exclude_turns = raw_exclude_turns
+
+        raw_initial_page = params.get("initialTurnsPage")
+        initial_page_opts: dict[str, Any] | None = None
+        if raw_initial_page is not None:
+            if not isinstance(raw_initial_page, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "initialTurnsPage must be an object")
+            initial_page_opts = {
+                "sort_dir": _parse_sort_direction(raw_initial_page, default="desc"),
+                "items_view": _parse_items_view(raw_initial_page.get("itemsView")),
+                "page_size": _parse_page_limit(
+                    raw_initial_page.get("limit"),
+                    default=_THREAD_TURNS_DEFAULT_LIMIT,
+                    maximum=_THREAD_TURNS_MAX_LIMIT,
+                ),
+                "cursor": raw_initial_page.get("cursor"),
+            }
+
+        raw_history = params.get("history")
+        history_override: list[dict[str, Any]] | None = None
+        if raw_history is not None:
+            if not isinstance(raw_history, list) or not all(isinstance(item, Mapping) for item in raw_history):
+                raise JsonRpcError(INVALID_PARAMS, "history must be an array of objects")
+            history_override = [copy.deepcopy(dict(item)) for item in raw_history]
+
+        settings_updates: dict[str, Any] = {}
+        if "serviceTier" in params:
+            raw_tier = params.get("serviceTier")
+            if raw_tier is not None and not isinstance(raw_tier, str):
+                raise JsonRpcError(INVALID_PARAMS, "serviceTier must be a string or null")
+            settings_updates["service_tier"] = raw_tier.strip() or None if isinstance(raw_tier, str) else None
+        if "approvalsReviewer" in params and params.get("approvalsReviewer") is not None:
+            raw_reviewer = params.get("approvalsReviewer")
+            if not isinstance(raw_reviewer, str) or not raw_reviewer.strip():
+                raise JsonRpcError(INVALID_PARAMS, "approvalsReviewer must be a non-empty string")
+            settings_updates["approvals_reviewer"] = raw_reviewer.strip()
+
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -3843,7 +4026,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if model_updates
             else None
         )
-        if raw_cwd or model_updates or has_policy_change:
+        if raw_cwd or model_updates or has_policy_change or settings_updates or history_override is not None:
             resume_policy: dict[str, Any] = {
                 "approval_policy": approval_policy,
                 "sandbox_mode": sandbox_mode,
@@ -3856,7 +4039,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 tid,
                 cwd=raw_cwd or None,
                 permission_mode=mode,
-                app_server_policy=resume_policy,
+                app_server_policy=resume_policy if (raw_cwd or has_policy_change) else None,
+                app_server_settings_updates=settings_updates or None,
+                history_override=history_override,
                 model_selection=merged_selection,
             )
             if updated is not None:
@@ -3864,17 +4049,80 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await self._reconcile_thread_command_executions(record) or record
         self._loaded_threads.add(record.id)
         self._subscribe_thread(record.id, session)
+        active_ids = self._active_turn_ids_for(record.id)
+        turns, entries = _transcript_to_turns_with_entries(
+            record.transcript,
+            active_turn_ids=active_ids,
+        )
+        turns_cursor, items_cursor = _thread_pagination_cursors(record.id, turns, entries)
+        initial_turns_page: dict[str, Any] | None = None
+        if initial_page_opts is not None:
+            cursor_anchor = (
+                _decode_pagination_cursor(initial_page_opts["cursor"], expected_kind="turns", thread_id=record.id)
+                if initial_page_opts["cursor"] is not None
+                else None
+            )
+            initial_turns_page = _paginate_thread_turns(
+                record.id,
+                turns,
+                sort_dir=initial_page_opts["sort_dir"],
+                items_view=initial_page_opts["items_view"],
+                page_size=initial_page_opts["page_size"],
+                cursor_anchor=cursor_anchor,
+            )
+        instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
         thread = _serialize_thread(
             record,
-            include_turns=True,
-            active_turn_ids=self._active_turn_ids_for(record.id),
+            include_turns=not exclude_turns,
+            active_turn_ids=active_ids,
         )
-        return _build_thread_lifecycle_response(thread, config=cfg, record=record)
+        return _build_thread_lifecycle_response(
+            thread,
+            config=cfg,
+            record=record,
+            instruction_sources=instruction_sources,
+            turns_backwards_cursor=turns_cursor,
+            items_backwards_cursor=items_cursor,
+            include_cursors=True,
+            initial_turns_page=initial_turns_page,
+        )
 
     async def handle_thread_fork(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        raw_exclude_turns = params.get("excludeTurns", False)
+        if not isinstance(raw_exclude_turns, bool):
+            raise JsonRpcError(INVALID_PARAMS, "excludeTurns must be a boolean")
+        exclude_turns = raw_exclude_turns
+        raw_attach = params.get("attachToSource", False)
+        if not isinstance(raw_attach, bool):
+            raise JsonRpcError(INVALID_PARAMS, "attachToSource must be a boolean")
+        attach_to_source = raw_attach
+        raw_ephemeral = params.get("ephemeral", False)
+        if not isinstance(raw_ephemeral, bool):
+            raise JsonRpcError(INVALID_PARAMS, "ephemeral must be a boolean")
+        ephemeral = raw_ephemeral
+        if attach_to_source and ephemeral:
+            raise JsonRpcError(INVALID_PARAMS, "Cannot specify both attachToSource and ephemeral")
+        raw_thread_source = params.get("threadSource")
+        thread_source: str | None = None
+        if raw_thread_source is not None:
+            if not isinstance(raw_thread_source, str) or not raw_thread_source.strip():
+                raise JsonRpcError(INVALID_PARAMS, "threadSource must be a non-empty string")
+            thread_source = raw_thread_source.strip()
+        fork_settings_updates: dict[str, Any] = {}
+        if "serviceTier" in params:
+            raw_tier = params.get("serviceTier")
+            if raw_tier is not None and not isinstance(raw_tier, str):
+                raise JsonRpcError(INVALID_PARAMS, "serviceTier must be a string or null")
+            fork_settings_updates["service_tier"] = raw_tier.strip() or None if isinstance(raw_tier, str) else None
+        if "approvalsReviewer" in params and params.get("approvalsReviewer") is not None:
+            raw_reviewer = params.get("approvalsReviewer")
+            if not isinstance(raw_reviewer, str) or not raw_reviewer.strip():
+                raise JsonRpcError(INVALID_PARAMS, "approvalsReviewer must be a non-empty string")
+            fork_settings_updates["approvals_reviewer"] = raw_reviewer.strip()
+
         source = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if source is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -3954,22 +4202,56 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self.repository.clone_conversation,
             tid,
             branch_kind="fork",
+            attach_to_source=attach_to_source,
+            ephemeral=ephemeral,
+            thread_source=thread_source,
             transcript_override=transcript_override,
             context_snapshot_override=snapshot_override,
             clear_compaction=clear_compaction,
             cwd_override=raw_cwd or None,
             permission_mode_override=mode,
             app_server_policy_override=fork_policy,
+            app_server_settings_override=fork_settings_updates or None,
             model_selection_override=merged_selection,
         )
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         self._loaded_threads.add(cloned.id)
         self._subscribe_thread(cloned.id, session)
-        thread = _serialize_thread(cloned, include_turns=True)
-        response = _build_thread_lifecycle_response(thread, config=cfg, record=cloned)
-        await session.notify("thread/started", {"thread": thread})
+        turns, entries = _transcript_to_turns_with_entries(cloned.transcript, active_turn_ids=())
+        turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
+        instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
+        thread = _serialize_thread(cloned, include_turns=not exclude_turns)
+        response = _build_thread_lifecycle_response(
+            thread,
+            config=cfg,
+            record=cloned,
+            instruction_sources=instruction_sources,
+            turns_backwards_cursor=turns_cursor,
+            items_backwards_cursor=items_cursor,
+            include_cursors=True,
+        )
+        await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
         return response
+
+    async def _close_and_drop_thread_runtime(self, tid: str) -> None:
+        popped_rt = self._thread_runtimes.pop((self._store_id(), tid), None)
+        if popped_rt is None:
+            return
+        realtime_rt = getattr(popped_rt, "realtime_runtime", None)
+        if realtime_rt is not None:
+            try:
+                await realtime_rt.aclose()
+            except Exception:
+                logger.debug("Ignoring error closing realtime runtime on thread reset", exc_info=True)
+            popped_rt.realtime_runtime = None
+        thread_envs = getattr(popped_rt, "thread_environments", None)
+        if thread_envs is not None and callable(getattr(thread_envs, "aclose", None)):
+            try:
+                await thread_envs.aclose()
+            except Exception:
+                logger.debug("Ignoring error closing thread environments on thread reset", exc_info=True)
+            popped_rt.thread_environments = None
 
     async def _truncate_thread_at_cut(
         self,
@@ -3980,6 +4262,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         slice_messages: list[list[Any]],
         cut_idx: int,
     ) -> Any:
+        from backend.conversations.models import normalize_memory_mode
+        from backend.conversations.read_state import retire_removed_unread_turn, stored_read_receipt
+        from backend.memory.pollution import pollution_sources_from_transcript
+
         kept_transcript = [msg for group in slice_messages[:cut_idx] for msg in group]
         dropped_transcript = [msg for group in slice_messages[cut_idx:] for msg in group]
         effective_cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
@@ -3993,18 +4279,56 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
 
         updated = copy.deepcopy(record)
+        previous_read_revision = (
+            updated.read_state.get("revision") if isinstance(updated.read_state, dict) else None
+        )
+        if previous_read_revision:
+            retire_removed_unread_turn(
+                updated,
+                kept_transcript,
+                expected_revision=str(previous_read_revision),
+            )
+        receipt_update = (
+            stored_read_receipt(updated)
+            if isinstance(updated.read_state, dict) and updated.read_state.get("revision") != previous_read_revision
+            else None
+        )
         updated.transcript = kept_transcript
         if snapshot_override is not None:
             updated.context_snapshot = snapshot_override
         updated.last_published_turn = str(slices[cut_idx - 1].get("id") or "") if cut_idx > 0 else ""
+
+        # Recompute memory pollution from retained transcript (aligning WS rollback & Codex).
+        normalized_sources = pollution_sources_from_transcript(kept_transcript)
+        updated.memory_polluted = bool(normalized_sources)
+        updated.memory_pollution_sources = normalized_sources
+        if normalized_sources:
+            updated.memory_mode = "polluted"
+        elif str(updated.memory_mode or "").strip().lower() == "polluted":
+            updated.memory_mode = normalize_memory_mode(
+                "enabled",
+                conversation_type=getattr(updated, "conversation_type", "main"),
+            )
+
+        # Clear stale summary generated from dropped turns so thread/list preview stays accurate.
+        if dropped_transcript or not kept_transcript:
+            updated.summary = ""
+
         if clear_compaction:
             updated.compaction_state = "clean"
             updated.compaction_summary = ""
+            updated.committed_compaction_commands = {}
             if isinstance(updated.context_snapshot, dict):
                 updated.context_snapshot.pop("compaction_summary", None)
                 updated.context_snapshot.pop("compaction_state", None)
 
-        return await to_thread_cancel_safe(self.repository.save_conversation, updated)
+        saved = await to_thread_cancel_safe(
+            self.repository.save_conversation,
+            updated,
+            read_receipt_update=receipt_update,
+        )
+        await self._close_and_drop_thread_runtime(tid)
+        return saved
 
     async def handle_thread_rollback(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
@@ -4017,6 +4341,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if bool(getattr(record, "ephemeral", False)):
+            raise JsonRpcError(INVALID_REQUEST, f"Cannot rollback an ephemeral thread: {tid}")
 
         active_turn_ids = self._active_turn_ids_for(tid)
         if active_turn_ids:
@@ -4060,6 +4386,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        if bool(getattr(record, "ephemeral", False)):
+            raise JsonRpcError(INVALID_REQUEST, f"Cannot revert an ephemeral thread: {tid}")
         if self._active_turn_ids_for(tid):
             raise JsonRpcError(INVALID_REQUEST, f"Cannot revert thread while a turn is active: {tid}")
 
@@ -4078,31 +4406,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cut_idx=cut_idx,
         )
         turns, entries = _transcript_to_turns_with_entries(saved.transcript, active_turn_ids=())
-        turns_backwards_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "turns",
-                "threadId": tid,
-                "turnId": turns[-1]["id"],
-                "includeAnchor": True,
-            })
-            if turns
-            else None
-        )
-        items_backwards_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "items",
-                "threadId": tid,
-                "turnIdFilter": None,
-                "turnId": entries[-1]["turnId"],
-                "itemId": entries[-1]["item"]["id"],
-                "includeAnchor": True,
-            })
-            if entries
-            else None
-        )
-        await session.notify("thread/reverted", {"threadId": tid})
+        turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries)
+        await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
         thread_payload = _serialize_thread(saved, include_turns=False, active_turn_ids=())
         thread_payload["turns"] = []
         return {
@@ -4250,6 +4555,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             matched_rows: list[Any] = []
             for row in rows:
                 rid = str(row.id)
+                if bool(getattr(row, "ephemeral", False)):
+                    continue
                 if rid in excluded_ids:
                     continue
                 if bool(getattr(row, "archived", False)) is not archived_filter:
@@ -4408,63 +4715,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             record.transcript,
             active_turn_ids=self._active_turn_ids_for(tid),
         )
-        if not turns:
-            if cursor_anchor is not None:
-                raise JsonRpcError(INVALID_PARAMS, "Invalid cursor: anchor turn is no longer present")
-            return {"data": [], "nextCursor": None, "backwardsCursor": None}
-
-        anchor_idx: int | None = None
-        if cursor_anchor is not None:
-            anchor_tid = str(cursor_anchor.get("turnId") or "").strip()
-            anchor_idx = next((i for i, turn in enumerate(turns) if turn["id"] == anchor_tid), None)
-            if anchor_idx is None:
-                raise JsonRpcError(INVALID_PARAMS, "Invalid cursor: anchor turn is no longer present")
-
-        keyed_turns = list(enumerate(turns))
-        include_anchor = bool(cursor_anchor.get("includeAnchor", False)) if cursor_anchor is not None else False
-        if sort_dir == "asc":
-            if anchor_idx is not None:
-                keyed_turns = [
-                    (i, t) for i, t in keyed_turns if (i >= anchor_idx if include_anchor else i > anchor_idx)
-                ]
-        else:
-            keyed_turns.reverse()
-            if anchor_idx is not None:
-                keyed_turns = [
-                    (i, t) for i, t in keyed_turns if (i <= anchor_idx if include_anchor else i < anchor_idx)
-                ]
-
-        more_available = len(keyed_turns) > page_size
-        page_pairs = keyed_turns[:page_size]
-        backwards_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "turns",
-                "threadId": tid,
-                "turnId": page_pairs[0][1]["id"],
-                "includeAnchor": True,
-            })
-            if page_pairs
-            else None
+        return _paginate_thread_turns(
+            tid,
+            turns,
+            sort_dir=sort_dir,
+            items_view=items_view,
+            page_size=page_size,
+            cursor_anchor=cursor_anchor,
         )
-        next_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "turns",
-                "threadId": tid,
-                "turnId": page_pairs[-1][1]["id"],
-                "includeAnchor": False,
-            })
-            if more_available and page_pairs
-            else None
-        )
-        data = []
-        for _, raw_turn in page_pairs:
-            projected = copy.deepcopy(raw_turn)
-            projected["items"] = _project_turn_items_view(raw_turn.get("items", []), items_view)
-            projected["itemsView"] = items_view
-            data.append(projected)
-        return {"data": data, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
 
     async def handle_thread_search_occurrences(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()

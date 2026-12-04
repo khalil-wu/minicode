@@ -563,11 +563,12 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
     )
 
     def _script_handler(messages: list[dict[str, Any]]) -> dict[str, Any]:
-        last_role = messages[-1].get("role") if messages else ""
+        last_non_dev = next((m for m in reversed(messages) if m.get("role") != "developer"), None)
+        last_role = last_non_dev.get("role") if last_non_dev else ""
         phase = state["phase"]
         if phase == "turn1_launch":
             if last_role == "tool":
-                state["command_id"] = _extract_command_id(str(messages[-1].get("content") or ""))
+                state["command_id"] = _extract_command_id(str(last_non_dev.get("content") or ""))
                 state["phase"] = "turn1_done"
                 return {"kind": "text", "text": "background started"}
             return {
@@ -583,7 +584,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             }
         if phase == "foreign_probe":
             if last_role == "tool":
-                state["foreign_result"] = str(messages[-1].get("content") or "")
+                state["foreign_result"] = str(last_non_dev.get("content") or "")
                 state["phase"] = "foreign_done"
                 return {"kind": "text", "text": "foreign checked"}
             return {
@@ -597,7 +598,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             }
         if phase == "turn2_stdin":
             if last_role == "tool":
-                state["turn2_result"] = str(messages[-1].get("content") or "")
+                state["turn2_result"] = str(last_non_dev.get("content") or "")
                 state["phase"] = "turn2_done"
                 return {"kind": "text", "text": "stdin sent"}
             return {
@@ -811,11 +812,12 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
     mode: dict[str, Any] = {"step": "launch_fail", "cmd_id": None}
 
     def _script_handler(messages: list[dict[str, Any]]) -> dict[str, Any]:
-        last_role = messages[-1].get("role") if messages else ""
+        last_non_dev = next((m for m in reversed(messages) if m.get("role") != "developer"), None)
+        last_role = last_non_dev.get("role") if last_non_dev else ""
         step = mode["step"]
         if step == "launch_fail":
             if last_role == "tool":
-                mode["cmd_id"] = _extract_command_id(str(messages[-1].get("content") or ""))
+                mode["cmd_id"] = _extract_command_id(str(last_non_dev.get("content") or ""))
                 mode["step"] = "done"
                 return {"kind": "text", "text": "launched failing worker"}
             return {
@@ -831,7 +833,7 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
             }
         if step == "launch_archive":
             if last_role == "tool":
-                mode["cmd_id"] = _extract_command_id(str(messages[-1].get("content") or ""))
+                mode["cmd_id"] = _extract_command_id(str(last_non_dev.get("content") or ""))
                 mode["step"] = "done"
                 return {"kind": "text", "text": "launched long sleeper"}
             return {

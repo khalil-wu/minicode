@@ -16,6 +16,7 @@ SORT_COLUMNS = {"created_at": "created_at", "updated_at": "updated_at", "recency
     "section_position": "section_position", "sidebar_position": "sidebar_position"}
 logger = logging.getLogger(__name__)
 ATTACHED_PARENT = "coalesce(json_extract(payload, '$.attached_to_thread_id'),'')"
+NOT_EPHEMERAL = "coalesce(json_extract(payload, '$.ephemeral'), 0)=0"
 
 
 def _decode_summary(payload):
@@ -216,7 +217,7 @@ class ConversationDirectory:
             state = connection.execute("SELECT * FROM directory_state WHERE singleton=1").fetchone()
             if state is None:
                 raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
-            clauses, params = ["archived=?", ATTACHED_PARENT + "=?"], [bool(query.get("archived")), attached_to or ""]
+            clauses, params = ["archived=?", ATTACHED_PARENT + "=?", NOT_EPHEMERAL], [bool(query.get("archived")), attached_to or ""]
             if query.get("conversation_type") is not None:
                 clauses.append("conversation_type=?")
                 params.append(query["conversation_type"])
@@ -312,7 +313,7 @@ class ConversationDirectory:
         self._repair()
         with self.repository._store_lock(), self.connect() as connection:
             state = connection.execute("SELECT instance_id,revision FROM directory_state WHERE singleton=1").fetchone()
-            rows = connection.execute("SELECT payload FROM threads WHERE " + ("1" if include_attached else ATTACHED_PARENT + "=''")
+            rows = connection.execute("SELECT payload FROM threads WHERE " + (NOT_EPHEMERAL if include_attached else ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL)
                 + (" AND conversation_type=?" if conversation_type is not None else "")
                 + " ORDER BY created_at DESC,id DESC", (conversation_type,) if conversation_type is not None else ()).fetchall()
         return state["instance_id"], state["revision"], [ConversationSummary.from_dict(json.loads(row[0])) for row in rows]
@@ -323,8 +324,8 @@ class ConversationDirectory:
         with self.repository._store_lock(), self.connect() as connection:
             page = self.sidebar_page(limit=25)
             selected = {item["id"]: item for item in page["data"]}
-            hidden = {row[0] for row in connection.execute("SELECT id FROM threads WHERE " + ATTACHED_PARENT + "!=''")}
-            for row in connection.execute("SELECT payload FROM threads WHERE pinned=1 AND archived=0 AND conversation_type='main' AND " + ATTACHED_PARENT + "=''"):
+            hidden = {row[0] for row in connection.execute("SELECT id FROM threads WHERE " + ATTACHED_PARENT + "!='' OR NOT (" + NOT_EPHEMERAL + ")")}
+            for row in connection.execute("SELECT payload FROM threads WHERE pinned=1 AND archived=0 AND conversation_type='main' AND " + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL):
                 item = _decode_summary(row[0])
                 selected[item["id"]] = item
             sections = self.repository.thread_sections.list()
@@ -337,7 +338,7 @@ class ConversationDirectory:
             known = set(known_ids)
             connection.executemany("INSERT INTO known VALUES (?,?)", ((identifier, identifier not in known) for identifier in wanted))
             for row in connection.execute("SELECT payload FROM threads JOIN known USING(id) WHERE " + ATTACHED_PARENT
-                    + "='' AND (change_revision> ? OR id=? OR pinned=1 OR known.refresh=1)",
+                    + "='' AND " + NOT_EPHEMERAL + " AND (change_revision> ? OR id=? OR pinned=1 OR known.refresh=1)",
                     (since_revision, active_id)):
                 item = _decode_summary(row[0])
                 selected[item["id"]] = item

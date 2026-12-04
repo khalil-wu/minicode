@@ -42,16 +42,21 @@ def codex_collaboration_mode(
     model_messages=None,
     *,
     developer_instructions: str | None = None,
+    update_plan_enabled: bool = True,
 ) -> str:
     """Render the verbatim Codex collaboration-mode instructions."""
     modes = (model_messages or {}).get("collaboration_modes") or {}
     supplied = modes.get(mode)
+    is_custom_developer_instructions = False
     if supplied is not None:
         text = supplied
     elif isinstance(developer_instructions, str) and developer_instructions:
         text = developer_instructions
+        is_custom_developer_instructions = True
     else:
         text = _COLLABORATION_MODES[mode]
+    if not update_plan_enabled and not is_custom_developer_instructions:
+        text = _without_update_plan_instructions(text)
     return f"<collaboration_mode>\n{text}\n</collaboration_mode>"
 
 
@@ -127,7 +132,13 @@ def codex_multi_agent_role(options, model_messages, *, subagent: bool) -> str:
     return f"<multi_agent_role>\n{text}\n</multi_agent_role>" if supplied is not None else text
 
 
-def codex_model_instructions(model_slug: str = "", personality: str | None = None, *, model_messages=_NO_CAPTURED_MESSAGES) -> str:
+def codex_model_instructions(
+    model_slug: str = "",
+    personality: str | None = None,
+    *,
+    model_messages=_NO_CAPTURED_MESSAGES,
+    update_plan_enabled: bool = True,
+) -> str:
     """Use exact catalog slugs, then Codex's official unknown-model prompt."""
     if model_messages is _NO_CAPTURED_MESSAGES:
         template = _MODEL_MESSAGES[model_slug]["instructions_template"] if model_slug in _MODEL_MESSAGES else _FALLBACK_PROMPT
@@ -136,17 +147,19 @@ def codex_model_instructions(model_slug: str = "", personality: str | None = Non
         if template is None:
             logging.getLogger(__name__).warning("Model %s has no instruction template; returning empty instructions.", model_slug)
             template = ""
-    if personality != "none":
-        return template
-    # Codex disables personality by removing its H1 section, not by substituting
-    # a synthesized personality into the literal catalog template.
-    lines = template.splitlines(keepends=True)
-    for start, line in enumerate(lines):
-        if line.rstrip("\r\n") == "# Personality":
-            end = start + 1
-            while end < len(lines) and not (
-                lines[end].startswith(("# ", "#\t")) or lines[end].rstrip("\r\n") == "#"
-            ):
-                end += 1
-            return "".join(lines[:start] + lines[end:])
+    if personality == "none":
+        # Codex disables personality by removing its H1 section, not by substituting
+        # a synthesized personality into the literal catalog template.
+        lines = template.splitlines(keepends=True)
+        for start, line in enumerate(lines):
+            if line.rstrip("\r\n") == "# Personality":
+                end = start + 1
+                while end < len(lines) and not (
+                    lines[end].startswith(("# ", "#\t")) or lines[end].rstrip("\r\n") == "#"
+                ):
+                    end += 1
+                template = "".join(lines[:start] + lines[end:])
+                break
+    if not update_plan_enabled and template:
+        template = _without_update_plan_instructions(template)
     return template

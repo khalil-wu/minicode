@@ -394,6 +394,11 @@ class AppConfig:
     mcp_lazy_startup: bool = False
     enable_shell_snapshot: bool = False
     enable_network_credential_masking: bool = False
+    include_environment_context: bool = True
+    include_environment_context_time: bool = True
+    include_permissions_instructions: bool = True
+    include_collaboration_mode_instructions: bool = True
+    update_plan_enabled: bool = True
     base_instructions: str | None = None
     developer_instructions: str | None = None
 
@@ -963,6 +968,36 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         "enable_network_credential_masking",
         "MINICODE_ENABLE_NETWORK_CREDENTIAL_MASKING",
     )
+    include_environment_context = _resolve_bool_setting(
+        settings_data,
+        "include_environment_context",
+        "MINICODE_INCLUDE_ENVIRONMENT_CONTEXT",
+        default=True,
+    )
+    include_environment_context_time = _resolve_bool_setting(
+        settings_data,
+        "include_environment_context_time",
+        "MINICODE_INCLUDE_ENVIRONMENT_CONTEXT_TIME",
+        default=True,
+    )
+    include_permissions_instructions = _resolve_bool_setting(
+        settings_data,
+        "include_permissions_instructions",
+        "MINICODE_INCLUDE_PERMISSIONS_INSTRUCTIONS",
+        default=True,
+    )
+    include_collaboration_mode_instructions = _resolve_bool_setting(
+        settings_data,
+        "include_collaboration_mode_instructions",
+        "MINICODE_INCLUDE_COLLABORATION_MODE_INSTRUCTIONS",
+        default=True,
+    )
+    update_plan_enabled = _resolve_bool_setting(
+        settings_data,
+        "update_plan_enabled",
+        "MINICODE_UPDATE_PLAN_ENABLED",
+        default=True,
+    )
     feature_flags = load_feature_flags(
         settings_data,
         managed_requirements=config_layer_stack.requirements.feature_requirements,
@@ -1121,6 +1156,11 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         mcp_lazy_startup=mcp_lazy_startup,
         enable_shell_snapshot=enable_shell_snapshot,
         enable_network_credential_masking=enable_network_credential_masking,
+        include_environment_context=include_environment_context,
+        include_environment_context_time=include_environment_context_time,
+        include_permissions_instructions=include_permissions_instructions,
+        include_collaboration_mode_instructions=include_collaboration_mode_instructions,
+        update_plan_enabled=update_plan_enabled,
         base_instructions=_configured_base_instructions(settings_data, cwd=cwd),
         developer_instructions=_configured_developer_instructions(settings_data),
     )
