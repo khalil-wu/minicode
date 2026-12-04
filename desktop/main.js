@@ -61,7 +61,8 @@ const { createPetManager } = require("./pet-manager");
 const { createPetActionBridge } = require("./pet-action-bridge");
 const { createDictationHotkeys } = require("./dictation-hotkeys");
 const { createDictationSetupWindow } = require("./dictation-setup-window");
-const { createAppshots } = require("./appshots");
+const { createAppshots, createRegionScreenshotController } = require("./appshots");
+const { createCuaPipWindowController } = require("./cua-pip-window");
 const { createMiniQuickChat } = require("./mini-quick-chat");
 const { createPopoutWindow } = require("./popout-window");
 const { createTaskPresence } = require("./task-presence");
@@ -1572,6 +1573,80 @@ const traceController = createTraceRecordingController({
   logger: appendDesktopLog,
 });
 
+function emitStartupProgress(stage, progress, detail = "") {
+  const payload = {
+    stage: String(stage || ""),
+    progress: Math.max(0, Math.min(1, Number(progress) || 0)),
+    detail: String(detail || ""),
+    timestamp: Date.now(),
+  };
+  for (const win of windowManager.getMainWindows()) {
+    if (win && !win.isDestroyed?.()) {
+      win.webContents.send("minicode:startup:progress", payload);
+    }
+  }
+}
+
+function broadcastPowerEvent(type) {
+  const payload = { type: String(type || ""), timestamp: Date.now() };
+  for (const win of windowManager.getMainWindows()) {
+    if (win && !win.isDestroyed?.()) {
+      win.webContents.send("minicode:power:event", payload);
+    }
+  }
+}
+
+const cuaPipWindow = createCuaPipWindowController({
+  BrowserWindow,
+  ipcMain,
+  screen,
+  nativeTheme,
+  app,
+  getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
+  onReturnToMain: async (conversationId) => {
+    const target = windowManager.getFocusedMainWindow()
+      || windowManager.getMainWindows()[0]
+      || await windowManager.createMainWindow();
+    if (conversationId) dispatchDeepLink({ kind: "conversation", conversationId }, target);
+    windowManager.focusMainWindow(target);
+  },
+  onExpandToSidebar: async (conversationId) => {
+    const target = windowManager.getFocusedMainWindow()
+      || windowManager.getMainWindows()[0]
+      || await windowManager.createMainWindow();
+    if (conversationId) dispatchDeepLink({ kind: "conversation", conversationId }, target);
+    sendWorkbenchMenuEvent("minicode:menu:open-browser-tab", target);
+    windowManager.focusMainWindow(target);
+  },
+  onSendToPet: async ({ conversationId, frame } = {}) => {
+    if (!petManager) return;
+    if (typeof petManager.openMini === "function") {
+      await petManager.openMini({ conversationId, frame });
+    } else if (typeof petManager.update === "function") {
+      await petManager.update({ miniOpen: true, petVisible: true });
+    }
+  },
+  onStateChanged: (state) => {
+    for (const win of windowManager.getMainWindows()) {
+      if (win && !win.isDestroyed?.()) {
+        win.webContents.send("minicode:cuaPip:stateChanged", state);
+      }
+    }
+  },
+  logger: appendDesktopLog,
+});
+
+const regionScreenshot = createRegionScreenshotController({
+  app,
+  globalShortcut,
+  nativeImage,
+  getMainWindows: windowManager.getMainWindows,
+  getFocusedMainWindow: windowManager.getFocusedMainWindow,
+  createPrimaryWindow: (options) => windowManager.createMainWindow(options),
+  focusMainWindow: windowManager.focusMainWindow,
+  logger: appendDesktopLog,
+});
+
 ptyManager.init({
   loadPty: loadNativePty,
   sanitizedPtyEnv: utils.sanitizedPtyEnv,
@@ -1682,6 +1757,9 @@ embeddedBrowserManager.init({
   onMenuStateChanged: (window) => {
     if (window === windowManager.getFocusedMainWindow()) buildApplicationMenu(window);
   },
+  onAgentFramePreview: (frame) => {
+    cuaPipWindow.pushFrame({ ...frame, autoShow: frame?.autoShow !== false });
+  },
 });
 
 embeddedBrowserBridge.init({
@@ -1719,9 +1797,12 @@ ipcHandlers.init({
   aboutWindow,
   taskManager,
   traceController,
+  cuaPipWindow,
+  regionScreenshot,
+  onStartupScreenDismissed: () => appendDesktopLog("[desktop] startup screen dismissed by renderer"),
   dockIcon,
   taskPresence,
-  onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); },
+  onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); petManager?.syncLocale?.(); },
   popoutWindow,
   browserHistory,
   browserBookmarks,
@@ -1811,8 +1892,10 @@ async function attemptAppStartup(source = "startup") {
     const externalContract = MANAGE_BACKEND ? null : externalBackendHostContract();
     // Desktop WebSocket admission proves its window binding through this
     // native endpoint before the backend can publish a connected session.
+    if (typeof emitStartupProgress === "function") emitStartupProgress("bridge", 0.2, "Starting desktop bridge");
     process.env.MINICODE_EMBEDDED_BROWSER_ENDPOINT = await embeddedBrowserBridge.start();
     process.env.MINICODE_EMBEDDED_BROWSER_TOKEN = EMBEDDED_BROWSER_TOKEN;
+    if (typeof emitStartupProgress === "function") emitStartupProgress("backend", 0.5, "Connecting backend runtime");
     let backendReadyPromise = null;
     if (MANAGE_BACKEND) {
       // Lock the backend port first so the concurrently warming renderer binds
@@ -1894,8 +1977,13 @@ async function attemptAppStartup(source = "startup") {
     });
     try { popoutWindow.initialize(); }
     catch (error) { dialog.showErrorBox("Popout Window shortcut", error.message); }
+    if (typeof regionScreenshot !== "undefined" && typeof regionScreenshot?.initialize === "function") {
+      try { regionScreenshot.initialize(); }
+      catch (error) { appendDesktopLog(`[region-screenshot] initialize failed: ${error?.message || error}`); }
+    }
     try { taskPresence.syncPreferences(); }
     catch (error) { appendDesktopLog(`[tray] ${error.message}`); dialog.showErrorBox("MiniCode", error.message); }
+    if (typeof emitStartupProgress === "function") emitStartupProgress("ready", 1, "MiniCode Desktop ready");
     if (typeof threadCatalogStore !== "undefined" && threadCatalogStore?.syncFromLocalStorage) {
       const stateRoot = process.env.MINICODE_STATE_ROOT || app.getPath("userData");
       void threadCatalogStore.syncFromLocalStorage({
@@ -1963,6 +2051,9 @@ async function drainDesktopResources() {
     if (typeof updater !== "undefined" && updater?.dispose) updater.dispose();
     if (typeof aboutWindow !== "undefined" && aboutWindow?.dispose) aboutWindow.dispose();
     if (typeof taskManager !== "undefined" && taskManager?.dispose) taskManager.dispose();
+    if (typeof cuaPipWindow !== "undefined" && cuaPipWindow?.dispose) cuaPipWindow.dispose();
+    if (typeof regionScreenshot !== "undefined" && regionScreenshot?.dispose) regionScreenshot.dispose();
+    if (typeof ipcHandlers !== "undefined" && ipcHandlers?.disposeSearchWorkers) ipcHandlers.disposeSearchWorkers();
     dockIcon.dispose();
     popoutWindow.dispose();
     taskPresence.dispose();
@@ -2104,17 +2195,21 @@ app.whenReady().then(async () => {
     powerMonitor.on("suspend", () => {
       windowManager.setSystemFocusSuppressed(true);
       remoteDesktop?.setSystemSuspended?.(true);
+      broadcastPowerEvent("suspend");
     });
     powerMonitor.on("resume", () => {
       windowManager.setSystemFocusSuppressed(false);
       remoteDesktop?.setSystemSuspended?.(false);
+      broadcastPowerEvent("resume");
     });
     powerMonitor.on("lock-screen", () => {
       windowManager.setSystemFocusSuppressed(true);
+      broadcastPowerEvent("lock-screen");
     });
     powerMonitor.on("unlock-screen", () => {
       windowManager.setSystemFocusSuppressed(false);
       remoteDesktop?.retrySshAuthenticationPausedConnections?.();
+      broadcastPowerEvent("unlock-screen");
     });
   }
   app.on("browser-window-focus", () => {

@@ -48,9 +48,13 @@ test("None renders a live Mini bar and actual notices without requesting a sprit
   h.actions.length = 0;
   h.pointer("pointerdown", 100, 100, h.bar); h.pointer("pointermove", 80, 100, h.bar); h.pointer("pointerup", 80, 100, h.bar); await h.flush();
   assert.deepEqual(h.actions.filter(item => item.action !== "element-size-changed").map(item => item.action), ["drag-start", "drag-move", "drag-end"]);
+  // SKL-08: Selecting a pet keeps the Mini capsule bar visible (for badge count & `···` menu)
   h.changed({ ...h.state, selectedPetId: "codex" }); await h.flush();
-  assert.equal(h.bar.hidden, true); assert.equal(h.pet.hidden, false); assert.deepEqual(h.spriteRequests, ["codex"]);
-  h.changed({ ...h.state, selectedPetId: null }); await h.flush();
+  assert.equal(h.bar.hidden, false); assert.equal(h.pet.hidden, false); assert.deepEqual(h.spriteRequests, ["codex"]);
+  // Hiding Mini hides the Mini bar too
+  h.changed({ ...h.state, selectedPetId: "codex", miniOpen: false }); await h.flush();
+  assert.equal(h.bar.hidden, true);
+  h.changed({ ...h.state, selectedPetId: null, miniOpen: true }); await h.flush();
   assert.equal(h.bar.hidden, false); assert.equal(h.pet.hidden, true); assert.deepEqual(h.spriteRequests, ["codex"]);
 });
 

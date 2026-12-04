@@ -23,7 +23,38 @@ const DEFAULT_WINDOW_STATE = {
 };
 
 function windowButtonPosition(zoomFactor) {
-  return { x: 16, y: Math.round((46 * zoomFactor - 14) / 2) };
+  const headerHeight = arguments.length > 1 && Number.isFinite(Number(arguments[1])) ? Number(arguments[1]) : 46;
+  return { x: 16, y: Math.round((headerHeight * zoomFactor - 14) / 2) };
+}
+
+function initialWindowBackdropOptions() {
+  let dark = true;
+  let opaqueWindows = false;
+  try {
+    const { nativeTheme } = require("electron");
+    if (typeof nativeTheme?.shouldUseDarkColors === "boolean") {
+      dark = nativeTheme.shouldUseDarkColors;
+    }
+  } catch { /* test context without nativeTheme */ }
+  try {
+    const prefs = desktopPreferences.getPreferences?.() || {};
+    if (typeof prefs.opaqueWindows === "boolean") opaqueWindows = prefs.opaqueWindows;
+    if (prefs.themeMode === "light") dark = false;
+    else if (prefs.themeMode === "dark") dark = true;
+  } catch { /* ignore */ }
+  const backgroundColor = !opaqueWindows && (process.platform === "darwin" || process.platform === "win32")
+    ? "#00000000"
+    : (dark ? "#080808" : "#f9f9f9");
+  const backdrop = {};
+  if (!opaqueWindows && process.platform === "darwin") {
+    backdrop.vibrancy = "menu";
+  } else if (!opaqueWindows && process.platform === "win32") {
+    const buildNumber = Number(require("node:os").release().split(".")[2]);
+    if (Number.isFinite(buildNumber) && buildNumber >= 22621) {
+      backdrop.backgroundMaterial = "mica";
+    }
+  }
+  return { backgroundColor, ...backdrop };
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +330,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   const windowInstanceId = crypto.randomUUID();
   const windowBindingToken = crypto.randomBytes(32).toString("hex");
   const savedWindowState = readWindowState(windowOwnerId);
+  const initialBackdrop = initialWindowBackdropOptions();
   const mainWindow = new BrowserWindow({
     x: savedWindowState.x,
     y: savedWindowState.y,
@@ -310,10 +342,10 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     maximizable: true,
     show: false,
     ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1), acceptFirstMouse: true }
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1, popout ? 44 : 46), acceptFirstMouse: true }
       : { frame: false }),
     autoHideMenuBar: true,
-    backgroundColor: "#080808",
+    ...initialBackdrop,
     title: "MiniCode",
     icon: desktopIconPath,
     webPreferences: {
@@ -339,6 +371,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         ? (initialWorkspaceRoot ? { conversationId: null, workspaceRoot: initialWorkspaceRoot, restoreLastConversation } : null)
         : { conversationId, ...(initialWorkspaceRoot ? { workspaceRoot: initialWorkspaceRoot } : {}) },
     pendingProviderSettings: settingsTab === "provider",
+    popout: Boolean(popout),
     deferShow: Boolean(deferShow), readyToShow: false,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
   mainWindows.set(record.webContents, record);
@@ -478,7 +511,10 @@ function isSystemFocusSuppressed() {
 
 function publishWindowState(win) {
   const state = getWindowState(win);
-  if (process.platform === "darwin") win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor));
+  const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
+  if (process.platform === "darwin") {
+    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, record?.popout ? 44 : 46));
+  }
   win.webContents.send("minicode:window:state", state);
 }
 

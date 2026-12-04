@@ -42,8 +42,8 @@ function createDictationSetupWindow({ BrowserWindow, screen, hotkeys, getFronten
       if (window && !window.isDestroyed()) { show(window); return; }
       opening = (async () => {
         const backgroundColor = nativeTheme?.shouldUseDarkColors ? "#111317" : "#ffffff";
-        const current = window = new BrowserWindow({ ...bounds(), show: false, resizable: false, maximizable: false,
-          title: "Dictate anywhere", titleBarStyle: "hiddenInset", backgroundColor,
+        const current = window = new BrowserWindow({ ...bounds(), show: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+          title: "Dictate anywhere", titleBarStyle: "hiddenInset", trafficLightPosition: { x: 10, y: 10 }, backgroundColor,
           webPreferences: { preload: path.join(__dirname, "dictation-setup-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false,
             additionalArguments: ["--minicode-dictation-locale=" + getLocale()] } });
         const senderId = current.webContents.id;

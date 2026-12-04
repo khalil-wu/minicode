@@ -2402,3 +2402,458 @@ test("W10DW3-04/07/08/09: recover loadURL + generation fencing, SSRF/5MB stream 
     /no longer available/i,
   );
 });
+
+test("W11DESK-07 & W11DESK-13: Browser-Use AI cursor arrival/viewport/release events and extension manager lifecycle", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-dw4b-browser-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+  const hostSends = [];
+  const previewFrames = [];
+  const loadedExtensions = new Map();
+
+  class MockWebContents extends EventEmitter {
+    constructor(id) {
+      super();
+      this.id = id;
+      this.url = "https://example.com/";
+      this.destroyed = false;
+      this.mainFrame = { url: this.url, frameToken: `ft-${id}` };
+      this.session = mockSession;
+      this.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+    }
+    isDestroyed() { return this.destroyed; }
+    getURL() { return this.url; }
+    getTitle() { return "Example"; }
+    isLoading() { return false; }
+    getZoomFactor() { return 1; }
+    setZoomFactor() {}
+    setAudioMuted() {}
+    setWindowOpenHandler() {}
+    loadURL(nextUrl) { this.url = nextUrl; this.mainFrame.url = nextUrl; return Promise.resolve(); }
+    send() {}
+    sendInputEvent() {}
+    focus() {}
+    close() { this.destroyed = true; }
+    executeJavaScript() { return Promise.resolve({ ok: true, x: 100, y: 120 }); }
+  }
+
+  let nextId = 700;
+  class MockWebContentsView {
+    constructor() {
+      this.webContents = new MockWebContents(nextId++);
+      this.bounds = { x: 0, y: 0, width: 1280, height: 720 };
+    }
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    setVisible() {}
+  }
+
+  let enableSessionExtensions = true;
+  const mockSession = {
+    webRequest: { onHeadersReceived() {}, onBeforeSendHeaders() {} },
+    cookies: { on() {}, get: async () => [] },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    on() {},
+    get extensions() {
+      if (!enableSessionExtensions) return undefined;
+      return {
+        async loadExtension(dirPath) {
+          const manifest = JSON.parse(fs.readFileSync(path.join(dirPath, "manifest.json"), "utf8"));
+          const id = `chrome-ext-${loadedExtensions.size + 1}`;
+          const rec = { id, name: manifest.name, version: manifest.version || "1.0.0", path: dirPath, manifest };
+          loadedExtensions.set(id, rec);
+          return rec;
+        },
+        removeExtension(id) {
+          loadedExtensions.delete(id);
+        },
+        getAllExtensions() {
+          return Array.from(loadedExtensions.values());
+        },
+      };
+    },
+  };
+
+  const fakeWin = {
+    isDestroyed: () => false,
+    isFocused: () => true,
+    getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+    webContents: {
+      id: 1,
+      getZoomFactor: () => 1,
+      send: (ch, payload) => hostSends.push({ ch, payload }),
+    },
+  };
+
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox,
+    exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename),
+    __filename: managerFilename,
+    process,
+    console,
+    URL,
+    Buffer,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: MockWebContentsView,
+          app: { getPath: () => root, getLocale: () => "en-US" },
+          dialog: { showMessageBox: async () => ({ response: 0 }) },
+          Menu: { buildFromTemplate: () => ({ popup() {} }), getApplicationMenu: () => null },
+          clipboard: { writeImage() {}, writeText() {} },
+          shell: { openPath: async () => "", showItemInFolder() {}, openExternal: async () => {} },
+          session: { fromPartition: () => mockSession },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+
+  manager.init({
+    browserSettingsPath: settingsFile,
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    onAgentFramePreview: (frame) => previewFrames.push(frame),
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  // --- W11DESK-07: AI cursor, arrival receipt, viewport lock, and page-released ---
+  const target = { id: "tab_ai", conversation_id: "conv-ai", window_instance_id: "win-ai" };
+  await manager.create({ ...target, url: "https://example.com/" });
+  manager.activate(target.id, target.conversation_id, target.window_instance_id);
+
+  const cursorRes = manager.setBrowserUseCursorState({
+    ...target,
+    visible: true,
+    x: 320,
+    y: 240,
+    action: "click",
+    label: "Submit",
+  });
+  assert.equal(cursorRes.ok, true);
+  assert.equal(cursorRes.cursor.visible, true);
+  assert.equal(cursorRes.cursor.x, 320);
+  assert.equal(cursorRes.cursor.y, 240);
+  assert.equal(cursorRes.cursor.moveSequence, 1);
+  assert.equal(cursorRes.cursor.animateMovement, true);
+  assert.ok(
+    hostSends.some(m => m.ch === "minicode:embeddedBrowser:cursorState" && m.payload.x === 320 && m.payload.moveSequence === 1),
+    "must broadcast minicode:embeddedBrowser:cursorState to host window",
+  );
+  assert.ok(
+    hostSends.some(m => m.ch === "minicode:embeddedBrowser:event" && m.payload.type === "browser-use-cursor-state"),
+    "must emit browser-use-cursor-state event",
+  );
+
+  // Arrival acknowledgement resolves pending moveSequence waiter and rejects invalid sequence
+  assert.throws(
+    () => manager.acknowledgeBrowserUseCursorArrived({ ...target, moveSequence: -1 }),
+    { name: "TypeError", message: /moveSequence/i },
+  );
+  const ack = manager.acknowledgeBrowserUseCursorArrived({ ...target, moveSequence: 1 });
+  assert.equal(ack.ok, true);
+  assert.equal(ack.moveSequence, 1);
+  assert.ok(hostSends.some(m => m.ch === "minicode:embeddedBrowser:event" && m.payload.type === "browser-use-cursor-arrived"));
+
+  // Viewport lock clamps to 240..4096 x 160..4096 and emits browser-use-viewport
+  const vp = manager.setBrowserUseViewport({ ...target, width: 100, height: 9999, captureWidth: 1280, captureHeight: 720, locked: true });
+  assert.equal(vp.viewport.width, 240);
+  assert.equal(vp.viewport.height, 4096);
+  assert.ok(hostSends.some(m => m.ch === "minicode:embeddedBrowser:event" && m.payload.type === "browser-use-viewport" && m.payload.viewport?.locked === true));
+
+  // Releasing agent control hides cursor, unlocks viewport, and broadcasts browser-use-page-released
+  const releasedCount = manager.releaseAgentControl({
+    conversation_id: target.conversation_id,
+    window_instance_id: target.window_instance_id,
+  });
+  assert.equal(releasedCount, 1);
+  assert.ok(hostSends.some(m => m.ch === "minicode:embeddedBrowser:event" && m.payload.type === "browser-use-page-released"));
+  assert.ok(hostSends.some(m => m.ch === "minicode:embeddedBrowser:cursorState" && m.payload.visible === false));
+  assert.ok(hostSends.some(m => m.ch === "minicode:embeddedBrowser:event" && m.payload.type === "browser-use-viewport" && m.payload.viewport === null));
+
+  // --- W11DESK-13: Embedded browser extension manager ---
+  assert.throws(() => manager.validateExtensionDirectory("../escape"), /traversal/i);
+  const emptyDir = path.join(root, "empty-ext");
+  fs.mkdirSync(emptyDir, { recursive: true });
+  assert.throws(() => manager.validateExtensionDirectory(emptyDir), /manifest\.json/i);
+
+  const validExtDir = path.join(root, "sample-ext");
+  fs.mkdirSync(validExtDir, { recursive: true });
+  fs.writeFileSync(path.join(validExtDir, "manifest.json"), JSON.stringify({
+    manifest_version: 3,
+    name: "MiniCode Dev Helper",
+    version: "1.2.3",
+    description: "Test unpacked extension",
+    permissions: ["storage", "activeTab"],
+  }), "utf8");
+
+  const loaded = await manager.loadExtension({ path: validExtDir });
+  assert.equal(loaded.ok, true);
+  assert.equal(loaded.supported, true);
+  assert.equal(loaded.extension.name, "MiniCode Dev Helper");
+  assert.equal(loaded.extension.loaded, true);
+  assert.equal(manager.getBrowserSettings().extensions.enabled, true);
+  assert.ok(hostSends.some(m => m.ch === "minicode:embeddedBrowser:extensionsChanged" && m.payload.extensions.length === 1));
+
+  // Disable -> Enable -> Toolbar visibility toggle -> Remove
+  const extId = loaded.extension.id;
+  const disabled = await manager.setExtensionEnabled({ id: extId, enabled: false });
+  assert.equal(disabled.enabled, false);
+  assert.equal(loadedExtensions.has(extId), false);
+  assert.equal(manager.getBrowserSettings().extensions.enabled, false);
+
+  const reEnabled = await manager.setExtensionEnabled({ id: extId, enabled: true });
+  assert.equal(reEnabled.enabled, true);
+  assert.equal(manager.getBrowserSettings().extensions.enabled, true);
+
+  const tbOff = manager.setExtensionsToolbarVisible({ visible: false });
+  assert.equal(tbOff.toolbarVisible, false);
+  assert.equal(manager.listExtensions().toolbarVisible, false);
+
+  const removed = await manager.removeExtension({ id: extId });
+  assert.equal(removed.ok, true);
+  assert.equal(manager.listExtensions().extensions.length, 0);
+
+  // Graceful degradation when Electron session.extensions is unavailable
+  enableSessionExtensions = false;
+  const degraded = await manager.loadExtension({ path: validExtDir });
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.supported, false);
+  assert.match(degraded.warning || "", /unavailable/i);
+  assert.equal(degraded.extensions.length, 1);
+});
+
+test("W10DW4-02 & W10DW4-03: locked AI viewport drives real device emulation, click(selector) awaits cursor arrival first, and extensions auto-restore & block symlink/allowFileAccess", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-w10dw4-browser-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+  const hostSends = [];
+  const emulationCalls = [];
+  const evalTrace = [];
+  const loadedExtensions = new Map();
+  let loadExtCalls = [];
+  let extCounter = 0;
+
+  class MockWebContents extends EventEmitter {
+    constructor(id) {
+      super();
+      this.id = id;
+      this.url = "https://example.com/";
+      this.destroyed = false;
+      this.mainFrame = { url: this.url, frameToken: `ft-${id}` };
+      this.session = mockSession;
+      this.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+    }
+    isDestroyed() { return this.destroyed; }
+    getURL() { return this.url; }
+    getTitle() { return "Example"; }
+    isLoading() { return false; }
+    getZoomFactor() { return 1; }
+    setZoomFactor() {}
+    setAudioMuted() {}
+    setWindowOpenHandler() {}
+    enableDeviceEmulation(opts) { emulationCalls.push({ op: "enable", opts }); }
+    disableDeviceEmulation() { emulationCalls.push({ op: "disable" }); }
+    loadURL(nextUrl) { this.url = nextUrl; this.mainFrame.url = nextUrl; return Promise.resolve(); }
+    send() {}
+    sendInputEvent() {}
+    focus() {}
+    close() { this.destroyed = true; }
+    async executeJavaScript(code) {
+      if (String(code).includes("el.click()")) {
+        evalTrace.push("click");
+        return { ok: true };
+      }
+      evalTrace.push("locate");
+      return { ok: true, x: 180, y: 220 };
+    }
+  }
+
+  let nextId = 900;
+  class MockWebContentsView {
+    constructor() {
+      this.webContents = new MockWebContents(nextId++);
+      this.bounds = { x: 0, y: 0, width: 1280, height: 720 };
+    }
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    setVisible() {}
+  }
+
+  let mockSession = {
+    webRequest: { onHeadersReceived() {}, onBeforeSendHeaders() {} },
+    cookies: { on() {}, get: async () => [] },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    on() {},
+    extensions: {
+      async loadExtension(dirPath, opts) {
+        loadExtCalls.push({ dirPath, opts });
+        const manifest = JSON.parse(fs.readFileSync(path.join(dirPath, "manifest.json"), "utf8"));
+        const id = `real-chrome-id-${++extCounter}`;
+        const rec = { id, name: manifest.name, version: manifest.version || "1.0.0", path: dirPath, manifest };
+        loadedExtensions.set(id, rec);
+        return rec;
+      },
+      removeExtension(id) { loadedExtensions.delete(id); },
+      getAllExtensions() { return Array.from(loadedExtensions.values()); },
+    },
+  };
+
+  const fakeWin = {
+    isDestroyed: () => false,
+    isFocused: () => true,
+    getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+    webContents: {
+      id: 1,
+      getZoomFactor: () => 1,
+      send: (ch, payload) => {
+        hostSends.push({ ch, payload });
+        if (ch === "minicode:embeddedBrowser:cursorState" && payload.visible) {
+          evalTrace.push(`cursor:${payload.moveSequence}`);
+          setImmediate(() => {
+            evalTrace.push(`arrive:${payload.moveSequence}`);
+            manager.acknowledgeBrowserUseCursorArrived({
+              id: payload.id,
+              conversation_id: payload.conversationId,
+              window_instance_id: "win-w10dw4",
+              moveSequence: payload.moveSequence,
+            });
+          });
+        }
+      },
+    },
+  };
+
+  const loadFreshManager = () => {
+    const managerBox = { exports: {} };
+    const managerFilename = require.resolve("./embedded-browser-manager");
+    vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+      module: managerBox,
+      exports: managerBox.exports,
+      __dirname: path.dirname(managerFilename),
+      __filename: managerFilename,
+      process,
+      console,
+      URL,
+      Buffer,
+      AbortController,
+      Date,
+      setTimeout,
+      clearTimeout,
+      require(name) {
+        if (name === "electron") {
+          return {
+            WebContentsView: MockWebContentsView,
+            app: { getPath: () => root, getLocale: () => "en-US" },
+            dialog: { showMessageBox: async () => ({ response: 0 }) },
+            Menu: { buildFromTemplate: () => ({ popup() {} }), getApplicationMenu: () => null },
+            clipboard: { writeImage() {}, writeText() {} },
+            shell: { openPath: async () => "", showItemInFolder() {}, openExternal: async () => {} },
+            session: { fromPartition: () => mockSession },
+          };
+        }
+        return require(name);
+      },
+    }, { filename: managerFilename });
+    return managerBox.exports;
+  };
+
+  const manager = loadFreshManager();
+  t.after(() => manager.disposeAll());
+  manager.init({
+    browserSettingsPath: settingsFile,
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  // --- W10DW4-02: Real device emulation viewport lock + setBounds protection + click(selector) cursor-before-click ordering ---
+  const target = { id: "tab_vlock", conversation_id: "conv-vl", window_instance_id: "win-w10dw4" };
+  await manager.create({ ...target, url: "https://example.com/" });
+  manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  manager.setBounds({ ...target, x: 0, y: 0, width: 1000, height: 700, viewport: null });
+
+  manager.setBrowserUseViewport({ ...target, width: 800, height: 600, locked: true });
+  const enableCall = emulationCalls.filter(c => c.op === "enable").at(-1);
+  assert.ok(enableCall, "setBrowserUseViewport must invoke enableDeviceEmulation");
+  assert.deepEqual({ ...enableCall.opts.viewSize }, { width: 800, height: 600 });
+
+  // Renderer setBounds with conflicting user viewport must NOT disable or overwrite the locked 800x600 AI viewport
+  manager.setBounds({ ...target, x: 0, y: 0, width: 1200, height: 700, viewport: { width: 390, height: 844, mobile: true } });
+  assert.equal(emulationCalls.filter(c => c.op === "disable").length, 0);
+  assert.deepEqual({ ...emulationCalls.filter(c => c.op === "enable").at(-1).opts.viewSize }, { width: 800, height: 600 });
+
+  // click(selector) must locate -> publish cursor -> await arrival -> ONLY THEN click
+  manager.setBrowserSettings({ browserUse: { operation: "preferences", approvalMode: "neverAsk" } });
+  const clickCapture = manager.captureControlRequest(
+    { action: "click", target_id: target.id, selector: "#submit-btn", conversation_id: target.conversation_id, window_instance_id: target.window_instance_id },
+    { agentControl: { id: "ctrl-1", turnId: "turn-1" } },
+  );
+  await manager.executeControlCommand(
+    { action: "click", target_id: target.id, selector: "#submit-btn", conversation_id: target.conversation_id, window_instance_id: target.window_instance_id },
+    { agentControl: { id: "ctrl-1", turnId: "turn-1" }, browserCapture: clickCapture },
+  );
+  assert.deepEqual(evalTrace, ["locate", "cursor:1", "arrive:1", "click"], "click(selector) must animate cursor and await arrival BEFORE el.click()");
+
+  // releaseAgentControl disables AI device emulation cleanly
+  manager.releaseAgentControl({ conversation_id: target.conversation_id, window_instance_id: target.window_instance_id });
+  assert.ok(emulationCalls.some(c => c.op === "disable"), "releaseAgentControl must call disableDeviceEmulation");
+
+  // --- W10DW4-03: Block allowFileAccess:true, block symlink manifest.json escape, auto-reload on restart, sync ID on re-enable ---
+  const extDir = path.join(root, "good-ext");
+  fs.mkdirSync(extDir, { recursive: true });
+  fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Good Ext", version: "2.0.0" }), "utf8");
+
+  await assert.rejects(
+    manager.loadExtension({ path: extDir, allowFileAccess: true }),
+    /file:\/\/ access/i,
+  );
+
+  // Symlink escape on manifest.json pointing outside extension directory
+  const outsideManifest = path.join(root, "outside-manifest.json");
+  fs.writeFileSync(outsideManifest, JSON.stringify({ manifest_version: 3, name: "Escaped", version: "1.0.0" }), "utf8");
+  const symlinkExtDir = path.join(root, "symlink-ext");
+  fs.mkdirSync(symlinkExtDir, { recursive: true });
+  fs.symlinkSync(outsideManifest, path.join(symlinkExtDir, "manifest.json"));
+  assert.throws(() => manager.validateExtensionDirectory(symlinkExtDir), /symlink escape/i);
+
+  // Load valid extension (always allowFileAccess: false) -> disable -> re-enable syncs NEW Electron ID without duplicates
+  const loaded = await manager.loadExtension({ path: extDir });
+  assert.equal(loadExtCalls.at(-1).opts.allowFileAccess, false);
+  const firstId = loaded.extension.id;
+  await manager.setExtensionEnabled({ id: firstId, enabled: false });
+  const reEnabled = await manager.setExtensionEnabled({ id: firstId, enabled: true });
+  assert.notEqual(reEnabled.id, firstId, "re-enabling must sync the new runtime loaded.id");
+  assert.equal(reEnabled.extensions.length, 1, "re-enabling must not leave duplicate managed/unmanaged entries");
+  assert.equal(reEnabled.extensions[0].id, reEnabled.id);
+  assert.equal(reEnabled.extensions[0].loaded, true);
+
+  // Simulate app restart: clear live session extensions, instantiate fresh manager -> restoreManagedExtensions reloads persisted enabled extension
+  loadedExtensions.clear();
+  const restarted = loadFreshManager();
+  t.after(() => restarted.disposeAll());
+  restarted.init({ browserSettingsPath: settingsFile, getWindowByInstanceId: () => fakeWin, getMainWindows: () => [fakeWin] });
+  await restarted.restoreManagedExtensions(mockSession, { force: true });
+  const afterRestart = restarted.listExtensions();
+  assert.equal(afterRestart.extensions.length, 1);
+  assert.equal(afterRestart.extensions[0].loaded, true, "persisted enabled extension must auto-reload on restart");
+  assert.equal(afterRestart.extensions[0].managed, true);
+});

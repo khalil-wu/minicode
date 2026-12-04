@@ -271,3 +271,160 @@ test("setup window pushes updated application locale on reopen after hide and li
   assert.deepEqual(sent.at(-1), ["minicode:dictation:locale", "en-GB"]);
   windows[0].destroy();
 });
+
+test("NAT-12 & NAT-13: macOS side-specific modifiers, DOM->Electron accelerator translation, setup trafficLightPosition, and listener stopped auto-recovery", async t => {
+  const { toElectronMacAccelerator } = require("./dictation-hotkeys");
+
+  // 1) Side-specific macOS modifiers (LeftOption/RightOption/LeftCommand/RightCommand)
+  assert.deepEqual(parseDictationShortcut("RightOption", "darwin"), { keyCode: 61, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("RightCommand", "darwin"), { keyCode: 54, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("LeftOption", "darwin"), { keyCode: 58, modifiers: 0, bare: true, sideSpecific: true });
+  assert.equal(capturedMacShortcut({ keyCode: 61, modifiers: 0 }), "RightOption");
+  assert.equal(capturedMacShortcut({ keyCode: 54, modifiers: 0 }), "RightCommand");
+
+  // 2) Electron accelerator mapping fixes DOM key names and rejects bare modifiers / Fn chords
+  assert.equal(toElectronMacAccelerator("Cmd+Shift+Period"), "Command+Shift+.");
+  assert.equal(toElectronMacAccelerator("Cmd+ArrowLeft"), "Command+Left");
+  assert.equal(toElectronMacAccelerator("Ctrl+BracketLeft"), "Control+[");
+  assert.equal(toElectronMacAccelerator("RightOption"), null);
+  assert.equal(toElectronMacAccelerator("Fn"), null);
+  assert.equal(toElectronMacAccelerator("Cmd+Fn"), null);
+
+  // 3) Registering Cmd+Shift+Period registers "Command+Shift+." in Electron globalShortcut (no false conflict!)
+  const f = fixture(t);
+  await f.manager.configure({ holdHotkey: "Cmd+Shift+Period", toggleHotkey: "RightOption" });
+  assert.equal(f.registrations.has("Command+Shift+."), true);
+  assert.equal(f.registrations.has("RightOption"), false);
+
+  // 4) NAT-13: dictationSetup window configures macOS trafficLightPosition {x:10,y:10}, minimizable:false, fullscreenable:false
+  const createdOpts = [];
+  class SetupWin extends EventEmitter {
+    constructor(opts) {
+      super();
+      createdOpts.push(opts);
+      this.webContents = Object.assign(new EventEmitter(), { id: 77, setWindowOpenHandler() {}, send() {} });
+    }
+    isDestroyed() { return false; }
+    setBounds() {}
+    show() {}
+    focus() {}
+    async loadURL() {}
+    destroy() { this.emit("closed"); }
+  }
+  const setupWin = createDictationSetupWindow({
+    BrowserWindow: SetupWin,
+    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 900 } }) },
+    hotkeys: { setSetupWindow() {}, setSetupFocused: async () => {}, releaseWindow() {} },
+    getFrontendTarget: () => ({ type: "url", value: "http://127.0.0.1:5173/" }),
+    getLocale: () => "en-US",
+    onError: reason => { throw reason; },
+    nativeTheme: { shouldUseDarkColors: true },
+  });
+  await setupWin.open();
+  assert.deepEqual(createdOpts[0].trafficLightPosition, { x: 10, y: 10 });
+  assert.equal(createdOpts[0].minimizable, false);
+  assert.equal(createdOpts[0].fullscreenable, false);
+  assert.equal(createdOpts[0].backgroundColor, "#111317");
+  setupWin.dispose();
+});
+
+test("W10DW4-06: macOS dictation stopped auto-recovery uses exponential backoff, stops after maxRecoveryAttempts, and resets on external recheck", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw4-06-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const scheduledDelays = [];
+  let now = 1000;
+  let nextId = 0;
+  const pending = new Map();
+  const timers = {
+    setTimeout(fn, delay) {
+      const token = ++nextId;
+      scheduledDelays.push(delay);
+      pending.set(token, { fn, at: now + delay });
+      return token;
+    },
+    clearTimeout(token) { pending.delete(token); },
+  };
+  const advance = (ms) => {
+    now += ms;
+    for (const [token, item] of [...pending]) {
+      if (item.at <= now) {
+        pending.delete(token);
+        item.fn();
+      }
+    }
+  };
+  let worker;
+  let forceStoppedOnConfigure = false;
+  const spawnWorker = () => {
+    worker = new EventEmitter();
+    Object.assign(worker, {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      commands: [],
+      kill() { setImmediate(() => this.emit("exit", 0)); },
+    });
+    worker.stdin = new Writable({
+      write(chunk, _enc, cb) {
+        const cmd = JSON.parse(String(chunk));
+        worker.commands.push(cmd);
+        if (cmd.op === "permissions") {
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: { inputMonitoring: "granted", accessibility: true, listenerStatus: forceStoppedOnConfigure ? "stopped" : "ready" } }) + "\n");
+        } else if (cmd.op === "configure") {
+          const status = forceStoppedOnConfigure ? "stopped" : "ready";
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: { listenerStatus: status } }) + "\n");
+          if (forceStoppedOnConfigure) {
+            setImmediate(() => worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "Secure Event Input active" }) + "\n"));
+          }
+        } else {
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: true }) + "\n");
+          if (cmd.op === "shutdown") setImmediate(() => worker.emit("exit", 0));
+        }
+        cb();
+      },
+    });
+    queueMicrotask(() => worker.stdout.write(JSON.stringify({ kind: "ready", listenerStatus: "disabled" }) + "\n"));
+    return worker;
+  };
+  const manager = createDictationHotkeys({
+    app: { isPackaged: false, getPath: () => directory },
+    platform: "darwin",
+    helperPath: "/fixture/dictation-macos",
+    ownerProcessId: 99,
+    globalShortcut: { register: () => true, unregister: () => {} },
+    systemPreferences: { getMediaAccessStatus: () => "granted", askForMediaAccess: async () => true },
+    shell: { openExternal: async () => {} },
+    getMainWindows: () => [],
+    getFocusedMainWindow: () => null,
+    getFocusedWebContents: () => null,
+    spawnWorker,
+    timers,
+    now: () => now,
+  });
+  t.after(async () => { await manager.dispose(); });
+
+  await manager.configure({ holdHotkey: "Fn", toggleHotkey: "" });
+  scheduledDelays.length = 0;
+
+  // Simulate persistent Secure Event Input stopping the listener repeatedly
+  forceStoppedOnConfigure = true;
+  worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "Secure Event Input active" }) + "\n");
+  await drain();
+
+  const expectedBackoff = [500, 1000, 2000, 4000, 8000, 15000];
+  for (const stepMs of expectedBackoff) {
+    advance(stepMs);
+    for (let i = 0; i < 6; i++) await drain();
+  }
+  const recoveryDelays = scheduledDelays.filter(d => d !== 5000);
+  assert.deepEqual(recoveryDelays, expectedBackoff, "auto-recovery must apply exponential backoff and cap at 6 attempts");
+
+  // One more stopped event after exhausting budget must NOT schedule another timer
+  worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "still blocked" }) + "\n");
+  await drain();
+  assert.equal(scheduledDelays.filter(d => d !== 5000).length, 6, "must not spin indefinitely after exhausting maxRecoveryAttempts");
+
+  // External recheck (e.g. app activate/focus) resets backoff budget cleanly
+  forceStoppedOnConfigure = false;
+  await manager.recheck();
+  assert.equal((await manager.get()).listenerStatus, "ready");
+});

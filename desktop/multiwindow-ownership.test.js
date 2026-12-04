@@ -349,7 +349,8 @@ test("fullscreen and real zoom project only to their window owner through the sa
   const popout = await manager.createNewWindow({ windowOwnerId: "popout", popout: true });
   if (process.platform === "darwin") {
     assert.equal(popout.options.titleBarStyle, "hiddenInset");
-    assert.deepEqual({ ...popout.options.trafficLightPosition }, { x: 16, y: 16 });
+    // NAT-13: detached popout windows use 44px header height -> Math.round((44 - 14) / 2) = 15
+    assert.deepEqual({ ...popout.options.trafficLightPosition }, { x: 16, y: 15 });
   }
 });
 

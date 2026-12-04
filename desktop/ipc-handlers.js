@@ -16,8 +16,6 @@ const systemSettings = require("./system-settings");
 const systemFonts = require("./system-fonts");
 const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
-const { runWorkspaceSearch } = require("./workspace-search-worker");
-const { runChatSearch } = require("./chat-search-worker");
 
 const {
   isHttpUrl,
@@ -256,37 +254,158 @@ function resolveWorkerScriptPath(workerFilename) {
   return basePath;
 }
 
-function runWorkerTask(workerFilename, workerData, timeoutMs = 5_000) {
-  const workerPath = resolveWorkerScriptPath(workerFilename);
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const worker = new Worker(workerPath, { workerData });
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      void worker.terminate();
-      reject(new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    timer.unref?.();
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) reject(err);
-      else resolve(value);
-    };
-    worker.once("message", (msg) => {
-      if (msg && msg.ok) finish(null, msg.result);
-      else finish(new Error(msg?.error || `Worker ${workerFilename} failed`));
+function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {}) {
+  let worker = null;
+  let seq = 0;
+  let consecutiveTimeouts = 0;
+  const MAX_CONSECUTIVE_TIMEOUTS = 3;
+  const pending = new Map();
+  const activeByOwner = new Map();
+  const makeCancelled = typeof buildCancelledResult === "function"
+    ? buildCancelledResult
+    : (query) => ({ query: String(query || ""), results: [], truncated: false, cancelled: true });
+
+  const updateRefState = () => {
+    if (!worker) return;
+    if (pending.size === 0) worker.unref?.();
+    else worker.ref?.();
+  };
+
+  const failAllPending = (error) => {
+    for (const [reqId, entry] of Array.from(pending.entries())) {
+      pending.delete(reqId);
+      clearTimeout(entry.timer);
+      if (activeByOwner.get(entry.ownerKey) === reqId) {
+        activeByOwner.delete(entry.ownerKey);
+      }
+      entry.reject(error);
+    }
+    activeByOwner.clear();
+  };
+
+  const recycleWorker = (reasonError) => {
+    consecutiveTimeouts = 0;
+    const stale = worker;
+    worker = null;
+    if (stale) {
+      stale.removeAllListeners();
+      void stale.terminate().catch(() => {});
+    }
+    if (reasonError) failAllPending(reasonError);
+  };
+
+  const ensureWorker = () => {
+    if (worker) return worker;
+    const workerPath = resolveWorkerScriptPath(workerFilename);
+    const instance = new Worker(workerPath, { workerData: { resident: true } });
+    instance.unref?.();
+    instance.on("message", (msg) => {
+      if (!msg || typeof msg !== "object" || !msg.requestId) return;
+      consecutiveTimeouts = 0;
+      const entry = pending.get(msg.requestId);
+      if (!entry) return;
+      pending.delete(msg.requestId);
+      clearTimeout(entry.timer);
+      if (activeByOwner.get(entry.ownerKey) === msg.requestId) {
+        activeByOwner.delete(entry.ownerKey);
+      }
+      updateRefState();
+      if (msg.ok) entry.resolve(msg.result);
+      else entry.reject(new Error(msg.error || `Worker ${workerFilename} failed`));
     });
-    worker.once("error", (err) => finish(err));
-    worker.once("exit", (code) => {
-      if (!settled) finish(new Error(`Worker ${workerFilename} exited with code ${code}`));
+    instance.on("error", (err) => {
+      if (worker === instance) recycleWorker(err);
     });
-  });
+    instance.on("exit", (code) => {
+      if (worker === instance) {
+        recycleWorker(new Error(`Worker ${workerFilename} exited with code ${code}`));
+      }
+    });
+    worker = instance;
+    return instance;
+  };
+
+  const query = (payload, { ownerKey = "default", timeoutMs = 5_000 } = {}) => {
+    const instance = ensureWorker();
+    const prevId = activeByOwner.get(ownerKey);
+    if (prevId && pending.has(prevId)) {
+      const prev = pending.get(prevId);
+      pending.delete(prevId);
+      clearTimeout(prev.timer);
+      try {
+        instance.postMessage({ type: "cancel", requestId: prevId });
+      } catch { /* ignore */ }
+      prev.resolve(makeCancelled(prev.query));
+    }
+    const requestId = `req_${++seq}`;
+    activeByOwner.set(ownerKey, requestId);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!pending.has(requestId)) return;
+        pending.delete(requestId);
+        if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+        updateRefState();
+        const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
+        // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
+        // terminating the shared worker and killing unrelated windows' active searches.
+        // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
+        consecutiveTimeouts += 1;
+        try {
+          if (worker === instance) instance.postMessage({ type: "cancel", requestId });
+        } catch { /* ignore */ }
+        if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
+          recycleWorker(null);
+        }
+        reject(timeoutErr);
+      }, timeoutMs);
+      timer.unref?.();
+      pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
+      updateRefState();
+      try {
+        instance.postMessage({ type: "search", requestId, payload });
+      } catch (err) {
+        pending.delete(requestId);
+        clearTimeout(timer);
+        if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+        recycleWorker(err);
+        reject(err);
+      }
+    });
+  };
+
+  const dispose = () => {
+    recycleWorker(new Error(`Worker ${workerFilename} disposed`));
+  };
+
+  return { query, dispose };
 }
 
-async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file") {
+const workspaceSearchWorker = createResidentSearchWorker("workspace-search-worker.js", {
+  buildCancelledResult: (query) => ({
+    query: String(query || ""),
+    results: [],
+    truncated: false,
+    cancelled: true,
+    visited_entries: 0,
+  }),
+});
+const chatSearchWorker = createResidentSearchWorker("chat-search-worker.js", {
+  buildCancelledResult: (query) => ({
+    query: String(query || ""),
+    results: [],
+    total: 0,
+    hasMore: false,
+    nextOffset: null,
+    cancelled: true,
+  }),
+});
+
+function disposeSearchWorkers() {
+  workspaceSearchWorker.dispose();
+  chatSearchWorker.dispose();
+}
+
+async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file", ownerKey = "default") {
   const workspaceRoot = assertTrustedPath(rootPath, "Workspace root");
   if (!fs.existsSync(workspaceRoot)) {
     throw new Error(`Directory not found: ${rootPath}`);
@@ -298,11 +417,10 @@ async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file") 
     return searchAbsoluteWorkspacePath(workspaceRoot, query, searchKind);
   }
   const payload = { workspaceRoot, query: String(query || ""), maxResults, searchKind };
-  try {
-    return await runWorkerTask("workspace-search-worker.js", payload, MAX_WORKSPACE_SEARCH_MS + 1_500);
-  } catch {
-    return runWorkspaceSearch(payload);
-  }
+  return workspaceSearchWorker.query(payload, {
+    ownerKey,
+    timeoutMs: MAX_WORKSPACE_SEARCH_MS + 1_500,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -547,6 +665,21 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:appshots:cancelCapture", withMainSender("minicode:appshots:cancelCapture", (event, id) => ctx.appshots.cancelCapture(event.sender.id, id)));
 
+  ipcMain.handle("minicode:screenshot:getHotkeys", withMainSender("minicode:screenshot:getHotkeys", () => ctx.regionScreenshot?.getHotkeys?.() ?? {
+    hotkeys: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    status: {},
+    defaults: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    platform: process.platform,
+  }));
+  ipcMain.handle("minicode:screenshot:setHotkeys", withMainSender("minicode:screenshot:setHotkeys", (_event, patch) => {
+    if (!ctx.regionScreenshot) throw new Error("Region screenshot controller is unavailable.");
+    return ctx.regionScreenshot.setHotkeys(patch);
+  }));
+  ipcMain.handle("minicode:screenshot:triggerSelection", withMainSender("minicode:screenshot:triggerSelection", (_event, payload = {}) => {
+    if (!ctx.regionScreenshot) throw new Error("Region screenshot controller is unavailable.");
+    return ctx.regionScreenshot.triggerSelection(payload?.destination, payload);
+  }));
+
   ipcMain.handle("minicode:settings:listHosts", withMainSender("minicode:settings:listHosts", () =>
     ctx.getRemoteDesktop().settingsHosts()));
   ipcMain.handle("minicode:settings:request", withMainSender("minicode:settings:request", (_event, hostId, action, payload) =>
@@ -745,6 +878,21 @@ function registerIpcHandlers() {
     win.setAlwaysOnTop(Boolean(flag));
     return win.isAlwaysOnTop();
   }));
+  ipcMain.on("minicode:window:initialAppearance", withMainSyncSender("minicode:window:initialAppearance", () => ({
+    theme: "dark",
+    systemThemeVariant: "dark",
+    opaque: false,
+    opaqueWindowSurfaceEnabled: false,
+    supportsTranslucency: false,
+    reducedMotionPreference: false,
+    platform: process.platform,
+    arch: process.arch || "",
+  }), (event) => {
+    event.returnValue = windowAppearance.getInitialAppearanceSnapshot(
+      getWin(event),
+      ctx.desktopPreferences?.getPreferences?.(),
+    );
+  }));
   ipcMain.handle("minicode:window:appearance:get", withMainSender("minicode:window:appearance:get", event => windowAppearance.get(getWin(event))));
   ipcMain.handle("minicode:window:fontFamilies", withMainSender("minicode:window:fontFamilies", () => systemFonts.listFontFamilies()));
   ipcMain.handle("minicode:window:fonts", withMainSender("minicode:window:fonts", async () => {
@@ -785,10 +933,10 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", async (_event, options) => {
     return (await ctx.threadCatalogStore?.listCatalog?.(options || {})) ?? [];
   }));
-  ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (_event, payload) => {
+  ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (event, payload) => {
     const store = ctx.threadCatalogStore;
     const dbPath = store?.dbPath;
-    if (!dbPath) return { query: String(payload?.query || ""), results: [] };
+    if (!dbPath) return { query: String(payload?.query || ""), results: [], total: 0, hasMore: false, nextOffset: null };
     if (typeof store.ready === "function") {
       await store.ready().catch(() => {});
     }
@@ -798,12 +946,12 @@ function registerIpcHandlers() {
       hostIds: Array.isArray(payload?.hostIds) ? payload.hostIds : null,
       includeArchived: Boolean(payload?.includeArchived),
       limit: payload?.limit,
+      offset: payload?.offset,
     };
-    try {
-      return await runWorkerTask("chat-search-worker.js", searchArgs, 5_000);
-    } catch {
-      return runChatSearch(searchArgs);
-    }
+    return chatSearchWorker.query(searchArgs, {
+      ownerKey: getWindowInstanceId(event) || "default",
+      timeoutMs: 5_000,
+    });
   }));
   ipcMain.handle("minicode:window:appearance:set", withMainSender("minicode:window:appearance:set", (event, options) => windowAppearance.set(getWin(event), options)));
 
@@ -1081,6 +1229,18 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:visualization:consume-user-gesture", withMainSender("minicode:visualization:consume-user-gesture", (event, request) => ctx.getVisualizationSandbox().consumeUserGesture(event.sender.id, request)));
   ipcMain.handle("minicode:visualization:getDiagnostics", withMainSender("minicode:visualization:getDiagnostics", (event, id) => {
     return ctx.getVisualizationSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
+  }));
+  ipcMain.handle("minicode:visualization:setNetworkPolicy", withMainSender("minicode:visualization:setNetworkPolicy", (event, id, policy) => {
+    return ctx.getVisualizationSandbox().setNetworkPolicy?.(event.sender.id, id, policy) ?? false;
+  }));
+  ipcMain.handle("minicode:visualization:setLifecycle", withMainSender("minicode:visualization:setLifecycle", (event, id, state) => {
+    return ctx.getVisualizationSandbox().setGuestLifecycle?.(event.sender.id, id, state) ?? { ok: false, reason: "unsupported" };
+  }));
+  ipcMain.handle("minicode:visualization:find", withMainSender("minicode:visualization:find", (event, id, text, options) => {
+    return ctx.getVisualizationSandbox().findInPage?.(event.sender.id, id, text, options) ?? { ok: false, requestId: null };
+  }));
+  ipcMain.handle("minicode:visualization:stopFind", withMainSender("minicode:visualization:stopFind", (event, id, action) => {
+    return ctx.getVisualizationSandbox().stopFindInPage?.(event.sender.id, id, action) ?? false;
   }));
   ipcMain.handle("minicode:embeddedBrowser:getBrowsingDataSummary", withMainSender("minicode:embeddedBrowser:getBrowsingDataSummary", (_event, timeRange) => ctx.embeddedBrowserManager.getBrowsingDataSummary(timeRange)));
   ipcMain.handle("minicode:embeddedBrowser:clearBrowsingData", withMainSender("minicode:embeddedBrowser:clearBrowsingData", (_event, request) => ctx.embeddedBrowserManager.clearBrowsingData(request)));
@@ -1440,6 +1600,10 @@ function registerIpcHandlers() {
     shell.showItemInFolder(logPath);
     return true;
   }));
+  ipcMain.handle("minicode:startup:dismissed", withMainSender("minicode:startup:dismissed", (event) => {
+    ctx.onStartupScreenDismissed?.(getWin(event));
+    return true;
+  }));
   ipcMain.handle("minicode:diagnostics:export", withMainSender("minicode:diagnostics:export", () => {
     return typeof exportDesktopDiagnostics === "function" ? exportDesktopDiagnostics() : {};
   }));
@@ -1553,6 +1717,62 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:closeConversation", withMainSender("minicode:embeddedBrowser:closeConversation", (_event, conversationId) => {
     return embeddedBrowser?.closeConversation(conversationId, getWindowInstanceId(_event)) ?? 0;
   }));
+  ipcMain.handle("minicode:embeddedBrowser:cursorArrived", withMainSender("minicode:embeddedBrowser:cursorArrived", (event, payload) => {
+    return embeddedBrowser?.acknowledgeBrowserUseCursorArrived?.(browserPayload(event, payload)) ?? { ok: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setCursorState", withMainSender("minicode:embeddedBrowser:setCursorState", (event, payload) => {
+    return embeddedBrowser?.setBrowserUseCursorState?.(browserPayload(event, payload)) ?? { ok: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setViewport", withMainSender("minicode:embeddedBrowser:setViewport", (event, payload) => {
+    return embeddedBrowser?.setBrowserUseViewport?.(browserPayload(event, payload)) ?? { ok: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:releaseAgentControl", withMainSender("minicode:embeddedBrowser:releaseAgentControl", (event, payload) => {
+    return embeddedBrowser?.releaseAgentControl?.(browserPayload(event, payload)) ?? 0;
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:listExtensions", withMainSender("minicode:embeddedBrowser:listExtensions", () => {
+    return embeddedBrowser?.listExtensions?.() ?? { supported: false, toolbarVisible: true, extensions: [] };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:loadExtension", withMainSender("minicode:embeddedBrowser:loadExtension", (_event, payload) => {
+    if (payload?.allowFileAccess === true) {
+      throw new Error("Enabling file:// access for browser extensions is not permitted.");
+    }
+    return embeddedBrowser?.loadExtension?.({ path: payload?.path ?? payload?.extensionPath });
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:removeExtension", withMainSender("minicode:embeddedBrowser:removeExtension", (_event, payload) => {
+    return embeddedBrowser?.removeExtension?.(payload);
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setExtensionEnabled", withMainSender("minicode:embeddedBrowser:setExtensionEnabled", (_event, payload) => {
+    return embeddedBrowser?.setExtensionEnabled?.(payload);
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setExtensionsToolbarVisible", withMainSender("minicode:embeddedBrowser:setExtensionsToolbarVisible", (_event, payload) => {
+    return embeddedBrowser?.setExtensionsToolbarVisible?.(payload);
+  }));
+
+  // -----------------------------------------------------------------------
+  // CUA / Browser automation Picture-in-Picture floating monitor
+  // -----------------------------------------------------------------------
+
+  ipcMain.handle("minicode:cuaPip:show", withMainSender("minicode:cuaPip:show", (_event, payload) => {
+    return ctx.cuaPipWindow?.show?.(payload) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:hide", withMainSender("minicode:cuaPip:hide", () => {
+    return ctx.cuaPipWindow?.hide?.() ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:pushFrame", withMainSender("minicode:cuaPip:pushFrame", (_event, frame) => {
+    return ctx.cuaPipWindow?.pushFrame?.(frame) ?? { delivered: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:getState", withMainSender("minicode:cuaPip:getState", () => {
+    return ctx.cuaPipWindow?.getState?.() ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:setHiddenGlobally", withMainSender("minicode:cuaPip:setHiddenGlobally", (_event, hidden) => {
+    return ctx.cuaPipWindow?.setHiddenGlobally?.(Boolean(hidden)) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:setHiddenForChat", withMainSender("minicode:cuaPip:setHiddenForChat", (_event, payload) => {
+    return ctx.cuaPipWindow?.setHiddenForChat?.(payload?.conversationId, payload?.hidden !== false) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:togglePosition", withMainSender("minicode:cuaPip:togglePosition", () => {
+    return ctx.cuaPipWindow?.togglePosition?.() ?? { visible: false };
+  }));
 
   // -----------------------------------------------------------------------
   // Filesystem
@@ -1614,8 +1834,8 @@ function registerIpcHandlers() {
     };
   }));
 
-  ipcMain.handle("minicode:fs:searchFiles", withMainSender("minicode:fs:searchFiles", async (_event, rootPath, query, limit, kind) => {
-    return searchWorkspaceFiles(rootPath, query, limit, kind);
+  ipcMain.handle("minicode:fs:searchFiles", withMainSender("minicode:fs:searchFiles", async (event, rootPath, query, limit, kind) => {
+    return searchWorkspaceFiles(rootPath, query, limit, kind, getWindowInstanceId(event) || "default");
   }));
 
   const DRAG_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -1987,4 +2207,5 @@ function registerIpcHandlers() {
 module.exports = {
   init,
   registerIpcHandlers,
+  disposeSearchWorkers,
 };

@@ -133,7 +133,9 @@ async function apply(next) {
   sprite.style.width = `${state.size}px`;
   sprite.style.height = `${state.size * 208 / 192}px`;
   renderActivity();
-  miniBar.hidden = state.selectedPetId !== null || !state.petVisible || !state.miniOpen;
+  // SKL-08: Keep the Mini capsule control bar (open button, notification count badge,
+  // and `···` menu) visible alongside the selected pet whenever Mini is open and visible.
+  miniBar.hidden = !state.petVisible || !state.miniOpen;
   miniCount.hidden = state.activity.tasks.length === 0;
   miniCount.textContent = String(state.activity.tasks.length);
   miniOpen.setAttribute("aria-label", /^zh/i.test(state.locale) ? "打开 MiniCode" : "Open MiniCode");

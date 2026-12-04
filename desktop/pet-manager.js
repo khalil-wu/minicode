@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { BrowserWindow, Menu, app, ipcMain, screen, shell } = require("electron");
 const { atomicWriteTextSync } = require("./utils");
@@ -70,7 +71,7 @@ function readCustomPet(directory, folder) {
     updatedAt: Math.max(fs.statSync(manifestPath).mtimeMs, fs.statSync(spritePath).mtimeMs) }, spritePath };
 }
 
-function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, getLocale = () => app.getLocale() }) {
+function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
   const petDirectory = path.join(configRoot, "pets");
   const preferencesFile = path.join(configRoot, "pets-settings.json");
   const animations = JSON.parse(fs.readFileSync(path.join(builtinAssetRoot, "animations.json"), "utf8"));
@@ -78,6 +79,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let pets = BUILTIN_PETS;
   let customSpritePaths = new Map();
   let issues = [];
+  let recoveryIssues = [];
   const activityFlags = ["running", "waiting", "failed", "review"];
   let activity = { running: false, waiting: false, failed: false, review: false, tasks: [] };
   const activityOwners = new Map();
@@ -89,7 +91,26 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let drag = null;
   let disposed = false;
   let expiryTimer = null;
+  let displayListenersAttached = false;
   const dismissedTurns = new Map();
+  const handleDisplayChange = () => {
+    if (disposed || drag || !miniWindow || miniWindow.isDestroyed()) return;
+    positionMini();
+  };
+  const attachDisplayListeners = () => {
+    if (displayListenersAttached || typeof screen?.on !== "function") return;
+    displayListenersAttached = true;
+    screen.on("display-added", handleDisplayChange);
+    screen.on("display-removed", handleDisplayChange);
+    screen.on("display-metrics-changed", handleDisplayChange);
+  };
+  const detachDisplayListeners = () => {
+    if (!displayListenersAttached || typeof screen?.removeListener !== "function") return;
+    displayListenersAttached = false;
+    screen.removeListener("display-added", handleDisplayChange);
+    screen.removeListener("display-removed", handleDisplayChange);
+    screen.removeListener("display-metrics-changed", handleDisplayChange);
+  };
   const save = (next = preferences) => {
     atomicWriteTextSync(preferencesFile, `${JSON.stringify(next, null, 2)}\n`);
     preferences = next;
@@ -139,7 +160,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       } catch (error) { nextIssues.push(`${path.join(petDirectory, entry.name, "pet.json")}: ${error.message}`); }
     }
     pets = [...custom.sort((left, right) => right.updatedAt - left.updatedAt), ...BUILTIN_PETS];
-    customSpritePaths = paths; issues = nextIssues;
+    customSpritePaths = paths; issues = [...recoveryIssues, ...nextIssues];
     return notify();
   };
   const positionMini = () => {
@@ -166,16 +187,29 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     save(nextPreferences);
     if (nextMotion !== undefined) reducedMotion = nextMotion;
     if (!miniWindow || miniWindow.isDestroyed()) {
+      const platformOptions = platform === "darwin"
+        ? { type: "panel", enableLargerThanScreen: true, visualEffectState: "active" }
+        : platform === "win32"
+          ? { accentColor: false, roundedCorners: false, thickFrame: false }
+          : {};
       miniWindow = new BrowserWindow({ width: preferences.size + 24, height: Math.ceil(preferences.size * 208 / 192) + 24,
         title: "Mini", transparent: true, backgroundColor: "#00000000", frame: false, resizable: false, hasShadow: false,
         alwaysOnTop: true, skipTaskbar: true, show: false, focusable: false, maximizable: false, minimizable: false, fullscreenable: false,
+        ...platformOptions,
         webPreferences: { preload: path.join(__dirname, "pet-preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
       miniWindow.setMenuBarVisibility(false);
+      miniWindow.setAlwaysOnTop?.(true, "floating");
+      if (platform === "darwin") {
+        miniWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      } else {
+        miniWindow.setVisibleOnAllWorkspaces?.(true);
+      }
       miniWindow.setIgnoreMouseEvents(true, { forward: true });
       miniWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       miniWindow.webContents.on("will-navigate", event => event.preventDefault());
       miniWindow.on("blur", () => miniWindow.setFocusable(false));
       miniWindow.on("closed", () => { miniWindow = null; drag = null; if (!disposed) { try { save({ ...preferences, miniOpen: false }); } catch { preferences = { ...preferences, miniOpen: false }; } notify(); } });
+      attachDisplayListeners();
       positionMini();
       miniReady = miniWindow.loadFile(path.join(__dirname, "pet-window.html"));
     } else positionMini();
@@ -317,10 +351,53 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   };
   return {
     getState, getSprite, refresh, update, setNotificationMuted,
+    syncLocale() { return notify(); },
     async initialize() {
-      if (fs.existsSync(preferencesFile)) preferences = { ...preferences, ...JSON.parse(await fs.promises.readFile(preferencesFile, "utf8")) };
-      if (!Array.isArray(preferences.mutedConversationIds) || preferences.mutedConversationIds.some(id => typeof id !== "string")) throw new Error("Mini muted conversation preferences must contain conversation ids.");
+      if (fs.existsSync(preferencesFile)) {
+        try {
+          const parsed = JSON.parse(await fs.promises.readFile(preferencesFile, "utf8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("Invalid pet preferences JSON root.");
+          }
+          const next = { ...preferences, ...parsed };
+          if (!Array.isArray(next.mutedConversationIds) || next.mutedConversationIds.some(id => typeof id !== "string")) {
+            next.mutedConversationIds = [];
+          }
+          if (!Number.isInteger(next.size) || next.size < 80 || next.size > 224) {
+            next.size = preferences.size;
+          }
+          if (typeof next.petVisible !== "boolean") next.petVisible = true;
+          if (typeof next.miniOpen !== "boolean") next.miniOpen = false;
+          if (next.selectedPetId !== null && typeof next.selectedPetId !== "string") next.selectedPetId = "codex";
+          preferences = next;
+          recoveryIssues = [];
+        } catch (error) {
+          // DTX-09: Recover gracefully from corrupt pets-settings.json so all minicode:pets:* IPCs remain functional.
+          recoveryIssues = [`${preferencesFile}: recovered from corrupt settings (${error?.message || error})`];
+          issues = [...recoveryIssues];
+          try {
+            fs.renameSync(preferencesFile, `${preferencesFile}.corrupt-${Date.now()}`);
+          } catch { /* ignore quarantine error */ }
+          preferences = { selectedPetId: "codex", size: 112, petVisible: true, miniOpen: false, position: null, mutedConversationIds: [] };
+        }
+      }
       return refresh();
+    },
+    openMini: async (context = null) => {
+      const state = await showMini(preferences);
+      if (context?.conversationId && miniWindow && !miniWindow.isDestroyed()) {
+        miniWindow.webContents.send(MINI_STATE, {
+          ...state,
+          locale: getLocale(),
+          animations,
+          layout: miniLayout(),
+          pipContext: {
+            conversationId: context.conversationId,
+            title: typeof context.frame?.title === "string" ? context.frame.title : "",
+          },
+        });
+      }
+      return state;
     },
     restoreMini: () => preferences.miniOpen ? showMini() : Promise.resolve(getState()),
     toggleMini: () => getState().miniOpen ? Promise.resolve(hideMini()) : showMini(),
@@ -336,7 +413,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       activityOwners.set(ownerId, next); return publishOwners();
     },
     releaseActivity(ownerId) { activityOwners.delete(ownerId); return publishOwners(); },
-    dispose() { disposed = true; if (expiryTimer !== null) clearTimeout(expiryTimer); ipcMain.removeHandler(MINI_GET); ipcMain.removeHandler(MINI_SPRITE); ipcMain.removeHandler(MINI_ACTION); if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy(); },
+    dispose() { disposed = true; detachDisplayListeners(); if (expiryTimer !== null) clearTimeout(expiryTimer); ipcMain.removeHandler(MINI_GET); ipcMain.removeHandler(MINI_SPRITE); ipcMain.removeHandler(MINI_ACTION); if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy(); },
   };
 }
 

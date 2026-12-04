@@ -373,3 +373,182 @@ test("W10DW3-05: browser-history concurrent removeAsync/clearAsync/recordVisit l
     assert.equal(set.has(idAfterClear), true, `${label} must preserve visit recorded concurrently during clearAsync rename`);
   }
 });
+
+test("W8DT1-06: resident cancellable workspace & chat search workers respect .gitignore, dotfiles, multi-token, host scoping, pagination, and zero sync main fallback", async (t) => {
+  const { Worker } = require("node:worker_threads");
+  const { createThreadCatalogStore } = require("./thread-catalog-store");
+
+  // 1) Resident workspace-search-worker: .gitignore (with negation !), dotfiles (.github/.minicode/.env.example), multi-token & cancel
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-ws-worker-"));
+  t.after(() => fs.rmSync(wsDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(wsDir, ".github", "workflows"), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, ".minicode"), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, "logs"), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, ".gitignore"), "*.log\nlogs/\n!important.log\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, ".github", "workflows", "ci.yml"), "name: CI\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, ".minicode", "rules.md"), "# Rules\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, ".env.example"), "PORT=8000\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, "debug.log"), "ignored\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, "important.log"), "kept\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, "logs", "app.txt"), "ignored dir\n", "utf8");
+  fs.writeFileSync(path.join(wsDir, "src", "auth-login.ts"), "export const ok = true;\n", "utf8");
+
+  const wsWorker = new Worker(path.join(__dirname, "workspace-search-worker.js"), { workerData: { resident: true } });
+  t.after(() => wsWorker.terminate());
+
+  const askWorker = (worker, requestId, payload) => new Promise((resolve, reject) => {
+    const onMsg = (msg) => {
+      if (msg?.requestId !== requestId) return;
+      worker.off("message", onMsg);
+      if (msg.ok) resolve(msg.result);
+      else reject(new Error(msg.error));
+    };
+    worker.on("message", onMsg);
+    worker.postMessage({ type: "search", requestId, payload });
+  });
+
+  const allRes = await askWorker(wsWorker, "ws-1", { workspaceRoot: wsDir, query: "", maxResults: 50, searchKind: "file" });
+  const paths = allRes.results.map(r => r.path);
+  assert.ok(paths.includes(".github/workflows/ci.yml"), "must include .github dotfiles");
+  assert.ok(paths.includes(".minicode/rules.md"), "must include .minicode dotfiles");
+  assert.ok(paths.includes(".env.example"), "must include .env.example");
+  assert.ok(paths.includes("important.log"), "must honor .gitignore negation !important.log");
+  assert.equal(paths.includes("debug.log"), false, "must respect .gitignore *.log");
+  assert.equal(paths.includes("logs/app.txt"), false, "must respect .gitignore logs/");
+  assert.equal(paths.includes(".git/HEAD"), false, "must always skip .git internals");
+
+  // Reuse same resident worker for multi-token query + cooperative cancel
+  const tokenRes = await askWorker(wsWorker, "ws-2", { workspaceRoot: wsDir, query: "auth ts", maxResults: 10, searchKind: "file" });
+  assert.equal(tokenRes.results[0].path, "src/auth-login.ts");
+
+  wsWorker.postMessage({ type: "cancel", requestId: "ws-cancel" });
+  const cancelledRes = await askWorker(wsWorker, "ws-cancel", { workspaceRoot: wsDir, query: "src", maxResults: 10, searchKind: "file" });
+  assert.equal(cancelledRes.cancelled, true);
+
+  // 2) Resident chat-search-worker: multi-token, host-scoped summaries, delegation stripping, cursor pagination
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-chat-worker-"));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const store = createThreadCatalogStore({ userData, appVersion: "1.0.0" });
+  t.after(async () => { await store.close(); });
+  await store.ready();
+  await store.upsertThreads("local", [
+    { id: "t1", title: "Fix auth login bug", preview: "<codex_delegation>internal</codex_delegation>Investigate OAuth token", updatedAt: 3000, branch: "fix/auth" },
+    { id: "t2", title: "Billing invoice bug", preview: "# Selected text:\nraw quote\nCheck auth webhook", updatedAt: 2000, branch: "main" },
+    { id: "t3", title: "Docs cleanup", preview: "README updates", updatedAt: 1000, branch: "docs" },
+  ], { hostKind: "local", displayName: "Local" });
+  await store.upsertThreads("ssh-prod", [
+    { id: "t-remote", title: "Remote auth bug", preview: "Prod ssh cluster", updatedAt: 4000, branch: "prod" },
+  ], { hostKind: "ssh", displayName: "Prod" });
+  await store.upsertTurnSummary({ hostId: "local", threadId: "t2", turnId: "turn-1", summaryText: "Resolved auth bug in webhook verifier" });
+  await store.upsertTurnSummary({ hostId: "ssh-prod", threadId: "t-remote", turnId: "turn-r1", summaryText: "Remote-only secret summary" });
+
+  const chatWorker = new Worker(path.join(__dirname, "chat-search-worker.js"), { workerData: { resident: true } });
+  t.after(() => chatWorker.terminate());
+
+  const page1 = await askWorker(chatWorker, "c-1", {
+    dbPath: store.dbPath,
+    query: "auth bug",
+    hostIds: ["local"],
+    limit: 1,
+    offset: 0,
+  });
+  assert.equal(page1.total, 2, "host-scoped multi-token query must match only 2 local threads");
+  assert.equal(page1.results.length, 1);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.nextOffset, 1);
+  assert.equal(page1.results[0].hostId, "local");
+  assert.equal(page1.results[0].snippet.includes("<codex_delegation>"), false, "delegation markup must be stripped");
+
+  const page2 = await askWorker(chatWorker, "c-2", {
+    dbPath: store.dbPath,
+    query: "auth bug",
+    hostIds: ["local"],
+    limit: 1,
+    offset: page1.nextOffset,
+  });
+  assert.equal(page2.results.length, 1);
+  assert.equal(page2.hasMore, false);
+  assert.equal(page2.nextOffset, null);
+
+  // Verify ipc-handlers.js has ZERO main-process sync fallback imports
+  const ipcSource = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  assert.equal(ipcSource.includes("runWorkspaceSearch"), false, "ipc-handlers must not fall back to main-process runWorkspaceSearch");
+  assert.equal(ipcSource.includes("runChatSearch"), false, "ipc-handlers must not fall back to main-process runChatSearch");
+  assert.match(ipcSource, /createResidentSearchWorker/);
+  assert.match(ipcSource, /disposeSearchWorkers/);
+
+  // --- W10DW4-05: True in-flight async cancellation in chat-search-worker, 0 late-cancel Set leak, composite (host_id, thread_id) isolation & >500 summary hits without truncation ---
+  // Seed >520 threads where 520 match "common" in summary_text, and thread #518 also matches "raretarget" in title;
+  // also add a second host with the SAME thread_id ("shared-tid") to prove composite (host_id, thread_id) scoping.
+  const bulkLocal = [];
+  for (let i = 0; i < 530; i += 1) {
+    bulkLocal.push({
+      id: `bulk-${i}`,
+      title: i === 518 ? "Special raretarget thread" : `Routine thread ${i}`,
+      preview: "normal preview",
+      updatedAt: 10_000 - i,
+    });
+  }
+  bulkLocal.push({ id: "shared-tid", title: "Local plain title", preview: "local body", updatedAt: 500 });
+  await store.upsertThreads("local", bulkLocal, { hostKind: "local", displayName: "Local" });
+  await store.upsertThreads("ssh-other", [
+    { id: "shared-tid", title: "Other host title", preview: "other body", updatedAt: 501 },
+  ], { hostKind: "ssh", displayName: "Other" });
+  for (let i = 0; i < 530; i += 1) {
+    await store.upsertTurnSummary({ hostId: "local", threadId: `bulk-${i}`, turnId: "sum-1", summaryText: `common summary payload #${i}` });
+  }
+  await store.upsertTurnSummary({ hostId: "ssh-other", threadId: "shared-tid", turnId: "sum-x", summaryText: "crosshostonlytoken" });
+
+  // 1) Cross-field multi-token beyond 500 matching summaries must still find bulk-518 (no 500 truncation!)
+  const beyond500 = await askWorker(chatWorker, "c-beyond-500", {
+    dbPath: store.dbPath,
+    query: "common raretarget",
+    hostIds: ["local"],
+    limit: 10,
+  });
+  assert.equal(beyond500.total, 1);
+  assert.equal(beyond500.results[0].threadId, "bulk-518");
+
+  // 2) Same thread_id on another host must NEVER leak its summary into local host search
+  const crossHostLeak = await askWorker(chatWorker, "c-host-iso", {
+    dbPath: store.dbPath,
+    query: "crosshostonlytoken",
+    hostIds: ["local"],
+    limit: 10,
+  });
+  assert.equal(crossHostLeak.total, 0, "other host summary for identical thread_id must not leak");
+
+  // 3) True in-flight cooperative cancellation via setImmediate chunking
+  const inFlightPromise = askWorker(chatWorker, "c-inflight-cancel", {
+    dbPath: store.dbPath,
+    query: "common",
+    hostIds: ["local"],
+    limit: 50,
+    chunkSize: 5,
+  });
+  chatWorker.postMessage({ type: "cancel", requestId: "c-inflight-cancel" });
+  const inFlightRes = await inFlightPromise;
+  assert.equal(inFlightRes.cancelled, true, "chat-search-worker must cancel an in-flight search cooperatively");
+
+  // 4) Late cancels for already-completed requests must leak ZERO entries in both workers
+  for (let i = 0; i < 20; i += 1) {
+    chatWorker.postMessage({ type: "cancel", requestId: "c-beyond-500" });
+    wsWorker.postMessage({ type: "cancel", requestId: "ws-1" });
+  }
+  const askStats = (worker, requestId) => new Promise((resolve) => {
+    const onMsg = (msg) => {
+      if (msg?.requestId !== requestId) return;
+      worker.off("message", onMsg);
+      resolve(msg.result);
+    };
+    worker.on("message", onMsg);
+    worker.postMessage({ type: "stats", requestId });
+  });
+  const chatStats = await askStats(chatWorker, "stats-chat");
+  const wsStats = await askStats(wsWorker, "stats-ws");
+  assert.equal(chatStats.cancelledTrackedCount, 0, "chat worker must drop late cancels for completed requests");
+  assert.equal(wsStats.cancelledTrackedCount, 0, "workspace worker must drop late cancels for completed requests");
+});

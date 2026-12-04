@@ -259,6 +259,11 @@ function createMiniQuickChat({
       : { type: "file", value: path.join(path.dirname(primaryTarget.value), "mini-quick-chat.html") };
     const workArea = resolveDisplayWorkArea(screen);
     const width = Math.min(330, workArea.width - 32) + 32;
+    const platformPanelOptions = platform === "darwin"
+      ? { type: "panel" }
+      : platform === "win32"
+        ? { accentColor: false, roundedCorners: false, thickFrame: false }
+        : {};
     // Eb1N / O3F3: the composer is 330px wide and 40px tall before measurement,
     // with 16px of transparent clearance. Subsequent size comes from its DOM.
     const win = new BrowserWindow({ width, height: 72,
@@ -266,6 +271,7 @@ function createMiniQuickChat({
       frame: false, transparent: true, backgroundColor: "#00000000", show: false,
       focusable: false, resizable: false, maximizable: false, minimizable: false,
       skipTaskbar: true, title: "MiniCode Mini",
+      ...platformPanelOptions,
       webPreferences: { preload: path.join(__dirname, "mini-quick-chat-preload.js"),
         contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false } });
     const record = windowManager.registerAuxiliaryWindow(win, {
