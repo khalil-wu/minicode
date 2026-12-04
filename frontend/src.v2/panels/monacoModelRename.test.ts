@@ -129,7 +129,21 @@ describe("Monaco file-model rename", () => {
 
     const workspaceSetValid = vi.fn((_label: string, _key: string, _isValid: boolean) => {});
     const singleSetValid = vi.fn((_isValid: boolean) => {});
-    const invalidated = new Map<string, unknown>([[oldKey, { reason: 0 }]]);
+    // Match real Monaco 0.56.0 RemovedResources shape ({ elements: Map }, no .get() on prototype)
+    const invalidatedEntry = { resourceLabel: oldUri.fsPath, reason: 0 };
+    const removedEntry = { resourceLabel: oldUri.fsPath, reason: 0 };
+    const invalidated = {
+      elements: new Map<string, { resourceLabel: string; reason: number }>([[oldKey, invalidatedEntry]]),
+      has: (k: string) => invalidated.elements.has(k),
+      set: (k: string, v: { resourceLabel: string; reason: number }) => invalidated.elements.set(k, v),
+      delete: (k: string) => invalidated.elements.delete(k),
+    };
+    const removed = {
+      elements: new Map<string, { resourceLabel: string; reason: number }>([[oldKey, removedEntry]]),
+      has: (k: string) => removed.elements.has(k),
+      set: (k: string, v: { resourceLabel: string; reason: number }) => removed.elements.set(k, v),
+      delete: (k: string) => removed.elements.delete(k),
+    };
     const workspaceElement = {
       type: 1,
       strResource: oldKey,
@@ -137,6 +151,7 @@ describe("Monaco file-model rename", () => {
       strResources: [oldKey, siblingKey],
       resourceLabels: [oldUri.fsPath, siblingUri.fsPath],
       invalidatedResources: invalidated,
+      removedResources: removed,
       setValid: workspaceSetValid,
     };
     const singleElement = {
@@ -159,14 +174,17 @@ describe("Monaco file-model rename", () => {
       _editStacks: new Map([[oldKey, stack]]),
     };
 
-    // Renaming disposed model history must only rewrite oldKey while preserving siblingKey
+    // Renaming disposed model history must only rewrite oldKey while preserving siblingKey,
+    // and migrate both real Monaco RemovedResources containers (invalidatedResources + removedResources)
     expect(renameDisposedMonacoModelHistory(monaco, oldUri, newUri, undoService)).toBe(true);
     expect(undoService._editStacks.has(oldKey)).toBe(false);
     expect(undoService._editStacks.get(newKey)).toBe(stack);
     expect(workspaceElement.strResources).toEqual([newKey, siblingKey]);
     expect(workspaceElement.resourceLabels).toEqual([newUri.fsPath, siblingUri.fsPath]);
-    expect(invalidated.has(oldKey)).toBe(false);
-    expect(invalidated.has(newKey)).toBe(true);
+    expect(invalidated.elements.has(oldKey)).toBe(false);
+    expect(invalidated.elements.get(newKey)).toEqual({ resourceLabel: newUri.fsPath, reason: 0 });
+    expect(removed.elements.has(oldKey)).toBe(false);
+    expect(removed.elements.get(newKey)).toEqual({ resourceLabel: newUri.fsPath, reason: 0 });
     expect(singleElement.strResources).toEqual([newKey]);
 
     // Rebinding a reopened model calls 3-arg setValid(fsPath, key, true) for WorkspaceStackElement

@@ -114,7 +114,11 @@ export const buildContextNativeAttachments = async (
         : originalFile;
       // Every file in this batch uses the captured resource owner, including
       // reads and uploads that finish after the user selects another chat.
-      const result = await uploadAttachment(sessionId, ownerConversationId, file, { workspaceRoot: candidateWorkspaceRoot });
+      // POST /api/uploads validates workspace_root against the target conversation's
+      // workspace, so cross-workspace refs read from candidateWorkspaceRoot above
+      // but upload under the conversation's owning workspaceRoot.
+      const uploadWorkspaceRoot = workspaceRoot.trim() || candidateWorkspaceRoot;
+      const result = await uploadAttachment(sessionId, ownerConversationId, file, { workspaceRoot: uploadWorkspaceRoot });
       const returnedOwner = String(result.conversation_id || "").trim();
       if (!returnedOwner) {
         throw new Error("附件上传没有返回所属会话。");

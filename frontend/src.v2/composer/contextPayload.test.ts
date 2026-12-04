@@ -236,5 +236,9 @@ describe("contextPayload native attachments", () => {
     expect(urlB.searchParams.get("conversation_id")).toBe("conv-new-1");
     expect(urlC.searchParams.get("workspace_root")).toBe("/other/workspace");
     expect(urlC.searchParams.get("conversation_id")).toBeNull();
+    // W10FW5-01: cross-workspace ref reads from candidateWorkspaceRoot (/other/workspace),
+    // but uploads under the target conversation's owning workspaceRoot (/workspace/main)
+    // so POST /api/uploads does not return HTTP 409.
+    expect(mocks.uploadAttachment).toHaveBeenNthCalledWith(3, "session-1", "conv-new-1", expect.any(File), { workspaceRoot: "/workspace/main" });
   });
 });

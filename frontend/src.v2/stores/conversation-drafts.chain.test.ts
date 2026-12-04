@@ -820,3 +820,28 @@ it("W4FE2-04: guards missing draft in editConversationDraftModel, preserves conc
   const materializedOwner = await useAppStore.getState().materializeConversationDraft(inactiveId);
   expect(materializedOwner).toBeTruthy();
 });
+
+it("W10FW5-05: restores workspaceComposerDrafts and reuses the same home draft slot after activateMaterializedDraft failure", async () => {
+  const id = currentDraft();
+  useAppStore.getState().setDraft("unsent message after switch failure");
+  vi.mocked(sendClientCommand).mockImplementation(command => {
+    if (command.type === "conversation.switch") wire.order.push(command.type);
+    return command.type !== "conversation.switch";
+  });
+
+  const sent = sendChatMessage({ displayContent: "unsent message after switch failure" });
+  await vi.waitFor(() => expect(commandOfType("conversation.switch")).toBeTruthy());
+  expect(await sent).toBe(false);
+
+  // Rollback restored both homeConversationDraftIds and workspaceComposerDrafts[id]
+  const afterFailure = useAppStore.getState();
+  expect(afterFailure.workspaceComposerDrafts[id]?.draft).toBe("unsent message after switch failure");
+
+  // Simulate user switching away to another conversation and then clicking "New chat" (startConversationDraft)
+  useAppStore.setState({ conversationId: "other-conv", activeConversationDraftId: null, draft: "other chat text" });
+  const reopenedId = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true });
+  expect(reopenedId).toBe(id);
+  expect(useAppStore.getState().activeConversationDraftId).toBe(id);
+  expect(useAppStore.getState().conversationId).toBeNull();
+  expect(useAppStore.getState().draft).toBe("unsent message after switch failure");
+});

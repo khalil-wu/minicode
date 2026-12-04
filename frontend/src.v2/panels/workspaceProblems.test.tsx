@@ -132,4 +132,47 @@ describe('workspace Problems native diagnostics and edits', () => {
       spy.mockRestore()
     }
   })
+
+  it('W10FW5-04: computes post-edit selection range on after-text when applying a multiline QuickFix without a loaded Monaco model', async () => {
+    let applyFixRef!: ReturnType<typeof useWorkspaceProblems>['applyFix']
+    const Harness = () => {
+      const root = useAppStore((state) => state.workingDirectory)
+      const problems = useWorkspaceProblems(root, true)
+      applyFixRef = problems.applyFix
+      return null
+    }
+    const view = render(<Harness />)
+    await waitFor(() => expect(applyFixRef).toBeTypeOf('function'))
+    // Unmount or force monaco.editor.getModel to return null so the model-less fallback branch runs
+    const getModelSpy = vi.spyOn(monaco.editor, 'getModel').mockReturnValue(null)
+    try {
+      const before = 'const value = helper();'
+      const inserted = "import {\n  helper,\n} from './helper';\n"
+      await act(async () => {
+        await applyFixRef({
+          id: 'multiline-import-fix',
+          description: 'Add multiline import',
+          changes: [{
+            path: '/project/src/unopened.ts',
+            before,
+            original: before,
+            contentHash: 'source-hash',
+            edits: [{ offset: 0, length: 0, text: inserted }],
+          }],
+        })
+      })
+      const openRequest = useAppStore.getState().editorOpenRequests.at(-1)
+      expect(openRequest).toMatchObject({
+        path: 'src/unopened.ts',
+        exact: true,
+        line: 1,
+        column: 1,
+        endLine: 4,
+        endColumn: 1,
+      })
+    } finally {
+      getModelSpy.mockRestore()
+      view.unmount()
+    }
+  })
 })

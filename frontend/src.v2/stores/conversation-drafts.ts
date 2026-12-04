@@ -27,6 +27,7 @@ const selectionRequests = new Map<string, { key: string; controller: AbortContro
 const materializations = new Map<string, Promise<string | null>>();
 const preferenceRequests = new Map<string, Promise<DesktopPreferences | null>>();
 const retiredDrafts = new Set<string>();
+const activationFailedDrafts = new Set<string>();
 export const activeDraftStorageKey = () => `minicode.conversationDraft.active:${draftWindowOwnerId()}`;
 export const savedActiveConversationDraftId = () => {
   const navigation = window.__MINICODE_RUNTIME__?.initialNavigation;
@@ -204,7 +205,7 @@ export const editConversationDraftOfficialAccount = (account: OfficialDraftAccou
 export const selectConversationDraft = (id: string, options: { snapshotCurrent?: boolean } = {}) => {
   const before = useAppStore.getState(), context = before.conversationDrafts[id];
   if (!context) return;
-  if (context.adopted && context.conversationId) { before.requestConversationSwitch(context.conversationId); return; }
+  if (context.adopted && context.conversationId && !activationFailedDrafts.has(id)) { before.requestConversationSwitch(context.conversationId); return; }
   if (options.snapshotCurrent !== false) {
     if (before.conversationId) before.snapshotAgentState(before.conversationId);
     before.snapshotWorkbenchState();
@@ -213,10 +214,14 @@ export const selectConversationDraft = (id: string, options: { snapshotCurrent?:
     cacheEditorStateForWorkspace(before.workingDirectory, before.editorTabs, before.activeTabPath, before.activeEditorPath);
   }
   const state = useAppStore.getState();
+  const restoredBody = state.workspaceComposerDrafts[id]
+    ?? (context.conversationId && state.conversationWorkbenchStates[context.conversationId]
+      ? composerDraftOf(state.conversationWorkbenchStates[context.conversationId])
+      : undefined);
   rememberLocalConversationDraftSelection(id);
   closeAutomations();
   useAppStore.setState({ ...conversationResetPayload(), ...cacheMessagesForConversation(state, state.conversationId),
-    ...emptyConversationWorkbenchState(), ...state.workspaceComposerDrafts[id],
+    ...emptyConversationWorkbenchState(), ...restoredBody,
     ...readBrowserWorkbench(draftBrowserOwnerId(id))?.layout,
     ...(workspaceRootsEqual(before.workingDirectory, context.workspaceRoot)
       ? { editorTabs: before.editorTabs, activeTabPath: before.activeTabPath, activeEditorPath: before.activeEditorPath }
@@ -274,7 +279,12 @@ export const startConversationDraft = (options: ConversationDraftOptions = {}): 
   const key = conversationDraftTargetKey(workspaceRoot, options.sidebarSectionId);
   const savedId = state.homeConversationDraftIds[key];
   const saved = savedId ? state.conversationDrafts[savedId] : undefined;
-  if (!options.forceNew && saved && !saved.conversationId && !materializations.has(saved.id)) { selectConversationDraft(saved.id); return saved.id; }
+  const canReuseSaved = Boolean(
+    saved
+    && (!saved.conversationId || (activationFailedDrafts.has(saved.id) && state.conversationId !== saved.conversationId))
+    && !materializations.has(saved.id),
+  );
+  if (!options.forceNew && saved && canReuseSaved) { selectConversationDraft(saved.id); return saved.id; }
   if (state.conversationId) state.snapshotAgentState(state.conversationId);
   state.snapshotWorkbenchState();
   const context = newConversationDraftContext(state, workspaceRoot, bindWorkspace, options);
@@ -336,6 +346,7 @@ export const discardConversationDraftsForOwner = (owner: string) => {
   }
   const active = drafts.find(context => context.id === before.activeConversationDraftId);
   for (const draft of drafts) {
+    activationFailedDrafts.delete(draft.id);
     if (materializations.has(draft.id)) retiredDrafts.add(draft.id);
     selectionRequests.get(draft.id)?.controller.abort();
     selectionRequests.delete(draft.id);
@@ -455,29 +466,55 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
       [id]: { ...state.conversationDrafts[id], materializing: true } } }));
     if (initial.adopted) {
       const targetOwner = initial.conversationId!;
-      if (atStart.activeConversationDraftId === id) {
-        const latestBody = composerDraftOf(atStart);
+      const retryBody = atStart.activeConversationDraftId === id
+        ? composerDraftOf(atStart)
+        : atStart.workspaceComposerDrafts[id];
+      if (retryBody) {
         useAppStore.setState(state => ({
           conversationWorkbenchStates: {
             ...state.conversationWorkbenchStates,
             [targetOwner]: {
               ...emptyConversationWorkbenchState(),
               ...state.conversationWorkbenchStates[targetOwner],
-              ...latestBody,
+              ...retryBody,
             },
           },
         }));
       }
-      if (!await activateMaterializedDraft(id, targetOwner, requestedIntent)) return null;
+      if (!await activateMaterializedDraft(id, targetOwner, requestedIntent)) {
+        if (!retiredDrafts.has(id) && useAppStore.getState().conversationId !== targetOwner) {
+          activationFailedDrafts.add(id);
+          useAppStore.setState(state => {
+            const draft = state.conversationDrafts[id];
+            if (!draft) return state;
+            const latestBody = (state.activeConversationDraftId === id ? composerDraftOf(state) : state.workspaceComposerDrafts[id])
+              ?? (state.conversationWorkbenchStates[targetOwner] ? composerDraftOf(state.conversationWorkbenchStates[targetOwner]) : undefined);
+            return latestBody ? {
+              workspaceComposerDrafts: { ...state.workspaceComposerDrafts, [id]: latestBody },
+              conversationWorkbenchStates: {
+                ...state.conversationWorkbenchStates,
+                [targetOwner]: {
+                  ...emptyConversationWorkbenchState(),
+                  ...state.conversationWorkbenchStates[targetOwner],
+                  ...latestBody,
+                },
+              },
+            } : state;
+          });
+        }
+        return null;
+      }
+      activationFailedDrafts.delete(id);
       if (retiredDrafts.has(id)) return null;
       useAppStore.setState(state => {
         const draft = state.conversationDrafts[id];
         if (!draft) return state;
         const key = conversationDraftTargetKey(draft.workspaceRoot, draft.sidebarSectionId);
-        if (state.homeConversationDraftIds[key] !== id) return state;
         const nextHome = { ...state.homeConversationDraftIds };
-        delete nextHome[key];
-        return { homeConversationDraftIds: nextHome };
+        if (nextHome[key] === id) delete nextHome[key];
+        const nextBodies = { ...state.workspaceComposerDrafts };
+        delete nextBodies[id];
+        return { homeConversationDraftIds: nextHome, workspaceComposerDrafts: nextBodies };
       });
       return targetOwner;
     }
@@ -579,15 +616,21 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
     adoptConversationDraftContent(id, owner);
     if (!await activateMaterializedDraft(id, owner, requestedIntent)) {
       if (!retiredDrafts.has(id) && useAppStore.getState().conversationId !== owner) {
+        activationFailedDrafts.add(id);
         useAppStore.setState(state => {
           const currentDraft = state.conversationDrafts[id];
           if (!currentDraft) return state;
           const nextHome = { ...state.homeConversationDraftIds };
           if (wasHomeDraft && !nextHome[targetKey]) nextHome[targetKey] = id;
-          const latestBody = state.activeConversationDraftId === id ? composerDraftOf(state) : undefined;
+          const latestBody = (state.activeConversationDraftId === id ? composerDraftOf(state) : state.workspaceComposerDrafts[id])
+            ?? (state.conversationWorkbenchStates[owner] ? composerDraftOf(state.conversationWorkbenchStates[owner]) : undefined);
           return {
             homeConversationDraftIds: nextHome,
             ...(latestBody ? {
+              workspaceComposerDrafts: {
+                ...state.workspaceComposerDrafts,
+                [id]: latestBody,
+              },
               conversationWorkbenchStates: {
                 ...state.conversationWorkbenchStates,
                 [owner]: {
@@ -602,6 +645,7 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
       }
       return null;
     }
+    activationFailedDrafts.delete(id);
     return retiredDrafts.has(id) ? null : owner;
   })().catch(error => {
     if (retiredDrafts.has(id)) return null;

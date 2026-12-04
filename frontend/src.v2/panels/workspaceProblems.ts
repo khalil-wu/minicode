@@ -7,7 +7,7 @@ import { normalizeWorkspacePath, workspaceFilePathsEqual, workspacePathWithin, w
 import { configureMiniCodeMonacoWorkers, editorModelUri, getWorkspaceTypeScriptWorker, loadMiniCodeLanguageServices } from './monacoLanguageServices'
 import { useWorkspaceModelIndex } from './useWorkspaceModelIndex'
 import { isDependencyIndexPath } from './workspaceModelIndex'
-import { applyWorkspaceBufferEdits, offsetRange, type WorkspaceBufferEdit } from './applyWorkspaceBufferEdits'
+import { applyOffsetEdits, applyWorkspaceBufferEdits, offsetRange, type WorkspaceBufferEdit } from './applyWorkspaceBufferEdits'
 
 export interface WorkspaceProblem {
   id: string
@@ -281,7 +281,8 @@ export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
         const end = model.getPositionAt(edit.offset + edit.text.length)
         useAppStore.getState().openEditorFile(first.path, undefined, { exact: true, line: start.lineNumber, column: start.column, endLine: end.lineNumber, endColumn: end.column })
       } else {
-        const range = offsetRange(first.before, { offset: edit.offset, length: edit.text.length, text: '' })
+        const after = applyOffsetEdits(first.before, first.edits)
+        const range = offsetRange(after, { offset: edit.offset, length: edit.text.length, text: '' })
         useAppStore.getState().openEditorFile(first.path, undefined, { exact: true, line: range.startLineNumber, column: range.startColumn, endLine: range.endLineNumber, endColumn: range.endColumn })
       }
     }

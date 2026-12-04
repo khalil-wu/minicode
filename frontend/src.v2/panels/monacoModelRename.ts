@@ -5,6 +5,10 @@ interface ModelUndoActual {
   setModel?: (model: RenameableModel | Monaco.Uri) => void;
   matchesResource?: (resource: Monaco.Uri) => boolean;
 }
+type RemovedResourcesContainer =
+  | Map<string, unknown>
+  | { elements: Map<string, unknown> };
+
 interface ModelUndoElement {
   type?: number;
   actual?: ModelUndoActual;
@@ -12,8 +16,28 @@ interface ModelUndoElement {
   resourceLabel?: string;
   strResources?: string[];
   resourceLabels?: string[];
-  invalidatedResources?: Map<string, unknown>;
+  invalidatedResources?: RemovedResourcesContainer | null;
+  removedResources?: RemovedResourcesContainer | null;
   setValid?: ((isValid: boolean) => void) | ((resourceLabel: string, strResource: string, isValid: boolean) => void);
+}
+
+function rewriteRemovedResourcesKey(
+  container: RemovedResourcesContainer | null | undefined,
+  oldKey: string,
+  newKey: string,
+  nextLabel: string,
+): void {
+  if (!container) return;
+  const map = container instanceof Map
+    ? container
+    : (container.elements instanceof Map ? container.elements : null);
+  if (!map || !map.has(oldKey)) return;
+  const entry = map.get(oldKey);
+  map.delete(oldKey);
+  if (entry && typeof entry === "object" && "resourceLabel" in entry) {
+    (entry as { resourceLabel: string }).resourceLabel = nextLabel;
+  }
+  map.set(newKey, entry);
 }
 interface ModelUndoStack {
   strResource: string;
@@ -62,11 +86,8 @@ function rewriteUndoElementResource(
       element.strResources = nextResources;
       if (nextLabels) element.resourceLabels = nextLabels;
     }
-    if (element.invalidatedResources instanceof Map && element.invalidatedResources.has(oldKey)) {
-      const entry = element.invalidatedResources.get(oldKey);
-      element.invalidatedResources.delete(oldKey);
-      element.invalidatedResources.set(newKey, entry);
-    }
+    rewriteRemovedResourcesKey(element.invalidatedResources, oldKey, newKey, nextLabel);
+    rewriteRemovedResourcesKey(element.removedResources, oldKey, newKey, nextLabel);
     if (nextTarget && typeof element.actual?.setModel === "function"
       && (!element.actual.matchesResource || element.actual.matchesResource(nextUri))) {
       element.actual.setModel(nextTarget);
