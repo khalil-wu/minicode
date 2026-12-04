@@ -4,7 +4,7 @@ import { loadConversationMenu } from "./ConversationMenu";
 // These action suites use a ready interaction module; cold ownership is covered separately.
 beforeAll(async () => { await loadConversationMenu(); });
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { showPrompt } from "../overlays/DialogService";
@@ -376,5 +376,75 @@ describe("SessionRow hydration status", () => {
       />,
     );
     expect(container.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy();
+  });
+
+  it("AUDIT261204-W10ICO-10: opens flicker-proof TaskRowHoverCard with metadata, supports click-to-rename inline commit, and closes on menu or Escape", async () => {
+    vi.useFakeTimers();
+    const onInlineRename = vi.fn();
+    try {
+      const { container } = render(
+        <SessionRow
+          conversation={{
+            id: "hover-conv",
+            title: "Very long thread title that gets clipped inside a narrow sidebar column",
+            updatedAt: "2026-12-04T10:30:00Z",
+            workspaceRoot: "/Users/dev/MiniCode",
+            gitBranch: "codex/wave10",
+            gitIsolated: true,
+            environment: "local",
+            summary: "User: Fix hover card | Assistant: Implemented Codex 26.1123 preview card",
+            hasUnreadTurn: true,
+          }}
+          sessionStatus="idle"
+          active={false}
+          menuOpen={false}
+          renaming={false}
+          renameValue=""
+          waitingLabel={null}
+          projectName="MiniCode"
+          {...callbacks}
+          onInlineRename={onInlineRename}
+        />,
+      );
+
+      const row = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+      // Not shown before hover delay elapses
+      fireEvent.pointerEnter(row);
+      act(() => { vi.advanceTimersByTime(250); });
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // Opens after 350ms delay
+      act(() => { vi.advanceTimersByTime(120); });
+      const card = screen.getByTestId("session-row-hover-card");
+      expect(card.textContent).toContain("Very long thread title that gets clipped inside a narrow sidebar column");
+      expect(card.querySelector('[data-meta-kind="project"]')?.textContent).toContain("MiniCode");
+      expect(card.querySelector('[data-meta-kind="repository"]')?.textContent).toContain("codex/wave10");
+      expect(card.querySelector('[data-meta-kind="environment"]')?.textContent).toContain("MiniCode");
+      expect(card.querySelector(".mc-task-hover-card-summary")?.textContent).toContain("Implemented Codex 26.1123 preview card");
+      expect(card.querySelector(".mc-task-hover-card-unread")).toBeTruthy();
+
+      // Leaving row and entering card within grace period keeps card open (flicker-proof)
+      fireEvent.pointerLeave(row);
+      act(() => { vi.advanceTimersByTime(80); });
+      fireEvent.pointerEnter(card);
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(screen.getByTestId("session-row-hover-card")).toBeTruthy();
+
+      // Clicking full title inside card enters inline rename mode with IME protection
+      fireEvent.click(card.querySelector<HTMLButtonElement>(".mc-task-hover-card-title-btn")!);
+      const renameInput = card.querySelector<HTMLInputElement>('input[aria-label="聊天标题"]')!;
+      expect(renameInput).toBeTruthy();
+      fireEvent.change(renameInput, { target: { value: "Renamed from hover card" } });
+      fireEvent.keyDown(renameInput, { key: "Enter", isComposing: true });
+      expect(onInlineRename).not.toHaveBeenCalled();
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      expect(onInlineRename).toHaveBeenCalledExactlyOnceWith("hover-conv", "Renamed from hover card");
+
+      // Escape dismisses card when not editing
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

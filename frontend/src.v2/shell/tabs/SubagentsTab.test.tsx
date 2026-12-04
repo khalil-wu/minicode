@@ -336,7 +336,7 @@ describe("SubagentsTab", () => {
     render(<SubagentsTab />);
 
     expect(screen.getByText("已开启 · 0")).toBeTruthy();
-    expect(screen.getByText("没有已开启的子代理")).toBeTruthy();
+    expect(screen.getByText("没有已开启的子智能体")).toBeTruthy();
     expect(screen.queryByText("完成 · 0")).toBeNull();
   });
 
@@ -1325,14 +1325,14 @@ describe("SubagentsTab", () => {
       render(<SubagentsTab />);
       const running = screen.getByRole("button", { name: "打开子智能体任务：Layout audit" });
       expect(within(running).getByText("检查页面的布局与真实交互")).toBeTruthy();
-      expect(within(running).getByText("1秒")).toBeTruthy();
+      expect(within(running).getByText("1s")).toBeTruthy();
       expect(within(running).queryByText("刚刚")).toBeNull();
       expect(within(screen.getByRole("button", { name: "打开子智能体任务：Completed audit" })).getByText("刚刚")).toBeTruthy();
       expect(screen.getByRole("button", { name: "打开子智能体任务：Completed audit" }).querySelector("time")?.dateTime).toBe(new Date(99_000).toISOString());
       expect(screen.getByRole("region", { name: "进行中，2 项" })).toBeTruthy();
       expect(screen.queryByRole("region", { name: /需要处理/ })).toBeNull();
       act(() => vi.advanceTimersByTime(2_000));
-      expect(within(running).getByText("3秒")).toBeTruthy();
+      expect(within(running).getByText("3s")).toBeTruthy();
     } finally { cleanup(); vi.useRealTimers(); }
   });
 
@@ -1350,7 +1350,7 @@ describe("SubagentsTab", () => {
       expect(within(screen.getByRole("button", { name: "打开子智能体任务：Finished audit" })).getByText("刚刚")).toBeTruthy();
       projection.mockClear(); parse.mockClear();
       act(() => vi.advanceTimersByTime(2_000));
-      expect(within(screen.getByRole("button", { name: "打开子智能体任务：Running audit" })).getByText("3秒")).toBeTruthy();
+      expect(within(screen.getByRole("button", { name: "打开子智能体任务：Running audit" })).getByText("3s")).toBeTruthy();
       expect(within(screen.getByRole("button", { name: "打开子智能体任务：Finished audit" })).getByText("1分钟前")).toBeTruthy();
       expect(projection).not.toHaveBeenCalled();
       expect(parse).not.toHaveBeenCalled();
@@ -1384,7 +1384,7 @@ describe("SubagentsTab", () => {
     render(<SubagentsTab />);
 
     expect(screen.queryByText(/Message from run-1/)).toBeNull();
-    expect(screen.getByText("没有已开启的子代理")).toBeTruthy();
+    expect(screen.getByText("没有已开启的子智能体")).toBeTruthy();
   });
 
   it("exposes a capability-gated Custom Agents entry without mixing roles into the task list", () => {
@@ -1652,6 +1652,33 @@ describe("SubagentsTab", () => {
         });
       });
       expect(view.container.querySelector('[data-subagent-interactive-composer="true"]')).toBeNull();
+    });
+
+    it("AUDIT261204-W8VIS-09: removes redundant top framed toolbar, unifies 子智能体 empty text, and formats elapsed duration compactly (19m 40s)", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(2_000_000);
+      try {
+        useAppStore.setState({
+          runtimeCapabilities: { feature_flags: { agent_editor: { enabled: true, source: "default" } } },
+          subagents: [{
+            id: "subagent-19m40s",
+            role: "reviewer",
+            status: "running",
+            displayName: "Long reviewer",
+            objective: "Audit panel layout",
+            startedAt: 2_000_000 - (19 * 60 + 40) * 1000,
+          }],
+        });
+        const view = render(<SubagentsTab />);
+        expect(view.container.querySelector(".subagents-toolbar")).toBeNull();
+        const heading = view.container.querySelector(".subagents-group-heading");
+        expect(heading).toBeTruthy();
+        expect(within(heading as HTMLElement).getByRole("button", { name: "打开智能体编辑器" })).toBeTruthy();
+        const row = screen.getByRole("button", { name: "打开子智能体任务：Long reviewer" });
+        expect(within(row).getByText("19m 40s")).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

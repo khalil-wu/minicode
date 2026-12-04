@@ -114,16 +114,22 @@ const reasoningText = (effort: string, t: Translate, locale: Locale): string => 
   const label = reasoningLabels[effort];
   return label && label !== "Ultra" && label !== "Max" ? t(label) : label ?? effort;
 };
-const agentElapsedText = (startedAt: number | undefined, now: number, t: Translate): string => {
+const subagentDurationUnits = (["day", "hour", "minute", "second"] as const)
+  .map((unit) => new Intl.NumberFormat("en", { style: "unit", unit, unitDisplay: "narrow" }));
+
+const agentElapsedText = (startedAt: number | undefined, now: number): string => {
   if (!startedAt) return "";
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   if (seconds < 1) return "";
-  if (seconds < 60) return t("{seconds}秒", { seconds });
-  const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
-  if (minutes < 60) return t("{minutes}分钟", { minutes }) + (remainder ? t("{seconds}秒", { seconds: remainder }) : "");
-  const hours = Math.floor(minutes / 60);
-  return t("{hours}小时", { hours }) + (minutes % 60 ? t("{minutes}分钟", { minutes: minutes % 60 }) : "") + (remainder ? t("{seconds}秒", { seconds: remainder }) : "");
+  const values = [
+    Math.floor(seconds / 86400),
+    Math.floor(seconds / 3600) % 24,
+    Math.floor((seconds % 3600) / 60),
+    seconds % 60,
+  ];
+  return values
+    .flatMap((value, index) => (value ? [subagentDurationUnits[index].format(value)] : []))
+    .join(" ");
 };
 const AgentGlyph = ({ seed, status, large = false }: { seed: string; status?: AgentView["status"]; large?: boolean }) => {
   return (
@@ -160,7 +166,7 @@ const AgentRow = ({
   const relativeTimeLabel = active ? "" : agentRelativeTimeLabel(source, now);
   const preview = publishedPreview ?? (active ? t("正在执行") : undefined);
   const waiting = active && view.status !== "running";
-  const elapsed = active ? agentElapsedText(view.startedAt, now, t) : "";
+  const elapsed = active ? agentElapsedText(view.startedAt, now) : "";
   const messageAt = source.lastAssistantMessageAt ?? source.recencyAt;
   const isRetryStop = Boolean(view.cleanupPending || hasStopError);
   const stopLabel = stopping
@@ -1022,23 +1028,6 @@ export const SubagentsTab = () => {
 
   return (
     <div className="subagents-tab">
-      {agentEditorEnabled && (
-        <div className="subagents-toolbar">
-          <button
-            type="button"
-            className="subagents-editor-button"
-            aria-label={t("打开智能体编辑器")}
-            onClick={() => {
-              const state = useAppStore.getState();
-              if (capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true) && !state.agentEditorOpen) {
-                state.toggleAgentEditor();
-              }
-            }}
-          >
-            {t("自定义智能体")}
-          </button>
-        </div>
-      )}
       <div className="subagents-groups">
         {groups.map((group) => {
           const items = group.items;
@@ -1062,10 +1051,33 @@ export const SubagentsTab = () => {
             >
               <h2 className="subagents-group-heading">
                 <span className="subagents-group-title">{group.key === "active" ? t("已开启") : t("完成")} · {items.length}</span>
-                {group.key === "active" && waitingCount > 0 && <span className="subagents-group-waiting">{t("{count} 个等待中", { count: waitingCount })}</span>}
+                {group.key === "active" && (waitingCount > 0 || agentEditorEnabled) && (
+                  <span className="subagents-group-heading-meta">
+                    {waitingCount > 0 && <span className="subagents-group-waiting">{t("{count} 个等待中", { count: waitingCount })}</span>}
+                    {agentEditorEnabled && (
+                      <button
+                        type="button"
+                        className="subagents-editor-button"
+                        aria-label={t("打开智能体编辑器")}
+                        onClick={() => {
+                          const state = useAppStore.getState();
+                          if (capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true) && !state.agentEditorOpen) {
+                            state.toggleAgentEditor();
+                          }
+                        }}
+                      >
+                        {t("自定义智能体")}
+                      </button>
+                    )}
+                  </span>
+                )}
               </h2>
               <div className="subagents-list">
-                {group.key === "active" && items.length === 0 && <div className="subagents-group-empty">{t("没有已开启的子代理")}</div>}
+                {group.key === "active" && items.length === 0 && (
+                  <div className="subagents-group-empty">
+                    {locale === "en-US" ? "No open subagents" : "没有已开启的子智能体"}
+                  </div>
+                )}
                 {visibleItems.map((view) => (
                   <AgentRow
                     key={view.id}

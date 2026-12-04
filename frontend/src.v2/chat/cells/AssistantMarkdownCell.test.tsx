@@ -1256,4 +1256,86 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
       quoteStore.clearSelectionQuotes("lru-owner");
     }
   });
+
+  it("AUDIT261204-W10ICO-11: renders hover-revealed sentAtMs timestamp and unifies all footer action icons to 16px Codex semantics", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const fixedNow = Date.UTC(2026, 11, 4, 15, 45, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(fixedNow);
+    try {
+      useAppStore.setState({
+        appMode: "chat",
+        conversationId: "conv-ico11",
+        workingDirectory: "/work/project",
+        isConnected: true,
+        messages: [
+          { id: "u1", role: "user", content: "hi", timestamp: fixedNow - 10_000 },
+          { id: "a1", role: "assistant", content: "hello", timestamp: fixedNow - 5_000, completedAt: fixedNow },
+        ],
+      });
+
+      const { container, rerender } = render(
+        <AssistantMarkdownCell
+          conversationId="conv-ico11"
+          workspaceRoot="/work/project"
+          cell={cell({
+            id: "a1-final",
+            messageId: "a1",
+            markdownSource: "hello",
+            copyable: true,
+            createdAt: fixedNow - 5_000,
+            completedAt: fixedNow,
+            turnDiagnostics: {
+              autoReviews: [],
+              hooks: [{ title: "lint", status: "ok" }],
+              memoryCitations: [],
+              skills: [],
+            },
+          })}
+        />,
+      );
+
+      // All action buttons use uniform 16px icons
+      const actionBar = container.querySelector(".assistant-cell-action-buttons")!;
+      const svgs = Array.from(actionBar.querySelectorAll("button svg"));
+      expect(svgs.length).toBeGreaterThanOrEqual(5);
+      for (const svg of svgs) {
+        expect(svg.getAttribute("width")).toBe("16");
+        expect(svg.getAttribute("height")).toBe("16");
+      }
+      // Regenerate uses Codex native arrows-clockwise-rotate-lg-light-16
+      expect(actionBar.querySelector('button[aria-label="重新生成"] svg[data-source-icon="arrows-clockwise-rotate-lg-light-16"]')).toBeTruthy();
+
+      // sentAtMs renders <time> with full date/time tooltip
+      const sentAt = screen.getByTestId("assistant-sent-at");
+      expect(sentAt.tagName).toBe("TIME");
+      expect(sentAt.getAttribute("dateTime")).toBe(new Date(fixedNow).toISOString());
+      expect(sentAt.getAttribute("title")).toBeTruthy();
+      expect(sentAt.textContent?.trim().length).toBeGreaterThan(0);
+
+      // Older reply (> 7 days) formats with month/day
+      const olderMs = fixedNow - 10 * 86_400_000;
+      rerender(
+        <AssistantMarkdownCell
+          conversationId="conv-ico11"
+          workspaceRoot="/work/project"
+          cell={cell({
+            id: "a1-final",
+            messageId: "a1",
+            markdownSource: "hello",
+            copyable: true,
+            createdAt: olderMs,
+          })}
+        />,
+      );
+      expect(screen.getByTestId("assistant-sent-at").getAttribute("dateTime")).toBe(new Date(olderMs).toISOString());
+
+      const cellsCss = readFileSync(resolve(__dirname, "./cells.css"), "utf8");
+      expect(cellsCss).toContain(".assistant-cell-sent-at");
+      expect(cellsCss).toContain('html[data-reduced-motion="true"] .assistant-cell-action-buttons');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { useI18n } from "../../i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, LoaderCircle, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RotateCw, X } from "../../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, LoadingIndicator, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
@@ -49,6 +49,28 @@ import "./cells.css";
 import "./OutputFileCards.css";
 import { ProposedPlanAnswer } from "./ProposedPlanAnswer";
 import { useOrdinaryVisualizations } from "../visualizations/useOrdinaryVisualizations";
+
+const MIN_DISPLAYABLE_SENT_AT_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
+
+function formatAssistantSentAt(sentAtMs: number | undefined, locale: string, nowMs = Date.now()): { label: string; title: string; iso: string } | null {
+  if (typeof sentAtMs !== "number" || !Number.isFinite(sentAtMs) || sentAtMs < MIN_DISPLAYABLE_SENT_AT_MS) return null;
+  const date = new Date(sentAtMs);
+  if (Number.isNaN(date.getTime())) return null;
+  const now = new Date(nowMs);
+  const startOfSent = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const startOfNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayDiff = Math.round((startOfSent - startOfNow) / 86_400_000);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timeOptions: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit", timeZone };
+  const labelOptions: Intl.DateTimeFormatOptions = dayDiff === 0
+    ? timeOptions
+    : dayDiff < 0 && dayDiff > -7
+      ? { ...timeOptions, weekday: "long" }
+      : { ...timeOptions, month: "short", day: "numeric" };
+  const label = new Intl.DateTimeFormat(locale, labelOptions).format(date);
+  const title = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "long", timeZone }).format(date);
+  return { label, title, iso: date.toISOString() };
+}
 
 export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   cell,
@@ -106,6 +128,10 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   // "reply" marks an explicit BriefTool reply; "stream" (default) is
   // final-answer text streamed after the tool work.
   const replySource = cell.source === "reply" ? "reply" : "stream";
+  const sentAtInfo = useMemo(
+    () => formatAssistantSentAt(cell.completedAt ?? cell.createdAt, locale),
+    [cell.completedAt, cell.createdAt, locale],
+  );
   const renderInlineVisualizations = useOrdinaryVisualizations();
   const fileMarkdown = useMemo(() => {
     const paths = (cell.attachments ?? []).map(attachment => attachment.path);
@@ -507,7 +533,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               aria-label={copied ? tr("已复制") : tr("复制回复")}
               className="cell-action-btn"
             >
-              <ReplyActionIcon name={copied ? "copied" : "copy"} />
+              <ReplyActionIcon name={copied ? "copied" : "copy"} size={16} />
             </button>
           )}
           {cell.messageId && canEditConversation && (
@@ -519,7 +545,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               aria-label={tr("引用回复")}
               className="cell-action-btn"
             >
-              <Quote size={14} />
+              <Quote size={16} />
             </button>
             <button
               type="button"
@@ -528,7 +554,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               aria-label={tr("重新生成")}
               className="cell-action-btn"
             >
-              <RotateCw size={14} />
+              <RefreshCw size={16} />
             </button>
             <button
               type="button"
@@ -539,7 +565,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               disabled={forking}
               className="cell-action-btn"
             >
-              {forking ? <LoaderCircle size={14} className="animate-spin" /> : <ReplyActionIcon name="fork" />}
+              {forking ? <LoadingIndicator size={16} className="animate-spin" /> : <ReplyActionIcon name="fork" size={16} />}
             </button>
             </>
           )}
@@ -562,8 +588,18 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
                 setMoreActionsAnchor((current) => current ? null : event.currentTarget);
               }}
             >
-              <MoreHorizontal size={14} />
+              <MoreHorizontal size={16} />
             </button>
+          )}
+          {sentAtInfo && (
+            <time
+              className="assistant-cell-sent-at"
+              data-testid="assistant-sent-at"
+              dateTime={sentAtInfo.iso}
+              title={sentAtInfo.title}
+            >
+              {sentAtInfo.label}
+            </time>
           )}
         </div>}
       </div>
