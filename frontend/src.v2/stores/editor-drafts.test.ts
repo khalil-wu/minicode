@@ -354,4 +354,26 @@ describe("durable editor drafts", () => {
     expect(close).not.toHaveBeenCalled();
     window.__MINICODE_RUNTIME__ = previousRuntime;
   });
+
+  it("W4FE2-05: isolates per-workspace commit failure so other workspaces still persist", async () => {
+    const badRoot = "C:/bad-draft-workspace";
+    const goodRoot = "C:/good-draft-workspace";
+    const goodKey = goodRoot.toLowerCase();
+    const originalPut = IDBObjectStore.prototype.put;
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value: unknown, ...rest: unknown[]) {
+      if (value && typeof value === "object" && String((value as { workspace?: string }).workspace ?? "").includes("bad-draft-workspace")) {
+        throw new DOMException("Simulated workspace quota failure", "QuotaExceededError");
+      }
+      return originalPut.apply(this, [value, ...rest] as Parameters<typeof originalPut>);
+    });
+    try {
+      persistEditorTabs([authoredTab("bad.ts", "bad content")], badRoot, { activeTabPath: "bad.ts", activeEditorPath: null });
+      persistEditorTabs([authoredTab("good.ts", "good content")], goodRoot, { activeTabPath: "good.ts", activeEditorPath: null });
+      await expect(flushEditorDrafts()).rejects.toThrow("Simulated workspace quota failure");
+      // Despite badRoot failing, goodRoot MUST already have committed cleanly!
+      expect(cachedEditorDrafts(goodKey)?.get("good.ts")?.content).toBe("good content");
+    } finally {
+      putSpy.mockRestore();
+    }
+  });
 });

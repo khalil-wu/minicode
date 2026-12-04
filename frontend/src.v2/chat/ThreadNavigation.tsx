@@ -4,8 +4,74 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../i18n";
 import { fileIcon } from "../lib/file-icons";
+import {
+  isEditableElementFocused,
+  isModalTarget,
+  isTopLevelModalOpen,
+  shortcutEventWithin,
+} from "../lib/shortcut-context";
+import { useAppStore } from "../stores";
 import { adjacentNavigationItem, groupNavigationItems, hasNavigationGutter, findNavigationMessage, keyboardNavigationTarget, keepNavigationMarkerVisible, navigationScrollBehavior, type NavigationGroup, type ThreadNavigationItem } from "./thread-navigation";
 import "./thread-navigation.css";
+
+const THREAD_NAV_BLOCKED_TARGET_SELECTOR =
+  "input,textarea,select,[contenteditable='true'],[contenteditable=''],.ProseMirror,[data-composer-input],.composer-container,[data-codex-composer],.monaco-editor,.live-markdown-editor,.xterm,[data-codex-terminal],[role='menu'],[role='listbox'],[role='dialog'],[role='alertdialog']";
+
+function hasOpenOverlayMenuOrDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  const overlays = document.querySelectorAll<HTMLElement>(
+    "[role='menu'], [role='dialog']:not([aria-modal='false']), [role='alertdialog']:not([aria-modal='false'])",
+  );
+  for (const overlay of overlays) {
+    if (overlay.hasAttribute("hidden") || overlay.getAttribute("aria-hidden") === "true" || overlay.getAttribute("data-state") === "closed") continue;
+    if (overlay.closest("[hidden], [inert], [aria-hidden='true']")) continue;
+    return true;
+  }
+  return false;
+}
+
+async function waitForNavigationMessage(
+  scroll: HTMLElement,
+  itemId: string,
+  signal: AbortSignal,
+  timeoutMs = 1500,
+): Promise<HTMLElement | null> {
+  const immediate = findNavigationMessage(scroll, itemId);
+  if (immediate) return immediate;
+  if (signal.aborted || !scroll.isConnected || typeof requestAnimationFrame !== "function") return null;
+  const deadline = performance.now() + timeoutMs;
+  return new Promise<HTMLElement | null>(resolve => {
+    let frameId: number | null = null;
+    const finish = (node: HTMLElement | null) => {
+      if (frameId !== null) {
+        cancelAnimationFrame(frameId);
+        frameId = null;
+      }
+      signal.removeEventListener("abort", onAbort);
+      resolve(node);
+    };
+    const onAbort = () => finish(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    const tick = () => {
+      frameId = null;
+      if (signal.aborted || !scroll.isConnected) {
+        finish(null);
+        return;
+      }
+      const found = findNavigationMessage(scroll, itemId);
+      if (found) {
+        finish(found);
+        return;
+      }
+      if (performance.now() >= deadline) {
+        finish(null);
+        return;
+      }
+      frameId = requestAnimationFrame(tick);
+    };
+    frameId = requestAnimationFrame(tick);
+  });
+}
 
 interface Props {
   getScrollElement: () => HTMLElement | null;
@@ -62,7 +128,8 @@ export function ThreadNavigation(props: Props) {
       if (behavior === "instant" && !item.isLoaded) return;
       await onRevealItem(item, transaction.signal);
       if (transaction.signal.aborted) return;
-      target = findNavigationMessage(scroll, item.id);
+      target = await waitForNavigationMessage(scroll, item.id, transaction.signal);
+      if (transaction.signal.aborted) return;
       if (!keyboard) behavior = "instant";
     }
     if (!target) return;
@@ -87,6 +154,16 @@ export function ThreadNavigation(props: Props) {
   useEffect(() => {
     const navigate = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      if (
+        isTopLevelModalOpen(useAppStore.getState())
+        || hasOpenOverlayMenuOrDialog()
+        || isModalTarget(event.target)
+        || isModalTarget(document.activeElement)
+        || isEditableElementFocused(event.target)
+        || shortcutEventWithin(event, THREAD_NAV_BLOCKED_TARGET_SELECTOR)
+      ) {
+        return;
+      }
       const scroll = getScrollElement();
       const owner = event.target instanceof Element ? event.target.closest(".message-list-scroll") : null;
       if (!scroll || owner && owner !== scroll) return;

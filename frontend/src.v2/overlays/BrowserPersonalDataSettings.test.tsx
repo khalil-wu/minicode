@@ -1048,22 +1048,22 @@ it("moves focus to the first password result on Enter when matched and provides 
   expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
 });
 
-it("enforces missing-TLD blur and submit gating on Add password with localized suggestions in both locales", async () => {
+it("enforces missing-TLD blur and submit gating on Add password while allowing localhost and IPv6 origins", async () => {
   const view = render(
     <LanguageProvider locale="zh-CN">
       <BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />
     </LanguageProvider>,
   );
 
-  // 1. Chinese locale: http://localhost blur shows missing-TLD suggestion, sets aria-invalid & aria-describedby, disables Save.
+  // 1. Chinese locale: dotless non-local host blur shows missing-TLD suggestion, sets aria-invalid & aria-describedby, disables Save.
   fireEvent.click(await screen.findByRole("button", { name: "添加", exact: true }));
   const zhSite = screen.getByLabelText("网站") as HTMLInputElement;
   const zhPassword = screen.getByLabelText("密码") as HTMLInputElement;
-  fireEvent.change(zhSite, { target: { value: "http://localhost" } });
+  fireEvent.change(zhSite, { target: { value: "http://intranet" } });
   fireEvent.blur(zhSite);
 
   const zhAlert = await screen.findByRole("alert");
-  expect(zhAlert.textContent).toBe("添加顶级域名，例如 http://localhost.com");
+  expect(zhAlert.textContent).toBe("添加顶级域名，例如 http://intranet.com");
   expect(zhSite.getAttribute("aria-invalid")).toBe("true");
   expect(zhSite.getAttribute("aria-describedby")).toBe(zhAlert.id);
 
@@ -1072,14 +1072,14 @@ it("enforces missing-TLD blur and submit gating on Add password with localized s
   expect(zhSaveBtn.disabled).toBe(true);
   expect(api.savePassword).not.toHaveBeenCalled();
 
-  // Submitting without blur via form still blocks dotless origin cleanly.
-  fireEvent.change(zhSite, { target: { value: "http://intranet" } });
+  // Submitting without blur via form still blocks dotless non-local origin cleanly.
+  fireEvent.change(zhSite, { target: { value: "http://corpbox" } });
   fireEvent.submit(zhSite.closest("form")!);
-  expect((await screen.findByRole("alert")).textContent).toBe("添加顶级域名，例如 http://intranet.com");
+  expect((await screen.findByRole("alert")).textContent).toBe("添加顶级域名，例如 http://corpbox.com");
   expect(api.savePassword).not.toHaveBeenCalled();
 
-  // Correcting website to dotted URL clears error and restores Save.
-  fireEvent.change(zhSite, { target: { value: "https://example.com" } });
+  // Localhost with port is allowed without a dot and preserves host:port label in the list.
+  fireEvent.change(zhSite, { target: { value: "http://localhost:3000" } });
   fireEvent.blur(zhSite);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(zhSite.getAttribute("aria-invalid")).toBeNull();
@@ -1087,8 +1087,9 @@ it("enforces missing-TLD blur and submit gating on Add password with localized s
   fireEvent.click(zhSaveBtn);
   await waitFor(() => expect(api.savePassword).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加密码" })).toBeNull());
+  expect(await screen.findByText("localhost:3000")).toBeTruthy();
 
-  // 2. English locale: http://[::1] blur shows English missing-TLD suggestion and blocks save.
+  // 2. English locale: dotless non-local host shows English suggestion, while http://[::1]:8080 is accepted.
   view.rerender(
     <LanguageProvider locale="en-US">
       <BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />
@@ -1097,17 +1098,22 @@ it("enforces missing-TLD blur and submit gating on Add password with localized s
   fireEvent.click(await screen.findByRole("button", { name: "Add", exact: true }));
   const enSite = screen.getByLabelText("Website") as HTMLInputElement;
   const enPassword = screen.getByLabelText("Password") as HTMLInputElement;
-  fireEvent.change(enSite, { target: { value: "http://[::1]" } });
+  fireEvent.change(enSite, { target: { value: "http://internal" } });
   fireEvent.blur(enSite);
 
   const enAlert = await screen.findByRole("alert");
-  expect(enAlert.textContent).toBe("Add a top-level domain, like http://[::1].com");
+  expect(enAlert.textContent).toBe("Add a top-level domain, like http://internal.com");
   expect(enSite.getAttribute("aria-invalid")).toBe("true");
   expect(enSite.getAttribute("aria-describedby")).toBe(enAlert.id);
 
   fireEvent.change(enPassword, { target: { value: "secret-123" } });
   expect((screen.getByRole("button", { name: "Save", exact: true }) as HTMLButtonElement).disabled).toBe(true);
   expect(api.savePassword).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(enSite, { target: { value: "http://[::1]:8080" } });
+  fireEvent.blur(enSite);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect((screen.getByRole("button", { name: "Save", exact: true }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("exposes accessible list and listitem semantics with localized list labels across filtered and empty states", async () => {
@@ -1630,4 +1636,36 @@ it("FE-BROWSER-CONTACT-PHONE-MAXLENGTH: enforces maxLength=1000 on phone inputs 
 
   expect(api.saveContact).not.toHaveBeenCalled();
   expect(records.contacts[0].phone).toBe("123-456-7890");
+});
+
+it("W4FE2-03: renders malformed saved password origins without crashing and guards missing contact on context-menu edit", async () => {
+  records.passwords = [
+    { id: "bad-origin", origin: "not-a-valid-url", username: "u1", password: "p1" },
+    { id: "local-port", origin: "http://localhost:5173", username: "u2", password: "p2" },
+  ];
+  const view = render(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  expect(await screen.findByText("not-a-valid-url")).toBeTruthy();
+  expect(screen.getByText("localhost:5173")).toBeTruthy();
+
+  records.contacts = [{
+    id: "vanishing-contact",
+    fullName: "Ephemeral Contact",
+    organization: "",
+    addressLine1: "1 Main St",
+    addressLine2: "",
+    city: "Metro",
+    region: "",
+    postalCode: "10001",
+    country: "US",
+    email: "ephemeral@example.test",
+    phone: "555-0100",
+  }];
+  view.rerender(<BrowserPersonalDataSettings section="contacts" active breadcrumb={breadcrumb} />);
+  const actionsBtn = await screen.findByRole("button", { name: "联系信息操作：Ephemeral Contact" });
+  fireEvent.click(actionsBtn);
+  const editMenuItem = await screen.findByRole("menuitem", { name: "编辑" });
+  // Simulate external deletion before clicking Edit in the open context menu.
+  records.contacts = [];
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(() => fireEvent.click(editMenuItem)).not.toThrow();
 });

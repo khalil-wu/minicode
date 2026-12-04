@@ -446,4 +446,30 @@ describe("ProfileAccountMenu env credential IME composition guard", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("W4FE2-02: keeps env form and verify action unlocked (without cancelLogin trap) when operation status is requires_action", async () => {
+    const requiresActionConnection = {
+      ...baseConnection,
+      operation: {
+        id: "refresh-action-1",
+        type: "refresh" as const,
+        status: "requires_action" as const,
+        message: "请配置环境变量后验证连接。",
+      },
+    };
+    const { input, fetchMock } = await mountEnvDetail("zh-CN", async (url, init) => {
+      if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
+        return Response.json({ connection: requiresActionConnection });
+      }
+      return Response.json({ providers: [provider], connections: [requiresActionConnection] });
+    });
+
+    expect(screen.getByText("请配置环境变量后验证连接。")).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "取消登录" })).toBeNull();
+    expect(input).toBeTruthy();
+    const verifyBtn = screen.getByRole("menuitem", { name: "验证连接" }) as HTMLButtonElement;
+    expect(verifyBtn.disabled).toBe(false);
+    fireEvent.click(verifyBtn);
+    await waitFor(() => expect(writeCalls(fetchMock).some(([u]) => String(u).endsWith("/refresh"))).toBe(true));
+  });
 });

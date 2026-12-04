@@ -359,10 +359,7 @@ const WORKSPACE_OWNED_EVENT_TYPES = new Set<ServerEventType>([
   // boundaries as well.
   "workspace.imported",
   "checkpoint.created",
-  "checkpoint.list",
   "checkpoint.rewound",
-  "checkpoint.run.list",
-  "checkpoint.run.resume",
   "guidelines.updated",
   "file.changed",
   "workspace.project_index.invalidated",

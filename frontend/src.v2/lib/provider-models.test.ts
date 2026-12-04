@@ -32,4 +32,13 @@ describe("selectableModelsForProvider", () => {
     expect(selectableModelsForProvider(["new-a", "new-b", "new-a"], "selected-before-refresh", "custom", source))
       .toEqual(["selected-before-refresh", "new-a", "new-b"]);
   });
+
+  it.each(["source_bedrock_catalog", "bundled"])("W7FE5-02: keeps authoritative %s catalog models selectable", (source) => {
+    expect(selectableModelsForProvider(
+      ["anthropic.claude-sonnet-4-5", "anthropic.claude-haiku-4-5"],
+      "anthropic.claude-sonnet-4-5",
+      "bedrock",
+      source,
+    )).toEqual(["anthropic.claude-sonnet-4-5", "anthropic.claude-haiku-4-5"]);
+  });
 });

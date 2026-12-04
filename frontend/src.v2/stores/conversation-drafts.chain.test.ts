@@ -787,3 +787,36 @@ it("creates the conversation for the first send even when local draft storage is
   vi.stubGlobal("File", NativeFile);
   await resetComposerDraftStorageForTests();
 });
+
+it("W4FE2-04: guards missing draft in editConversationDraftModel, preserves concurrent edits on rollback, and materializes empty inactive drafts safely", async () => {
+  const { editConversationDraftModel } = await import("./conversation-drafts");
+  // Missing active draft entry returns false instead of creating a broken object
+  useAppStore.setState({ activeConversationDraftId: "missing-draft-id" });
+  expect(await editConversationDraftModel({ mode: "model", model: "gpt-x" })).toBe(false);
+  expect(useAppStore.getState().conversationDrafts["missing-draft-id"]).toBeUndefined();
+
+  // Rollback after failed selection refresh preserves concurrent permissionMode change
+  const activeId = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true });
+  let rejectSelection!: (err: Error) => void;
+  vi.mocked(fetchDraftModelSelection).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSelection = reject; }));
+  const editPromise = editConversationDraftModel({ mode: "model", model: "bad-model" });
+  useAppStore.setState(state => ({
+    conversationDrafts: {
+      ...state.conversationDrafts,
+      [activeId]: { ...state.conversationDrafts[activeId], permissionMode: "full" },
+    },
+  }));
+  rejectSelection(new Error("selection failed"));
+  expect(await editPromise).toBe(false);
+  expect(useAppStore.getState().conversationDrafts[activeId].permissionMode).toBe("full");
+
+  // Materializing an empty inactive draft (workspaceComposerDrafts[id] === undefined) succeeds without throwing
+  const inactiveId = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true });
+  useAppStore.setState(state => {
+    const rest = { ...state.workspaceComposerDrafts };
+    delete rest[inactiveId];
+    return { activeConversationDraftId: activeId, workspaceComposerDrafts: rest };
+  });
+  const materializedOwner = await useAppStore.getState().materializeConversationDraft(inactiveId);
+  expect(materializedOwner).toBeTruthy();
+});

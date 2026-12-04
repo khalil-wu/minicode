@@ -72,11 +72,26 @@ export class RealtimeController {
     this.publish({ phase: "stopping", level: 0 });
     const claim = this.nativeClaim;
     const work = (async () => {
-      await this.releaseAudio();
-      if (claim) await desktop()!.realtimeVoice!.release({ claimId: claim.claimId });
-      this.nativeClaim = null;
-      this.transferId = undefined;
-      this.publish({ phase: "inactive", conversationId: null, level: 0, microphoneMuted: false, outputMuted: false });
+      let releaseError: unknown = null;
+      try {
+        try {
+          await this.releaseAudio();
+        } catch (error) {
+          releaseError = error;
+        }
+        if (claim) {
+          try {
+            await desktop()?.realtimeVoice?.release?.({ claimId: claim.claimId });
+          } catch (error) {
+            releaseError ??= error;
+          }
+        }
+        if (releaseError) throw releaseError;
+      } finally {
+        this.nativeClaim = null;
+        this.transferId = undefined;
+        this.publish({ phase: "inactive", conversationId: null, level: 0, microphoneMuted: false, outputMuted: false });
+      }
     })();
     this.retiring = work;
     const clearRetiring = () => { if (this.retiring === work) this.retiring = null; };
@@ -119,7 +134,12 @@ export class RealtimeController {
         }
         this.publish({ level });
       });
-      if (generation !== this.generation) return;
+      if (generation !== this.generation) {
+        if (this.audio === audio) await this.releaseAudio().catch(() => {});
+        return;
+      }
+      audio.setMicrophoneMuted(this.state.microphoneMuted);
+      audio.setOutputMuted(this.state.outputMuted);
       this.requested = true;
       const result = await sendClientCommandAwaitResult({ type: "thread/realtime/start", threadId: conversationId,
         conversation_id: conversationId, outputModality: "audio", version: capability.version,
@@ -154,7 +174,7 @@ export class RealtimeController {
   }
 
   private async markStopping() {
-    if (this.nativeClaim) await desktop()!.realtimeVoice!.update({ claimId: this.nativeClaim.claimId, phase: "stopping" });
+    if (this.nativeClaim) await desktop()?.realtimeVoice?.update?.({ claimId: this.nativeClaim.claimId, phase: "stopping" });
   }
 
   stop = (): Promise<boolean> => {
@@ -166,20 +186,49 @@ export class RealtimeController {
     const conversationId = this.state.conversationId;
     const requested = this.requested;
     const work = (async () => {
+      let localCleanupError: unknown = null;
+      try {
+        await this.releaseAudio();
+      } catch (error) {
+        localCleanupError = error;
+      }
       try {
         await this.markStopping();
-        await this.releaseAudio();
-        if (!requested || !conversationId) { await this.retire(); return true; }
+      } catch (error) {
+        localCleanupError ??= error;
+      }
+      if (!requested || !conversationId) {
+        try {
+          await this.retire();
+        } catch (error) {
+          localCleanupError ??= error;
+        }
+        if (localCleanupError) {
+          if (useAppStore.getState().isConnected) pushToast(localCleanupError instanceof Error ? localCleanupError.message : String(localCleanupError), "error");
+          return false;
+        }
+        return true;
+      }
+      try {
         const result = await sendClientCommandAwaitResult({ type: "thread/realtime/stop", threadId: conversationId,
           conversation_id: conversationId }, "thread/realtime/stop", { silent: true });
         if (!commandResultSucceeded(result)) throw new Error(result.message);
         if (this.state.conversationId === conversationId) await this.retire();
         if (this.retiring) await this.retiring;
+        if (localCleanupError) {
+          if (useAppStore.getState().isConnected) pushToast(localCleanupError instanceof Error ? localCleanupError.message : String(localCleanupError), "error");
+          return false;
+        }
         return true;
       } catch (error) {
-        // The host still owns the call until its close/stop receipt arrives.
-        // A successful renderer cleanup is not a server stop receipt.
-        if (useAppStore.getState().isConnected) pushToast(error instanceof Error ? error.message : String(error), "error");
+        // When the transport is disconnected, retain the stopping state so
+        // onTransportReady can finish sending thread/realtime/stop on reconnect.
+        // Once connected, a failed stop receipt must still retire local state
+        // and native voice claims instead of deadlocking permanently in stopping.
+        if (useAppStore.getState().isConnected) {
+          pushToast(error instanceof Error ? error.message : String(error), "error");
+          await this.retire().catch(() => {});
+        }
         return false;
       }
     })();
@@ -203,8 +252,8 @@ export class RealtimeController {
     this.generation++;
     this.unwatch?.(); this.unwatch = null;
     this.publish({ phase: "stopping", level: 0 });
-    void this.markStopping();
-    void this.releaseAudio();
+    void this.releaseAudio().catch(() => {});
+    void this.markStopping().catch(() => {});
   };
   onTransportReady = () => { if (this.state.phase === "stopping") void this.stop(); };
   handleEvent(event: RealtimeEvent) {
