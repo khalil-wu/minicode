@@ -367,6 +367,9 @@ class TurnIterationRuntime:
                                 await close_fn()
                             except Exception:
                                 pass
+                    # Always restore active session model binding so self.context._llm
+                    # never dangles on a closed owned_previous_llm if compact() raises.
+                    self.sync_active_session_model(snapshot)
         self.sync_active_session_model(snapshot)
         from backend.agent.shell_version import shell_version_for_environment
         run_context.shell_version = await shell_version_for_environment(run_context.turn_environments,

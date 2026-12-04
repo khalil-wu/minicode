@@ -1907,8 +1907,14 @@ class AnthropicAdapter(LLMAdapter):
             if msg.role != "tool":
                 _flush_deferred_tool_notes()
             if msg.role in {"system", "developer"}:
-                if (accepting_leading_instructions or msg.role == "developer") and msg.content:
-                    system_parts.append(msg.content)
+                if accepting_leading_instructions:
+                    if msg.content:
+                        system_parts.append(msg.content)
+                elif msg.role == "developer" and msg.content:
+                    # Keep mid-history developer deltas (<model_switch>, world_state.*)
+                    # in place as trailing user messages so Anthropic Prompt Cache
+                    # prefix stays invariant and instruction order is preserved.
+                    raw_messages.append({"role": "user", "content": msg.content})
                 continue
 
             accepting_leading_instructions = False

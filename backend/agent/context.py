@@ -144,6 +144,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "prefix_permissions_instructions", "last_emitted_permissions_instructions",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
     "needs_post_compaction_environment_context",
+    "inherited_user_instructions",
 })
 
 
@@ -4877,6 +4878,21 @@ class ContextBuilder:
         """
         if usage is None:
             return None
+        self._last_request_usage = {
+            "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+            "cached_input_tokens": int(
+                getattr(usage, "cache_read_input_tokens", 0)
+                or getattr(usage, "cached_input_tokens", 0)
+                or 0
+            ),
+            "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+            "reasoning_output_tokens": int(
+                getattr(usage, "reasoning_tokens", 0)
+                or getattr(usage, "reasoning_output_tokens", 0)
+                or 0
+            ),
+            "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
+        }
         window = self._context_window_state
         window.last_response_total_tokens = usage.total_tokens
         window.last_usage_history_count = max(

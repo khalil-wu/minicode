@@ -2809,8 +2809,23 @@ class TaskTool(BaseTool):
                 # First delegation per git root sweeps orphaned worktrees left by a
                 # killed process (clean ones removed, changed ones kept). Best-effort.
                 await to_thread_cancel_safe(cleanup_stale_worktrees, parent_workspace_root)
+                import inspect
+
+                wt_kwargs: dict[str, Any] = {}
+                try:
+                    wt_params = inspect.signature(create_agent_worktree).parameters
+                    if "detached" in wt_params:
+                        wt_kwargs["detached"] = True
+                    if "codex_layout" in wt_params:
+                        wt_kwargs["codex_layout"] = True
+                    if "owner_thread_id" in wt_params:
+                        wt_kwargs["owner_thread_id"] = str(
+                            getattr(context, "conversation_id", "") or subagent_id
+                        )
+                except (TypeError, ValueError):
+                    wt_kwargs = {}
                 worktree_creation = asyncio.create_task(asyncio.to_thread(
-                    create_agent_worktree, subagent_id, parent_workspace_root
+                    create_agent_worktree, subagent_id, parent_workspace_root, **wt_kwargs
                 ))
                 try:
                     await asyncio.shield(worktree_creation)

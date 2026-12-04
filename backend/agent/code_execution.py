@@ -178,13 +178,18 @@ class CodeExecutionRuntime:
         await self.store.elicitations.wait_until_clear(self.tool_context.cancel_event)
         # Completed receipts share these buffers with the originating cell;
         # consuming them in either turn must not replay the same output twice.
-        if cell.output_segments:
+        if cell.output_segments and not terminate and cell.status == "running":
             output = cell.output_segments.pop(0)
             reported_status = "running"
             if live_cell is not None and not live_cell.output_segments:
                 live_cell.changed.clear()
         else:
-            output = list(cell.output)
+            output = []
+            if cell.output_segments:
+                for segment in cell.output_segments:
+                    output.extend(segment)
+                cell.output_segments.clear()
+            output.extend(cell.output)
             cell.output.clear()
             reported_status = cell.status
             if live_cell is not None:

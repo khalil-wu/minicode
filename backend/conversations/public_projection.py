@@ -1313,6 +1313,7 @@ def project_public_conversation(
         ("git_sha", 128),
         ("git_origin_url", 4_096),
         ("worktree_path", 4_096),
+        ("worktree_repo_root", 4_096),
         ("parent_conversation_id", 1_024),
         ("attached_to_thread_id", 1_024),
         ("fork_id", 1_024),
@@ -1323,6 +1324,18 @@ def project_public_conversation(
         text = public_text(source.get(key), max_chars=maximum, single_line=maximum <= 1_024)
         if text or key in {"summary", "compaction_summary", "archived_at", "workspace_root", "git_branch", "worktree_path"}:
             projected[key] = text
+    if projected.get("worktree_path") and not projected.get("worktree_repo_root"):
+        try:
+            from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
+
+            derived_repo_root = resolve_managed_worktree_repo_root(
+                projected["worktree_path"],
+                workspace_root=projected.get("workspace_root", ""),
+            )
+            if derived_repo_root:
+                projected["worktree_repo_root"] = public_text(derived_repo_root, max_chars=4_096, single_line=False)
+        except Exception:
+            pass
     for key in ("revision", "message_count"):
         count = _nonnegative_int(source.get(key))
         if count is not None:

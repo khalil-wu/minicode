@@ -931,7 +931,16 @@ class RunCommandTool(BaseTool):
 
         try:
             if native is not None:
-                argv = await _apply_shell_snapshot_to_argv(list(native.command.argv), context, workspace)
+                snapshot_workspace = (
+                    Path(context.workspace_root).expanduser().resolve()
+                    if context is not None and getattr(context, "workspace_root", None)
+                    else (
+                        Path(cwd).expanduser().resolve()
+                        if cwd and not str(cwd).startswith("file:")
+                        else None
+                    )
+                )
+                argv = await _apply_shell_snapshot_to_argv(list(native.command.argv), context, snapshot_workspace)
             else:
                 snapshot_path = await _resolve_shell_snapshot_for_command(context, workspace, shell=shell)
                 argv = command_shell_argv(
@@ -1123,7 +1132,16 @@ class RunCommandTool(BaseTool):
 
         try:
             if native is not None:
-                argv = await _apply_shell_snapshot_to_argv(list(native.command.argv), context, workspace)
+                snapshot_workspace = (
+                    Path(context.workspace_root).expanduser().resolve()
+                    if context is not None and getattr(context, "workspace_root", None)
+                    else (
+                        Path(cwd).expanduser().resolve()
+                        if cwd and not str(cwd).startswith("file:")
+                        else None
+                    )
+                )
+                argv = await _apply_shell_snapshot_to_argv(list(native.command.argv), context, snapshot_workspace)
             else:
                 snapshot_path = await _resolve_shell_snapshot_for_command(context, workspace, shell=shell)
                 argv = command_shell_argv(

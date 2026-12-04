@@ -463,6 +463,59 @@ def managed_worktree_record(path: Path) -> dict | None:
             if canonical_file_path_key(record["path"]) == canonical_file_path_key(path)), None)
 
 
+def resolve_managed_worktree_repo_root(
+    worktree_path: str | Path | None,
+    *,
+    workspace_root: str | Path | None = None,
+) -> str:
+    """Resolve the owning source git repository root for any managed worktree path.
+
+    Handles modern Codex-layout pools (``~/.minicode/worktrees/<bucket>/<repo>``),
+    registered managed worktrees in ``managed-worktrees.json`` (even after the
+    checkout directory has been deleted), legacy ``<repo>/.minicode/worktrees/<id>``,
+    and existing linked git worktrees.
+    """
+    raw = str(worktree_path or "").strip()
+    if not raw or raw.startswith("file:"):
+        return ""
+    try:
+        candidate = Path(raw).expanduser().resolve(strict=False)
+    except OSError:
+        return ""
+    record = managed_worktree_record(candidate)
+    if record is not None:
+        repo_root = str(record.get("repo_root") or "").strip()
+        if repo_root:
+            try:
+                return str(Path(repo_root).expanduser().resolve(strict=False))
+            except OSError:
+                return repo_root
+    if (
+        len(candidate.parents) >= 3
+        and candidate.parent.name == "worktrees"
+        and candidate.parents[1].name == ".minicode"
+    ):
+        return str(candidate.parents[2])
+    if candidate.exists():
+        try:
+            from backend.agent.worktree import find_git_root
+
+            git_root = find_git_root(candidate)
+            if git_root is not None and canonical_file_path_key(git_root) != canonical_file_path_key(candidate):
+                return str(git_root.resolve(strict=False))
+        except Exception:
+            pass
+    ws_raw = str(workspace_root or "").strip()
+    if ws_raw and not ws_raw.startswith("file:"):
+        try:
+            ws_path = Path(ws_raw).expanduser().resolve(strict=False)
+            if canonical_file_path_key(ws_path) != canonical_file_path_key(candidate):
+                return str(ws_path)
+        except OSError:
+            pass
+    return ""
+
+
 def unregister_managed_worktree(path: Path) -> None:
     with file_mutation_locks([MANAGED_WORKTREES_FILE]):
         records = _read_registry()

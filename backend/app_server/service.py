@@ -2432,6 +2432,135 @@ def _parse_extra_skill_roots_params(params: Any) -> list[str]:
     return _validate_list(params.get(field_name), field_name)
 
 
+_RESPONSE_ITEM_TYPES = frozenset({
+    "message",
+    "function_call",
+    "function_call_output",
+    "custom_tool_call",
+    "custom_tool_call_output",
+    "reasoning",
+})
+
+
+def _extract_response_item_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, Mapping):
+                btype = str(block.get("type") or "").strip().lower()
+                if btype in {"input_text", "output_text", "text", "summary_text"} or "text" in block:
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Decode Codex v2 `ResponseItem[]` (or native `LLMMessage` dicts) for `thread/resume.history`.
+
+    Native `LLMMessage` dicts (containing `role` and no Responses item `type`) are
+    preserved verbatim. Codex `ResponseItem` entries (`message`, `function_call`,
+    `function_call_output`, `custom_tool_call`, `custom_tool_call_output`,
+    `reasoning`) are converted into valid `LLMMessage.to_dict()` structures so
+    `sanitize_snapshot_history` never corrupts tool calls or reasoning items into
+    empty `user` messages.
+    """
+    decoded: list[dict[str, Any]] = []
+    for raw in raw_history:
+        item = copy.deepcopy(dict(raw))
+        raw_type = str(item.get("type") or "").strip()
+        if raw_type not in _RESPONSE_ITEM_TYPES:
+            decoded.append(item)
+            continue
+
+        if raw_type == "message":
+            role = str(item.get("role") or "user").strip().lower()
+            if role not in {"system", "developer", "user", "assistant", "tool"}:
+                role = "user"
+            msg: dict[str, Any] = {
+                "role": role,
+                "content": _extract_response_item_text(item.get("content")),
+            }
+            if role == "user":
+                msg["is_user_input"] = True
+            phase = str(item.get("phase") or "").strip()
+            if phase:
+                msg["phase"] = phase
+            if role == "assistant":
+                msg["provider_items"] = [item]
+            decoded.append(msg)
+            continue
+
+        if raw_type in {"function_call", "custom_tool_call"}:
+            call_id = str(item.get("call_id") or item.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:12]}"
+            name = str(item.get("name") or "").strip() or "tool"
+            raw_args = item.get("arguments") if raw_type == "function_call" else item.get("input")
+            parsed_args: dict[str, Any]
+            if isinstance(raw_args, Mapping):
+                parsed_args = dict(raw_args)
+            elif isinstance(raw_args, str):
+                try:
+                    loaded = json.loads(raw_args)
+                    parsed_args = dict(loaded) if isinstance(loaded, Mapping) else {"input": raw_args}
+                except (ValueError, TypeError):
+                    parsed_args = {"input": raw_args}
+            elif raw_args is None:
+                parsed_args = {}
+            else:
+                parsed_args = {"input": raw_args}
+            tool_call = {"id": call_id, "name": name, "arguments": parsed_args}
+            if decoded and decoded[-1].get("role") == "assistant":
+                decoded[-1].setdefault("tool_calls", []).append(tool_call)
+                decoded[-1].setdefault("provider_items", []).append(item)
+            else:
+                decoded.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [tool_call],
+                    "provider_items": [item],
+                })
+            continue
+
+        if raw_type in {"function_call_output", "custom_tool_call_output"}:
+            call_id = str(item.get("call_id") or "").strip()
+            raw_output = item.get("output")
+            output_text = (
+                _extract_response_item_text(raw_output)
+                if isinstance(raw_output, (str, list))
+                else json.dumps(raw_output, ensure_ascii=False)
+                if raw_output is not None
+                else ""
+            )
+            tool_msg: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": output_text,
+            }
+            if item.get("name"):
+                tool_msg["name"] = str(item["name"])
+            decoded.append(tool_msg)
+            continue
+
+        if raw_type == "reasoning":
+            if decoded and decoded[-1].get("role") == "assistant" and not decoded[-1].get("tool_calls"):
+                decoded[-1].setdefault("provider_items", []).append(item)
+            else:
+                decoded.append({
+                    "role": "assistant",
+                    "content": "",
+                    "provider_items": [item],
+                })
+            continue
+    return decoded
+
+
 class AppServerService(AppServerExtendedHandlersMixin):
     """Implements Codex app-server v2 JSON-RPC methods over MiniCode's native backend."""
 
@@ -2556,16 +2685,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
 
     async def _on_mcp_tool_progress(self, _server_name: str, payload: dict[str, Any]) -> None:
+        message = str(payload.get("message") or "").strip()
+        if not message:
+            return
         thread_id = str(payload.get("conversation_id") or "").strip()
         turn_id = str(payload.get("turn_id") or "").strip()
         item_id = str(payload.get("tool_call_id") or payload.get("progressToken") or "").strip()
-        message = str(payload.get("message") or "").strip()
-        if not thread_id or not message:
-            for (active_tid, active_turn_id), _active in list(self._active_turns.items()):
-                thread_id = thread_id or active_tid
-                turn_id = turn_id or active_turn_id
-                break
-        if not thread_id or not message:
+        if not thread_id:
+            # Never cross-route unattributed progress across concurrent turns;
+            # only resolve unambiguously when a single active turn exists.
+            active_items = list(self._active_turns.items())
+            if len(active_items) != 1:
+                return
+            (active_tid, active_turn_id), _active = active_items[0]
+            thread_id = active_tid
+            turn_id = turn_id or active_turn_id
+        if not thread_id:
             return
         await self._notify_thread_subscribers(
             thread_id,
@@ -3473,6 +3608,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._active_turns.clear()
+        if self.mcp_manager is not None:
+            for unreg_name, cb in (
+                ("remove_status_listener", self._on_mcp_status_changed),
+                ("remove_progress_listener", self._on_mcp_tool_progress),
+                ("remove_server_notification_listener", self._on_mcp_server_notification),
+            ):
+                unregister = getattr(self.mcp_manager, unreg_name, None)
+                if callable(unregister):
+                    unregister(cb)
         if self._background_manager is not None:
             if self._owns_background_manager and callable(getattr(self._background_manager, "shutdown", None)):
                 try:
@@ -4286,7 +4430,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_history is not None:
             if not isinstance(raw_history, list) or not all(isinstance(item, Mapping) for item in raw_history):
                 raise JsonRpcError(INVALID_PARAMS, "history must be an array of objects")
-            history_override = [copy.deepcopy(dict(item)) for item in raw_history]
+            history_override = _decode_resume_history_items(raw_history)
 
         settings_updates: dict[str, Any] = {}
         if "serviceTier" in params:
@@ -6607,35 +6751,104 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
                     raise JsonRpcError(INTERNAL_ERROR, f"Context compaction failed: {exc}") from exc
 
-                saved_snapshot = context_builder.export_snapshot()
-                _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
-                summary_text = str(summary or "").strip()
-                _append_compaction_checkpoint(
-                    saved_snapshot,
-                    compaction_id=compact_turn_id,
-                    turn_id=compact_turn_id,
-                    snapshot=pre_compact_snapshot,
-                )
-                now_ms = int(time.time() * 1000)
-                compaction_item = {
-                    "id": compact_turn_id,
-                    "source": "manual",
-                    "status": "completed",
-                    "started_at": started_ms,
-                    "finished_at": now_ms,
-                }
-                committed = await to_thread_cancel_safe(
-                    self.repository.commit_compaction,
-                    tid,
-                    context_snapshot=saved_snapshot,
-                    state="compacted",
-                    summary=summary_text,
-                    expected_revision=record.revision,
-                    compaction_item=compaction_item,
-                    operation_turn_id=compact_turn_id,
-                )
-                if committed is None:
-                    raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
+                try:
+                    saved_snapshot = context_builder.export_snapshot()
+                    _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
+                    summary_text = str(summary or "").strip()
+                    _append_compaction_checkpoint(
+                        saved_snapshot,
+                        compaction_id=compact_turn_id,
+                        turn_id=compact_turn_id,
+                        snapshot=pre_compact_snapshot,
+                    )
+                    now_ms = int(time.time() * 1000)
+                    compaction_item = {
+                        "id": compact_turn_id,
+                        "source": "manual",
+                        "status": "completed",
+                        "started_at": started_ms,
+                        "finished_at": now_ms,
+                    }
+                    committed = await to_thread_cancel_safe(
+                        self.repository.commit_compaction,
+                        tid,
+                        context_snapshot=saved_snapshot,
+                        state="compacted",
+                        summary=summary_text,
+                        expected_revision=record.revision,
+                        compaction_item=compaction_item,
+                        operation_turn_id=compact_turn_id,
+                    )
+                    if committed is None:
+                        raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
+                except JsonRpcError as exc:
+                    if turn_started_emitted:
+                        fail_ms = int(time.time() * 1000)
+                        closed_items: list[dict[str, Any]] = []
+                        if item_started_emitted:
+                            closed_item = {
+                                "id": compact_turn_id,
+                                "type": "contextCompaction",
+                                "startedAtMs": started_ms,
+                                "completedAtMs": fail_ms,
+                            }
+                            closed_items.append(closed_item)
+                            await _notify_compact("item/completed", {
+                                "threadId": tid,
+                                "turnId": compact_turn_id,
+                                "completedAtMs": fail_ms,
+                                "item": closed_item,
+                            })
+                        await _notify_compact("turn/completed", {
+                            "threadId": tid,
+                            "turn": {
+                                "id": compact_turn_id,
+                                "rootTurnId": compact_turn_id,
+                                "items": closed_items,
+                                "itemsView": "full",
+                                "status": "failed",
+                                "error": {"message": exc.message},
+                                "startedAt": started_sec,
+                                "completedAt": fail_ms // 1000,
+                                "durationMs": max(0, fail_ms - started_ms),
+                            },
+                        })
+                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
+                    raise
+                except Exception as exc:
+                    if turn_started_emitted:
+                        fail_ms = int(time.time() * 1000)
+                        closed_items = []
+                        if item_started_emitted:
+                            closed_item = {
+                                "id": compact_turn_id,
+                                "type": "contextCompaction",
+                                "startedAtMs": started_ms,
+                                "completedAtMs": fail_ms,
+                            }
+                            closed_items.append(closed_item)
+                            await _notify_compact("item/completed", {
+                                "threadId": tid,
+                                "turnId": compact_turn_id,
+                                "completedAtMs": fail_ms,
+                                "item": closed_item,
+                            })
+                        await _notify_compact("turn/completed", {
+                            "threadId": tid,
+                            "turn": {
+                                "id": compact_turn_id,
+                                "rootTurnId": compact_turn_id,
+                                "items": closed_items,
+                                "itemsView": "full",
+                                "status": "failed",
+                                "error": {"message": f"Context compaction commit failed: {exc}"},
+                                "startedAt": started_sec,
+                                "completedAt": fail_ms // 1000,
+                                "durationMs": max(0, fail_ms - started_ms),
+                            },
+                        })
+                        await self._notify_thread_status_changed(tid, {"type": "systemError"}, trigger_session=session)
+                    raise JsonRpcError(INTERNAL_ERROR, f"Context compaction commit failed: {exc}") from exc
                 completed_v2_item = {
                     "id": compact_turn_id,
                     "type": "contextCompaction",

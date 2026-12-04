@@ -286,7 +286,14 @@ def resume_agent_worktree(
         expected_base = Path(expected_repo_root).resolve()
         repo_root = (find_git_root(expected_base) or expected_base).resolve()
         path = Path(worktree_path).resolve()
-        if path.name != subagent_id or not is_managed_worktree_path(path, repo_root):
+        if not is_managed_worktree_path(path, repo_root):
+            return None
+        is_codex_bucket_layout = (
+            path.name == repo_root.name
+            and len(path.parent.name) == 4
+            and all(ch in "0123456789abcdef" for ch in path.parent.name.lower())
+        )
+        if path.name != subagent_id and not is_codex_bucket_layout:
             return None
         if not path.is_dir():
             return None

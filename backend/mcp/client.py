@@ -1042,6 +1042,7 @@ class MCPClient:
         self.tool_catalog_cacheable = True
         self._tool_owner_seq = itertools.count(1)
         self._active_tool_request_owners: dict[int, dict[str, Any]] = {}
+        self._progress_token_owners: dict[str, dict[str, Any]] = {}
         self._active_request_tasks: set[asyncio.Task[Any]] = set()
         self._app_request_tasks: set[asyncio.Task[Any]] = set()
         self._app_borrowers = 0
@@ -2141,10 +2142,20 @@ class MCPClient:
         params: dict[str, Any] = {"name": tool_name}
         if arguments is not None:
             params["arguments"] = arguments
-        if request_meta:
-            params["_meta"] = dict(request_meta)
         owner_key = next(self._tool_owner_seq)
-        self._active_tool_request_owners[owner_key] = dict(request_owner or {})
+        meta: dict[str, Any] = dict(request_meta) if request_meta else {}
+        if "progressToken" not in meta or meta.get("progressToken") in (None, ""):
+            tool_call_id = (
+                str(request_owner.get("tool_call_id") or "").strip()
+                if isinstance(request_owner, dict)
+                else ""
+            )
+            meta["progressToken"] = tool_call_id or f"mcp:{self.server_name}:{owner_key}"
+        params["_meta"] = meta
+        progress_token_key = str(meta["progressToken"])
+        owner_snapshot = dict(request_owner or {})
+        self._active_tool_request_owners[owner_key] = owner_snapshot
+        self._progress_token_owners[progress_token_key] = owner_snapshot
         request_task: asyncio.Task[dict[str, Any]] | None = None
         cancel_task: asyncio.Task[bool] | None = None
         owner_token = _request_owner.set(dict(request_owner) if request_owner else None)
@@ -2164,7 +2175,10 @@ class MCPClient:
                     self._app_request_tasks.add(request_task)
                     request_task.add_done_callback(self._app_request_tasks.discard)
                 request_task.add_done_callback(self._active_request_tasks.discard)
-                request_task.add_done_callback(lambda _task: self._active_tool_request_owners.pop(owner_key, None))
+                def _cleanup_owner(_task: Any, _ok: int = owner_key, _ptk: str = progress_token_key) -> None:
+                    self._active_tool_request_owners.pop(_ok, None)
+                    self._progress_token_owners.pop(_ptk, None)
+                request_task.add_done_callback(_cleanup_owner)
                 if isinstance(cancel_event, asyncio.Event):
                     cancel_task = asyncio.create_task(cancel_event.wait())
                     try:
@@ -2669,7 +2683,12 @@ class MCPClient:
                         raw_msg = f"Progress: {prog}/{total}"
                     elif prog is not None:
                         raw_msg = f"Progress: {prog}"
-                owner = self._active_callback_owner() or {}
+                token_raw = notif_params.get("progressToken")
+                owner = (
+                    self._progress_token_owners.get(str(token_raw))
+                    if token_raw is not None
+                    else None
+                ) or self._active_callback_owner() or {}
                 progress_payload = {
                     "server": self.server_name,
                     "progressToken": notif_params.get("progressToken"),
@@ -2779,6 +2798,7 @@ class MCPClient:
         self._closing = True
         self._connected = False
         self._active_tool_request_owners.clear()
+        self._progress_token_owners.clear()
         if isinstance(self._session, _LifecycleClientSession):
             await self._session.cancel_all_server_requests(reason="mcp_elicitation_connection_closed")
         # Drain active requests before closing their transport lifecycle.

@@ -1279,17 +1279,35 @@ def create_workspace_router() -> APIRouter:
     async def git_worktree_snapshots_api(
         conversation_id: str | None = Query(None),
         workspace_root: str = Query(..., min_length=1),
+        worktree_path: str | None = Query(None),
+        repo_root: str | None = Query(None),
         service=Depends(_request_service),
     ) -> WorkspaceGitWorktreeSnapshotsResponse:
         """List pre-deletion worktree snapshots, newest first."""
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_worktree import executor_worktree_action
             return WorkspaceGitWorktreeSnapshotsResponse(**(await executor_worktree_action(service, "snapshots", conversation_id=conversation_id)))
-        root = await asyncio.to_thread(_local_service(service).workspace_root_path)
+        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
+
+        resolved_repo = (
+            Path(repo_root).expanduser().resolve(strict=False)
+            if repo_root and repo_root.strip()
+            else None
+        )
+        if resolved_repo is None:
+            derived = resolve_managed_worktree_repo_root(worktree_path or workspace_root)
+            if derived:
+                resolved_repo = Path(derived)
+        if resolved_repo is not None:
+            root = resolved_repo
+        else:
+            root = await asyncio.to_thread(_local_service(service).workspace_root_path)
         payload = await asyncio.to_thread(
             workspace_git_worktree_snapshots_payload,
             root,
             conversation_id,
+            worktree_path=worktree_path,
+            repo_root=repo_root,
         )
         return WorkspaceGitWorktreeSnapshotsResponse(**payload)
 
@@ -1298,6 +1316,7 @@ def create_workspace_router() -> APIRouter:
         request: WorkspaceGitWorktreeRestoreRequest,
         http_request: Request,
         workspace_root: str = Query(..., min_length=1),
+        repo_root: str | None = Query(None),
         service=Depends(_request_service),
     ) -> WorkspaceGitWorktreeRestoreResponse:
         """Restore a worktree snapshot to a detached worktree."""
@@ -1306,10 +1325,22 @@ def create_workspace_router() -> APIRouter:
             from .executor_commands import workbench_http_request
             return WorkspaceGitWorktreeRestoreResponse(**(await workbench_http_request(http_request,
                 executor_worktree_action(service, "restore", snapshot_id=request.snapshot_id, dest=request.dest))))
+        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
+
+        derived = (
+            str(Path(repo_root).expanduser().resolve(strict=False))
+            if repo_root and repo_root.strip()
+            else resolve_managed_worktree_repo_root(workspace_root)
+        )
+        effective_root = (
+            Path(derived)
+            if derived
+            else await asyncio.to_thread(_local_service(service).workspace_root_path)
+        )
         return WorkspaceGitWorktreeRestoreResponse(
             **(await to_thread_cancel_safe(
                 restore_workspace_git_worktree_snapshot_payload,
-                root=_local_service(service).workspace_root_path(),
+                root=effective_root,
                 snapshot_id=request.snapshot_id,
                 dest=request.dest,
             ))

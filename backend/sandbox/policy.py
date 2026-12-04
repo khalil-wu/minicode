@@ -699,8 +699,18 @@ def _parse_read_only_access(raw: Any) -> tuple[bool, bool, tuple[str, ...]]:
     if isinstance(raw, Mapping):
         kind = str(raw.get("type") or raw.get("mode") or "full_access").strip().lower().replace("_", "-")
         if kind == "restricted":
-            include_defaults = _mapping_bool(raw, "include_platform_defaults", default=True)
-            roots = _string_tuple(raw.get("readable_roots"))
+            if "include_platform_defaults" in raw:
+                include_defaults = _mapping_bool(raw, "include_platform_defaults", default=True)
+            elif "includePlatformDefaults" in raw:
+                include_defaults = _mapping_bool(raw, "includePlatformDefaults", default=True)
+            else:
+                include_defaults = True
+            raw_roots = (
+                raw.get("readable_roots")
+                if "readable_roots" in raw
+                else raw.get("readableRoots")
+            )
+            roots = _string_tuple(raw_roots)
             return True, include_defaults, roots
     return False, False, ()
 

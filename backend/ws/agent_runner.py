@@ -4905,12 +4905,16 @@ class SessionAgentRunnerMixin:
                 run_config = replace(run_config, llm=replace(
                     run_config.llm, reasoning_effort=task_selection["reasoning_effort"],
                 ))
+            has_explicit_service_tier = "service_tier" in task_selection or hasattr(self, "_service_tier_override")
             selected_service_tier = (
                 str(task_selection.get("service_tier") or "").strip().lower()
                 if "service_tier" in task_selection
                 else str(getattr(self, "_service_tier_override", "") or "").strip().lower()
             )
-            if selected_service_tier and selected_service_tier != "default":
+            effective_service_tier = (
+                None if selected_service_tier in {"", "default"} else selected_service_tier
+            )
+            if has_explicit_service_tier or effective_service_tier is not None:
                 from backend.llm.model_request_policy import resolve_model_request_policy
 
                 tier_definition = (
@@ -4924,7 +4928,7 @@ class SessionAgentRunnerMixin:
                         run_config,
                         model=run_model,
                         definition=tier_definition,
-                        root_service_tier=selected_service_tier,
+                        root_service_tier=effective_service_tier,
                     ),
                 )
 
@@ -4936,8 +4940,25 @@ class SessionAgentRunnerMixin:
                 model_runtime=run_model_runtime,
                 conversation_id=conversation.id,
             )
-            if run_config.model_request_policy is not None and hasattr(run_llm, "apply_model_request_policy"):
-                run_llm.apply_model_request_policy(run_config.model_request_policy)
+            if hasattr(run_llm, "apply_model_request_policy"):
+                if run_config.model_request_policy is not None:
+                    run_llm.apply_model_request_policy(run_config.model_request_policy)
+                elif getattr(run_llm, "current_service_tier", lambda: None)() not in {None, "", "default"}:
+                    from backend.llm.model_request_policy import resolve_model_request_policy
+
+                    tier_definition = (
+                        run_model_runtime.get_model(run_provider, run_model)
+                        if run_model_runtime is not None and run_provider and run_model
+                        else None
+                    )
+                    reset_policy = resolve_model_request_policy(
+                        run_config,
+                        model=run_model,
+                        definition=tier_definition,
+                        root_service_tier=None,
+                    )
+                    run_config = replace(run_config, model_request_policy=reset_policy)
+                    run_llm.apply_model_request_policy(reset_policy)
             run_context.active_final_output_json_schema = run_config.model_request_policy.final_output_json_schema if run_config.model_request_policy is not None else None
             run_runtime_model = (
                 run_model_runtime.get_model(run_provider, run_model)

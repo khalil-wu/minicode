@@ -55,8 +55,30 @@ async def _send_git_action_result(
 
 
 def _resolve_git_scope(session, data, *, require_conversation=False):
-    return resolve_command_scope(session, data, require_conversation=require_conversation,
-        require_workspace=True, allow_executor_uri=True)
+    explicit_conv = str(
+        data.get("owner_conversation_id")
+        or data.get("ownerConversationId")
+        or data.get("conversation_id")
+        or ""
+    ).strip()
+    has_explicit_workspace = any(
+        str(data.get(key) or "").strip()
+        for key in ("execution_cwd", "workspace_root", "workspace")
+    )
+    standalone = (
+        not require_conversation
+        and not explicit_conv
+        and has_explicit_workspace
+        and str(data.get("snapshot_generation") or "").strip() == "standalone"
+    )
+    return resolve_command_scope(
+        session,
+        data,
+        require_conversation=require_conversation,
+        require_workspace=True,
+        allow_executor_uri=True,
+        allow_standalone_workspace=standalone,
+    )
 
 
 @asynccontextmanager
@@ -269,12 +291,13 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
                 if not is_git_repo:
                     raise ValueError("Workspace is not a Git repository")
                 state = await repository_state(scope.workspace_root, service)
-                snapshot = begin_snapshot(session, snapshot_owner, source, bool(data.get("hide_whitespace", False)))
+                hide_whitespace = bool(data.get("hide_whitespace", False))
+                snapshot = begin_snapshot(session, snapshot_owner, source, hide_whitespace)
                 if source == "staged":
-                    diff_result = await get_staged_diff(scope.workspace_root, service=service)
+                    diff_result = await get_staged_diff(scope.workspace_root, service=service, hide_whitespace=hide_whitespace)
                     untracked_files = []
                 else:
-                    diff_result = await get_working_tree_diff(scope.workspace_root, service=service)
+                    diff_result = await get_working_tree_diff(scope.workspace_root, service=service, hide_whitespace=hide_whitespace)
                     untracked = await get_untracked_files(scope.workspace_root, service=service)
                     untracked_files = await get_untracked_file_diffs(scope.workspace_root, untracked, service=service) if untracked else []
                 await prepare_snapshot(snapshot, scope.workspace_root, service, diff_result, untracked_files, repo_state=state)

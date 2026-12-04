@@ -171,18 +171,23 @@ async def memory_consolidation_adapter(
         return
 
     if isinstance(llm, AnthropicAdapter) and requested_model and requested_model != getattr(llm, "_model", ""):
-        existing_settings = getattr(llm, "_settings", None)
-        if existing_settings is not None:
-            settings = replace(existing_settings, model=requested_model)
-            adapter = AnthropicAdapter(
-                settings,
-                network_policy=getattr(llm, "_application_network", None),
-            )
-            _apply_consolidation_policy(adapter, requested_model)
-            try:
-                yield adapter
-            finally:
-                await adapter.aclose()
-            return
+        adapter = AnthropicAdapter(
+            api_key=getattr(llm, "_api_key", ""),
+            model=requested_model,
+            small_fast_model=getattr(llm, "_small_fast_model", ""),
+            base_url=getattr(llm, "_base_url", None),
+            max_tokens=getattr(llm, "_max_tokens", 8_000),
+            use_auth_token=bool(getattr(llm, "_use_auth_token", False)),
+            default_headers=getattr(llm, "_default_headers", None),
+            provider_id=getattr(llm, "_provider_id", "anthropic"),
+            proxy_mode=getattr(llm, "_proxy_mode", "inherit"),
+            network_policy=getattr(llm, "_application_network", None),
+        )
+        _apply_consolidation_policy(adapter, requested_model)
+        try:
+            yield adapter
+        finally:
+            await adapter.aclose()
+        return
 
     yield llm

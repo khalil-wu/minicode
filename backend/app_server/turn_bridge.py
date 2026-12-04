@@ -176,7 +176,7 @@ def normalize_sandbox_policy(raw: Any) -> tuple[str, dict[str, Any] | None]:
                         structured[snake] = val
             raw_ro = raw.get("readOnlyAccess") if "readOnlyAccess" in raw else raw.get("read_only_access")
             if raw_ro is not None:
-                structured["read_only_access"] = copy.deepcopy(raw_ro)
+                structured["read_only_access"] = _normalize_read_only_access_payload(raw_ro)
         elif normalized == "read-only":
             if "networkAccess" in raw or "network_access" in raw:
                 val = raw["networkAccess"] if "networkAccess" in raw else raw["network_access"]
@@ -190,7 +190,7 @@ def normalize_sandbox_policy(raw: Any) -> tuple[str, dict[str, Any] | None]:
                 else (raw.get("readOnlyAccess") if "readOnlyAccess" in raw else raw.get("read_only_access"))
             )
             if raw_ro is not None:
-                structured["read_only_access"] = copy.deepcopy(raw_ro)
+                structured["read_only_access"] = _normalize_read_only_access_payload(raw_ro)
         elif normalized == "external-sandbox":
             if "networkAccess" in raw or "network_access" in raw:
                 val = raw["networkAccess"] if "networkAccess" in raw else raw["network_access"]
@@ -202,6 +202,48 @@ def normalize_sandbox_policy(raw: Any) -> tuple[str, dict[str, Any] | None]:
                     else:
                         raise ValueError("sandboxPolicy.networkAccess must be 'enabled' or 'restricted'")
     return normalized, structured
+
+
+def _normalize_read_only_access_payload(raw_ro: Any) -> Any:
+    if raw_ro is None:
+        return None
+    if isinstance(raw_ro, str):
+        return raw_ro
+    if not isinstance(raw_ro, Mapping):
+        raise ValueError("sandboxPolicy.readOnlyAccess must be a string or object")
+    normalized: dict[str, Any] = {}
+    raw_type = str(raw_ro.get("type") or raw_ro.get("mode") or "").strip()
+    if raw_type:
+        normalized["type"] = raw_type
+    if "includePlatformDefaults" in raw_ro or "include_platform_defaults" in raw_ro:
+        val = (
+            raw_ro["includePlatformDefaults"]
+            if "includePlatformDefaults" in raw_ro
+            else raw_ro["include_platform_defaults"]
+        )
+        if not isinstance(val, bool):
+            raise ValueError("sandboxPolicy.readOnlyAccess.includePlatformDefaults must be a boolean")
+        normalized["include_platform_defaults"] = val
+    if "readableRoots" in raw_ro or "readable_roots" in raw_ro:
+        roots = (
+            raw_ro["readableRoots"]
+            if "readableRoots" in raw_ro
+            else raw_ro["readable_roots"]
+        )
+        if not isinstance(roots, list) or not all(isinstance(item, str) and item.strip() for item in roots):
+            raise ValueError("sandboxPolicy.readOnlyAccess.readableRoots must be an array of non-empty strings")
+        normalized["readable_roots"] = [item.strip() for item in roots]
+    for key, value in raw_ro.items():
+        if key not in {
+            "type",
+            "mode",
+            "includePlatformDefaults",
+            "include_platform_defaults",
+            "readableRoots",
+            "readable_roots",
+        }:
+            normalized[key] = copy.deepcopy(value)
+    return normalized
 
 
 def resolve_thread_sandbox_policy(
@@ -1974,6 +2016,7 @@ async def run_thread_turn(
     emitted_diff_event_ids: set[int] = set()
     turn_compaction_checkpoints: list[dict[str, Any]] = []
     thread_total_usage: dict[str, int] | None = None
+    turn_step_usage_emitted = False
     active_turn.session = session
 
     started_messages: set[str] = set()
@@ -3782,7 +3825,7 @@ async def run_thread_turn(
                         "summary": output_text,
                         "isError": is_error,
                     }
-                    if v2_item_type == "fileChange" and not is_error and isinstance(data.get("diff"), Mapping):
+                    if v2_item_type == "fileChange" and isinstance(data.get("diff"), Mapping):
                         call_record["diff"] = copy.deepcopy(dict(data["diff"]))
                     if result_cmd_actions:
                         call_record["commandActions"] = copy.deepcopy(result_cmd_actions)
@@ -3873,9 +3916,40 @@ async def run_thread_turn(
                             target_thread_id=target_tid,
                             force=(src in {"create_goal", "update_goal"}),
                         )
+                elif etype == "context_usage":
+                    live_cb_for_window = getattr(sdk_session, "context_builder", None) if sdk_session is not None else context_builder
+                    raw_step_usage = getattr(live_cb_for_window, "_last_request_usage", None)
+                    if not isinstance(raw_step_usage, Mapping):
+                        used_tokens = int(data.get("used") or 0)
+                        raw_step_usage = {"total_tokens": used_tokens} if used_tokens > 0 else None
+                    if isinstance(raw_step_usage, Mapping):
+                        step_breakdown = _build_token_usage_breakdown(raw_step_usage)
+                        thread_total_usage = _accumulate_token_usage(thread_total_usage, step_breakdown)
+                        turn_step_usage_emitted = True
+                        model_ctx_window: int | None = None
+                        raw_limit = data.get("limit")
+                        if isinstance(raw_limit, (int, float)) and int(raw_limit) > 0:
+                            model_ctx_window = int(raw_limit)
+                        else:
+                            cw_cfg = getattr(live_cb_for_window, "context_window_config", None)
+                            if cw_cfg is not None and getattr(cw_cfg, "model_context_window", None):
+                                model_ctx_window = int(cw_cfg.model_context_window)
+                            elif getattr(live_cb_for_window, "token_budget", None) is not None and getattr(live_cb_for_window.token_budget, "total", None):
+                                model_ctx_window = int(live_cb_for_window.token_budget.total)
+                            elif getattr(model_execution, "model_info", None) is not None and getattr(model_execution.model_info, "context_window", None):
+                                model_ctx_window = int(model_execution.model_info.context_window)
+                        await session.notify("thread/tokenUsage/updated", {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "tokenUsage": {
+                                "total": copy.deepcopy(thread_total_usage),
+                                "last": step_breakdown,
+                                "modelContextWindow": model_ctx_window,
+                            },
+                        })
                 elif etype == "done":
                     usage = data.get("usage")
-                    if isinstance(usage, dict):
+                    if isinstance(usage, dict) and not turn_step_usage_emitted:
                         last_breakdown = _build_token_usage_breakdown(usage)
                         thread_total_usage = _accumulate_token_usage(thread_total_usage, last_breakdown)
                         model_ctx_window: int | None = None

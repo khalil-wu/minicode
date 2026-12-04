@@ -209,6 +209,7 @@ class ConversationSummary:
     git_sha: str = ""
     git_origin_url: str = ""
     worktree_path: str = ""
+    worktree_repo_root: str = ""
     git_isolated: bool = False
     goal: dict[str, Any] = field(default_factory=dict)
     parent_conversation_id: str = ""
@@ -281,6 +282,7 @@ class ConversationSummary:
             git_sha=str(payload.get("git_sha") or ""),
             git_origin_url=str(payload.get("git_origin_url") or ""),
             worktree_path=str(payload.get("worktree_path") or ""),
+            worktree_repo_root=str(payload.get("worktree_repo_root") or ""),
             git_isolated=bool(payload.get("git_isolated") or False),
             goal=dict(payload.get("goal") or {}),
             parent_conversation_id=str(payload.get("parent_conversation_id") or ""),
@@ -348,6 +350,7 @@ class ConversationRecord:
     git_sha: str = ""
     git_origin_url: str = ""
     worktree_path: str = ""
+    worktree_repo_root: str = ""
     git_isolated: bool = False
     goal: dict[str, Any] = field(default_factory=dict)
     parent_conversation_id: str = ""
@@ -402,6 +405,7 @@ class ConversationRecord:
             git_sha=self.git_sha,
             git_origin_url=self.git_origin_url,
             worktree_path=self.worktree_path,
+            worktree_repo_root=self.worktree_repo_root,
             git_isolated=self.git_isolated,
             goal=dict(self.goal or {}),
             parent_conversation_id=self.parent_conversation_id,
@@ -500,6 +504,7 @@ class ConversationRecord:
             git_sha=str(payload.get("git_sha") or ""),
             git_origin_url=str(payload.get("git_origin_url") or ""),
             worktree_path=str(payload.get("worktree_path") or ""),
+            worktree_repo_root=str(payload.get("worktree_repo_root") or ""),
             git_isolated=bool(payload.get("git_isolated") or False),
             goal=dict(payload.get("goal") or {}),
             parent_conversation_id=str(payload.get("parent_conversation_id") or ""),
