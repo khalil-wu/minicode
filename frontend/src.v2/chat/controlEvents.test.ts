@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleControlEvent } from "./controlEvents";
 import { useAppStore } from "../stores";
 import type { ServerEvent } from "../protocol/events";
-import { isDesktop, ptyKillConversation, ptyList, embeddedBrowserCloseConversation, embeddedBrowserList, fsWriteFile } from "../desktop/runtime";
+import { isDesktop, desktop, desktopNotificationConversationVisible, ptyKillConversation, ptyList, embeddedBrowserCloseConversation, embeddedBrowserList, fsWriteFile } from "../desktop/runtime";
 import { sendPromptResponseCommand } from "../protocol/ws-outbox";
 
 vi.mock("../desktop/runtime", () => ({
-  desktop: () => undefined,
+  desktop: vi.fn(() => undefined),
+  desktopNotificationConversationVisible: vi.fn((cid: string, active: string | null, settingsOpen: boolean) => Boolean(cid && cid === active && !settingsOpen)),
   isDesktop: vi.fn(() => false),
   ptyKillConversation: vi.fn(async () => 1),
   ptyList: vi.fn(async () => []),
@@ -676,5 +677,63 @@ describe("handleControlEvent", () => {
 
       conversationId: "conv-other",
     });
+  });
+
+  it("W10UX-11, W9FDR-16 & FE-01: embeds requestId in notification target, emits dot notification when enabled, and records strict diff policies", async () => {
+    const { getDiffReviewApprovalPolicy } = await import("./controlEvents");
+    const { setDotNotificationsEnabled } = await import("./completionNotifications");
+    const notify = vi.fn();
+    vi.mocked(isDesktop).mockReturnValue(true);
+    vi.mocked(desktop).mockReturnValue({ notify, hideNotifications: vi.fn() } as never);
+    vi.mocked(desktopNotificationConversationVisible).mockReturnValue(false);
+    setDotNotificationsEnabled(true);
+    useAppStore.setState({
+      conversationId: "conv-active",
+      conversations: [{ id: "conv-bg", title: "Background review", updatedAt: "2026-10-14" }],
+    });
+    try {
+      handleControlEvent({
+        type: "control_request",
+        request_id: "diff-human-retry-1",
+        conversation_id: "conv-bg",
+        turn_id: "turn-9",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          diff: "@@ -1 +1 @@\n-a\n+b",
+          requires_human_approval: true,
+          is_retry: true,
+          request_digest: "digest-abc",
+        },
+      } as unknown as ServerEvent);
+
+      expect(getDiffReviewApprovalPolicy("diff-human-retry-1")).toMatchObject({
+        requiresHumanApproval: true,
+        isRetry: true,
+        requestDigest: "digest-abc",
+      });
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "permission",
+        requestId: "diff-human-retry-1",
+        turnId: "turn-9",
+        target: expect.objectContaining({
+          kind: "conversation",
+          conversationId: "conv-bg",
+          requestId: "diff-human-retry-1",
+          approvalId: "diff-human-retry-1",
+          turnId: "turn-9",
+          focusPrompt: true,
+        }),
+      }));
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "dot",
+        conversationId: "conv-bg",
+        requestId: "diff-human-retry-1",
+        dotId: "conv-bg:control:diff-human-retry-1",
+      }));
+    } finally {
+      setDotNotificationsEnabled(false);
+      vi.mocked(desktop).mockReturnValue(undefined);
+    }
   });
 });

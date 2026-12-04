@@ -1424,4 +1424,96 @@ describe("useDesktopEvents open actions", () => {
       unsubBrowser();
     }
   });
+
+  it("W10UX-11 & W9FDR-16: notification conversation deep-link dismisses modals, focuses target prompt card, and syncs dotNotifications preference", async () => {
+    const { isDotNotificationsEnabled, setDotNotificationsEnabled } = await import("../chat/completionNotifications");
+    const { openAutomations, useAutomationsPageState } = await import("../lib/automations-navigation");
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => void) | null = null;
+    let emitPrefs: ((prefs: { dotNotifications?: boolean }) => void) | null = null;
+    let emitDot: ((payload: unknown) => void) | null = null;
+    const setMenuState = vi.fn(async () => undefined);
+    const ackDeepLink = vi.fn(async () => true);
+    const switchChat = vi.fn();
+    const originalSwitch = useAppStore.getState().requestConversationSwitch;
+    useAppStore.setState({
+      conversationId: "conv-current",
+      pendingConversationSwitchId: null,
+      settingsOpen: true,
+      modelsOpen: true,
+      projectsOpen: true,
+      requestConversationSwitch: switchChat,
+    });
+    openAutomations();
+    expect(useAutomationsPageState.toString()).toBeTruthy();
+
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: setMenuState },
+        preferences: {
+          get: vi.fn(async () => ({ dotNotifications: true })),
+          onChanged: (cb: (prefs: { dotNotifications?: boolean }) => void) => {
+            emitPrefs = cb;
+            return () => { emitPrefs = null; };
+          },
+        },
+        onDotNotification: (cb: (payload: unknown) => void) => {
+          emitDot = cb;
+          return () => { emitDot = null; };
+        },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    const focusEvents: CustomEvent[] = [];
+    const dotEvents: CustomEvent[] = [];
+    const onPromptFocus = (event: Event) => focusEvents.push(event as CustomEvent);
+    const onDot = (event: Event) => dotEvents.push(event as CustomEvent);
+    window.addEventListener("inline-prompt:focus", onPromptFocus);
+    window.addEventListener("desktop:dot-notification", onDot);
+    try {
+      const view = render(<Harness />);
+      expect(setMenuState).toHaveBeenCalledWith(expect.objectContaining({ activeConversationId: "conv-current" }));
+      await act(async () => { await Promise.resolve(); });
+      expect(isDotNotificationsEnabled()).toBe(true);
+      act(() => emitPrefs?.({ dotNotifications: false }));
+      expect(isDotNotificationsEnabled()).toBe(false);
+      act(() => emitDot?.({ dotId: "dot-1", conversationId: "conv-target" }));
+      expect(dotEvents.at(-1)?.detail).toEqual({ dotId: "dot-1", conversationId: "conv-target" });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-notify-approval",
+          target: { kind: "conversation", conversationId: "conv-target", requestId: "req-approval-9", turnId: "turn-9", focusPrompt: true },
+        });
+      });
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, modelsOpen: false, projectsOpen: false });
+      expect(switchChat).toHaveBeenCalledWith("conv-target");
+      act(() => {
+        useAppStore.setState({ conversationId: "conv-target", pendingConversationSwitchId: null });
+      });
+      expect(focusEvents.at(-1)?.detail).toEqual({
+        conversationId: "conv-target",
+        requestId: "req-approval-9",
+        turnId: "turn-9",
+      });
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-notify-approval");
+      view.unmount();
+    } finally {
+      setDotNotificationsEnabled(false);
+      useAppStore.setState({ requestConversationSwitch: originalSwitch });
+      window.removeEventListener("inline-prompt:focus", onPromptFocus);
+      window.removeEventListener("desktop:dot-notification", onDot);
+    }
+  });
 });

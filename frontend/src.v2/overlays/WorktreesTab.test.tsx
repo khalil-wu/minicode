@@ -713,3 +713,50 @@ it("FE-WORKTREE-PREFERENCE-SAVE-ERROR-RAW: shows localized save errors without l
     errorSpy.mockRestore();
   }
 });
+
+it("SETTINGS-03: shows dirty worktree badge with uncommitted file counts and forces snapshot-before-force-delete confirmation", async () => {
+  const dirtyTree = {
+    ...managedTree,
+    path: "/managed/dirty-tree",
+    has_local_changes: true,
+    changed_file_count: 3,
+    staged_count: 1,
+    unstaged_count: 1,
+    untracked_count: 1,
+  };
+  let trees = [dirtyTree];
+  const postBodies: Array<Record<string, unknown>> = [];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST") {
+      postBodies.push(JSON.parse(String(init.body)));
+      trees = [];
+      return response({ removed: true });
+    }
+    if (url.pathname.endsWith("/managed")) return response({ worktrees: trees });
+    return url.pathname === "/api/settings/worktrees"
+      ? response({ ...preferences, confirm_before_delete: false })
+      : snapshot(url);
+  });
+
+  const view = render(<LanguageProvider locale="zh-CN"><WorktreesTab /></LanguageProvider>);
+  await ready();
+
+  // Visible dirty badge with count on the row
+  const badge = document.querySelector('[data-worktree-dirty="true"]');
+  expect(badge?.textContent).toBe("3 项未提交");
+  expect(badge?.getAttribute("title")).toContain("已暂存 1");
+
+  // Even when confirm_before_delete=false, dirty worktree must require confirmation with count breakdown & no "don't ask again"
+  fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
+  const dialog = await screen.findByRole("dialog", { name: "删除此工作树？" });
+  expect(within(dialog).getByText(/共 3 项未提交更改/)).toBeTruthy();
+  expect(within(dialog).getByText(/先保存恢复快照，再强制删除/)).toBeTruthy();
+  expect(within(dialog).queryByRole("checkbox", { name: "不再询问" })).toBeNull();
+
+  // Confirm strictly sends { path, force: true } matching backend extra="forbid" Pydantic schema
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除工作树", exact: true }));
+  await waitFor(() => expect(screen.queryByText(dirtyTree.path)).toBeNull());
+  expect(postBodies).toEqual([{ path: "/managed/dirty-tree", force: true }]);
+
+  view.unmount();
+});

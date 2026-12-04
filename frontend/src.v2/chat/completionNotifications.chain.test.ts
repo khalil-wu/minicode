@@ -100,4 +100,33 @@ describe("Source completion facts reach the native consumer", () => {
     notifyScheduledCompletions("fixture-real-workspace", [{ ...run, id: "next-real-run", message_id: "next-real-message" }]);
     expect(native.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: "next-real-message", body: "Actual final answer" }));
   });
+
+  it("W9FDR-16: emits kind='dot' notification when dotNotifications preference is enabled for a background conversation", async () => {
+    const { setDotNotificationsEnabled } = await import("./completionNotifications");
+    setDotNotificationsEnabled(true);
+    try {
+      useAppStore.setState({
+        conversationId: "active-other",
+        conversations: [
+          { id: "active-other", title: "Active chat", updatedAt: "2026-10-14" },
+          { id: "actual-owner", title: "Background task", updatedAt: "2026-10-14" },
+        ],
+      });
+      done(notice({ body: "Background finished" }));
+      expect(native.notify).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "completion",
+        target: { kind: "conversation", conversationId: "actual-owner" },
+      }));
+      expect(native.notify).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "dot",
+        conversationId: "actual-owner",
+        dotId: "actual-owner:completion:actual-turn",
+        title: "Background task",
+        body: "Background finished",
+        conversationVisible: false,
+      }));
+    } finally {
+      setDotNotificationsEnabled(false);
+    }
+  });
 });

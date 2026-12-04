@@ -36,6 +36,7 @@ import { projectExecutionRoot, projectOwnsWorkspace } from "../lib/project-regis
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archiveConversation";
+import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
 import { EraserBadge } from "../lib/codex-source-icons";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
@@ -338,21 +339,179 @@ export const ConversationsTab = memo(function ConversationsTab({
     try { return await mutateSections(path, body, method); }
     catch (error) { pushToast(String(error), "error"); return undefined; }
   }, [mutateSections]);
+  const undoActionToast = useCallback((id: string) => ({
+    id,
+    label: locale === "en-US" ? "Undo" : "撤销",
+    onClick: () => { dispatchQueuedMessageHistory("undo"); },
+  }), [locale]);
   const editSection = useCallback(async (section?: SidebarSection, threadId?: string) => {
     const name = await showPrompt({ title: tr(section ? "编辑分组" : "新建分组"), message: tr("按你的方式组织聊天和项目"),
       defaultValue: section?.name ?? "", placeholder: tr("分组名称"), allowEmpty: !section,
       confirmLabel: tr(section ? "保存" : "创建分组") });
     if (name === null) return;
+    const isEn = locale === "en-US";
+    const resolvedName = name.trim() || tr("新建分组");
     try {
+      const previousSectionId = threadId ? (sectionByThread.get(threadId) ?? null) : null;
       const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : "/sections",
-        { name: name.trim() || tr("新建分组"), ...(!section && threadId && sectionByThread.has(threadId)
-          ? { after_section_id: sectionByThread.get(threadId) } : {}) }, section ? "PATCH" : "POST");
+        { name: resolvedName, ...(!section && threadId && previousSectionId
+          ? { after_section_id: previousSectionId } : {}) }, section ? "PATCH" : "POST");
       if (threadId) await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: result.section.id });
+      if (section) {
+        const previousName = section.name;
+        if (previousName !== resolvedName) {
+          recordAppUndo({
+            ownerId: `section:rename:${section.id}`,
+            expiresAfterMs: 60_000,
+            switchToOwnerOnRestore: false,
+            undoToast: isEn ? `Restored section "${previousName}"` : `已恢复分组名称「${previousName}」`,
+            redoToast: isEn ? `Renamed section to "${resolvedName}"` : `已重命名分组为「${resolvedName}」`,
+            undo: async () => { await mutateSections(`/sections/${section.id}`, { name: previousName }, "PATCH"); },
+            redo: async () => { await mutateSections(`/sections/${section.id}`, { name: resolvedName }, "PATCH"); },
+          });
+        }
+      } else if (result?.section?.id) {
+        let currentSectionId = result.section.id;
+        const afterSectionId = threadId && previousSectionId ? previousSectionId : undefined;
+        recordAppUndo({
+          ownerId: `section:create:${currentSectionId}`,
+          expiresAfterMs: 60_000,
+          switchToOwnerOnRestore: false,
+          undoToast: isEn ? `Removed section "${resolvedName}"` : `已撤销新建分组「${resolvedName}」`,
+          redoToast: isEn ? `Recreated section "${resolvedName}"` : `已重新创建分组「${resolvedName}」`,
+          undo: async () => {
+            if (threadId) {
+              await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: previousSectionId });
+            }
+            await mutateSections(`/sections/${currentSectionId}`, undefined, "DELETE");
+          },
+          redo: async () => {
+            const recreated = await mutateSections<{ section: SidebarSection }>("/sections", {
+              name: resolvedName,
+              ...(afterSectionId ? { after_section_id: afterSectionId } : {}),
+            }, "POST");
+            currentSectionId = recreated.section.id;
+            if (threadId) {
+              await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: currentSectionId });
+            }
+          },
+        });
+      }
     } catch (error) { pushToast(String(error), "error"); }
-  }, [mutateSections, sectionByThread, tr]);
+  }, [locale, mutateSections, sectionByThread, tr]);
+  const removeSection = useCallback(async (id: string) => {
+    const index = sections.findIndex(item => item.id === id);
+    const snapshot = index >= 0 ? sections[index] : null;
+    const afterSectionId = index > 0 ? sections[index - 1]?.id ?? null : null;
+    const removed = await sectionAction(`/sections/${id}`, undefined, "DELETE");
+    if (removed === undefined || !snapshot) return;
+    const isEn = locale === "en-US";
+    let restoredSectionId: string | null = null;
+    recordAppUndo({
+      ownerId: `section:delete:${snapshot.id}`,
+      expiresAfterMs: 60_000,
+      switchToOwnerOnRestore: false,
+      undoToast: isEn ? `Restored section "${snapshot.name}"` : `已恢复分组「${snapshot.name}」`,
+      redoToast: isEn ? `Removed section "${snapshot.name}"` : `已重新移除分组「${snapshot.name}」`,
+      undo: async () => {
+        const created = await mutateSections<{ section: SidebarSection }>("/sections", {
+          name: snapshot.name,
+          ...(snapshot.appearance ? { appearance: snapshot.appearance } : {}),
+          ...(afterSectionId ? { after_section_id: afterSectionId } : {}),
+        }, "POST");
+        restoredSectionId = created.section.id;
+        for (const itemKey of snapshot.item_keys) {
+          if (itemKey.startsWith("thread:")) {
+            await mutateSections("/sections/move", { kind: "thread", id: itemKey.slice(7), section_id: restoredSectionId });
+          } else if (itemKey.startsWith("project:")) {
+            await mutateSections("/sections/move", { kind: "project", id: itemKey.slice(8), section_id: restoredSectionId });
+          }
+        }
+      },
+      redo: async () => {
+        if (!restoredSectionId) return;
+        await mutateSections(`/sections/${restoredSectionId}`, undefined, "DELETE");
+        restoredSectionId = null;
+      },
+    });
+    pushToast(
+      isEn ? `Removed section "${snapshot.name}"` : `已移除分组「${snapshot.name}」`,
+      "info",
+      5000,
+      undoActionToast(`section-remove-${snapshot.id}`),
+    );
+  }, [locale, mutateSections, sectionAction, sections, undoActionToast]);
   const moveToSection = useCallback((id: string, sectionId: string | null) => {
-    void sectionAction("/sections/move", { kind: "thread", id, section_id: sectionId });
-  }, [sectionAction]);
+    const previousSectionId = sectionByThread.get(id) ?? null;
+    if (previousSectionId === sectionId) return;
+    const previousSection = previousSectionId ? sections.find(item => item.id === previousSectionId) : undefined;
+    const itemKey = `thread:${id}`;
+    const prevIdx = previousSection ? previousSection.item_keys.indexOf(itemKey) : -1;
+    const previousBeforeKey = prevIdx >= 0 ? (previousSection?.item_keys[prevIdx + 1] ?? null) : null;
+    const isEn = locale === "en-US";
+    void sectionAction("/sections/move", { kind: "thread", id, section_id: sectionId }).then(result => {
+      if (result === undefined) return;
+      recordAppUndo({
+        ownerId: `section:move:${id}`,
+        expiresAfterMs: 60_000,
+        switchToOwnerOnRestore: false,
+        undoToast: isEn ? "Restored chat section" : "已恢复聊天分组",
+        redoToast: isEn ? "Moved chat back to section" : "已重新移动聊天分组",
+        undo: async () => {
+          await mutateSections("/sections/move", {
+            kind: "thread",
+            id,
+            section_id: previousSectionId,
+            ...(previousSectionId && previousBeforeKey ? { before_item_key: previousBeforeKey } : {}),
+          });
+        },
+        redo: async () => {
+          await mutateSections("/sections/move", { kind: "thread", id, section_id: sectionId });
+        },
+      });
+    });
+  }, [locale, mutateSections, sectionAction, sectionByThread, sections]);
+  const moveItemAcrossSections = useCallback(async (
+    movedKey: string,
+    fromSectionId: string,
+    toSectionId: string,
+    beforeKey: string | null,
+  ): Promise<boolean> => {
+    const kind = movedKey.startsWith("project:") ? "project" : movedKey.startsWith("thread:") ? "thread" : null;
+    if (!kind) return false;
+    const rawId = kind === "project" ? movedKey.slice(8) : movedKey.slice(7);
+    const sourceSection = sections.find(item => item.id === fromSectionId);
+    const prevIdx = sourceSection ? sourceSection.item_keys.indexOf(movedKey) : -1;
+    const previousBeforeKey = prevIdx >= 0 ? (sourceSection?.item_keys[prevIdx + 1] ?? null) : null;
+    const targetPayload = {
+      kind,
+      id: rawId,
+      section_id: toSectionId,
+      ...(beforeKey ? { before_item_key: beforeKey } : {}),
+    };
+    const result = await sectionAction("/sections/move", targetPayload);
+    if (result === undefined) return false;
+    const isEn = locale === "en-US";
+    recordAppUndo({
+      ownerId: `section:dnd:${movedKey}`,
+      expiresAfterMs: 60_000,
+      switchToOwnerOnRestore: false,
+      undoToast: isEn ? "Restored previous section" : "已撤销跨分组移动",
+      redoToast: isEn ? "Moved item back across sections" : "已重新跨分组移动",
+      undo: async () => {
+        await mutateSections("/sections/move", {
+          kind,
+          id: rawId,
+          section_id: fromSectionId,
+          ...(previousBeforeKey ? { before_item_key: previousBeforeKey } : {}),
+        });
+      },
+      redo: async () => {
+        await mutateSections("/sections/move", targetPayload);
+      },
+    });
+    return true;
+  }, [locale, mutateSections, sectionAction, sections]);
   const createSectionForThread = useCallback((id: string) => { void editSection(undefined, id); }, [editSection]);
 
   useEffect(() => {
@@ -655,10 +814,36 @@ export const ConversationsTab = memo(function ConversationsTab({
       break;
     }
     const results = await Promise.all(targetIds.map(id => setConversationArchived(id, true)
-      .then(result => wsOutbox.commandResultSucceeded(result), () => false)));
-    const archived = results.filter(Boolean).length;
-    if (archived === count) pushToast(tr("已归档 {count} 个优先聊天", { count: archived }), "success");
-    else pushToast(tr("已归档 {successCount} 个优先聊天；{failedCount} 个无法归档", { successCount: archived, failedCount: count - archived }), "warning");
+      .then(result => ({ id, ok: wsOutbox.commandResultSucceeded(result) }), () => ({ id, ok: false }))));
+    const archivedIds = results.filter(item => item.ok).map(item => item.id);
+    const archived = archivedIds.length;
+    const isEn = locale === "en-US";
+    if (archivedIds.length > 0) {
+      recordAppUndo({
+        ownerId: `batch-archive:priority:${archivedIds[0]}`,
+        expiresAfterMs: 60_000,
+        switchToOwnerOnRestore: false,
+        undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档聊天`,
+        redoToast: isEn ? `Re-archived ${archivedIds.length} chats` : `已重新归档 ${archivedIds.length} 个聊天`,
+        undo: async () => {
+          const restored = await Promise.all(archivedIds.map(id => setConversationArchived(id, false)
+            .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
+          if (restored.some(ok => !ok)) {
+            throw new Error(tr("无法取消归档聊天，请重试。"));
+          }
+        },
+        redo: async () => {
+          const rearchived = await Promise.all(archivedIds.map(id => setConversationArchived(id, true)
+            .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
+          if (rearchived.some(ok => !ok)) {
+            throw new Error(tr("聊天操作未完成，请重试。"));
+          }
+        },
+      });
+    }
+    const toastAction = archivedIds.length > 0 ? undoActionToast("undo-priority-archive") : undefined;
+    if (archived === count) pushToast(tr("已归档 {count} 个优先聊天", { count: archived }), "success", 5000, toastAction);
+    else pushToast(tr("已归档 {successCount} 个优先聊天；{failedCount} 个无法归档", { successCount: archived, failedCount: count - archived }), "warning", 5000, toastAction);
   };
   const conversationsById = useMemo(
     () => new Map(conversations.map((conversation) => [conversation.id, conversation])),
@@ -1168,16 +1353,44 @@ export const ConversationsTab = memo(function ConversationsTab({
       >
         {!activityView && <SidebarSections sections={sections} collapsed={collapsedGroups} onToggle={toggleGroup}
           onNew={() => { void editSection(); }} onEdit={section => { void editSection(section); }}
-          onRemove={id => { void sectionAction(`/sections/${id}`, undefined, "DELETE"); }}
+          onRemove={id => { void removeSection(id); }}
           onRead={section => { void sectionThreads(section).then(threads => {
             for (const thread of threads) if (thread.readState) setReadState(thread.id, false, thread.readState.revision);
           })
             .catch(error => pushToast(error instanceof Error ? error.message : String(error), "error")); }}
           onArchive={section => { void (async () => {
             if (!await showConfirm({ title: tr("归档分组中的聊天？"), message: section.name, confirmLabel: tr("归档") })) return;
+            const archivedIds: string[] = [];
             for (const thread of await sectionThreads(section)) {
               const result = await setConversationArchived(thread.id, true);
               if (!wsOutbox.commandResultSucceeded(result)) throw new Error(result.message);
+              archivedIds.push(thread.id);
+            }
+            if (archivedIds.length > 0) {
+              const isEn = locale === "en-US";
+              recordAppUndo({
+                ownerId: `batch-archive:section:${section.id}`,
+                expiresAfterMs: 60_000,
+                switchToOwnerOnRestore: false,
+                undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档聊天`,
+                redoToast: isEn ? `Re-archived ${archivedIds.length} chats` : `已重新归档 ${archivedIds.length} 个聊天`,
+                undo: async () => {
+                  const restored = await Promise.all(archivedIds.map(id => setConversationArchived(id, false)
+                    .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
+                  if (restored.some(ok => !ok)) throw new Error(tr("无法取消归档聊天，请重试。"));
+                },
+                redo: async () => {
+                  const rearchived = await Promise.all(archivedIds.map(id => setConversationArchived(id, true)
+                    .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
+                  if (rearchived.some(ok => !ok)) throw new Error(tr("聊天操作未完成，请重试。"));
+                },
+              });
+              pushToast(
+                isEn ? `Archived ${archivedIds.length} chats from "${section.name}"` : `已归档「${section.name}」中的 ${archivedIds.length} 个聊天`,
+                "success",
+                5000,
+                undoActionToast(`undo-section-archive-${section.id}`),
+              );
             }
           })().catch(error => pushToast(String(error), "error")); }}
           onNewChat={section => {
@@ -1195,7 +1408,7 @@ export const ConversationsTab = memo(function ConversationsTab({
             return match ? renderWorkspaceGroup(match.projectKey, match.group, match.conversations, binding) : null;
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
-          })) !== undefined} />}
+          })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
         {activityView && filtered.length === 0 && <div className="mc-sidebar-activity-empty">{tr("暂无需要关注的聊天")}</div>}
         {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame label={tr("已固定")} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}>
