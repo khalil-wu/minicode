@@ -85,6 +85,7 @@ class ToolBatchRunner:
                     name=batch_name,
                     start_ms=started_ms,
                     end_ms=end_ms,
+                    parent_span_id=trace.root_span_id,
                 )
 
         return _traced_run()

@@ -14,6 +14,7 @@ import logging
 import os
 import time
 from typing import Any
+from uuid import uuid4
 
 logger = logging.getLogger("backend.agent.turn_trace")
 
@@ -27,13 +28,9 @@ def _otlp_traces_enabled() -> bool:
     try:
         from backend.agent.otlp_exporter import resolve_otlp_endpoint
 
-        if resolve_otlp_endpoint("traces"):
-            return True
+        return bool(resolve_otlp_endpoint("traces"))
     except Exception:
-        pass
-    return bool(
-        (os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip()
-    )
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,11 +213,54 @@ def compute_critical_path_timing(spans: Sequence[CriticalPathSpan]) -> CriticalP
 class TurnTrace:
     def __init__(self, label: str) -> None:
         self.label = label
+        self.trace_id = uuid4().hex
         self.started = time.monotonic()
         self.started_epoch_ns = time.time_ns()
         self.last = self.started
+        self.root_span_id = f"turn_root:{label}"
         self._marks: list[tuple[str, float]] = []
         self._spans: list[CriticalPathSpan] = []
+
+    def traceparent(self, span_id: str | None = None) -> str:
+        from backend.agent.otlp_exporter import format_traceparent
+
+        return format_traceparent(self.trace_id, span_id or self.root_span_id)
+
+    def root_span(self, *, end_ms: float | None = None) -> CriticalPathSpan:
+        resolved_end = (
+            round(max(0.0, float(end_ms)), 3)
+            if end_ms is not None
+            else round(max(0.0, (time.monotonic() - self.started) * 1000.0), 3)
+        )
+        return CriticalPathSpan(
+            span_id=self.root_span_id,
+            kind="turn",
+            name=self.label,
+            start_ms=0.0,
+            end_ms=resolved_end,
+        )
+
+    def start_llm_attempt(self, iteration_id: str, attempt_index: int, llm: Any) -> tuple[str, Any]:
+        span_id = f"llm:{iteration_id}:attempt:{attempt_index}"
+        start_ms = round(max(0.0, (time.monotonic() - self.started) * 1000.0), 3)
+        recorded = False
+
+        def finish() -> None:
+            nonlocal recorded
+            if recorded:
+                return
+            recorded = True
+            model_label = str(getattr(llm, "model", "") or getattr(getattr(llm, "_settings", None), "model", "") or "provider")
+            self.record_span(
+                span_id,
+                kind="llm",
+                name=f"llm:{model_label}",
+                start_ms=start_ms,
+                end_ms=round(max(start_ms, (time.monotonic() - self.started) * 1000.0), 3),
+                parent_span_id=self.root_span_id,
+            )
+
+        return span_id, finish
 
     def mark(self, name: str) -> None:
         if not ENABLED:

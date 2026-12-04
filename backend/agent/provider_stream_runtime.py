@@ -73,6 +73,7 @@ async def stream_provider_response(
     request_completed = False
     model_hooks = ModelRequestHooks.for_turn(context_builder, tool_context)
     trace = turn_trace_shared(f"turn[{getattr(tool_context, 'conversation_id', '') or ''}]")
+    end_llm_span: Callable[[], None] | None = None
 
     def settle_attempt_usage(raw: dict[str, Any] | None = None) -> None:
         record_provider_attempt_usage(llm=llm, provider_attempt=provider_attempt, stream_state=stream_state,
@@ -91,6 +92,7 @@ async def stream_provider_response(
             thinking_chars = 0
             visible_text_sanitizer = ThinkingStreamSanitizer()
             budget_runtime.ensure_started()
+            attempt_span_id, end_llm_span = trace.start_llm_attempt(iteration_id_value, stream_attempt, llm)
             trace.mark("attempt.dispatch")
             provider_attempt = await turn_kernel.start_provider_attempt(
                 iteration_id=iteration_id_value, retry_index=stream_attempt, started_at=epoch_ms(), max_retries=max_retries, progress_id=provider_progress_key,
@@ -102,6 +104,7 @@ async def stream_provider_response(
             request_metadata = build_provider_attempt_metadata(
                 llm_request_metadata, context_builder=context_builder, run_context=tool_context.run_context, run_record=turn_kernel.run_record,
             )
+            request_metadata.setdefault("traceparent", trace.traceparent(attempt_span_id))
             trace.mark("request.dispatch")
             stream_iter = safe_stream_chat_with_request_metadata(llm, messages, tools=tool_schemas, metadata=request_metadata).__aiter__()
             stream_read_context = copy_context()
@@ -256,6 +259,7 @@ async def stream_provider_response(
                         rebuild_context_and_retry = True
                     break
 
+            end_llm_span()
             await _close_stream()
             if should_retry and not rebuild_context_and_retry: continue
             break
@@ -283,6 +287,7 @@ async def stream_provider_response(
         ):
             yield event
     finally:
+        if end_llm_span is not None: end_llm_span()
         model_hooks.abandon(completed=request_completed, usage=usage, reported=provider_attempt is not None and provider_attempt.usage_reported)
         if tool_stream is not None: await tool_stream.abort_deferred()
         settle_attempt_usage()

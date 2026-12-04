@@ -364,26 +364,25 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 raise HTTPException(409, {"message": "File has changed on disk.", "path": self.display(target),
                     "expected_hash": expected_hash, "actual_hash": actual, **self.identity(target)})
             encoded = content.encode("utf-8")
-            if (
-                not self.context.turn_environment.is_remote
-                and current is not None
-                and current != content
-            ):
-                try:
-                    from .timeline import record_file_snapshot
-
-                    record_file_snapshot(
-                        Path(self.cwd.native),
-                        self.display(target),
-                        current,
-                        source="save",
-                    )
-                except Exception:
-                    pass
             if launch_write:
                 await self._write_launch_config_bytes(target, encoded, exists=info is not None)
             else:
                 await self.write_bytes(target, encoded)
+            if not self.context.turn_environment.is_remote:
+                try:
+                    from .timeline import record_file_snapshot
+
+                    ws_root = Path(self.cwd.native)
+                    rel_path = self.display(target)
+
+                    def _record_local_snapshots() -> None:
+                        if current is not None and current != content:
+                            record_file_snapshot(ws_root, rel_path, current, source="before_save")
+                        record_file_snapshot(ws_root, rel_path, content, source="save")
+
+                    await asyncio.to_thread(_record_local_snapshots)
+                except Exception:
+                    pass
             return self.file_payload(target, content, await self.metadata(target))
 
     async def path_payload(self, path):

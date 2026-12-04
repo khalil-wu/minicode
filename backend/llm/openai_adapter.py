@@ -1093,6 +1093,12 @@ def _responses_identity_headers(
         value = _valid_http_header_value(metadata.get(header_name))
         if value is not None:
             headers[header_name] = value
+    traceparent = _valid_http_header_value(metadata.get("ws_request_header_traceparent"))
+    if traceparent is not None:
+        headers["traceparent"] = traceparent
+    tracestate = _valid_http_header_value(metadata.get("ws_request_header_tracestate"))
+    if tracestate is not None:
+        headers["tracestate"] = tracestate
     return headers
 
 
@@ -3673,6 +3679,11 @@ class OpenAIAdapter(LLMAdapter):
             and bool(metadata.get("_concurrent_reasoning_summaries"))
         )
         request_metadata = sanitize_llm_request_metadata(metadata)
+        if metadata is not None:
+            for _trace_key in ("traceparent", "tracestate", "ws_request_header_traceparent", "ws_request_header_tracestate"):
+                _trace_val = str(metadata.get(_trace_key) or "").strip()
+                if _trace_val and _trace_key not in request_metadata:
+                    request_metadata[_trace_key] = _trace_val
         if metadata is not None and "_source_responses_metadata" in metadata:
             request_metadata["_source_responses_metadata"] = metadata["_source_responses_metadata"]
         internal_source = metadata.get("internal_session_source") if metadata is not None else None

@@ -4406,18 +4406,21 @@ class AgentRuntime:
             "turn_id": str(turn_id),
             **summary_data,
         }
+        batched = False
         with self._metric_batch_guard:
             batch = self._metric_batch
             if batch is not None:
                 batch.append(payload)
-                return payload
-        self._append_metrics([payload])
+                batched = True
+        if not batched:
+            self._append_metrics([payload])
         if extracted_spans:
             try:
                 from backend.agent.otlp_exporter import schedule_otlp_traces_export
 
                 schedule_otlp_traces_export(
                     extracted_spans,
+                    trace_id=getattr(summary, "trace_id", None) or (f"{conversation_id}:{turn_id}" if (conversation_id or turn_id) else None),
                     attributes={"conversation_id": str(conversation_id), "turn_id": str(turn_id)},
                     base_epoch_ns=getattr(summary, "started_epoch_ns", None),
                 )

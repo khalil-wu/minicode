@@ -471,8 +471,10 @@ def create_workspace_router() -> APIRouter:
     @router.post("/tests/run")
     async def workspace_tests_run_api(
         request: WorkspaceTestRunRequest,
+        workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace test execution is unavailable.")
         from .test_discovery import run_workspace_test
@@ -510,8 +512,10 @@ def create_workspace_router() -> APIRouter:
     @router.post("/debug/launch")
     async def workspace_debug_launch_api(
         request: WorkspaceDebugLaunchRequest,
+        workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
         from .dap_debugger import get_dap_session_manager

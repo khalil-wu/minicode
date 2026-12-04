@@ -999,7 +999,14 @@ class TurnKernel:
             return
         trace = turn_trace_pop(f"turn[{conv_id}]")
         if trace is not None and trace._spans and isinstance(getattr(self, "runtime", None), AgentRuntime):
-            self.runtime.record_turn_critical_path(trace)
+            turn_id = str(getattr(state, "turn_id", "") or getattr(self.run_record, "turn_id", "") or self.run_record.run_id or "")
+            otlp_spans = [trace.root_span(), *trace._spans]
+            self.runtime.record_turn_critical_path(
+                conversation_id=conv_id,
+                turn_id=turn_id,
+                summary=trace,
+                spans=otlp_spans,
+            )
 
     def finalize_checkpoint(
         self,

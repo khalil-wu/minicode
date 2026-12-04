@@ -64,6 +64,8 @@ _LOCAL_REQUEST_METADATA_KEYS = {
     "internal_session_source",
     "parent_response_id",
     "prompt_cache_skip_write",
+    "traceparent",
+    "tracestate",
     # Prompt-cache fork fields are fixed, hash-only diagnostics produced by
     # the loop. They must survive the general 16-pair trace budget even when
     # a child request also carries the full canonical routing projection.

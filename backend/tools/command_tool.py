@@ -544,7 +544,11 @@ class RunCommandTool(BaseTool):
             roots = tuple(ExecutorPath.parse(root, platform_os=scope.platform_os) for root in scope.workspace_root_uris)
             from backend.tools.command_support import apply_optional_credential_masking
 
-            masked_env = apply_optional_credential_masking(dict(env), environment.config)
+            masked_env = (
+                dict(env)
+                if getattr(environment, "is_remote", False)
+                else apply_optional_credential_masking(dict(env), environment.config)
+            )
             policy = EnvironmentCommandPolicy(replace(scope, cwd_uri=cwd_path.uri), environment,
                 environment.config.shell_environment_policy, masked_env, timeout, permission.allow_unsandboxed_commands)
         else:

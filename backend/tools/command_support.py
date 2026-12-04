@@ -380,14 +380,16 @@ def apply_optional_credential_masking(
     broker: Any = None,
     proxy_url: str = "",
     start_proxy: bool = True,
+    is_remote: bool = False,
 ) -> dict[str, str]:
     """Mask configured credentials in child env and attach live loopback proxy when enabled."""
-    if not getattr(config, "enable_network_credential_masking", False):
+    if is_remote or not getattr(config, "enable_network_credential_masking", False):
         return env
     from backend.network.credential_broker import (
         CredentialBroker,
+        _extract_policy_allowed_hosts,
         build_rules_from_config,
-        ensure_credential_masking_proxy,
+        ensure_credential_masking_proxy_session,
         prepare_masked_process_env,
     )
 
@@ -398,12 +400,22 @@ def apply_optional_credential_masking(
             return env
         active_broker = CredentialBroker(rules)
     resolved_proxy_url = proxy_url
+    ca_cert_path = ""
     if not resolved_proxy_url and start_proxy:
-        resolved_proxy_url = ensure_credential_masking_proxy(active_broker)
+        policy_allowed = _extract_policy_allowed_hosts(config)
+        resolved_proxy_url, bound_broker, ca_cert_path = ensure_credential_masking_proxy_session(
+            active_broker,
+            policy_allowed_hosts=policy_allowed,
+        )
+        # Always bind the child process's dummy tokens to the exact broker held
+        # by the cached proxy so 2nd+ commands never hit mismatched placeholders.
+        if bound_broker is not None:
+            active_broker = bound_broker
     return prepare_masked_process_env(
         env,
         broker=active_broker,
         proxy_url=resolved_proxy_url,
+        ca_cert_path=ca_cert_path,
         mask_inherited=True,
     )
 
@@ -414,7 +426,11 @@ def current_terminal_policy(context: Any) -> SandboxPolicy:
         from backend.permissions.grants import current_granted_permissions
 
         scope = context.permission.environment_scope.with_additional_permissions(current_granted_permissions(context))
-        env_overrides = apply_optional_credential_masking({}, context.turn_environment.config)
+        env_overrides = apply_optional_credential_masking(
+            {},
+            context.turn_environment.config,
+            is_remote=bool(getattr(context.turn_environment, "is_remote", False)),
+        )
         return EnvironmentCommandPolicy(scope, context.turn_environment,
             context.turn_environment.config.shell_environment_policy, env_overrides, None, context.permission.allow_unsandboxed_commands)
     from backend.sandbox.policy import sandbox_policy_for_permission_context

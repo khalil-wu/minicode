@@ -40,6 +40,11 @@ async def _executor_git_marker_exists(service, marker: str) -> bool:
 
 
 async def _executor_rebase_in_progress(service) -> bool:
+    # Git-native check works identically in normal repos, linked worktrees, and subdirectories
+    # without needing sandbox filesystem metadata read access to external .git/worktrees dirs.
+    _, head_code, _ = await _git(service, "rev-parse", "--verify", "-q", "REBASE_HEAD", allow_failure=True)
+    if head_code == 0:
+        return True
     merge_exists, apply_exists = await asyncio.gather(
         _executor_git_marker_exists(service, "rebase-merge"),
         _executor_git_marker_exists(service, "rebase-apply"),
@@ -121,7 +126,25 @@ async def executor_delivery_action(service, request):
         raise HTTPException(409, "当前文件夹没有 Git 仓库。")
     if request.expected_branch != status["branch"]:
         raise HTTPException(409, "当前分支已经变化，请刷新后再操作。")
-    scope = await executor_git_write_scope(service)
+    worktree_mutating_actions = {
+        "branch",
+        "commit",
+        "stash_push",
+        "stash_apply",
+        "stash_pop",
+        "cherry_pick",
+        "cherry_pick_continue",
+        "cherry_pick_abort",
+        "rebase_start",
+        "rebase_continue",
+        "rebase_abort",
+        "rebase_skip",
+        "reset",
+    }
+    scope = await executor_git_write_scope(
+        service,
+        write_paths=(service.cwd,) if request.action in worktree_mutating_actions else (),
+    )
     if scope.permission_profile.enforcement is SandboxEnforcement.MANAGED:
         programs = {**programs, "__temp__": service.resolve(scope.cwd_uri).native}
     input_text = None

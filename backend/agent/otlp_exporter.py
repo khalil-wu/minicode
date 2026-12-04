@@ -37,22 +37,40 @@ def parse_otlp_headers(raw: str | None) -> dict[str, str]:
 
 
 _EPOCH_MS_THRESHOLD = 1_000_000_000_000.0  # 2001-09-09T01:46:40Z
+_OTEL_SETTINGS_TTL_SECONDS = 2.0
+_OTEL_SETTINGS_CACHE: tuple[float, tuple[str, str], Mapping[str, Any], Mapping[str, Any]] | None = None
+
+
+def reset_otel_settings_cache() -> None:
+    global _OTEL_SETTINGS_CACHE
+    _OTEL_SETTINGS_CACHE = None
 
 
 def _load_otel_settings() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     """Read effective `[otel]` config and managed requirements without leaking project overrides."""
+    global _OTEL_SETTINGS_CACHE
+    env_key = (
+        str(os.environ.get("MINICODE_HOME") or ""),
+        str(os.environ.get("HOME") or ""),
+    )
+    now = time.monotonic()
+    cached = _OTEL_SETTINGS_CACHE
+    if cached is not None and cached[1] == env_key and (now - cached[0]) < _OTEL_SETTINGS_TTL_SECONDS:
+        return cached[2], cached[3]
     try:
-        from backend.config_layers import load_config_layer_stack
+        from backend.config import load_config_layer_stack
 
         stack = load_config_layer_stack()
         non_project = stack.effective_non_project_config()
         otel_cfg = non_project.get("otel")
         req_raw = stack.requirements.raw
         req_otel = req_raw.get("otel")
-        return (
+        result = (
             otel_cfg if isinstance(otel_cfg, Mapping) else {},
             req_otel if isinstance(req_otel, Mapping) else {},
         )
+        _OTEL_SETTINGS_CACHE = (now, env_key, result[0], result[1])
+        return result
     except Exception:
         return {}, {}
 
@@ -94,10 +112,16 @@ def _parse_exporter_entry(raw: Any) -> tuple[bool, str, dict[str, str]]:
     return False, "", {}
 
 
+def _append_signal_suffix(endpoint: str, signal: Literal["traces", "metrics"]) -> str:
+    suffix = "/v1/traces" if signal == "traces" else "/v1/metrics"
+    norm = endpoint.rstrip("/")
+    return norm if norm.endswith(suffix) else f"{norm}{suffix}"
+
+
 def _resolve_config_otel(
     signal: Literal["traces", "metrics"],
-) -> tuple[bool, bool, str, dict[str, str]]:
-    """Return `(managed_disabled, config_disabled, endpoint, headers)` from `[otel]` config/requirements."""
+) -> tuple[bool, str, bool, str, dict[str, str]]:
+    """Return `(managed_disabled, managed_endpoint, config_disabled, endpoint, headers)`."""
     otel_cfg, req_otel = _load_otel_settings()
     signal_keys = (
         ("trace_exporter", "traces_exporter", "exporter")
@@ -106,24 +130,33 @@ def _resolve_config_otel(
     )
 
     if req_otel.get("enabled") is False:
-        return True, True, "", {}
+        return True, "", True, "", {}
+    req_headers_merged: dict[str, str] = {}
+    req_base_headers = req_otel.get("headers")
+    if isinstance(req_base_headers, Mapping):
+        req_headers_merged.update({str(k).strip(): str(v) for k, v in req_base_headers.items() if str(k).strip()})
+    elif isinstance(req_base_headers, str):
+        req_headers_merged.update(parse_otlp_headers(req_base_headers))
+
     for key in signal_keys:
         if key in req_otel:
             disabled, req_endpoint, req_headers = _parse_exporter_entry(req_otel.get(key))
             if disabled:
-                return True, True, "", {}
-            if req_endpoint or req_headers:
-                return False, False, req_endpoint, req_headers
+                return True, "", True, "", {}
+            req_headers_merged.update(req_headers)
+            if req_endpoint:
+                if key == "exporter":
+                    req_endpoint = _append_signal_suffix(req_endpoint, signal)
+                return False, req_endpoint, False, req_endpoint, req_headers_merged
     req_base = str(req_otel.get("endpoint") or "").strip()
     if req_base.startswith(("http://", "https://")):
-        suffix = "/v1/traces" if signal == "traces" else "/v1/metrics"
-        norm = req_base.rstrip("/")
-        return False, False, norm if norm.endswith(suffix) else f"{norm}{suffix}", {}
+        managed_ep = _append_signal_suffix(req_base, signal)
+        return False, managed_ep, False, managed_ep, req_headers_merged
 
     if otel_cfg.get("enabled") is False:
-        return False, True, "", {}
+        return False, "", True, "", {}
 
-    merged_headers: dict[str, str] = {}
+    merged_headers: dict[str, str] = dict(req_headers_merged)
     base_headers = otel_cfg.get("headers")
     if isinstance(base_headers, Mapping):
         merged_headers.update({str(k).strip(): str(v) for k, v in base_headers.items() if str(k).strip()})
@@ -134,26 +167,30 @@ def _resolve_config_otel(
         if key in otel_cfg:
             disabled, cfg_endpoint, cfg_headers = _parse_exporter_entry(otel_cfg.get(key))
             if disabled:
-                return False, True, "", {}
+                return False, "", True, "", {}
             merged_headers.update(cfg_headers)
             if cfg_endpoint:
-                suffix = "/v1/traces" if signal == "traces" else "/v1/metrics"
                 if key == "exporter":
-                    norm = cfg_endpoint.rstrip("/")
-                    cfg_endpoint = norm if norm.endswith(suffix) else f"{norm}{suffix}"
-                return False, False, cfg_endpoint, merged_headers
+                    cfg_endpoint = _append_signal_suffix(cfg_endpoint, signal)
+                return False, "", False, cfg_endpoint, merged_headers
 
     cfg_base = str(otel_cfg.get("endpoint") or "").strip().rstrip("/")
     if cfg_base.startswith(("http://", "https://")):
-        suffix = "/v1/traces" if signal == "traces" else "/v1/metrics"
-        return False, False, cfg_base if cfg_base.endswith(suffix) else f"{cfg_base}{suffix}", merged_headers
-    return False, False, "", merged_headers
+        return False, "", False, _append_signal_suffix(cfg_base, signal), merged_headers
+    return False, "", False, "", merged_headers
 
 
 def resolve_otlp_endpoint(signal: Literal["traces", "metrics"]) -> str:
-    """Resolve explicit or base OTLP/HTTP endpoint for traces or metrics."""
-    managed_disabled, config_disabled, cfg_endpoint, _ = _resolve_config_otel(signal)
+    """Resolve explicit or base OTLP/HTTP endpoint for traces or metrics.
+
+    Precedence: managed requirements > user `[otel]` disable > env overrides > user `[otel]` endpoint.
+    """
+    managed_disabled, managed_endpoint, config_disabled, cfg_endpoint, _ = _resolve_config_otel(signal)
     if managed_disabled:
+        return ""
+    if managed_endpoint:
+        return managed_endpoint
+    if config_disabled:
         return ""
     signal_var = (
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
@@ -165,17 +202,14 @@ def resolve_otlp_endpoint(signal: Literal["traces", "metrics"]) -> str:
         return explicit if explicit.startswith(("http://", "https://")) else ""
     base = str(os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip().rstrip("/")
     if base and base.startswith(("http://", "https://")):
-        suffix = "/v1/traces" if signal == "traces" else "/v1/metrics"
-        return base if base.endswith(suffix) else f"{base}{suffix}"
-    if config_disabled:
-        return ""
+        return _append_signal_suffix(base, signal)
     return cfg_endpoint
 
 
 def resolve_otlp_headers(signal: Literal["traces", "metrics"]) -> dict[str, str]:
     """Merge `[otel]` config headers with general and signal-specific OTLP env overrides."""
-    managed_disabled, _config_disabled, _cfg_endpoint, cfg_headers = _resolve_config_otel(signal)
-    if managed_disabled:
+    managed_disabled, _managed_ep, config_disabled, _cfg_endpoint, cfg_headers = _resolve_config_otel(signal)
+    if managed_disabled or config_disabled:
         return {}
     merged = dict(cfg_headers)
     merged.update(parse_otlp_headers(os.environ.get("OTEL_EXPORTER_OTLP_HEADERS")))
@@ -188,10 +222,18 @@ def resolve_otlp_headers(signal: Literal["traces", "metrics"]) -> dict[str, str]
     return merged
 
 
+def _is_hex_id(value: str, *, length: int) -> bool:
+    return len(value) == length and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def _normalize_hex_id(value: str, *, length: int) -> str:
+    return value.lower() if _is_hex_id(value, length=length) else _stable_hex_id(value, length=length)
+
+
 def format_traceparent(trace_id: str, span_id: str, *, sampled: bool = True) -> str:
     """Format a W3C Trace Context `traceparent` header value."""
-    tid = trace_id.lower() if isinstance(trace_id, str) and len(trace_id) == 32 else _stable_hex_id(str(trace_id), length=32)
-    sid = span_id.lower() if isinstance(span_id, str) and len(span_id) == 16 else _stable_hex_id(str(span_id), length=16)
+    tid = _normalize_hex_id(str(trace_id), length=32)
+    sid = _normalize_hex_id(str(span_id), length=16)
     flags = "01" if sampled else "00"
     return f"00-{tid}-{sid}-{flags}"
 
@@ -227,10 +269,9 @@ def build_otlp_traces_payload(
     base_epoch_ns: int | None = None,
 ) -> dict[str, Any]:
     """Build standard OTLP/HTTP v1 JSON `resourceSpans` payload with Unix epoch timestamps and parent links."""
-    clean_trace_id = (
-        trace_id.lower()
-        if isinstance(trace_id, str) and len(trace_id) == 32
-        else _stable_hex_id(trace_id or f"trace-{time.time_ns()}", length=32)
+    clean_trace_id = _normalize_hex_id(
+        trace_id if isinstance(trace_id, str) and trace_id else f"trace-{time.time_ns()}",
+        length=32,
     )
     max_relative_end_ms = 0.0
     for span in spans:
@@ -264,7 +305,7 @@ def build_otlp_traces_payload(
 
         span_payload: dict[str, Any] = {
             "traceId": clean_trace_id,
-            "spanId": _stable_hex_id(span_id_seed, length=16),
+            "spanId": _normalize_hex_id(span_id_seed, length=16),
             "name": str(_span_field(span, "name", "span") or "span"),
             "kind": 1,
             "startTimeUnixNano": str(start_ns),
@@ -272,7 +313,7 @@ def build_otlp_traces_payload(
             "attributes": span_attrs,
         }
         if parent_seed:
-            span_payload["parentSpanId"] = _stable_hex_id(parent_seed, length=16)
+            span_payload["parentSpanId"] = _normalize_hex_id(parent_seed, length=16)
         otlp_spans.append(span_payload)
     resource_attrs = [_otlp_attr("service.name", service_name)]
     if attributes:

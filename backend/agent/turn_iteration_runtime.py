@@ -754,6 +754,7 @@ class TurnIterationRuntime:
             name="iteration.prepare",
             start_ms=prepare_started_ms,
             end_ms=max(prepare_started_ms, (time.monotonic() - trace.started) * 1000.0),
+            parent_span_id=trace.root_span_id,
         )
 
         capability = require_tool_calling(self.llm, tool_count=len(tool_schemas))
