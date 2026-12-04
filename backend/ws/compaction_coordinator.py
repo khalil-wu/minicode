@@ -23,6 +23,74 @@ from backend.agent.run_context import RunContext
 from backend.conversations.repository import ConversationWriteConflict
 from backend.conversations.context_delta import rebase_turn_admissions
 
+# Sparse fields owned by ContextBuilder.export_snapshot() that are intentionally
+# omitted when None/empty (including the 12 derived fields cleared by compact()).
+# Never copy these back from previous_snapshot after compaction.
+_COMPACTION_OWNED_SPARSE_KEYS: frozenset[str] = frozenset({
+    "turn_admissions",
+    "previous_turn_settings",
+    "prefix_model_slug",
+    "last_announced_model_slug",
+    "prefix_tool_runtime_context",
+    "last_emitted_tool_runtime_context",
+    "prefix_collaboration_mode",
+    "last_emitted_collaboration_mode",
+    "prefix_permissions_instructions",
+    "last_emitted_permissions_instructions",
+    "last_emitted_environment_state",
+    "last_emitted_non_env_runtime",
+    "needs_post_compaction_environment_context",
+    "context_sampling_usage",
+    "inactive_context_windows",
+    "history_notes_hint",
+    "baseline_conditional_rules",
+    "inherited_user_instructions",
+    "side_conversation_boundary_index",
+    "side_conversation_mode",
+})
+
+
+class _TransactionalAsyncCompaction:
+    """Transaction-isolated view over ``context_builder._async_compaction``.
+
+    Allows the compaction transaction clone to consume a ready background
+    compaction candidate without mutating the live builder's controller until
+    the durable CAS commit succeeds.
+    """
+
+    def __init__(self, backing: Any) -> None:
+        self._backing = backing
+        self.consumed_candidate: Any = None
+
+    def ready(self, context: Any, execution: Any) -> bool:
+        return bool(self._backing.ready(context, execution))
+
+    async def take(self, context: Any, execution: Any, *, wait: bool) -> Any:
+        if not hasattr(self._backing, "current"):
+            return await self._backing.take(context, execution, wait=wait)
+        from backend.agent.async_compaction import enabled
+
+        candidate = getattr(self._backing, "current", None)
+        if candidate is None or not enabled(context, execution):
+            return None
+        if not candidate.matches(context, execution):
+            return None
+        if not candidate.task.done():
+            if not wait:
+                return None
+            await asyncio.shield(candidate.task)
+        if candidate.task.cancelled() or candidate.replacement is None or candidate.error:
+            return None
+        candidate.task.result()
+        if not candidate.matches(context, execution):
+            return None
+        self.consumed_candidate = candidate
+        return candidate
+
+    def commit(self) -> None:
+        if self.consumed_candidate is not None and getattr(self._backing, "current", None) is self.consumed_candidate:
+            self._backing.current = None
+
 
 @dataclass(frozen=True, slots=True)
 class CompactionCommit:
@@ -169,154 +237,189 @@ async def compact_conversation(
         if callable(wait_for_hydration):
             await wait_for_hydration(clean_id)
         async with projection_lock:
-            _check_cancelled()
-            current = await asyncio.to_thread(
-                session.conversation_repo.get_conversation,
-                clean_id,
-            )
-            if current is None:
-                raise LookupError("Conversation not found")
-            existing_receipt = committed_compaction_receipt(current, compaction_command_id)
-            if existing_receipt is not None:
-                committed_snapshot = deepcopy(
-                    dict(getattr(current, "context_snapshot", {}) or {})
+            try:
+                _check_cancelled()
+                current = await asyncio.to_thread(
+                    session.conversation_repo.get_conversation,
+                    clean_id,
                 )
-                _publish_snapshot_to_live_builder(
-                    session,
-                    conversation_id=clean_id,
-                    context_builder=context_builder,
-                    snapshot=committed_snapshot,
-                )
-                if projection_builder is not context_builder:
+                if current is None:
+                    raise LookupError("Conversation not found")
+                existing_receipt = committed_compaction_receipt(current, compaction_command_id)
+                if existing_receipt is not None:
+                    committed_snapshot = deepcopy(
+                        dict(getattr(current, "context_snapshot", {}) or {})
+                    )
                     _publish_snapshot_to_live_builder(
                         session,
                         conversation_id=clean_id,
-                        context_builder=projection_builder,
+                        context_builder=context_builder,
                         snapshot=committed_snapshot,
                     )
-                reused_item = existing_receipt.get("compaction_item")
-                return CompactionCommit(
-                    summary=str(
-                        existing_receipt.get("summary")
-                        or getattr(current, "compaction_summary", "")
-                        or ""
-                    ),
-                    before_snapshot=committed_snapshot,
-                    after_snapshot=committed_snapshot,
-                    compaction_item=deepcopy(reused_item) if isinstance(reused_item, dict) else None,
-                    reused=True,
-                )
-            previous_snapshot = deepcopy(
-                dict(getattr(current, "context_snapshot", {}) or {})
-            )
-            before_snapshot = deepcopy(previous_snapshot)
-            expected_revision = max(0, int(getattr(current, "revision", 0) or 0))
-            load_snapshot = getattr(context_builder, "load_snapshot", None)
-            if callable(load_snapshot):
-                transaction_builder = clone_context_builder(context_builder)
-                transaction_builder.load_snapshot(previous_snapshot)
-                transaction_builder._async_compaction = context_builder._async_compaction
-                transaction_builder._async_compaction_execution = context_builder._async_compaction_execution
-            else:
-                transaction_builder = context_builder
-            outcome = await run_context_compaction_hook(transaction_builder, HookEvent.PRE_COMPACT, trigger="manual")
-            for event in context_compaction_hook_events(outcome):
-                event.data["conversation_id"] = clean_id
-                if on_hook_event is not None:
-                    await on_hook_event(event)
-                else:
-                    await session.send_event(event)
-            if outcome is not None and outcome.prevent_continuation:
-                raise ContextCompactionStopped(HookEvent.PRE_COMPACT, outcome)
-            _check_cancelled()
-            if on_started is not None:
-                await on_started()
-            _check_cancelled()
-            summary = await transaction_builder.compact(
-                focus=str(focus or "").strip() or None,
-                restore_state=restore_state,
-                manual=True,
-                tool_schemas=tool_schemas,
-                request_metadata=request_metadata,
-            )
-            _check_cancelled()
-            summary_text = str(summary or "").strip()
-            saved_snapshot = transaction_builder.export_snapshot()
-            if not summary_text and not is_context_window_rollover(previous_snapshot, saved_snapshot):
-                from backend.agent.context import CompactionNoopError
-
-                raise CompactionNoopError()
-            for key, value in previous_snapshot.items():
-                if key not in saved_snapshot:
-                    saved_snapshot[key] = deepcopy(value)
-            rebase_turn_admissions_after_compaction(
-                previous_snapshot,
-                saved_snapshot,
-            )
-            if callable(load_snapshot):
-                # The live builder clears itself before decoding. Verify the
-                # committed snapshot on the transaction clone first, so bad
-                # serialized context never reaches disk or a live builder.
-                transaction_builder.load_snapshot(deepcopy(saved_snapshot))
-            _check_cancelled()
-            completed_item = {**compaction_item, "status": "completed", "finished_at": int(time.time() * 1_000)} if compaction_item is not None else None
-            clean_command_id = str(compaction_command_id or "").strip()
-            committed = await to_thread_cancel_safe(
-                session.conversation_repo.commit_compaction,
-                clean_id,
-                context_snapshot=saved_snapshot,
-                state="compacted",
-                summary=summary_text,
-                expected_revision=expected_revision,
-                **({"compaction_item": completed_item,
-                    "operation_turn_id": operation_turn_id} if compaction_item is not None else {}),
-                **({"compaction_command_id": clean_command_id} if clean_command_id else {}),
-            )
-            if committed is None:
-                raise RuntimeError(
-                    "Conversation disappeared while committing compaction"
-                )
-            result = CompactionCommit(
-                summary=summary_text,
-                before_snapshot=before_snapshot,
-                after_snapshot=saved_snapshot,
-                compaction_item=completed_item,
-            )
-            try:
-                _publish_snapshot_to_live_builder(
-                    session,
-                    conversation_id=clean_id,
-                    context_builder=context_builder,
-                    snapshot=saved_snapshot,
-                )
-                if projection_builder is not context_builder:
-                    _publish_snapshot_to_live_builder(session, conversation_id=clean_id,
-                        context_builder=projection_builder, snapshot=saved_snapshot)
-            except Exception as exc:
-                if (
-                    conversation_runtime is not None
-                    and projection_builder is getattr(conversation_runtime, "_context_builder", None)
-                ):
-                    # A failed load may have cleared or partially populated the
-                    # shared builder. Its next query must hydrate from the CAS
-                    # committed repository snapshot before constructing a prompt.
-                    conversation_runtime.defer_repository_hydration(
-                        clean_id,
-                        on_hydration_complete=session._on_conversation_hydration_complete,
+                    if projection_builder is not context_builder:
+                        _publish_snapshot_to_live_builder(
+                            session,
+                            conversation_id=clean_id,
+                            context_builder=projection_builder,
+                            snapshot=committed_snapshot,
+                        )
+                    reused_item = existing_receipt.get("compaction_item")
+                    return CompactionCommit(
+                        summary=str(
+                            existing_receipt.get("summary")
+                            or getattr(current, "compaction_summary", "")
+                            or ""
+                        ),
+                        before_snapshot=committed_snapshot,
+                        after_snapshot=committed_snapshot,
+                        compaction_item=deepcopy(reused_item) if isinstance(reused_item, dict) else None,
+                        reused=True,
                     )
-                raise CompactionCommittedProjectionError(result) from exc
-            if on_completed is not None:
-                await on_completed(result)
-            outcome = await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
-            for event in context_compaction_hook_events(outcome):
-                event.data["conversation_id"] = clean_id
-                if on_hook_event is not None:
-                    await on_hook_event(event)
+                previous_snapshot = deepcopy(
+                    dict(getattr(current, "context_snapshot", {}) or {})
+                )
+                before_snapshot = deepcopy(previous_snapshot)
+                expected_revision = max(0, int(getattr(current, "revision", 0) or 0))
+                tx_async_compaction: _TransactionalAsyncCompaction | None = None
+                load_snapshot = getattr(context_builder, "load_snapshot", None)
+                if callable(load_snapshot):
+                    transaction_builder = clone_context_builder(context_builder)
+                    transaction_builder.load_snapshot(previous_snapshot)
+                    live_async_compaction = getattr(context_builder, "_async_compaction", None)
+                    if live_async_compaction is not None:
+                        tx_async_compaction = _TransactionalAsyncCompaction(live_async_compaction)
+                        transaction_builder._async_compaction = tx_async_compaction
+                    transaction_builder._async_compaction_execution = getattr(
+                        context_builder, "_async_compaction_execution", None
+                    )
                 else:
-                    await session.send_event(event)
-            if outcome is not None and outcome.prevent_continuation:
-                raise ContextCompactionStopped(HookEvent.POST_COMPACT, outcome, committed=result)
-            return result
+                    transaction_builder = context_builder
+                outcome = await run_context_compaction_hook(transaction_builder, HookEvent.PRE_COMPACT, trigger="manual")
+                for event in context_compaction_hook_events(outcome):
+                    event.data["conversation_id"] = clean_id
+                    if on_hook_event is not None:
+                        await on_hook_event(event)
+                    else:
+                        await session.send_event(event)
+                if outcome is not None and outcome.prevent_continuation:
+                    raise ContextCompactionStopped(HookEvent.PRE_COMPACT, outcome)
+                _check_cancelled()
+                if on_started is not None:
+                    await on_started()
+                _check_cancelled()
+                summary = await transaction_builder.compact(
+                    focus=str(focus or "").strip() or None,
+                    restore_state=restore_state,
+                    manual=True,
+                    tool_schemas=tool_schemas,
+                    request_metadata=request_metadata,
+                )
+                _check_cancelled()
+                summary_text = str(summary or "").strip()
+                saved_snapshot = transaction_builder.export_snapshot()
+                if not summary_text and not is_context_window_rollover(previous_snapshot, saved_snapshot):
+                    from backend.agent.context import CompactionNoopError
+
+                    raise CompactionNoopError()
+                for key, value in previous_snapshot.items():
+                    if key not in saved_snapshot and key not in _COMPACTION_OWNED_SPARSE_KEYS:
+                        saved_snapshot[key] = deepcopy(value)
+                rebase_turn_admissions_after_compaction(
+                    previous_snapshot,
+                    saved_snapshot,
+                )
+                if callable(load_snapshot):
+                    # The live builder clears itself before decoding. Verify the
+                    # committed snapshot on the transaction clone first, so bad
+                    # serialized context never reaches disk or a live builder.
+                    transaction_builder.load_snapshot(deepcopy(saved_snapshot))
+                _check_cancelled()
+                completed_item = {**compaction_item, "status": "completed", "finished_at": int(time.time() * 1_000)} if compaction_item is not None else None
+                clean_command_id = str(compaction_command_id or "").strip()
+                committed = await to_thread_cancel_safe(
+                    session.conversation_repo.commit_compaction,
+                    clean_id,
+                    context_snapshot=saved_snapshot,
+                    state="compacted",
+                    summary=summary_text,
+                    expected_revision=expected_revision,
+                    **({"compaction_item": completed_item,
+                        "operation_turn_id": operation_turn_id} if compaction_item is not None else {}),
+                    **({"compaction_command_id": clean_command_id} if clean_command_id else {}),
+                )
+                if committed is None:
+                    raise RuntimeError(
+                        "Conversation disappeared while committing compaction"
+                    )
+                if tx_async_compaction is not None:
+                    tx_async_compaction.commit()
+                result = CompactionCommit(
+                    summary=summary_text,
+                    before_snapshot=before_snapshot,
+                    after_snapshot=saved_snapshot,
+                    compaction_item=completed_item,
+                )
+                try:
+                    _publish_snapshot_to_live_builder(
+                        session,
+                        conversation_id=clean_id,
+                        context_builder=context_builder,
+                        snapshot=saved_snapshot,
+                    )
+                    if projection_builder is not context_builder:
+                        _publish_snapshot_to_live_builder(session, conversation_id=clean_id,
+                            context_builder=projection_builder, snapshot=saved_snapshot)
+                except Exception as exc:
+                    if (
+                        conversation_runtime is not None
+                        and projection_builder is getattr(conversation_runtime, "_context_builder", None)
+                    ):
+                        # A failed load may have cleared or partially populated the
+                        # shared builder. Its next query must hydrate from the CAS
+                        # committed repository snapshot before constructing a prompt.
+                        conversation_runtime.defer_repository_hydration(
+                            clean_id,
+                            on_hydration_complete=session._on_conversation_hydration_complete,
+                        )
+                    raise CompactionCommittedProjectionError(result) from exc
+                if on_completed is not None:
+                    await on_completed(result)
+                outcome = await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
+                for event in context_compaction_hook_events(outcome):
+                    event.data["conversation_id"] = clean_id
+                    if on_hook_event is not None:
+                        await on_hook_event(event)
+                    else:
+                        await session.send_event(event)
+                if outcome is not None and outcome.prevent_continuation:
+                    raise ContextCompactionStopped(HookEvent.POST_COMPACT, outcome, committed=result)
+                return result
+            except ConversationWriteConflict:
+                current = await asyncio.to_thread(
+                    session.conversation_repo.get_conversation,
+                    clean_id,
+                )
+                rollback_snapshot = (
+                    dict(getattr(current, "context_snapshot", {}) or {})
+                    if current is not None
+                    else before_snapshot
+                )
+                if rollback_snapshot is not None:
+                    _publish_snapshot_to_live_builder(
+                        session,
+                        conversation_id=clean_id,
+                        context_builder=context_builder,
+                        snapshot=rollback_snapshot,
+                    )
+                    if projection_builder is not context_builder:
+                        _publish_snapshot_to_live_builder(
+                            session,
+                            conversation_id=clean_id,
+                            context_builder=projection_builder,
+                            snapshot=rollback_snapshot,
+                        )
+                _check_cancelled()
+                raise
     except asyncio.CancelledError:
         # The blocking CAS may have committed before cancellation was delivered.
         # Reserve the existing repository-hydration path before another query
@@ -331,27 +434,6 @@ async def compact_conversation(
                 clean_id,
                 on_hydration_complete=session._on_conversation_hydration_complete,
             )
-        raise
-    except ConversationWriteConflict:
-        current = await asyncio.to_thread(
-            session.conversation_repo.get_conversation,
-            clean_id,
-        )
-        if current is not None:
-            _publish_snapshot_to_live_builder(
-                session,
-                conversation_id=clean_id,
-                context_builder=projection_builder,
-                snapshot=dict(getattr(current, "context_snapshot", {}) or {}),
-            )
-        elif before_snapshot is not None:
-            _publish_snapshot_to_live_builder(
-                session,
-                conversation_id=clean_id,
-                context_builder=projection_builder,
-                snapshot=before_snapshot,
-            )
-        _check_cancelled()
         raise
     finally:
         conversation_query_guards().end(claim)

@@ -9,16 +9,126 @@ import hashlib
 import json
 import logging
 import mimetypes
+import os
 from pathlib import Path
 import secrets
+import stat
 from typing import Any, Callable
 from uuid import uuid4
 
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.atomic_io import atomic_write_bytes, atomic_write_text, file_mutation_locks
 from backend.mcp.app_ui import MCPAppDeclaration, MCPAppError, MCPAppResource, app_can_call_tool, parse_app_resource
+from backend.sandbox.policy import DEFAULT_PROTECTED_METADATA_NAMES
+from backend.security.sensitive_files import DANGEROUS_FILES, is_protected_write_path
+from backend.workspace.trust import is_workspace_trusted
 
 logger = logging.getLogger(__name__)
+
+_HOST_RESOURCE_PROTECTED_NAMES: frozenset[str] = frozenset(
+    {
+        *(name.lower() for name in DEFAULT_PROTECTED_METADATA_NAMES),
+        *(name.lower() for name in DANGEROUS_FILES),
+        ".ssh",
+    }
+)
+
+
+def validate_host_resource_path(raw_path: str, workspace_root: str | None) -> tuple[Path, Path]:
+    """Validate that a bound host resource resides inside a trusted workspace without symlinks or protected paths."""
+    clean_path = str(raw_path or "").strip()
+    if not clean_path or "\x00" in clean_path:
+        raise MCPAppError("host_resource.path must be a valid file path", code="invalid_host_resource", status=400)
+    clean_root = str(workspace_root or "").strip()
+    if not clean_root or "\x00" in clean_root:
+        raise MCPAppError(
+            "Host resource access requires an active workspace_root",
+            code="workspace_required",
+            status=403,
+        )
+    expanded_root = Path(clean_root).expanduser()
+    try:
+        resolved_root = expanded_root.resolve(strict=True)
+    except OSError as exc:
+        raise MCPAppError(
+            "Active workspace_root does not exist",
+            code="workspace_required",
+            status=403,
+        ) from exc
+    if not resolved_root.is_dir():
+        raise MCPAppError(
+            "Active workspace_root must be a directory",
+            code="workspace_required",
+            status=403,
+        )
+    if not is_workspace_trusted(resolved_root):
+        raise MCPAppError(
+            "Host resource access requires a trusted workspace",
+            code="workspace_untrusted",
+            status=403,
+        )
+    expanded_target = Path(clean_path).expanduser()
+    if not expanded_target.is_absolute():
+        expanded_target = resolved_root / expanded_target
+    if ".." in expanded_target.parts:
+        raise MCPAppError(
+            "Host resource path must not contain traversal segments",
+            code="resource_forbidden",
+            status=403,
+        )
+    rel_parts: tuple[str, ...] | None = None
+    for root_prefix in (resolved_root, expanded_root):
+        try:
+            rel = expanded_target.relative_to(root_prefix)
+            rel_parts = rel.parts
+            break
+        except ValueError:
+            continue
+    if rel_parts is None:
+        for ancestor in expanded_target.parents:
+            try:
+                if not ancestor.is_symlink() and ancestor.resolve(strict=False) == resolved_root:
+                    rel_parts = expanded_target.relative_to(ancestor).parts
+                    break
+            except OSError:
+                continue
+    if not rel_parts:
+        raise MCPAppError(
+            "Host resource path must reside inside the active workspace",
+            code="resource_forbidden",
+            status=403,
+        )
+    current = resolved_root
+    for part in rel_parts:
+        if part.lower() in _HOST_RESOURCE_PROTECTED_NAMES:
+            raise MCPAppError(
+                "Host resource path points to a protected or sensitive location",
+                code="resource_forbidden",
+                status=403,
+            )
+        current = current / part
+        if current.is_symlink():
+            raise MCPAppError(
+                "Host resource path must not traverse symbolic links",
+                code="resource_forbidden",
+                status=403,
+            )
+    resolved_target = current.resolve(strict=False)
+    if not resolved_target.is_relative_to(resolved_root) or resolved_target == resolved_root:
+        raise MCPAppError(
+            "Host resource path must reside inside the active workspace",
+            code="resource_forbidden",
+            status=403,
+        )
+    if is_protected_write_path(resolved_target, resolved_path=resolved_target) or any(
+        part.lower() in _HOST_RESOURCE_PROTECTED_NAMES for part in resolved_target.parts
+    ):
+        raise MCPAppError(
+            "Host resource path points to a protected or sensitive location",
+            code="resource_forbidden",
+            status=403,
+        )
+    return resolved_root, resolved_target
 
 OPENAI_RESOURCE_META_KEY = "openai/resource"
 MAX_HOST_RESOURCE_WRITE_BYTES = 0x10000000  # 256 MiB (Codex workspaceFiles.write limit)
@@ -400,8 +510,19 @@ class MCPAppRuntime:
         result: Any,
         workspace_root: str = "",
         host_resource: dict[str, Any] | None = None,
+        read_only: bool = False,
     ) -> MCPAppReceipt:
         """Capture a direct plugin file/URL viewer invocation into the app runtime."""
+        normalized_host_resource: dict[str, Any] | None = None
+        if isinstance(host_resource, dict):
+            effective_workspace = str(workspace_root or host_resource.get("workspace_root") or "").strip()
+            resolved_root, resolved_target = validate_host_resource_path(
+                str(host_resource.get("path") or ""),
+                effective_workspace,
+            )
+            normalized_host_resource = deepcopy(host_resource)
+            normalized_host_resource["path"] = str(resolved_target)
+            normalized_host_resource["workspace_root"] = str(resolved_root)
         repo = None
         if self._repository_resolver is not None:
             try:
@@ -424,7 +545,7 @@ class MCPAppRuntime:
             tool_def.name,
             declaration,
             getattr(tool_def, "title", None) or tool_def.name,
-            False,
+            bool(read_only),
         )
         origin = json.dumps([scope, None, server_name, declaration.resource_uri], sort_keys=True)
         origin_key = hashlib.sha256(origin.encode()).hexdigest()[:48]
@@ -475,7 +596,7 @@ class MCPAppRuntime:
             tool_definition,
             origin_key,
             repository=repo if (repo is not None and getattr(repo, "storage_root", None) is not None and callable(getattr(repo, "_safe_id", None))) else None,
-            host_resource=deepcopy(host_resource) if isinstance(host_resource, dict) else None,
+            host_resource=normalized_host_resource,
         )
         return receipt
 
@@ -915,7 +1036,8 @@ class MCPAppRuntime:
         raw_path = str(binding.get("path") or "").strip()
         if not raw_path or "\x00" in raw_path:
             raise MCPAppError("Bound host resource path is invalid", code="resource_not_found", status=404)
-        return binding, Path(raw_path).expanduser()
+        _, validated_target = validate_host_resource_path(raw_path, str(binding.get("workspace_root") or ""))
+        return binding, validated_target
 
     async def _read_host_resource(
         self,
@@ -931,14 +1053,23 @@ class MCPAppRuntime:
                 status=404,
             )
         def _read_bounded_bytes() -> bytes:
-            size = file_path.stat().st_size
-            if size > MAX_HOST_RESOURCE_READ_BYTES:
-                raise MCPAppError(
-                    f"Host resource exceeds the {MAX_HOST_RESOURCE_READ_BYTES} byte read limit",
-                    code="payload_too_large",
-                    status=413,
-                )
-            with file_path.open("rb") as handle:
+            validate_host_resource_path(str(binding.get("path") or ""), str(binding.get("workspace_root") or ""))
+            open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(file_path, open_flags)
+            with os.fdopen(fd, "rb") as handle:
+                st = os.fstat(handle.fileno())
+                if not stat.S_ISREG(st.st_mode):
+                    raise MCPAppError(
+                        f"Host resource file not found: {file_path.name}",
+                        code="resource_not_found",
+                        status=404,
+                    )
+                if st.st_size > MAX_HOST_RESOURCE_READ_BYTES:
+                    raise MCPAppError(
+                        f"Host resource exceeds the {MAX_HOST_RESOURCE_READ_BYTES} byte read limit",
+                        code="payload_too_large",
+                        status=413,
+                    )
                 raw_bytes = handle.read(MAX_HOST_RESOURCE_READ_BYTES + 1)
             if len(raw_bytes) > MAX_HOST_RESOURCE_READ_BYTES:
                 raise MCPAppError(
@@ -953,6 +1084,12 @@ class MCPAppRuntime:
         except MCPAppError:
             raise
         except OSError as exc:
+            if getattr(exc, "errno", None) == getattr(os, "ELOOP", None):
+                raise MCPAppError(
+                    "Host resource path must not traverse symbolic links",
+                    code="resource_forbidden",
+                    status=403,
+                ) from exc
             raise MCPAppError(
                 f"Failed to read host resource: {exc}",
                 code="resource_unavailable",
@@ -1002,7 +1139,7 @@ class MCPAppRuntime:
         uri = params.get("uri")
         if not isinstance(uri, str) or not uri.strip():
             raise MCPAppError("Invalid MCP resource write params: uri is required", code="invalid_params", status=400)
-        _, file_path = self._resolve_bound_host_file(invocation, uri)
+        binding, file_path = self._resolve_bound_host_file(invocation, uri)
 
         if_match = params.get("ifMatch")
         if if_match is not None and (not isinstance(if_match, str) or len(if_match) == 0):
@@ -1035,6 +1172,7 @@ class MCPAppRuntime:
 
         def _atomic_write() -> dict[str, Any]:
             with file_mutation_locks([file_path]):
+                validate_host_resource_path(str(binding.get("path") or ""), str(binding.get("workspace_root") or ""))
                 if if_match is not None:
                     if file_path.exists() and file_path.is_file():
                         current_etag = hashlib.sha256(file_path.read_bytes()).hexdigest()
@@ -1187,17 +1325,26 @@ class MCPAppRuntime:
         for watcher in watchers:
             await watcher.astop()
 
+    def validate_view_scope(
+        self,
+        invocation_id: str,
+        conversation_id: str,
+        view_id: str,
+    ) -> _Invocation:
+        invocation = self.invocation(invocation_id, conversation_id)
+        if view_id not in invocation.views:
+            raise MCPAppError("MCP App view has closed", code="view_closed", status=410)
+        if invocation.closing or self._scope_is_closing(invocation.scope):
+            raise MCPAppError("MCP App source connection is unavailable", code="source_unavailable", status=410)
+        return invocation
+
     def open_view_event_stream(
         self,
         invocation_id: str,
         conversation_id: str,
         view_id: str,
     ) -> tuple[asyncio.Queue[dict[str, Any] | None], Callable[[], None]]:
-        invocation = self.invocation(invocation_id, conversation_id)
-        if view_id not in invocation.views:
-            raise MCPAppError("MCP App view has closed", code="view_closed", status=410)
-        if invocation.closing or self._scope_is_closing(invocation.scope):
-            raise MCPAppError("MCP App source connection is unavailable", code="source_unavailable", status=410)
+        invocation = self.validate_view_scope(invocation_id, conversation_id, view_id)
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=128)
         pending = invocation.pending_notifications.pop(view_id, [])
         for event in pending:

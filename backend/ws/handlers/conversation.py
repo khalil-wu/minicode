@@ -2724,6 +2724,7 @@ async def _handle_conversation_worktree_handoff_claimed(
     from backend.services.conversation_payload_service import create_isolated_worktree_binding
     from backend.services.conversation_worktree_handoff_service import (
         delete_local_branch,
+        drop_workspace_stash,
         restore_main_checkout,
         restore_workspace_stash,
         stash_workspace_changes,
@@ -2944,6 +2945,8 @@ async def _handle_conversation_worktree_handoff_claimed(
                     "stash_error": error,
                     "workspace_root": creation.workspace_root,
                 }
+            else:
+                await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)
     else:
         base_root = await to_thread_cancel_safe(session.main_worktree_root, source_path)
         branch = str(getattr(conversation, "git_branch", "") or "").strip()
@@ -3151,6 +3154,8 @@ async def _handle_conversation_worktree_handoff_claimed(
                     "stash_error": error,
                     "workspace_root": str(base_root),
                 }
+            else:
+                await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)
 
     projection_errors = await _switch_active_sessions_to_conversation_workspace(
         session,

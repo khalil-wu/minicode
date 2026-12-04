@@ -333,6 +333,7 @@ def test_viewer_open_supports_codex_file_contract_and_host_resource_reading(
 ) -> None:
     target = tmp_path / "document.strictview"
     target.write_text("OWNED_STRICT_CONTENT_42", encoding="utf-8")
+    monkeypatch.setattr("backend.mcp.app_runtime.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
 
     client_stub = _StrictPeerClient()
     manager = _StrictManager(client_stub)
@@ -351,6 +352,7 @@ def test_viewer_open_supports_codex_file_contract_and_host_resource_reading(
             "server": "strict",
             "tool": "open_owned",
             "resource_uri": "ui://strict/viewer.html",
+            "workspace_root": str(tmp_path),
             "arguments": {"file": {"name": "document.strictview", "resourceUri": resource_uri}},
             "host_resource": {
                 "resource_uri": resource_uri,
@@ -433,6 +435,7 @@ def test_viewer_host_resource_write_and_subscription_lifecycle(
 ) -> None:
     target = tmp_path / "editable.strictview"
     target.write_text("INITIAL_V1", encoding="utf-8")
+    monkeypatch.setattr("backend.mcp.app_runtime.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
 
     client_stub = _StrictPeerClient()
     manager = _StrictManager(client_stub)
@@ -451,6 +454,7 @@ def test_viewer_host_resource_write_and_subscription_lifecycle(
             "server": "strict",
             "tool": "open_owned",
             "resource_uri": "ui://strict/viewer.html",
+            "workspace_root": str(tmp_path),
             "arguments": {"file": {"name": "editable.strictview", "resourceUri": resource_uri}},
             "host_resource": {
                 "resource_uri": resource_uri,
@@ -628,10 +632,12 @@ def test_viewer_host_resource_write_and_subscription_lifecycle(
 
 @pytest.mark.asyncio
 async def test_viewer_host_resource_subscription_delivers_real_fs_updates_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "watched.strictview"
     target.write_text("WATCH_V1", encoding="utf-8")
+    monkeypatch.setattr("backend.mcp.app_runtime.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
 
     client_stub = _StrictPeerClient()
     manager = _StrictManager(client_stub)
@@ -651,6 +657,7 @@ async def test_viewer_host_resource_subscription_delivers_real_fs_updates_and_cl
         client=client_stub,
         arguments={"file": {"name": "watched.strictview", "resourceUri": resource_uri}},
         result=SimpleNamespace(content=[], is_error=False, structured_content={}, meta={}, wire_result=None),
+        workspace_root=str(tmp_path),
         host_resource={
             "resource_uri": resource_uri,
             "path": str(target),
