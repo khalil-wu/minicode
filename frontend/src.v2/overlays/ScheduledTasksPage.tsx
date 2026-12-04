@@ -56,18 +56,33 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const { sidebarOpen, navigationId } = useAutomationsPageState();
   const settingsIntent = useAutomationSettingsIntent();
   const conversations = useAppStore(state => state.conversations);
+  const recentWorkspaces = useAppStore(state => state.recentWorkspaces);
   const conversationId = useAppStore(state => state.conversationId);
   const workingDirectory = useAppStore(state => state.workingDirectory);
   const permissionMode = useAppStore(state => state.permissionMode);
   const isConnected = useAppStore(state => state.isConnected);
   const sidebarWidth = useAppStore(state => state.leftSidebarExpandedWidth);
   const threadEditors = useThreadAutomationEditors();
-  const currentOwner = useMemo(() => {
+  const currentOwner = useMemo<ThreadAutomationOwner | null>(() => {
     const conversation = conversations.find(item => item.id === conversationId);
-    if (!conversation || conversation.archived || conversation.environment === "remote" || conversation.environment === "ssh") return null;
-    return { id: conversation.id, title: conversation.title, permissionMode,
-      workspaceRoot: conversation.executionCwd || conversation.worktreePath || conversation.workspaceRoot || workingDirectory };
-  }, [conversations, conversationId, workingDirectory, permissionMode]);
+    if (conversation && !conversation.archived && conversation.environment !== "remote" && conversation.environment !== "ssh") {
+      const root = conversation.executionCwd || conversation.worktreePath || conversation.workspaceRoot || workingDirectory;
+      if (root) {
+        return { id: conversation.id, title: conversation.title, permissionMode, workspaceRoot: root };
+      }
+    }
+    const isRemoteActive = Boolean(conversation && (conversation.environment === "remote" || conversation.environment === "ssh"));
+    const fallbackWorkspace = !isRemoteActive && workingDirectory
+      ? workingDirectory
+      : (recentWorkspaces[0]?.path ?? "");
+    return {
+      id: "",
+      title: "",
+      permissionMode,
+      workspaceRoot: fallbackWorkspace,
+      schedulerScope: "global",
+    };
+  }, [conversations, recentWorkspaces, conversationId, workingDirectory, permissionMode]);
   const [rows, setRows] = useState<ScheduledTaskRow[]>([]);
   const [runs, setRuns] = useState<ScheduledTaskRunEntry[]>([]);
   const [query, setQuery] = useState("");
@@ -173,7 +188,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     && [task.name, task.prompt, workspaceDisplayName(owner.workspaceRoot), scheduleLabel(tr, task.schedule)].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((left, right) => Number(scheduledTaskStatus(right.task) === "active") - Number(scheduledTaskStatus(left.task) === "active")
       || (left.task.next_run_at ?? "9999").localeCompare(right.task.next_run_at ?? "9999") || left.task.name.localeCompare(right.task.name));
-  const canCreate = Boolean(currentOwner?.workspaceRoot);
+  const canCreate = Boolean(isConnected && currentOwner);
 
   return <div className="scheduled-tasks-page">
     <nav className="scheduled-tasks-sidebar" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>

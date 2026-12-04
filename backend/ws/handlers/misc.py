@@ -331,19 +331,31 @@ async def handle_inspector_focus(session: "WebSocketSession", data: dict[str, An
 
 async def handle_turn_settings_update(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     command = "turn.settings.update"
-    if any(name in data for name in ("approvals_reviewer", "environments", "summary", "service_tier")):
-        await emit_command_error(session, command, "Only model and effort turn settings are supported")
+    if any(name in data for name in ("approvals_reviewer", "environments", "summary")):
+        await emit_command_error(session, command, "Only model, effort, and service_tier turn settings are supported")
         return True
     conversation_id, turn_id = data["conversation_id"], data["turn_id"]
     owner = _model_execution_owner(session, conversation_id)
+    update_kwargs: dict[str, Any] = {"model": data.get("model"), "effort": data.get("effort")}
+    if "service_tier" in data:
+        update_kwargs["service_tier"] = data.get("service_tier")
     try:
-        applied = await owner.update_turn_model_settings(conversation_id, turn_id,
-            model=data.get("model"), effort=data.get("effort"))
+        applied = await owner.update_turn_model_settings(conversation_id, turn_id, **update_kwargs)
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True
-    await session.emit_command_result(command, "", level="success", data={
-        "conversation_id": conversation_id, "turn_id": turn_id, "status": "applied" if applied else "targetUnavailable"})
+    result_data: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "turn_id": turn_id,
+        "status": "applied" if applied else "targetUnavailable",
+    }
+    if "service_tier" in data:
+        from backend.ws.command_handlers import normalize_service_tier_value
+
+        result_data["service_tier"] = normalize_service_tier_value(data.get("service_tier"))
+        if not conversation_id or conversation_id == session.active_conversation_id or owner is not session:
+            await session.send_llm_state(force=True)
+    await session.emit_command_result(command, "", level="success", data=result_data)
     return True
 
 
@@ -1429,6 +1441,37 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
         return True
     conversation_id = str(data.get("conversation_id") or session.active_conversation_id or "")
     owner = _model_execution_owner(session, conversation_id)
+    if "service_tier" in data and not any(key in data for key in ("provider", "model", "api_key", "base_url", "reasoning_effort")):
+        try:
+            applied_tier = await owner.set_service_tier(data.get("service_tier"), conversation_id=conversation_id or None)
+        except ValueError as exc:
+            await emit_command_error(session, "llm.config.set", exc)
+            return True
+        if not conversation_id or conversation_id == str(session.active_conversation_id or "") or owner is not session:
+            await session.send_llm_state(force=True)
+            await session.session_lifecycle.send_runtime_capabilities(source="llm.config.set", include_catalogs=False)
+        await session.emit_command_result(
+            "llm.config.set",
+            "",
+            level="success",
+            data={"conversation_id": conversation_id, "service_tier": applied_tier},
+        )
+        return True
+    if "personality" in data and not any(key in data for key in ("provider", "model", "api_key", "base_url", "reasoning_effort")):
+        try:
+            applied_personality = owner.set_personality(data.get("personality"), conversation_id=conversation_id or None)
+        except ValueError as exc:
+            await emit_command_error(session, "llm.config.set", exc)
+            return True
+        if not conversation_id or conversation_id == str(session.active_conversation_id or "") or owner is not session:
+            await session.send_llm_state(force=True)
+        await session.emit_command_result(
+            "llm.config.set",
+            "",
+            level="success",
+            data={"conversation_id": conversation_id, "personality": applied_personality},
+        )
+        return True
     from backend.services.misc_command_service import is_conversation_effort_command
 
     if is_conversation_effort_command(data, conversation_id):

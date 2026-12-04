@@ -238,7 +238,7 @@ class ConversationSummary:
             revision=_normalize_revision(payload.get("revision")),
             content_revision=_normalize_revision(payload.get("content_revision", payload.get("revision"))),
             content_updated_at=str(payload.get("content_updated_at") or payload.get("updated_at") or ""),
-            model_selection={key: str(value) for key, value in (payload.get("model_selection") or {}).items() if key in {"provider", "model", "reasoning_effort", "selection_mode"}},
+            model_selection={key: str(value) for key, value in (payload.get("model_selection") or {}).items() if key in {"provider", "model", "reasoning_effort", "selection_mode", "service_tier", "personality"}},
             agent_mode=normalize_conversation_agent_mode(payload.get("agent_mode", "build")),
             agent_mode_revision=_normalize_revision(payload.get("agent_mode_revision")),
             conversation_type=conversation_type,
@@ -448,7 +448,7 @@ class ConversationRecord:
             model_selection={
                 key: str(value)
                 for key, value in (payload.get("model_selection") or {}).items()
-                if key in {"provider", "model", "reasoning_effort", "selection_mode"}
+                if key in {"provider", "model", "reasoning_effort", "selection_mode", "service_tier", "personality"}
             },
             agent_mode=normalize_conversation_agent_mode(payload.get("agent_mode", "build")),
             agent_mode_revision=_normalize_revision(payload.get("agent_mode_revision")),

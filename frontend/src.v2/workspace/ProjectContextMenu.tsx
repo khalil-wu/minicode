@@ -12,9 +12,19 @@ import { threadMenuIcon } from "../shell/sidebarComponents";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
+import { isConversationRunning } from "../shell/sessionStatus";
 
-export function ProjectContextMenu({ path, chats, position, anchor, onClose, onEdit }: { path: string; chats: readonly ConversationMeta[]; position: { x: number; y: number }; anchor?: HTMLElement; onClose: () => void; onEdit?: () => void }) {
-  const { t } = useI18n();
+export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor, onClose, onEdit }: {
+  path: string;
+  chats: readonly ConversationMeta[];
+  loadAllChats?: () => Promise<ConversationMeta[]>;
+  position: { x: number; y: number };
+  anchor?: HTMLElement;
+  onClose: () => void;
+  onEdit?: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const state = useAppStore.getState();
   const { sections, mutate } = useSidebarSections();
   const currentSection = sections.find(section => section.item_keys.some(key => key.startsWith("project:")
@@ -49,9 +59,74 @@ export function ProjectContextMenu({ path, chats, position, anchor, onClose, onE
     } catch (reason) { pushToast(String(reason), "error"); }
   };
   const archive = async () => {
-    if (!await showConfirm({ title: t("归档聊天"), message: t("归档“{name}”中的所有聊天？", { name: project.name }), confirmLabel: t("归档") })) return;
+    let targetChats: ConversationMeta[];
     try {
-      for (const chat of chats) { const result = await setConversationArchived(chat.id, true); if (!commandResultSucceeded(result)) throw new Error(result.message); }
+      targetChats = loadAllChats ? await loadAllChats() : [...chats];
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+      return;
+    }
+    const targetIds = targetChats.map(chat => chat.id);
+    if (targetIds.length === 0) return;
+    const hasRunningTargets = () => {
+      const live = useAppStore.getState();
+      const activePromptIds = new Set<string>();
+      for (const prompt of [live.pendingAskUser, ...live.askUserQueue, live.pendingDiffReview, ...live.diffReviewQueue, live.pendingApproval, ...live.approvalQueue]) {
+        const id = prompt?.conversationId?.trim();
+        if (id) activePromptIds.add(id);
+      }
+      for (const item of live.runtimeSession?.pending_approvals ?? []) {
+        const id = String(item?.conversation_id || "").trim();
+        if (id) activePromptIds.add(id);
+      }
+      return targetIds.some(id => activePromptIds.has(id) || isConversationRunning({
+        conversationId: id,
+        activeConversationId: live.conversationId,
+        activeIsStreaming: live.isStreaming,
+        conversationStreaming: live.conversationStreaming,
+      }));
+    };
+    const confirmOptionsFor = (runningNow: boolean) => (runningNow
+      ? {
+          title: t("停止并归档 {count} 个聊天？", { count: targetIds.length }),
+          message: t("归档会停止所有正在进行的工作。你可以稍后在设置中恢复已归档的聊天。"),
+          confirmLabel: t("停止并归档"),
+          danger: true,
+        }
+      : {
+          title: t("归档聊天"),
+          message: t("归档“{name}”中的所有聊天？", { name: project.name }),
+          confirmLabel: t("归档"),
+        });
+    let confirmedRunning = hasRunningTargets();
+    while (true) {
+      const confirmed = await showConfirm({
+        ...confirmOptionsFor(confirmedRunning),
+        subscribe: listener => useAppStore.subscribe(listener),
+        resolveOptions: () => {
+          if (hasRunningTargets()) confirmedRunning = true;
+          return confirmOptionsFor(confirmedRunning);
+        },
+      });
+      if (!confirmed) return;
+      if (!confirmedRunning && hasRunningTargets()) {
+        confirmedRunning = true;
+        continue;
+      }
+      break;
+    }
+    try {
+      let failed = 0;
+      for (const chat of targetChats) {
+        const result = await setConversationArchived(chat.id, true);
+        if (!commandResultSucceeded(result)) failed += 1;
+      }
+      if (failed > 0) {
+        pushToast(
+          pick(`已归档 ${targetChats.length - failed} 个聊天；${failed} 个无法归档`, `Archived ${targetChats.length - failed} chats; ${failed} failed`),
+          "warning",
+        );
+      }
     } catch (reason) { pushToast(String(reason), "error"); }
   };
   return <ContextMenu className="mc-project-menu" align="start" style={{ minWidth: "min(160px, calc(100vw - 16px))" }} position={position} anchor={anchor} onClose={onClose} items={[

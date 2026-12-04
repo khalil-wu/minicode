@@ -3,6 +3,7 @@ import type { WorkspaceRecentProjectPayload } from "../protocol/workspace-types"
 import { useAppStore } from "../stores";
 import type { ConversationMeta, RecentWorkspaceProjection } from "../stores/types";
 import type { ProjectAppearance } from "./project-appearance";
+import { canonicalWorkspacePath } from "./workspace-display";
 import { workspaceRootsEqual } from "./workspace-path";
 
 export const projectSourceFolders = (project: RecentWorkspaceProjection): string[] => project.sourceFolders ?? [project.path];
@@ -19,10 +20,16 @@ export const promotePrimarySourceFolder = (folders: readonly string[], target: s
   return [chosen, ...folders.filter((folder) => !workspaceRootsEqual(folder, chosen))];
 };
 export const projectOwnsWorkspace = (project: RecentWorkspaceProjection, root: string): boolean => projectWorkspaceRoots(project).some(folder => workspaceRootsEqual(folder, root));
-export const projectOwnsConversation = (project: RecentWorkspaceProjection, conversation: Pick<ConversationMeta, "projectId" | "worktreePath" | "workspaceRoot">): boolean =>
-  conversation.projectId !== undefined && conversation.projectId !== null
-    ? workspaceRootsEqual(project.path, conversation.projectId)
-    : projectOwnsWorkspace(project, conversation.worktreePath || conversation.workspaceRoot || "");
+export const projectOwnsConversation = (project: RecentWorkspaceProjection, conversation: Pick<ConversationMeta, "projectId" | "worktreePath" | "workspaceRoot">): boolean => {
+  if (conversation.projectId !== undefined && conversation.projectId !== null) {
+    return workspaceRootsEqual(project.path, conversation.projectId);
+  }
+  const rawRoot = conversation.worktreePath || conversation.workspaceRoot || "";
+  if (!rawRoot) return false;
+  if (projectOwnsWorkspace(project, rawRoot)) return true;
+  const canonical = canonicalWorkspacePath(rawRoot);
+  return canonical !== rawRoot && projectOwnsWorkspace(project, canonical);
+};
 
 export const projectProjection = (project: WorkspaceRecentProjectPayload): RecentWorkspaceProjection => ({ path: project.path, name: project.name,
   projectType: project.project_type, lastOpened: project.last_opened,

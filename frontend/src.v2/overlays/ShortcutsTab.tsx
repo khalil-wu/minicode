@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Search, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { showConfirm } from "./DialogService";
@@ -132,7 +132,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     && (preferences.primaryNumberShortcutTarget !== "tabs" || preferences.externalBrowserLinkShortcut !== "primary");
   const availableShortcuts = useMemo(() => SETTINGS_SHORTCUT_DEFINITIONS
     .filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id))
-    .map(shortcut => ({ ...shortcut, label: tr(shortcut.label), description: tr(shortcut.description) })), [appMode, tr]);
+    .map(shortcut => ({ ...shortcut, label: translateShortcutLabel(shortcut, tr, locale), description: translateShortcutDescription(shortcut, tr, locale) })), [appMode, tr, locale]);
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
   const shortcuts = availableShortcuts.filter(shortcut => !normalizedQuery || (byKeystrokes
     ? bindings[shortcut.id].some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
@@ -159,7 +159,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     const conflicts = findShortcutConflicts(useAppStore.getState().shortcutBindings, capture.action, binding,
       capture.mode === "replace" ? capture.previousBinding! : undefined);
     if (conflicts.length > 0 && (conflicts.length !== 1 || !conflicts[0].reassignable)) {
-      setCaptureConflict(tr(conflicts[0].definition.label)); return;
+      setCaptureConflict(translateShortcutLabel(conflicts[0].definition, tr, locale)); return;
     }
     const makeUpdate = (accelerator: string): ShortcutBindingUpdate => capture.mode === "replace"
       ? { type: "replace", previousAccelerator: capture.previousBinding!, accelerator }
@@ -172,7 +172,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       const titleTemplate = tr("重新分配 {v0}", { v0: "{shortcut}" }).split("{shortcut}");
       void showConfirm({ title: tr("重新分配 {v0}", { v0: shortcutLabel }),
         titleContent: <span className="settings-shortcut-reassignment-title">{titleTemplate[0]}<kbd>{shortcutLabel}</kbd>{titleTemplate[1]}</span>,
-        initialFocus: "cancel", message: <dl className="settings-shortcut-reassignment"><dt>{tr("快捷键来源")}</dt><dd>{tr(conflict.definition.label)}</dd><dt>{tr("快捷键目标")}</dt><dd>{destination}</dd></dl>,
+        initialFocus: "cancel", message: <dl className="settings-shortcut-reassignment"><dt>{tr("快捷键来源")}</dt><dd>{translateShortcutLabel(conflict.definition, tr, locale)}</dd><dt>{tr("快捷键目标")}</dt><dd>{destination}</dd></dl>,
         confirmLabel: tr("重新分配"), cancelLabel: tr("取消") }).then(confirmed => {
         const applied = confirmed ? applyShortcutUpdate(capture.action, makeUpdate(conflict.binding)) : false;
         setCaptureConflict(null);
@@ -202,7 +202,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       current.shortcutKeymap.some(entry => entry.command === shortcut.id) ? current.shortcutBindings[shortcut.id] : []])) as typeof bindings;
     for (const binding of DEFAULT_SHORTCUT_BINDINGS[action]) {
       const conflict = findShortcutConflicts(custom, action, binding).find(conflict => conflict.definition.id !== action);
-      if (conflict) { setRowError({ action, message: tr("已用于“{v0}”。", { v0: tr(conflict.definition.label) }) }); return; }
+      if (conflict) { setRowError({ action, message: tr("已用于“{v0}”。", { v0: translateShortcutLabel(conflict.definition, tr, locale) }) }); return; }
     }
     applyShortcutUpdate(action, { type: "reset" });
   };

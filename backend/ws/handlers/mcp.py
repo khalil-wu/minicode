@@ -1088,7 +1088,14 @@ def _scheduler_command_scope(session: "WebSocketSession", data: dict[str, Any]):
     from backend.ws.command_scope import CommandScope, resolve_resource_command_scope
 
     if data.get("scheduler_scope") == "global":
-        return CommandScope("", str(data["task_workspace_root"]), str(data.get("client_command_id") or ""))
+        task_root = str(
+            data.get("task_workspace_root")
+            or data.get("execution_workspace_root")
+            or data.get("workspace_root")
+            or data.get("projectless_base")
+            or ""
+        ).strip()
+        return CommandScope("", task_root, str(data.get("client_command_id") or ""))
 
     return resolve_resource_command_scope(session, data)
 

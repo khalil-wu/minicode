@@ -74,6 +74,7 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   onTaskRemoved?: (task: ScheduledTaskEntry) => void;
 }) {
   const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const createDialog = variant === "create-dialog";
   const projects = useAppStore(state => state.recentWorkspaces);
   const conversations = useAppStore(state => active ? state.conversations : EMPTY_CONVERSATIONS);
@@ -98,7 +99,12 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   const [savedTask, setSavedTask] = useState(editor.task);
   const [name, setName] = useState(editor.task?.name ?? editor.owner.title);
   const [prompt, setPrompt] = useState(editor.task?.prompt ?? "");
-  const [kind, setKind] = useState(taskKind(editor.task));
+  const [kind, setKind] = useState<"heartbeat" | "cron">(() => (
+    editor.task ? taskKind(editor.task) : (createDialog && !editor.owner.id ? "cron" : taskKind(editor.task))
+  ));
+  const [isolation, setIsolation] = useState<"workspace" | "worktree">(
+    editor.task?.isolation === "worktree" ? "worktree" : "workspace",
+  );
   const [targetId, setTargetId] = useState(editor.task?.conversation_id || (createDialog ? "" : editor.owner.id));
   const createdTargetId = useRef("");
   const [executionRoot, setExecutionRoot] = useState<string | null>(editor.task?.execution_workspace_root ?? null);
@@ -111,7 +117,7 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   const [customDirty, setCustomDirty] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [originalSchedule, setOriginalSchedule] = useState(editor.task?.schedule ?? buildAutomationSchedule(schedule)!);
-  const [pending, setPending] = useState<"save" | "toggle" | "delete" | null>(null);
+  const [pending, setPending] = useState<"save" | "run" | "toggle" | "delete" | null>(null);
   const pendingRef = useRef(false);
   const deleted = useRef(false);
   const [failedPatch, setFailedPatch] = useState<string | null>(null);
@@ -131,13 +137,13 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
       : effort;
   const rawFields = useMemo(() => ({
     name: createDialog && !savedTask ? prompt.trim().split("\n")[0] : name.trim(), prompt: prompt.trim(), schedule: effectiveSchedule ?? "", kind,
-    timezone: savedTask?.timezone ?? localTimezone, isolation: savedTask?.isolation ?? "workspace" as const,
+    timezone: savedTask?.timezone ?? localTimezone, isolation: kind === "cron" ? isolation : (savedTask?.isolation ?? "workspace"),
     permission_mode: savedTask?.permission_mode ?? "auto", notification_policy: notificationPolicy,
     conversation_id: kind === "heartbeat" ? targetId : "",
     execution_workspace_root: kind === "cron" ? executionRoot : null,
     provider: kind === "cron" ? provider : null, model: kind === "cron" ? model : null,
     reasoning_effort: kind === "cron" ? effort : null,
-  }), [name, prompt, effectiveSchedule, kind, createDialog, savedTask, notificationPolicy, targetId, executionRoot, provider, model, effort]);
+  }), [name, prompt, effectiveSchedule, kind, isolation, createDialog, savedTask, notificationPolicy, targetId, executionRoot, provider, model, effort]);
   const fields = useMemo(() => ({
     ...rawFields,
     reasoning_effort: kind === "cron" ? effectiveEffort : null,
@@ -170,6 +176,7 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
     if (task.name !== savedTask?.name) setName(task.name);
     if (task.prompt !== savedTask?.prompt) setPrompt(task.prompt);
     setKind(nextKind); setTargetId(task.conversation_id || editor.owner.id);
+    setIsolation(task.isolation === "worktree" ? "worktree" : "workspace");
     setExecutionRoot(task.execution_workspace_root ?? null); setProvider(task.provider ?? null);
     setModel(task.model ?? null); setEffort(task.reasoning_effort ?? null); setNotificationPolicy(task.notification_policy ?? null);
     const nextSchedule = readAutomationSchedule(task.schedule);
@@ -203,7 +210,10 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
         targetConversationId = createdTargetId.current;
       }
       const projectlessBase = fields.execution_workspace_root === "" ? (await getDesktopPreferences()).defaultTaskDirectory : null;
-      const configuration = { ...fields, conversation_id: targetConversationId, projectless_base: projectlessBase, ...ownerScope };
+      const globalWorkspaceRoot = editor.owner.schedulerScope === "global"
+        ? { task_workspace_root: fields.execution_workspace_root ?? editor.owner.workspaceRoot }
+        : {};
+      const configuration = { ...fields, conversation_id: targetConversationId, projectless_base: projectlessBase, ...globalWorkspaceRoot, ...ownerScope };
       const result = await sendClientCommandAwaitResult(task
         ? { type: "scheduler.update", task_id: task.id, task_workspace_root: task.workspace_root, ...configuration }
         : { type: "scheduler.add", ...configuration }, task ? "scheduler.update" : "scheduler.add");
@@ -249,6 +259,21 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   };
   const changeCustom = (next: CustomScheduleDraft) => { setCustom(next); setCustomDirty(true); setScheduleDirty(true); };
   const saveRule = (value: string) => { setSchedule(current => ({ ...current, customRrule: value })); setCustom(readCustomSchedule(value)); setCustomDirty(false); setScheduleDirty(true); };
+  const runNow = async () => {
+    if (!savedTask || pendingRef.current) return;
+    pendingRef.current = true; setPending("run");
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "scheduler.run_now",
+        task_id: savedTask.id,
+        task_workspace_root: savedTask.workspace_root,
+        ...ownerScope,
+      }, "scheduler.run_now");
+      if (!commandResultSucceeded(result)) throw new Error(result.message || tr("定时任务操作未完成。"));
+      pushToast(pick("已触发定时任务立即运行。", "Scheduled task run started."), "success");
+    } catch (error) { pushToast(errorMessage(error), "error"); }
+    finally { pendingRef.current = false; setPending(null); }
+  };
   const toggle = async () => {
     if (!savedTask || pendingRef.current) return;
     pendingRef.current = true; setPending("toggle");
@@ -276,10 +301,19 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
 
   const projectModelRows = <>
     <DetailRow label={tr("项目")}><SelectMenu className="automation-select" value={projectValue} selectedLabel={root === "" ? tr("无项目") : undefined} ariaLabel={tr("定时任务项目")} align="end"
-      onValueChange={value => setExecutionRoot(value === "__none__" ? "" : value === "__owner__" ? null : projectExecutionRoot(projects.find(project => project.path === value)!))}>
+      onValueChange={value => {
+        const nextRoot = value === "__none__" ? "" : value === "__owner__" ? null : projectExecutionRoot(projects.find(project => project.path === value)!);
+        setExecutionRoot(nextRoot);
+        if (nextRoot === "") setIsolation("workspace");
+      }}>
       <option value="__none__">{tr("不在项目中工作")}</option>
       {!selectedProject && root !== "" && <option value="__owner__">{workspaceDisplayName(root)}</option>}
       {projects.map(project => <option key={project.path} value={project.path}>{project.name || workspaceDisplayName(project.path)}</option>)}
+    </SelectMenu></DetailRow>
+    <DetailRow label={pick("隔离环境", "Isolation")}><SelectMenu className="automation-select" value={root === "" ? "workspace" : isolation} disabled={root === ""} ariaLabel={pick("定时任务隔离环境", "Scheduled task isolation")} align="end"
+      onValueChange={value => setIsolation(value === "worktree" ? "worktree" : "workspace")}>
+      <option value="workspace">{pick("工作区", "Workspace")}</option>
+      <option value="worktree">{pick("独立工作树", "Worktree")}</option>
     </SelectMenu></DetailRow>
     <DetailRow label={tr("模型")}><SelectMenu className="automation-select" value={model ?? ""} selectedLabel={model ? undefined : tr("选择模型")} ariaLabel={tr("定时任务模型")} align="end" onValueChange={value => {
       setModel(value || null); setProvider(value ? catalog.provider : null);
@@ -344,6 +378,7 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
       </> : <><button type="button" className="automation-ghost-button" disabled={Boolean(pending)} onClick={onClose}>{tr("取消")}</button><button type="button" disabled={!canSave || Boolean(pending)} onClick={() => void save()}>{pending === "save" ? tr("正在保存…") : tr("创建定时任务")}</button></>}
     </div>}
     {actionMenu && savedTask && <ContextMenu anchor={actionMenu} position={{ x: actionMenu.getBoundingClientRect().right, y: actionMenu.getBoundingClientRect().bottom }} onClose={() => setActionMenu(null)} ariaLabel={tr("定时任务操作")} items={[
+      { label: tr("立即运行"), icon: sourceIcon("resume"), onClick: () => { void runNow(); } },
       { label: savedTask.enabled ? tr("暂停") : tr("恢复"), icon: sourceIcon(savedTask.enabled ? "pause" : "resume"), onClick: () => { void toggle(); } },
       { label: tr("删除"), icon: sourceIcon("delete"), onClick: () => setDeleteOpen(true) },
     ]} />}

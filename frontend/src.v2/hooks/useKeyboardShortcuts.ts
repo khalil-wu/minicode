@@ -15,6 +15,7 @@ import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, 
 import { isEditorTextFocused, isModalTarget, isTerminalClearShortcut, isTopLevelModalOpen, isVisibleTerminalFocused, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
 import { cancelPendingCodeCopy } from "../chat/copyLastCodeBlock";
 import { focusBrowserAddressBar } from "../chat/openWebInBrowser";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 
 const announceViewMode = (mode: string) => {
@@ -191,6 +192,49 @@ export const useKeyboardShortcuts = () => {
       if (match("modelMenu")) {
         e.preventDefault();
         routeToComposer(() => document.dispatchEvent(new CustomEvent("open-model-menu")));
+        return;
+      }
+      if (match("openRecentModels")) {
+        e.preventDefault();
+        routeToComposer(() => document.dispatchEvent(new CustomEvent("open-model-menu", { detail: { view: "advanced" } })));
+        return;
+      }
+      if (match("togglePlanMode")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:toggle-plan-mode")));
+        return;
+      }
+      if (match("toggleFastMode")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:toggle-fast-mode")));
+        return;
+      }
+      if (match("increaseReasoningEffort")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:step-reasoning-effort", { detail: { direction: 1, wrap: false } })));
+        return;
+      }
+      if (match("decreaseReasoningEffort")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:step-reasoning-effort", { detail: { direction: -1, wrap: false } })));
+        return;
+      }
+      if (match("cycleReasoningEffort")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:step-reasoning-effort", { detail: { direction: 1, wrap: true } })));
+        return;
+      }
+      if (match("openProjectPicker")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:open-project-picker")));
+        return;
+      }
+      if (match("toggleWorktreeMode")) {
+        e.preventDefault();
+        const owner = captureThreadActionOwner();
+        if (owner && owner.isGitRepo && !owner.archived) {
+          void handoffConversationWorktree(owner.id, owner.title, owner.gitIsolated ? "local" : "worktree");
+        }
         return;
       }
       if (match("openGeneralSettings")) {

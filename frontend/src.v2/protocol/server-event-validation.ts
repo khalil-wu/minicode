@@ -1808,7 +1808,7 @@ const hasValidSemanticPayload = (
       && (!('session' in value) || value.session === null || value.session === undefined || isRuntimeSessionSnapshot(value.session))
       && (sidebarOrder === undefined || isRecord(sidebarOrder)
         && isNonNegativeSafeInteger(sidebarOrder.revision)
-        && (sidebarOrder.sort_mode === "manual" || sidebarOrder.sort_mode === "updated_at")
+        && (sidebarOrder.sort_mode === "manual" || sidebarOrder.sort_mode === "updated_at" || sidebarOrder.sort_mode === "created_at")
         && Array.isArray(sidebarOrder.project_order) && sidebarOrder.project_order.every((item: unknown) => typeof item === "string")
         && Array.isArray(sidebarOrder.recent_thread_ids) && sidebarOrder.recent_thread_ids.every((item: unknown) => typeof item === "string")
         && isRecord(sidebarOrder.project_thread_orders) && Object.values(sidebarOrder.project_thread_orders)

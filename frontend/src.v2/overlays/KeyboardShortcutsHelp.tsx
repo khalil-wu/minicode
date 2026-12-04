@@ -3,11 +3,11 @@ import { Search, X } from "../lib/icons";
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
-import { formatShortcut, isCodeShortcut, SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
+import { formatShortcut, isCodeShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import "./KeyboardShortcutsHelp.css";
 
 export const KeyboardShortcutsHelp = () => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const [query, setQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
@@ -31,7 +31,7 @@ export const KeyboardShortcutsHelp = () => {
   const shortcuts = [
     ...SHORTCUT_DEFINITIONS
       .filter((definition) => shortcutBindings[definition.id].length > 0 && (appMode === "code" || !isCodeShortcut(definition.id)))
-      .map((definition) => ({ keys: shortcutBindings[definition.id].map(formatShortcut), label: tr(definition.label) })),
+      .map((definition) => ({ keys: shortcutBindings[definition.id].map(formatShortcut), label: translateShortcutLabel(definition, tr, locale) })),
     ...(sendShortcut === "cmdIfMultiline" ? [
       { keys: "Enter", label: tr("发送单行消息") },
       { keys: "Ctrl/Cmd + Enter", label: tr("发送多行消息") },

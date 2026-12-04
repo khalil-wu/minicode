@@ -22,7 +22,7 @@ import { useThreadPullRequestStatuses } from "./ThreadPullRequestBadge";
 import { PinnedConversationList } from "./PinnedConversationList";
 import { PinnedWorkspaceFiles } from "./WorkspaceFileTabs";
 import { SidebarSortableList, type SidebarDragBinding } from "./SidebarSortableList";
-import { SidebarSortMenu } from "./SidebarSortMenu";
+import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortMode } from "./SidebarSortMenu";
 import { orderSidebarItems } from "./sidebarOrder";
 import {
   sessionListWrapStyle,
@@ -237,8 +237,21 @@ export const ConversationsTab = memo(function ConversationsTab({
   const hasPinnedFiles = useAppStore(s => s.workspaceFileTabs.some(tab => tab.pinned));
   const pinnedConversationSortMode = useAppStore((s) => s.pinnedConversationSortMode);
   const sidebarOrder = useAppStore((s) => s.sidebarOrder);
-  const [pendingSortMode, setPendingSortMode] = useState<{ mode: "manual" | "updated_at" } | null>(null);
-  const sidebarSortMode = pendingSortMode?.mode ?? sidebarOrder?.sort_mode ?? "updated_at";
+  const [pendingSortMode, setPendingSortMode] = useState<{ mode: SidebarSortMode } | null>(null);
+  const sidebarSortMode: SidebarSortMode = pendingSortMode?.mode ?? sidebarOrder?.sort_mode ?? "updated_at";
+  const [organizeMode, setOrganizeMode] = useState<SidebarOrganizeMode>(() => {
+    try {
+      return localStorage.getItem("minicode.sidebar.organizeMode") === "list" ? "list" : "project";
+    } catch {
+      return "project";
+    }
+  });
+  const selectOrganizeMode = useCallback((mode: SidebarOrganizeMode) => {
+    setOrganizeMode(mode);
+    try {
+      localStorage.setItem("minicode.sidebar.organizeMode", mode);
+    } catch { /* Storage can be unavailable in hardened renderer contexts. */ }
+  }, []);
   const recentWorkspaces = useAppStore((s) => s.recentWorkspaces);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const isConnected = useAppStore((s) => s.isConnected);
@@ -393,7 +406,12 @@ export const ConversationsTab = memo(function ConversationsTab({
   // membership once for every occurrence, including pinned and recent rows.
   const projectConversations = useMemo(() => filtered.map(conversation => {
       if (conversation.projectId !== undefined && conversation.projectId !== null) return conversation;
-      const project = recentWorkspaces.find(project => project.named && projectOwnsWorkspace(project, conversation.workspaceRoot || conversation.worktreePath || ""));
+      const rawRoot = conversation.workspaceRoot || conversation.worktreePath || "";
+      const canonical = rawRoot ? canonicalWorkspacePath(rawRoot) : "";
+      const project = recentWorkspaces.find(project => project.named && (
+        projectOwnsWorkspace(project, rawRoot)
+        || (canonical !== rawRoot && projectOwnsWorkspace(project, canonical))
+      ));
       return project ? { ...conversation, projectId: project.path } : conversation;
     }), [filtered, recentWorkspaces]);
   const projectMemberships = useMemo(() => new Map(projectConversations.map(conversation => {
@@ -408,15 +426,21 @@ export const ConversationsTab = memo(function ConversationsTab({
   const allProjectGroups = useMemo(() => groupByWorkspace(workspaceConversations, sidebarProjects.map((workspace) => workspace.path),
     new Map(recentWorkspaces.filter(project => project.named).map(project => [workspaceGroupIdentity(project.path), project.name]))), [workspaceConversations, sidebarProjects, recentWorkspaces]);
   const projectGroups = useMemo(() => new Map([...allProjectGroups].filter(([, group]) => !sectionProjectKeys.has(workspaceGroupIdentity(group.path)))), [allProjectGroups, sectionProjectKeys]);
+  const compareConversationsBySortMode = useCallback((left: ConversationMeta, right: ConversationMeta) => {
+    if (sidebarSortMode === "created_at") {
+      return (right.createdAt || right.updatedAt || "").localeCompare(left.createdAt || left.updatedAt || "");
+    }
+    return (right.updatedAt || "").localeCompare(left.updatedAt || "");
+  }, [sidebarSortMode]);
   const allOrderedProjectGroups = useMemo(() => (
     orderSidebarItems(Array.from(allProjectGroups.entries(), ([projectKey, group]) => ({
       projectKey,
       group,
       conversations: sidebarSortMode === "manual"
         ? orderSidebarItems(orderConversationTree(group.items), sidebarOrder?.project_thread_orders[projectKey] ?? [], item => item.id)
-        : orderConversationTree([...group.items].sort((left, right) => (right.updatedAt || "").localeCompare(left.updatedAt || ""))),
+        : orderConversationTree([...group.items].sort(compareConversationsBySortMode)),
     })), sidebarOrder?.project_order ?? [], item => item.projectKey)
-  ), [allProjectGroups, sidebarOrder, sidebarSortMode]);
+  ), [allProjectGroups, sidebarOrder, sidebarSortMode, compareConversationsBySortMode]);
   const orderedProjectGroups = useMemo(() => allOrderedProjectGroups.filter(({ projectKey }) => !sectionProjectKeys.has(projectKey)), [allOrderedProjectGroups, sectionProjectKeys]);
   const pinnedConversations = useMemo(() => {
     const positions = new Map(pinnedConversationIds.map((identifier, index) => [identifier, index]));
@@ -433,10 +457,10 @@ export const ConversationsTab = memo(function ConversationsTab({
       name: workspace.named ? workspace.name : groups.get(workspaceGroupIdentity(workspace.path))!.label }));
   }, [recentWorkspaces]);
   const recentConversations = useMemo(() => {
-    const recent = filtered.filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id)).sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+    const recent = filtered.filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id)).sort(compareConversationsBySortMode);
     return (sidebarSortMode === "manual" ? orderSidebarItems(recent, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recent)
       .slice(0, recentLimit).map((conversation) => ({ ...conversation, treeDepth: 0 }));
-  }, [filtered, recentLimit, sidebarOrder, sidebarSortMode, sectionByThread]);
+  }, [filtered, recentLimit, sidebarOrder, sidebarSortMode, sectionByThread, compareConversationsBySortMode]);
   const [activityOptions, setActivityOptions] = useState(readActivityViewOptions);
   // Codex keeps an activity snapshot: chats that were priority stay there after being read
   // until "清除已读聊天" (or reopening the view) drops the ones that no longer need attention.
@@ -887,7 +911,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     moveToSection, createSectionForThread,
   ]);
 
-  const selectSortMode = async (mode: "manual" | "updated_at") => {
+  const selectSortMode = async (mode: SidebarSortMode) => {
     const pending = { mode };
     setPendingSortMode(pending);
     try {
@@ -978,6 +1002,28 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
     return [...captured.values()];
   };
+  const loadProjectThreads = useCallback(async (projectPath: string): Promise<ConversationMeta[]> => {
+    const projectKey = workspaceGroupIdentity(projectPath);
+    const group = allProjectGroups.get(projectKey);
+    const captured = new Map<string, ConversationMeta>((group?.items ?? []).map(item => [item.id, item]));
+    if (directory?.projectCursors[projectKey]) {
+      const sessionId = getWebSocket()?.sessionId;
+      if (!sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
+      let cursor: string | null = directory.projectCursors[projectKey] ?? null;
+      while (cursor) {
+        const page = await fetchConversationDirectory({
+          sidebar_scope: "project",
+          sidebar_project: projectKey,
+          limit: 100,
+          cursor,
+        }, sessionId);
+        if (getWebSocket()?.sessionId !== sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
+        for (const item of page.data) captured.set(item.id, toConversationMeta(item));
+        cursor = page.next_cursor;
+      }
+    }
+    return [...captured.values()];
+  }, [allProjectGroups, directory, tr]);
   const projectGroupsById = new Map(orderedProjectGroups.map(group => [group.projectKey, group]));
   const workspaceMenuGroup = workspaceMenu && allProjectGroups.get(workspaceGroupIdentity(workspaceMenu.path));
 
@@ -1040,9 +1086,9 @@ export const ConversationsTab = memo(function ConversationsTab({
               type: "conversation.pin.reorder", moved_conversation_id: movedId, before_conversation_id: beforeId, visible_conversation_ids: visibleIds,
             }))} />
         </SidebarSectionFrame>}
-        {!activityView && <SidebarSectionFrame label={tr("项目")} collapsed={projectsCollapsed}
+        {!activityView && organizeMode === "project" && <SidebarSectionFrame label={tr("项目")} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
-            <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} onNewSection={() => { void editSection(); }} />
+            <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
             <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
               aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
           </>}>
@@ -1075,14 +1121,14 @@ export const ConversationsTab = memo(function ConversationsTab({
           })}
         </section>)}
         {activityView && (filtered.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
-        {!activityView && showRecent && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
+        {!activityView && (showRecent || organizeMode === "list") && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
-          actions={<SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} onNewSection={() => { void editSection(); }} />}>
+          actions={<SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />}>
           <div className="mc-sidebar-recent-list">{renderSortableThreads(recentConversations, "recent")}</div>
           {(filtered.filter(conversation => !conversation.pinned).length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
         </SidebarSectionFrame>}
       </div>
-      {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
+      {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
     </>
   );
 });

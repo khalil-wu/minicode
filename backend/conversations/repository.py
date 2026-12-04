@@ -2210,8 +2210,8 @@ class ConversationRepository:
     def set_sidebar_sort_mode(self, mode: str, project_seeds: dict[str, list[str]]) -> None:
         from backend.conversations.sidebar_order import project_key, thread_orders
 
-        if mode not in {"manual", "updated_at"}:
-            raise ValueError("Sidebar sort mode must be manual or updated_at")
+        if mode not in {"manual", "updated_at", "created_at"}:
+            raise ValueError("Sidebar sort mode must be manual, updated_at, or created_at")
         with self._store_lock():
             state = self._read_sidebar_order()
             if state["sort_mode"] == mode:
@@ -2448,19 +2448,37 @@ class ConversationRepository:
             return summary
 
     def update_model_selection(
-        self, conversation_id: str, *, provider: str, model: str,
+        self, conversation_id: str, *, provider: str | None = None, model: str | None = None,
         reasoning_effort: str | None = None,
         selection_mode: str | None = None,
+        service_tier: str | None = None,
+        personality: str | None = None,
         only_if_unset: bool = False,
     ) -> ConversationSummary | None:
         def mutate(record: ConversationRecord) -> bool:
             if only_if_unset and record.model_selection:
                 return False
-            selection = {**record.model_selection, "provider": provider, "model": model}
+            selection = dict(record.model_selection)
+            if provider is not None:
+                selection["provider"] = provider
+            if model is not None:
+                selection["model"] = model
             if reasoning_effort is not None:
                 selection["reasoning_effort"] = reasoning_effort
             if selection_mode is not None:
                 selection["selection_mode"] = selection_mode
+            if service_tier is not None:
+                normalized_tier = str(service_tier).strip().lower()
+                if not normalized_tier or normalized_tier == "default":
+                    selection.pop("service_tier", None)
+                else:
+                    selection["service_tier"] = normalized_tier
+            if personality is not None:
+                normalized_personality = str(personality).strip().lower()
+                if not normalized_personality or normalized_personality == "default":
+                    selection.pop("personality", None)
+                else:
+                    selection["personality"] = normalized_personality
             if record.model_selection == selection:
                 return False
             record.model_selection = selection

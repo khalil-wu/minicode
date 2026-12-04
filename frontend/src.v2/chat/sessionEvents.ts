@@ -1,4 +1,5 @@
 import { useAppStore } from "../stores";
+import { setProjectedServiceTier } from "../composer/serviceTierState";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
 import type { PendingApproval, PendingDiffReview } from "../stores/types";
@@ -1388,6 +1389,9 @@ export const handleSessionEvent = (
       if (s.activeConversationDraftId) return true;
       if (ev.conversation_id !== undefined && (ev.conversation_id || null) !== (s.conversationId || null)) return true;
       const model = stringValue(ev.current_model) || stringValue(ev.model);
+      if ("service_tier" in ev) {
+        setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
+      }
       useAppStore.setState(modelSelectionPatch(ev));
             setAvailableModelsForCurrentProvider(ev.available_models, model, maybeString(ev.provider), maybeString(ev.models_source));
       const workingDirectory = maybeString(ev.working_directory);

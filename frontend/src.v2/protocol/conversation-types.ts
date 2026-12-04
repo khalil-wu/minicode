@@ -320,7 +320,7 @@ export interface ConversationRecordPayload extends ConversationSummaryPayload {
 
 export interface SidebarOrderPayload {
   revision: number;
-  sort_mode: "manual" | "updated_at";
+  sort_mode: "manual" | "updated_at" | "created_at";
   project_order: string[];
   project_thread_orders: Record<string, string[]>;
   recent_thread_ids: string[];
@@ -388,6 +388,8 @@ export interface LlmModelUpdatedEvent {
   max_output_tokens_verified?: boolean;
   default_reasoning_effort?: string;
   default_reasoning_summary?: string;
+  service_tier?: string | null;
+  personality?: string | null;
   working_directory?: string | null;
 }
 
@@ -696,7 +698,7 @@ export interface ConversationPinReorderCommand {
 
 export interface SidebarSortSetCommand {
   type: "sidebar.sort.set";
-  mode: "manual" | "updated_at";
+  mode: "manual" | "updated_at" | "created_at";
   project_thread_seeds: Record<string, string[]>;
 }
 
@@ -800,14 +802,17 @@ export interface TurnSettingsUpdateCommand {
   turn_id: string;
   model?: string;
   effort?: string;
+  service_tier?: string | null;
 }
 
 export interface LlmConfigSetCommand {
   type: "llm.config.set";
   conversation_id?: string;
-  provider: string;
+  provider?: string;
   api_key?: string;
   base_url?: string;
   model?: string;
+  service_tier?: string | null;
+  personality?: string | null;
   [key: string]: unknown;
 }

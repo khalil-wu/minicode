@@ -165,7 +165,15 @@ const openTable = (referenceMentions: boolean): Command => (state, dispatch) => 
 function plugins(placeholder: () => string, plainTextMode: boolean, editorHistory: Plugin) {
   const keyHandlers = [
     keydownHandler({ "Mod-z": undo, "Mod-Shift-z": redo, "Mod-y": redo }),
-    plainTextMode ? keydownHandler({ Enter: splitBlock, "Shift-Enter": splitBlock, "Alt-Enter": splitBlock }) : keydownHandler({ Backspace: undoInputRule,
+    plainTextMode ? keydownHandler({
+      Enter: splitBlock,
+      "Shift-Enter": splitBlock,
+      "Alt-Enter": splitBlock,
+      "Shift-Tab": () => {
+        window.dispatchEvent(new CustomEvent("composer:toggle-plan-mode"));
+        return true;
+      },
+    }) : keydownHandler({ Backspace: undoInputRule,
       Enter: lineBreak, "Shift-Enter": lineBreak, "Alt-Enter": lineBreak,
       ArrowDown: codeArrow(1), ArrowUp: codeArrow(-1),
       "Mod-a": (state, dispatch) => {
@@ -177,7 +185,11 @@ function plugins(placeholder: () => string, plainTextMode: boolean, editorHistor
       Tab: chainCommands(goToNextCell(1), sinkListItem(schema.nodes.list_item), (state, dispatch) => {
         if (state.selection.$from.parent.type !== schema.nodes.code_block) return false;
         dispatch?.(state.tr.insertText("  ")); return true;
-      }), "Shift-Tab": chainCommands(goToNextCell(-1), liftListItem(schema.nodes.list_item)),
+      }),
+      "Shift-Tab": chainCommands(goToNextCell(-1), liftListItem(schema.nodes.list_item), () => {
+        window.dispatchEvent(new CustomEvent("composer:toggle-plan-mode"));
+        return true;
+      }),
       "Mod-b": toggleMark(schema.marks.strong), "Mod-i": toggleMark(schema.marks.em), "Mod-e": toggleMark(schema.marks.code) }),
     keydownHandler(baseKeymap),
   ];

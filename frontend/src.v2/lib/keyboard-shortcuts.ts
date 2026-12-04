@@ -1,3 +1,4 @@
+import type { Translate, TranslationKey } from "../i18n";
 import { numberedShortcut, type PrimaryNumberShortcutTarget } from "./shortcut-navigation";
 
 export const SHORTCUT_DEFINITIONS = [
@@ -27,6 +28,14 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "openPreview", label: "打开预览", description: "切换到代码工作区并显示预览。", action: "Open preview", defaultBinding: "", codeOnly: true },
   { id: "permissionMenu", label: "权限菜单", description: "在当前对话中打开权限选项。", action: "Permission menu", defaultBinding: "" },
   { id: "modelMenu", label: "模型菜单", description: "在当前对话中打开模型选项。", action: "Model menu", defaultBinding: "" },
+  { id: "togglePlanMode", group: "thread", label: "切换计划模式", description: "在输入框中切换计划模式与默认模式（输入框内支持 Shift+Tab）。", action: "Toggle plan mode", defaultBinding: "" },
+  { id: "toggleFastMode", group: "thread", label: "切换快速模式", description: "切换模型的 Fast 速度档位。", action: "Toggle fast mode", defaultBinding: "" },
+  { id: "increaseReasoningEffort", group: "thread", label: "提高推理强度", description: "将当前模型推理强度提高一档。", action: "Increase reasoning effort", defaultBinding: "" },
+  { id: "decreaseReasoningEffort", group: "thread", label: "降低推理强度", description: "将当前模型推理强度降低一档。", action: "Decrease reasoning effort", defaultBinding: "" },
+  { id: "cycleReasoningEffort", group: "thread", label: "轮换推理强度", description: "循环切换当前模型的推理强度档位。", action: "Cycle reasoning effort", defaultBinding: "" },
+  { id: "openRecentModels", group: "thread", label: "打开模型列表", description: "打开当前对话的模型选择列表。", action: "Open recent models", defaultBinding: "" },
+  { id: "openProjectPicker", group: "thread", label: "打开项目选择器", description: "在输入框中打开项目范围选择器。", action: "Open project picker", defaultBinding: "" },
+  { id: "toggleWorktreeMode", group: "thread", label: "切换隔离工作树", description: "在本地工作区与隔离工作树之间切换当前聊天。", action: "Toggle worktree mode", defaultBinding: "" },
   { id: "openGeneralSettings", label: "打开常规设置", description: "直接进入设置的常规页面。", action: "Open general settings", defaultBinding: "", codeOnly: true },
   { id: "terminal", group: "panels", nativeId: "toggleTerminal", label: "打开终端", description: "打开终端", action: "Open terminal", defaultBinding: "Ctrl+Backquote" },
   { id: "closePanel", label: "关闭当前面板", description: "关闭当前聚焦的面板，保留最后一个面板。", action: "Close focused panel", defaultBinding: "", codeOnly: true },
@@ -67,6 +76,40 @@ export const SHORTCUT_DEFINITIONS = [
 
 export type ShortcutActionId = typeof SHORTCUT_DEFINITIONS[number]["id"];
 export type ShortcutBindings = Record<ShortcutActionId, string[]>;
+
+const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string>> = {
+  togglePlanMode: "Toggle plan mode in the composer (Shift+Tab inside composer).",
+  toggleFastMode: "Toggle Fast speed tier for the active model.",
+  increaseReasoningEffort: "Increase reasoning effort by one step.",
+  decreaseReasoningEffort: "Decrease reasoning effort by one step.",
+  cycleReasoningEffort: "Cycle through available reasoning effort levels.",
+  openRecentModels: "Open the model picker list for the active conversation.",
+  openProjectPicker: "Open the project scope picker in the composer.",
+  toggleWorktreeMode: "Switch the current chat between local workspace and isolated worktree.",
+};
+
+export const translateShortcutLabel = (
+  definition: typeof SHORTCUT_DEFINITIONS[number],
+  tr: Translate,
+  locale?: string,
+): string => {
+  if (definition.id in COMPOSER_SHORTCUT_EN_DESCRIPTIONS) {
+    return locale === "en-US" ? definition.action : definition.label;
+  }
+  return tr(definition.label as TranslationKey);
+};
+
+export const translateShortcutDescription = (
+  definition: typeof SHORTCUT_DEFINITIONS[number],
+  tr: Translate,
+  locale?: string,
+): string => {
+  const enDesc = COMPOSER_SHORTCUT_EN_DESCRIPTIONS[definition.id];
+  if (enDesc) {
+    return locale === "en-US" ? enDesc : definition.description;
+  }
+  return tr(definition.description as TranslationKey);
+};
 
 
 const SHORTCUT_GROUPS = ["thread", "navigation", "panels", "workspace", "skills", "configure", "app"] as const;

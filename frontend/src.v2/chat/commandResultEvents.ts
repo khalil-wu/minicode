@@ -18,7 +18,11 @@ import { cancelConversationComposerUploads } from "../composer/uploads";
 import { latestProjectionCommandIds } from "../protocol/command-projection";
 import { discardConversationDraftsForOwner } from "../stores/conversation-drafts";
 import { releaseRetainedInputPreviews } from "../composer/retainedComposerInputs";
+import { clearProjectedServiceTier, setProjectedServiceTier } from "../composer/serviceTierState";
+import { desktop, isDesktop } from "../desktop/runtime";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { saveBlobFile } from "../lib/save-blob";
+import { captureThreadActionOwner, executeThreadAction } from "../lib/thread-actions";
 
 export const downloadConversationExport = async (
   filename: string,
@@ -120,6 +124,8 @@ const SETTINGS_TABS = new Map<string, Parameters<typeof openSettings>[0]>([
   ["appearance", "appearance"],
   ["notifications", "notifications"],
   ["personalization", "personalization"],
+  ["pets", "pets"],
+  ["pet", "pets"],
   ["shortcuts", "shortcuts"],
   ["keyboard", "shortcuts"],
   ["provider", "provider"],
@@ -238,6 +244,50 @@ const handleUiAction = (
     return true;
   }
 
+  if (action === "open_side_chat") {
+    const owner = captureThreadActionOwner();
+    if (owner) {
+      void executeThreadAction("openSideChat", owner);
+    } else {
+      state.toggleSideChat();
+    }
+    return true;
+  }
+
+  if (action === "toggle_pet") {
+    const petAction = String((data as { pet_action?: string } | undefined)?.pet_action || "toggle").trim().toLowerCase();
+    const pets = isDesktop() ? desktop()?.pets : undefined;
+    if (!pets) {
+      openSettings("pets");
+      return true;
+    }
+    void pets.getState().then((petState) => {
+      const nextVisible = petAction === "show" ? true : petAction === "hide" ? false : !petState.miniOpen;
+      return pets.update({ petVisible: nextVisible });
+    }).catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    return true;
+  }
+
+  if (action === "rename_thread") {
+    const owner = captureThreadActionOwner();
+    if (owner) void executeThreadAction("renameThread", owner);
+    return true;
+  }
+
+  if (action === "delete_thread") {
+    const owner = captureThreadActionOwner();
+    if (owner) void executeThreadAction("deleteChat", owner);
+    return true;
+  }
+
+  if (action === "handoff_worktree") {
+    const owner = captureThreadActionOwner();
+    if (owner && owner.isGitRepo && !owner.archived && !owner.gitIsolated) {
+      void handoffConversationWorktree(owner.id, owner.title, "worktree");
+    }
+    return true;
+  }
+
   return false;
 };
 
@@ -263,6 +313,12 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
   };
 
   handleUserMessageAdmission(ev);
+  if (wsOutbox.commandResultSucceeded(ev) && ev.data && "service_tier" in ev.data) {
+    const tierOwner = typeof ev.data.conversation_id === "string"
+      ? ev.data.conversation_id
+      : useAppStore.getState().conversationId;
+    setProjectedServiceTier(tierOwner, (ev.data as { service_tier?: unknown }).service_tier);
+  }
   if (ev.command === "clear" && wsOutbox.commandResultSucceeded(ev) && typeof ev.data?.conversation_id === "string") {
     clearDiffCommentScope(ev.data.conversation_id);
     if (!isReplayedEvent(ev)) {
@@ -271,6 +327,7 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
   }
   if (ev.command === "conversation.delete" && ev.data?.deleted === true && typeof ev.data.conversation_id === "string") {
     const id = ev.data.conversation_id;
+    clearProjectedServiceTier(id);
     discardPendingUserMessagesForConversation(id);
     clearGitReviewSelection(id);
     clearReviewExpansion(id);

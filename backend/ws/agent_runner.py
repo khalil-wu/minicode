@@ -4635,8 +4635,15 @@ class SessionAgentRunnerMixin:
         run_context_builder = (await thread_runtime.acquire_model_context(run_context_snapshot, run_workspace_root)
             if thread_runtime is not None and retry_projection is None else None)
         history_task = None
+        selected_personality = (
+            str(request_snapshot.model_selection.get("personality") or "").strip().lower()
+            or str(getattr(self, "_personality_override", "") or "").strip().lower()
+            or None
+        )
         if run_context_builder is not None:
             run_context_builder._developer_instructions = request_snapshot.config.developer_instructions
+            if selected_personality is not None:
+                run_context_builder._role_personality = selected_personality
         if run_context_builder is None:
             run_context_builder = ContextBuilder(
                 token_budget=request_snapshot.config.token_budget,
@@ -4645,6 +4652,7 @@ class SessionAgentRunnerMixin:
                 conversation_id=conversation.id,
                 workspace_root=run_workspace_root,
                 developer_instructions=request_snapshot.config.developer_instructions,
+                personality=selected_personality,
             )
             history_task = asyncio.create_task(to_thread_cancel_safe(
                 run_context_builder.load_snapshot, run_context_snapshot))
@@ -4897,6 +4905,28 @@ class SessionAgentRunnerMixin:
                 run_config = replace(run_config, llm=replace(
                     run_config.llm, reasoning_effort=task_selection["reasoning_effort"],
                 ))
+            selected_service_tier = (
+                str(task_selection.get("service_tier") or "").strip().lower()
+                if "service_tier" in task_selection
+                else str(getattr(self, "_service_tier_override", "") or "").strip().lower()
+            )
+            if selected_service_tier and selected_service_tier != "default":
+                from backend.llm.model_request_policy import resolve_model_request_policy
+
+                tier_definition = (
+                    run_model_runtime.get_model(run_provider, run_model)
+                    if run_model_runtime is not None and run_provider and run_model
+                    else None
+                )
+                run_config = replace(
+                    run_config,
+                    model_request_policy=resolve_model_request_policy(
+                        run_config,
+                        model=run_model,
+                        definition=tier_definition,
+                        root_service_tier=selected_service_tier,
+                    ),
+                )
 
             run_llm = _get_or_create_session_llm(
                 self,
@@ -4906,6 +4936,8 @@ class SessionAgentRunnerMixin:
                 model_runtime=run_model_runtime,
                 conversation_id=conversation.id,
             )
+            if run_config.model_request_policy is not None and hasattr(run_llm, "apply_model_request_policy"):
+                run_llm.apply_model_request_policy(run_config.model_request_policy)
             run_context.active_final_output_json_schema = run_config.model_request_policy.final_output_json_schema if run_config.model_request_policy is not None else None
             run_runtime_model = (
                 run_model_runtime.get_model(run_provider, run_model)

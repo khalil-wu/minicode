@@ -806,6 +806,246 @@ async def _handle_guardian_approve(ws: "WebSocketSession", arg: str, attachments
     return True, ""
 
 
+async def _handle_fast(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id or ""
+    tokens = _split_args(arg)
+    if not tokens:
+        conversation = ws.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
+        current = (
+            str(conversation.model_selection.get("service_tier") or "").strip().lower()
+            if conversation is not None and "service_tier" in conversation.model_selection
+            else str(getattr(ws, "_service_tier_override", "") or "").strip().lower()
+        )
+        requested = "default" if current == "fast" else "fast"
+    else:
+        requested = tokens[0].strip().lower()
+    try:
+        applied = await ws.set_service_tier(requested, conversation_id=conversation_id or None)
+    except ValueError:
+        await _emit_usage_warning(ws, "fast", "Usage: /fast [on|off|fast|flex|priority|default]")
+        return True, ""
+    await ws.send_llm_state(force=True)
+    await ws.session_lifecycle.send_runtime_capabilities(source="slash:/fast", include_catalogs=False)
+    label = applied or "default"
+    await ws.emit_command_result(
+        "fast",
+        f"Service tier set to '{label}'.",
+        data={
+            "service_tier": applied,
+            "conversation_id": conversation_id,
+        },
+    )
+    return True, ""
+
+
+async def _handle_fork(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id
+    if not conversation_id:
+        await _emit_command_unavailable(ws, "fork")
+        return True, ""
+    tokens = _split_args(arg)
+    mode = tokens[0].strip().lower() if tokens else "local"
+    if mode not in {"local", "worktree"}:
+        await _emit_usage_warning(ws, "fork", "Usage: /fork [local|worktree]")
+        return True, ""
+    handled = await _dispatch_command(
+        ws,
+        "context.fork",
+        {
+            "conversation_id": conversation_id,
+            "message_index": -1,
+            "create_branch": True,
+            "activate": True,
+            "source": "slash:/fork",
+        },
+    )
+    if not handled:
+        await _emit_command_unavailable(ws, "fork")
+        return True, ""
+    if mode == "worktree":
+        await ws.emit_command_result(
+            "fork",
+            "Forked conversation; moving to isolated worktree.",
+            data={
+                "ui_action": "handoff_worktree",
+                "conversation_id": ws.active_conversation_id or conversation_id,
+            },
+        )
+    return True, ""
+
+
+async def _handle_side(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id or ""
+    await ws.emit_command_result(
+        "side",
+        "Opening side chat.",
+        data={
+            "ui_action": "open_side_chat",
+            "conversation_id": conversation_id,
+            "prompt": str(arg or "").strip(),
+        },
+    )
+    return True, ""
+
+
+async def _handle_pet(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    raw = str(arg or "").strip().lower()
+    if raw and raw not in {"toggle", "show", "hide", "settings"}:
+        await _emit_usage_warning(ws, "pet", "Usage: /pet [toggle|show|hide|settings]")
+        return True, ""
+    await ws.emit_command_result(
+        "pet",
+        "Toggling desktop pet." if raw != "settings" else "Opening desktop pet settings.",
+        data={
+            "ui_action": "open_settings:pets" if raw == "settings" else "toggle_pet",
+            "pet_action": raw or "toggle",
+        },
+    )
+    return True, ""
+
+
+async def _handle_pin(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id
+    if not conversation_id:
+        await _emit_command_unavailable(ws, "pin")
+        return True, ""
+    tokens = _split_args(arg)
+    summary = ws.conversation_repo.get_conversation_summary(conversation_id)
+    if summary is None:
+        await _emit_command_unavailable(ws, "pin")
+        return True, ""
+    if not tokens:
+        next_pinned = not bool(summary.pinned)
+    else:
+        token = tokens[0].strip().lower()
+        if token in {"on", "pin", "true", "1"}:
+            next_pinned = True
+        elif token in {"off", "unpin", "false", "0"}:
+            next_pinned = False
+        else:
+            await _emit_usage_warning(ws, "pin", "Usage: /pin [on|off]")
+            return True, ""
+    handled = await _dispatch_command(
+        ws,
+        "conversation.pin.set",
+        {
+            "conversation_id": conversation_id,
+            "pinned": next_pinned,
+            "source": "slash:/pin",
+        },
+    )
+    if not handled:
+        await _emit_command_unavailable(ws, "pin")
+        return True, ""
+    return True, ""
+
+
+async def _handle_rename(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id
+    if not conversation_id:
+        await _emit_command_unavailable(ws, "rename")
+        return True, ""
+    title = str(arg or "").strip()
+    if not title:
+        await ws.emit_command_result(
+            "rename",
+            "Opening rename dialog.",
+            data={
+                "ui_action": "rename_thread",
+                "conversation_id": conversation_id,
+            },
+        )
+        return True, ""
+    handled = await _dispatch_command(
+        ws,
+        "conversation.rename",
+        {
+            "conversation_id": conversation_id,
+            "title": title,
+            "source": "slash:/rename",
+        },
+    )
+    if not handled:
+        await _emit_command_unavailable(ws, "rename")
+        return True, ""
+    return True, ""
+
+
+async def _handle_delete(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = arg, attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id
+    if not conversation_id:
+        await _emit_command_unavailable(ws, "delete")
+        return True, ""
+    await ws.emit_command_result(
+        "delete",
+        "Confirm deleting current conversation.",
+        data={
+            "ui_action": "delete_thread",
+            "conversation_id": conversation_id,
+        },
+    )
+    return True, ""
+
+
+async def _handle_personality(
+    ws: "WebSocketSession", arg: str, attachments: Any
+) -> tuple[bool, str]:
+    _ = attachments
+    conversation_id = slash_conversation_id() or ws.active_conversation_id or ""
+    tokens = _split_args(arg)
+    if not tokens:
+        conversation = ws.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
+        current = (
+            str(conversation.model_selection.get("personality") or "").strip().lower()
+            if conversation is not None and "personality" in conversation.model_selection
+            else str(getattr(ws, "_personality_override", "") or "").strip().lower()
+        ) or "default"
+        await ws.emit_command_result(
+            "personality",
+            f"Current personality: {current}. Usage: /personality [friendly|pragmatic|none|default]",
+            data={"personality": "" if current == "default" else current, "conversation_id": conversation_id},
+        )
+        return True, ""
+    try:
+        applied = ws.set_personality(tokens[0], conversation_id=conversation_id or None)
+    except ValueError:
+        await _emit_usage_warning(ws, "personality", "Usage: /personality [friendly|pragmatic|none|default]")
+        return True, ""
+    await ws.send_llm_state(force=True)
+    label = applied or "default"
+    await ws.emit_command_result(
+        "personality",
+        f"Switched to {label} personality.",
+        data={
+            "personality": applied,
+            "conversation_id": conversation_id,
+            "notice_kind": "personality_changed",
+        },
+    )
+    return True, ""
+
+
 _LOCAL_COMMAND_HANDLERS: dict[str, SlashHandler] = {
     "approve": _handle_guardian_approve,
     "export": _handle_conversation_export,
@@ -832,6 +1072,14 @@ _LOCAL_COMMAND_HANDLERS: dict[str, SlashHandler] = {
     "compact": _handle_compact,
     "goal": _handle_goal,
     "resume": _handle_resume,
+    "fast": _handle_fast,
+    "fork": _handle_fork,
+    "side": _handle_side,
+    "pet": _handle_pet,
+    "pin": _handle_pin,
+    "rename": _handle_rename,
+    "delete": _handle_delete,
+    "personality": _handle_personality,
 }
 
 def _build_local_handler(command_name: str) -> SlashHandler:

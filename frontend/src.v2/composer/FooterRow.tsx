@@ -1,6 +1,7 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, Globe, ListChecks, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, X } from "../lib/icons";
+import { ArrowUp, Check, Folder, Globe, ListChecks, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, X, Zap } from "../lib/icons";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "./serviceTierState";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import type { SendButtonState } from "../lib/send-state";
 import { useAppStore } from "../stores";
@@ -81,7 +82,8 @@ const KNOWN_EFFORT_DESCRIPTIONS: Record<string, TranslationKey> = {
 };
 
 export const FooterRow = memo(({ sendState, isStopping = false, submitting = false, onSend, onStop, compact = false, minimal = false, contextSuggestions }: Props) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [quotaMode] = useQuotaDisplayMode();
   const { preferences } = useDesktopPreferences();
   const permissionMode = useAppStore((s) => s.permissionMode);
@@ -90,6 +92,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const setAgentMode = useAppStore((s) => s.setAgentMode);
   const effortLevel = useAppStore((s) => s.effortLevel);
   const conversationId = useAppStore((s) => s.conversationId);
+  const serviceTier = useServiceTier(conversationId);
   const activeDraftId = useAppStore(s => s.activeConversationDraftId);
   const composerDraftsReady = useAppStore(s => s.composerDraftsReady);
   const draftContext = useAppStore(s => s.activeConversationDraftId ? s.conversationDrafts[s.activeConversationDraftId] : undefined);
@@ -276,9 +279,13 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   }, [permissionOpen]);
 
   useEffect(() => {
-    const openModelMenu = () => {
+    const openModelMenu = (event: Event) => {
+      const requestedView = (event as CustomEvent<{ view?: ModelPickerView }>).detail?.view;
       setAddOpen(false);
       setPermissionOpen(false);
+      if (requestedView === "advanced" || requestedView === "simple") {
+        setModelView(requestedView);
+      }
       setModelOpen(true);
     };
     const openPermissionMenu = () => {
@@ -363,6 +370,48 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     void owner.setAgentMode("plan");
     window.dispatchEvent(new Event("composer:focus"));
   };
+
+  const selectServiceTier = async (nextTier: ServiceTierValue) => {
+    if (activeOfficialBinding) return;
+    const ownerId = useAppStore.getState().conversationId;
+    const result = await applyServiceTierSetting(nextTier, ownerId);
+    if (!result.ok && result.message) {
+      pushToast(result.message, "error");
+    }
+  };
+
+  const toggleFastMode = () => {
+    if (activeOfficialBinding || Boolean(pendingConversationSwitchId) || draftControlsBusy) return;
+    const nextTier: ServiceTierValue = serviceTier === "fast" ? "" : "fast";
+    void selectServiceTier(nextTier);
+  };
+
+  const shortcutHandlersRef = useRef<{
+    togglePlanMode: () => void;
+    toggleFastMode: () => void;
+    stepEffort: (direction: number, wrap: boolean) => void;
+  }>({
+    togglePlanMode: () => {},
+    toggleFastMode: () => {},
+    stepEffort: () => {},
+  });
+
+  useEffect(() => {
+    const onTogglePlan = () => shortcutHandlersRef.current.togglePlanMode();
+    const onToggleFast = () => shortcutHandlersRef.current.toggleFastMode();
+    const onStepEffort = (event: Event) => {
+      const detail = (event as CustomEvent<{ direction?: number; wrap?: boolean }>).detail;
+      shortcutHandlersRef.current.stepEffort(detail?.direction === -1 ? -1 : 1, Boolean(detail?.wrap));
+    };
+    window.addEventListener("composer:toggle-plan-mode", onTogglePlan);
+    window.addEventListener("composer:toggle-fast-mode", onToggleFast);
+    window.addEventListener("composer:step-reasoning-effort", onStepEffort);
+    return () => {
+      window.removeEventListener("composer:toggle-plan-mode", onTogglePlan);
+      window.removeEventListener("composer:toggle-fast-mode", onToggleFast);
+      window.removeEventListener("composer:step-reasoning-effort", onStepEffort);
+    };
+  }, []);
 
   const clearGoalMode = () => {
     const owner = useAppStore.getState();
@@ -623,6 +672,30 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const effortLabel = selectedEffort.label;
   const canShowEffortPanel = supportsReasoningEffort && effortIsDeclared && modelEffortLevels.length > 1 && effortOptions.length > 0;
   const activeModelView = canShowEffortPanel ? modelView : "advanced";
+  shortcutHandlersRef.current = {
+    togglePlanMode,
+    toggleFastMode,
+    stepEffort: (direction: number, wrap: boolean) => {
+      if (!supportsReasoningEffort || composerEffortLevels.length < 2) return;
+      const index = composerEffortLevels.indexOf(displayedEffort);
+      const current = index >= 0 ? index : 0;
+      const rawNext = current + direction;
+      const nextIndex = wrap
+        ? (rawNext + composerEffortLevels.length) % composerEffortLevels.length
+        : Math.max(0, Math.min(composerEffortLevels.length - 1, rawNext));
+      const nextLevel = composerEffortLevels[nextIndex];
+      if (nextLevel && nextLevel !== displayedEffort) {
+        void switchEffort(nextLevel);
+      }
+    },
+  };
+  const serviceTierLabel = serviceTier === "fast"
+    ? pick("快速", "Fast")
+    : serviceTier === "flex"
+      ? "Flex"
+      : serviceTier === "priority"
+        ? pick("优先", "Priority")
+        : "";
   const closeModelMenu = () => {
     setModelOpen(false);
     queueMicrotask(() => dropdownRef.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true }));
@@ -735,6 +808,22 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
           {agentMode === "plan" && <button type="button" className="composer-plan-chip" disabled={modeControlsBusy} aria-label={tr("关闭计划模式")} title={tr("计划模式")} onClick={() => setAgentMode("build")}><ListChecks size={15} /><span>{tr("计划")}</span><X size={13} /></button>}
           {goalMode && <button type="button" className="composer-goal-mode" disabled={modeControlsBusy} aria-label={tr("清除目标")} title={tr("清除目标")}
             onClick={clearGoalMode}><Target className="goal-mode-target" size={14} /><X className="goal-mode-clear" size={14} />{tr("目标")}</button>}
+          {!activeOfficialBinding && serviceTier && (
+            <button
+              type="button"
+              className="composer-plan-chip"
+              data-testid="composer-service-tier-chip"
+              data-service-tier={serviceTier}
+              disabled={Boolean(pendingConversationSwitchId) || draftControlsBusy}
+              aria-label={pick(`关闭 ${serviceTierLabel} 速度档位`, `Clear ${serviceTierLabel} speed tier`)}
+              title={pick(`当前速度档位：${serviceTierLabel}（点击恢复默认）`, `Service tier: ${serviceTierLabel} (click to reset)`)}
+              onClick={() => void selectServiceTier("")}
+            >
+              <Zap size={14} />
+              <span>{serviceTierLabel}</span>
+              <X size={13} />
+            </button>
+          )}
 
         </div>
 
@@ -801,6 +890,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             onOfficialModelSelect={(conn, modelId) => void selectOfficialModel(conn, modelId)}
             onModelSelect={switchModel}
             onEffortSelect={switchEffort}
+            serviceTier={serviceTier}
+            onServiceTierSelect={(tier) => void selectServiceTier(tier)}
             onClose={closeModelMenu}
             onConfigure={() => { setModelOpen(false); openSettings("provider"); }}
           />}
@@ -882,7 +973,7 @@ const Picker = ({
 );
 
 function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selectionMode, activeOfficialBinding = null, defaultAvailable,
-  models, labels, effortOptions, selectedEffort, canSlide, effortOwner, officialAccounts = [], onOfficialModelSelect, onModelSelect, onEffortSelect, onClose, onConfigure }: {
+  models, labels, effortOptions, selectedEffort, canSlide, effortOwner, officialAccounts = [], onOfficialModelSelect, onModelSelect, onEffortSelect, serviceTier = "", onServiceTierSelect, onClose, onConfigure }: {
   view: ModelPickerView;
   onViewChange: (view: ModelPickerView) => void;
   modelLabel: string;
@@ -900,10 +991,13 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
   onOfficialModelSelect?: (connection: OfficialAgentConnection, modelId: string) => void;
   onModelSelect: (selection: { mode: "model"; model: string } | { mode: "default" }) => void;
   onEffortSelect: (level: EffortLevel) => void;
+  serviceTier?: ServiceTierValue;
+  onServiceTierSelect?: (tier: ServiceTierValue) => void;
   onClose: () => void;
   onConfigure: () => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [quotaMode] = useQuotaDisplayMode();
   const reducedMotion = useAppStore(state => state.reducedMotion);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1065,6 +1159,54 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
           <div className="composer-effort-motion" data-active={!advanced}>
             {canSlide && <EffortControl key={effortOwner} options={effortOptions} selected={selectedEffort}
               active={!advanced} onSelect={onEffortSelect} onConfirm={onClose} modelLabel={modelLabel} />}
+            {!activeOfficialBinding && onServiceTierSelect && (
+              <div
+                role="group"
+                aria-label={pick("速度档位", "Speed tier")}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  padding: "6px 10px 4px",
+                  borderTop: "1px solid var(--border-subtle)",
+                  marginTop: 4,
+                  fontSize: "var(--text-xs)",
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--text-secondary)" }}>
+                  <Zap size={12} aria-hidden="true" />
+                  <span>{pick("速度", "Speed")}</span>
+                </span>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                  {([
+                    { id: "" as ServiceTierValue, label: pick("默认", "Default") },
+                    { id: "fast" as ServiceTierValue, label: pick("快速", "Fast") },
+                    { id: "flex" as ServiceTierValue, label: "Flex" },
+                    { id: "priority" as ServiceTierValue, label: pick("优先", "Priority") },
+                  ]).map((option) => (
+                    <button
+                      key={option.id || "default"}
+                      type="button"
+                      aria-pressed={serviceTier === option.id}
+                      data-service-tier-option={option.id || "default"}
+                      onClick={() => onServiceTierSelect(option.id)}
+                      style={{
+                        border: "1px solid var(--border-subtle)",
+                        borderRadius: "var(--radius-sm, 4px)",
+                        padding: "2px 6px",
+                        fontSize: "11px",
+                        cursor: "pointer",
+                        background: serviceTier === option.id ? "var(--surface-active)" : "transparent",
+                        color: serviceTier === option.id ? "var(--text-primary)" : "var(--text-muted)",
+                      }}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1155,6 +1297,54 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
                 </div>
               )}
               {models.length === 0 && officialAccounts.length === 0 && <div className="composer-menu-empty">{tr("尚未配置模型")}</div>}
+              {!activeOfficialBinding && onServiceTierSelect && !canSlide && models.length > 0 && (
+                <div
+                  role="group"
+                  aria-label={pick("速度档位", "Speed tier")}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 6,
+                    padding: "6px 10px 4px",
+                    borderTop: "1px solid var(--border-subtle)",
+                    marginTop: 4,
+                    fontSize: "var(--text-xs)",
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--text-secondary)" }}>
+                    <Zap size={12} aria-hidden="true" />
+                    <span>{pick("速度", "Speed")}</span>
+                  </span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    {([
+                      { id: "" as ServiceTierValue, label: pick("默认", "Default") },
+                      { id: "fast" as ServiceTierValue, label: pick("快速", "Fast") },
+                      { id: "flex" as ServiceTierValue, label: "Flex" },
+                      { id: "priority" as ServiceTierValue, label: pick("优先", "Priority") },
+                    ]).map((option) => (
+                      <button
+                        key={option.id || "default"}
+                        type="button"
+                        aria-pressed={serviceTier === option.id}
+                        data-service-tier-option={option.id || "default"}
+                        onClick={() => onServiceTierSelect(option.id)}
+                        style={{
+                          border: "1px solid var(--border-subtle)",
+                          borderRadius: "var(--radius-sm, 4px)",
+                          padding: "2px 6px",
+                          fontSize: "11px",
+                          cursor: "pointer",
+                          background: serviceTier === option.id ? "var(--surface-active)" : "transparent",
+                          color: serviceTier === option.id ? "var(--text-primary)" : "var(--text-muted)",
+                        }}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {models.length === 0 && <div className="composer-model-menu-footer">
                 <button type="button" role="menuitem" className="composer-model-option" onClick={onConfigure}>{tr("配置模型…")}</button>
               </div>}
