@@ -579,7 +579,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
                     "command": interactive_cmd,
                     "cwd": str(workspace),
                     "yield_time_ms": 200,
-                    "tty": False,
+                    "tty": True,
                 },
             }
         if phase == "foreign_probe":

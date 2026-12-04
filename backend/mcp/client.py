@@ -730,6 +730,7 @@ class MCPCallResult:
     structured_content: dict[str, Any] | None = None
     meta: dict[str, Any] = field(default_factory=dict)
     wire_result: dict[str, Any] | None = field(default=None, repr=False)
+    transport_error: bool = False
 
     def public_result(self) -> dict[str, Any]:
         from copy import deepcopy
@@ -2235,7 +2236,7 @@ class MCPClient:
 
     @staticmethod
     def _tool_error(message: str) -> MCPCallResult:
-        return MCPCallResult(content=[{"type": "text", "text": message}], is_error=True)
+        return MCPCallResult(content=[{"type": "text", "text": message}], is_error=True, transport_error=True)
 
     async def _run_owned_resource_request(
         self,

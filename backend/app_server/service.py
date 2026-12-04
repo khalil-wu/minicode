@@ -1160,6 +1160,12 @@ def _extract_transcript_turns(
                         content_parts.append({"type": "skill", "name": sname, "path": spath})
             if not content_parts:
                 content_parts.append({"type": "text", "text": ""})
+            if (
+                turn["id"] not in active_set
+                and str(msg.get("turn_status") or "").strip().lower() in {"in_progress", "inprogress", "running"}
+            ):
+                turn["status"] = "interrupted"
+                turn["error"] = None
             _append_item(
                 turn,
                 {
@@ -1185,6 +1191,9 @@ def _extract_transcript_turns(
                         turn["error"] = copy.deepcopy(raw_turn_error)
                     elif str(msg.get("failure_message") or "").strip():
                         turn["error"] = {"message": str(msg["failure_message"])}
+                else:
+                    turn["status"] = "completed"
+                    turn["error"] = None
 
             reasoning_emitted = False
             blocks = msg.get("blocks")
@@ -1227,11 +1236,23 @@ def _extract_transcript_turns(
                     continue
                 call_id = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or f"{msg_id}_tool_{t_idx}")
                 tool_name = str(call.get("name") or call.get("tool_name") or call.get("toolName") or "run_command")
-                args = call.get("args") if isinstance(call.get("args"), dict) else (
-                    call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+                args = dict(call.get("args")) if isinstance(call.get("args"), dict) else (
+                    dict(call.get("arguments")) if isinstance(call.get("arguments"), dict) else {}
                 )
+                if not args.get("changes") and isinstance(call.get("diff"), Mapping):
+                    from backend.app_server.turn_bridge import _structured_diff_to_v2_changes
+
+                    fallback_changes = _structured_diff_to_v2_changes(call.get("diff"))
+                    if fallback_changes:
+                        args["changes"] = fallback_changes
                 raw_status = str(call.get("status") or "").strip().lower()
-                is_error = bool(call.get("isError") or call.get("is_error")) or raw_status in {
+                is_active_turn = turn["id"] in active_set
+                is_crashed_in_progress = (
+                    raw_status in {"pending", "running", "in_progress", "inprogress"}
+                    and not is_active_turn
+                    and turn.get("status") == "interrupted"
+                )
+                is_error = bool(call.get("isError") or call.get("is_error")) or is_crashed_in_progress or raw_status in {
                     "failed",
                     "error",
                     "cancelled",
@@ -1294,6 +1315,19 @@ def _extract_transcript_turns(
                 raw_mcp_app_resource_uri = (
                     str(call.get("mcpAppResourceUri") or call.get("mcp_app_resource_uri") or "").strip() or None
                 )
+                raw_cmd_actions = (
+                    call.get("commandActions")
+                    if isinstance(call.get("commandActions"), list)
+                    else (call.get("command_actions") if isinstance(call.get("command_actions"), list) else None)
+                )
+                raw_cmd_pres = (
+                    call.get("commandPresentation")
+                    if isinstance(call.get("commandPresentation"), Mapping)
+                    else (call.get("command_presentation") if isinstance(call.get("command_presentation"), Mapping) else None)
+                )
+                raw_cmd_cwd = (
+                    str(call.get("cwd") or (raw_cmd_pres.get("cwd") if raw_cmd_pres else "") or "").strip() or None
+                )
                 _append_item(
                     turn,
                     build_v2_tool_item(
@@ -1305,6 +1339,8 @@ def _extract_transcript_turns(
                         is_error=is_error,
                         exit_code=exit_code if isinstance(exit_code, int) else None,
                         process_id=process_id,
+                        command_actions=raw_cmd_actions,
+                        cwd=raw_cmd_cwd,
                         mcp_result=raw_mcp_result,
                         mcp_source=raw_mcp_source,
                         mcp_app=raw_mcp_app,
@@ -3986,6 +4022,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "approvalsReviewer must be a non-empty string")
             settings_updates["approvals_reviewer"] = raw_reviewer.strip()
 
+        await self._recover_thread_journal(tid)
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
@@ -4671,12 +4708,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "backwardsCursor": backwards_cursor,
         }
 
+    async def _recover_thread_journal(self, tid: str) -> None:
+        """Replay unprojected execution-journal facts before exposing cold thread state."""
+        if not tid or self._active_turn_ids_for(tid):
+            return
+        try:
+            from backend.services.conversation_projection_service import (
+                recover_persisted_conversation_projections,
+            )
+
+            await recover_persisted_conversation_projections(
+                self.repository,
+                conversation_id=tid,
+                runtime=getattr(self, "runtime", None),
+            )
+        except Exception:
+            logger.debug("Execution journal recovery skipped for thread %s", tid, exc_info=True)
+
     async def handle_thread_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        include_turns = bool(params.get("includeTurns", False))
+        if include_turns:
+            await self._recover_thread_journal(tid)
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        include_turns = bool(params.get("includeTurns", False))
         if include_turns:
             record = await self._reconcile_thread_command_executions(record) or record
         response: dict[str, Any] = {
@@ -4708,6 +4764,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if raw_cursor is not None
             else None
         )
+        await self._recover_thread_journal(tid)
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")

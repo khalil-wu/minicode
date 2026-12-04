@@ -785,11 +785,14 @@ class MCPToolProxy(BaseTool):
             if key in result_meta
         }
 
-        # Raw CallToolResult is retained for Code Mode. ContextBuilder admits
-        # a separate model body with the issuing Source truncation policy.
+        # Raw CallToolResult is retained for Code Mode and AppServer projection.
+        # Client/transport failures (transport_error=True, no peer CallToolResult)
+        # must NOT fabricate a typed mcp_result so protocol errors stay distinct
+        # from peer-returned isError=True tool errors.
+        has_peer_result = not getattr(result, "transport_error", False)
         return ToolResult(
             content=typed_content,
-            mcp_result=public_result,
+            mcp_result=public_result if has_peer_result else None,
             is_error=result.is_error,
             external_context=True,
             images=images,

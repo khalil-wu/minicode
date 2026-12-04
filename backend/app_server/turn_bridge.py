@@ -769,6 +769,41 @@ def _guardian_assessment_to_v2(
     )
 
 
+def _normalize_command_cwd(raw_cwd: Any) -> str:
+    text = str(raw_cwd or "").strip()
+    if not text:
+        return ""
+    if text.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(text)
+        path_part = unquote(parsed.path or "")
+        if len(path_part) >= 3 and path_part[0] == "/" and path_part[2] == ":" and path_part[1].isalpha():
+            path_part = path_part[1:]
+        return path_part or text
+    return text
+
+
+def _extract_command_presentation_cwd(data: Mapping[str, Any]) -> str:
+    presentation = data.get("command_presentation")
+    if not isinstance(presentation, Mapping):
+        presentation = data.get("commandPresentation")
+    if isinstance(presentation, Mapping):
+        cwd = _normalize_command_cwd(presentation.get("cwd"))
+        if cwd:
+            return cwd
+    return _normalize_command_cwd(data.get("cwd"))
+
+
+def _extract_command_actions(data: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    raw = data.get("command_actions")
+    if not isinstance(raw, list):
+        raw = data.get("commandActions")
+    if not isinstance(raw, list):
+        return None
+    return [copy.deepcopy(dict(item)) for item in raw if isinstance(item, Mapping)]
+
+
 def build_v2_tool_item(
     call_id: str,
     tool_name: str,
@@ -780,6 +815,8 @@ def build_v2_tool_item(
     exit_code: int | None = None,
     process_id: str | None = None,
     command_source: str = "agent",
+    command_actions: list[dict[str, Any]] | None = None,
+    cwd: str | None = None,
     duration_ms: int | None = None,
     sender_thread_id: str = "",
     web_search_results: list[Any] | None = None,
@@ -802,7 +839,14 @@ def build_v2_tool_item(
             command_str = " ".join(str(part) for part in raw_cmd)
         else:
             command_str = str(raw_cmd or "")
-        actions = arg_map.get("command_actions") or arg_map.get("commandActions") or []
+        actions = (
+            command_actions
+            if isinstance(command_actions, list)
+            else (arg_map.get("command_actions") or arg_map.get("commandActions") or [])
+        )
+        resolved_cwd = _normalize_command_cwd(cwd) or _normalize_command_cwd(
+            arg_map.get("cwd") or arg_map.get("workdir") or ""
+        )
         resolved_process_id = str(
             process_id
             or arg_map.get("processId")
@@ -818,7 +862,7 @@ def build_v2_tool_item(
             "id": item_id,
             "type": "commandExecution",
             "command": command_str,
-            "cwd": str(arg_map.get("cwd") or arg_map.get("workdir") or ""),
+            "cwd": resolved_cwd,
             "processId": resolved_process_id,
             "source": resolved_source,
             "commandActions": list(actions) if isinstance(actions, list) else [],
@@ -913,9 +957,11 @@ def build_v2_tool_item(
         if resolved_app_uri:
             item["mcpAppResourceUri"] = str(resolved_app_uri)
         if is_terminal:
-            if is_error:
-                item["error"] = {"message": output or "MCP tool failed"}
-            elif isinstance(mcp_result, Mapping):
+            # Codex parity (thread_history.rs:996-1018): preserve peer CallToolResult
+            # even when status=="failed" (isError=True tool error) so desktop classifies
+            # it as kind="tool" rather than kind="protocol". Only transport/protocol
+            # failures (no mcp_result) populate item["error"].
+            if isinstance(mcp_result, Mapping):
                 raw_content = mcp_result.get("content")
                 content_blocks = copy.deepcopy(list(raw_content)) if isinstance(raw_content, list) else []
                 structured = mcp_result.get("structuredContent")
@@ -929,6 +975,8 @@ def build_v2_tool_item(
                     "structuredContent": copy.deepcopy(structured) if structured is not None else None,
                     "_meta": copy.deepcopy(meta_val) if meta_val is not None else None,
                 }
+            elif is_error:
+                item["error"] = {"message": output or "MCP tool failed"}
         return item
 
     if item_type == "collabAgentToolCall":
@@ -2089,6 +2137,18 @@ async def run_thread_turn(
                     pass
 
     try:
+        try:
+            from backend.services.conversation_projection_service import (
+                recover_persisted_conversation_projections,
+            )
+
+            await recover_persisted_conversation_projections(
+                repo,
+                conversation_id=thread_id,
+                runtime=getattr(service, "runtime", None),
+            )
+        except Exception:
+            logger.debug("Pre-turn journal recovery skipped for thread %s", thread_id, exc_info=True)
         record = await to_thread_cancel_safe(repo.get_conversation, thread_id)
         if record is None:
             status = "failed"
@@ -2445,6 +2505,7 @@ async def run_thread_turn(
             "content": prompt,
             "attachments": attachments,
             "turn_id": turn_id,
+            "turn_status": "in_progress",
         }
         if selected_skills:
             user_transcript_entry["skills"] = [dict(item) for item in selected_skills]
@@ -2457,6 +2518,10 @@ async def run_thread_turn(
         if active_turn.cancel_event.is_set():
             status = "interrupted"
             return
+
+        # Write-ahead: persist in-progress assistant placeholder before announcing turn/started
+        # so a hard crash between user write and first tool/token never reports completed.
+        await _persist_turn_progress("in_progress", persist_empty_assistant=True)
 
         turn_started_at_ms = int(time.time() * 1000)
         turn_started_at_sec = turn_started_at_ms // 1000
@@ -2475,7 +2540,6 @@ async def run_thread_turn(
                 "durationMs": None,
             },
         })
-        await _persist_turn_progress("in_progress", persist_empty_assistant=True)
 
         pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
         approval_specs: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -3300,6 +3364,12 @@ async def run_thread_turn(
                             merged_command_id = candidate_cmd_id
                     prior_entry = active_tool_items.get(call_id) or {}
                     interaction_already_sent = bool(prior_entry.get("interaction_notified"))
+                    cmd_actions = _extract_command_actions(data)
+                    if cmd_actions is None:
+                        cmd_actions = prior_entry.get("command_actions")
+                    cmd_cwd = _extract_command_presentation_cwd(data) or str(prior_entry.get("cwd") or "")
+                    if cmd_cwd and not targs.get("cwd"):
+                        targs["cwd"] = cmd_cwd
                     active_tool_items[call_id] = {
                         "id": call_id,
                         "name": tname,
@@ -3310,6 +3380,8 @@ async def run_thread_turn(
                         "hidden": tool_hidden,
                         "merged_command_id": merged_command_id,
                         "interaction_notified": interaction_already_sent,
+                        "command_actions": cmd_actions,
+                        "cwd": cmd_cwd,
                         "started_at_ms": prior_entry.get("started_at_ms") or int(time.time() * 1000),
                     }
                     if merged_command_id:
@@ -3333,12 +3405,32 @@ async def run_thread_turn(
                                     trigger_session=session,
                                 )
                     elif not tool_hidden and map_tool_name_to_v2_item_type(tname) != "imageView":
+                        in_progress_record: dict[str, Any] = {
+                            "id": call_id,
+                            "name": tname,
+                            "args": copy.deepcopy(targs),
+                            "status": "in_progress",
+                            "summary": "",
+                            "isError": False,
+                        }
+                        if cmd_actions:
+                            in_progress_record["commandActions"] = copy.deepcopy(cmd_actions)
+                        if cmd_cwd:
+                            in_progress_record["cwd"] = cmd_cwd
+                        if tool_visibility:
+                            in_progress_record["visibility"] = tool_visibility
+                        if tool_private_only:
+                            in_progress_record["private_model_only"] = True
+                        _record_turn_tool_call(in_progress_record)
+                        await _persist_turn_progress("in_progress")
                         await _emit_item_started(
                             build_v2_tool_item(
                                 call_id,
                                 tname,
                                 targs,
                                 status="inProgress",
+                                command_actions=cmd_actions,
+                                cwd=cmd_cwd or None,
                                 sender_thread_id=thread_id,
                             )
                         )
@@ -3428,6 +3520,12 @@ async def run_thread_turn(
                             if live_cwd:
                                 targs["cwd"] = live_cwd
                         if command_id and process_status == "running":
+                            bg_cmd_actions = _extract_command_actions(data)
+                            if bg_cmd_actions is None:
+                                bg_cmd_actions = prior.get("command_actions")
+                            bg_cmd_cwd = _extract_command_presentation_cwd(data) or str(prior.get("cwd") or "")
+                            if bg_cmd_cwd and not targs.get("cwd"):
+                                targs["cwd"] = bg_cmd_cwd
                             live_output = str(
                                 data.get("stdout_preview")
                                 if data.get("stdout_preview") is not None
@@ -3442,6 +3540,10 @@ async def run_thread_turn(
                                 "summary": live_output,
                                 "isError": False,
                             }
+                            if bg_cmd_actions:
+                                call_record["commandActions"] = copy.deepcopy(bg_cmd_actions)
+                            if bg_cmd_cwd:
+                                call_record["cwd"] = bg_cmd_cwd
                             if tool_visibility:
                                 call_record["visibility"] = tool_visibility
                             if tool_private_only:
@@ -3472,6 +3574,8 @@ async def run_thread_turn(
                                         output=live_output,
                                         is_error=False,
                                         process_id=command_id,
+                                        command_actions=bg_cmd_actions,
+                                        cwd=bg_cmd_cwd or None,
                                         sender_thread_id=thread_id,
                                     )
                                 )
@@ -3491,6 +3595,12 @@ async def run_thread_turn(
                             output_text = str(data.get("stdout_preview") or "")
                     else:
                         item_status = "failed" if is_error else "completed"
+                    result_cmd_actions = _extract_command_actions(data)
+                    if result_cmd_actions is None:
+                        result_cmd_actions = prior.get("command_actions")
+                    result_cmd_cwd = _extract_command_presentation_cwd(data) or str(prior.get("cwd") or "")
+                    if result_cmd_cwd and not targs.get("cwd"):
+                        targs["cwd"] = result_cmd_cwd
                     if v2_item_type == "fileChange" and isinstance(data.get("diff"), Mapping):
                         resolved_changes = _structured_diff_to_v2_changes(data.get("diff"))
                         if resolved_changes:
@@ -3515,8 +3625,9 @@ async def run_thread_turn(
                         resolved_path = _extract_image_view_path(targs, data, output_text)
                         if resolved_path:
                             targs["path"] = resolved_path
-                    # Record durable tool completion BEFORE awaiting client notifications
-                    # so cancellation during notify() cannot drop completed tool history.
+                    # Record durable tool completion AND persist write-ahead BEFORE awaiting
+                    # client notifications so cancellation or crash after item/completed cannot
+                    # drop completed tool history or context snapshot.
                     call_record = {
                         "id": call_id,
                         "name": tname,
@@ -3525,6 +3636,12 @@ async def run_thread_turn(
                         "summary": output_text,
                         "isError": is_error,
                     }
+                    if v2_item_type == "fileChange" and not is_error and isinstance(data.get("diff"), Mapping):
+                        call_record["diff"] = copy.deepcopy(dict(data["diff"]))
+                    if result_cmd_actions:
+                        call_record["commandActions"] = copy.deepcopy(result_cmd_actions)
+                    if result_cmd_cwd:
+                        call_record["cwd"] = result_cmd_cwd
                     if raw_mcp_result is not None:
                         call_record["mcpResult"] = copy.deepcopy(dict(raw_mcp_result))
                     if raw_mcp_source is not None:
@@ -3549,6 +3666,7 @@ async def run_thread_turn(
                     immediate_pollution = pollution_sources_from_tool_calls([call_record])
                     if immediate_pollution:
                         await _persist_memory_pollution(immediate_pollution)
+                    await _persist_turn_progress("in_progress")
                     if not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms") or item_started_at_ms.get(call_id)
                         tool_duration_ms = (
@@ -3577,6 +3695,8 @@ async def run_thread_turn(
                                 is_error=is_error,
                                 exit_code=exit_code if isinstance(exit_code, int) else None,
                                 process_id=command_id,
+                                command_actions=result_cmd_actions,
+                                cwd=result_cmd_cwd or None,
                                 duration_ms=tool_duration_ms,
                                 sender_thread_id=thread_id,
                                 web_search_results=raw_web_results,
@@ -3587,7 +3707,6 @@ async def run_thread_turn(
                                 mcp_app_resource_uri=raw_mcp_app_resource_uri,
                             )
                         )
-                    await _persist_turn_progress("in_progress")
                 elif etype == "turn.diff.updated":
                     await _notify_turn_diff_updated(data)
                 elif etype == "turn.plan.updated":
@@ -3741,7 +3860,11 @@ async def run_thread_turn(
                     pass
 
             if active_tool_items:
-                recorded_ids = {str(item.get("id") or "") for item in turn_tool_calls}
+                recorded_ids = {
+                    str(item.get("id") or "")
+                    for item in turn_tool_calls
+                    if str(item.get("status") or "").strip().lower() not in {"in_progress", "inprogress", "pending", "running"}
+                }
                 for pending_call_id, pending_entry in list(active_tool_items.items()):
                     active_tool_items.pop(pending_call_id, None)
                     if pending_entry.get("merged_command_id"):
@@ -3750,6 +3873,8 @@ async def run_thread_turn(
                         continue
                     pending_name = str(pending_entry.get("name") or "run_command")
                     pending_args = dict(pending_entry.get("args") or {})
+                    pending_cmd_actions = pending_entry.get("command_actions")
+                    pending_cmd_cwd = str(pending_entry.get("cwd") or "")
                     pending_streamed = "".join(pending_entry.get("output_chunks") or [])
                     pending_output = pending_streamed or (
                         "Tool call interrupted." if status == "interrupted" else "Tool call did not complete."
@@ -3765,6 +3890,10 @@ async def run_thread_turn(
                         "summary": pending_output,
                         "isError": True,
                     }
+                    if pending_cmd_actions:
+                        interrupted_record["commandActions"] = copy.deepcopy(pending_cmd_actions)
+                    if pending_cmd_cwd:
+                        interrupted_record["cwd"] = pending_cmd_cwd
                     if pending_visibility:
                         interrupted_record["visibility"] = pending_visibility
                     if pending_private_only:
@@ -3780,6 +3909,8 @@ async def run_thread_turn(
                                 status="failed",
                                 output=pending_output,
                                 is_error=True,
+                                command_actions=pending_cmd_actions,
+                                cwd=pending_cmd_cwd or None,
                                 sender_thread_id=thread_id,
                             ),
                             safe=True,
