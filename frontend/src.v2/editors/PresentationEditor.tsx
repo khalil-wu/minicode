@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -21,10 +21,16 @@ import {
   type ArtifactSessionSnapshot,
   type ArtifactSlideshowState,
   type PresentationArtifactState,
+  type SlideElementCrop,
   type SlideElementRecord,
 } from "../desktop/runtime";
 import {
   artifactSessionClient,
+  cropRatioToPercent,
+  isSlideshowOpen,
+  normalizeCropRatio,
+  normalizeSlideCropForHost,
+  sanitizeCssBackground,
   SUPPORTED_ARTIFACT_CHART_TYPES,
 } from "../lib/artifact-session-client";
 import { saveBlobFile } from "../lib/save-blob";
@@ -41,16 +47,25 @@ export interface PresentationEditorProps {
   onClose: () => void;
 }
 
-const CROP_HANDLES = [
-  { id: "nw", top: -4, left: -4 },
-  { id: "n", top: -4, left: "calc(50% - 4px)" },
-  { id: "ne", top: -4, right: -4 },
-  { id: "e", top: "calc(50% - 4px)", right: -4 },
-  { id: "se", bottom: -4, right: -4 },
-  { id: "s", bottom: -4, left: "calc(50% - 4px)" },
-  { id: "sw", bottom: -4, left: -4 },
-  { id: "w", top: "calc(50% - 4px)", left: -4 },
-] as const;
+type CropHandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+const CROP_HANDLES: ReadonlyArray<{
+  id: CropHandleId;
+  top?: number | string;
+  right?: number | string;
+  bottom?: number | string;
+  left?: number | string;
+  cursor: string;
+}> = [
+  { id: "nw", top: -4, left: -4, cursor: "nwse-resize" },
+  { id: "n", top: -4, left: "calc(50% - 4px)", cursor: "ns-resize" },
+  { id: "ne", top: -4, right: -4, cursor: "nesw-resize" },
+  { id: "e", top: "calc(50% - 4px)", right: -4, cursor: "ew-resize" },
+  { id: "se", bottom: -4, right: -4, cursor: "nwse-resize" },
+  { id: "s", bottom: -4, left: "calc(50% - 4px)", cursor: "ns-resize" },
+  { id: "sw", bottom: -4, left: -4, cursor: "nesw-resize" },
+  { id: "w", top: "calc(50% - 4px)", left: -4, cursor: "ew-resize" },
+];
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
   const binary = atob(base64);
@@ -86,8 +101,37 @@ export function PresentationEditor({
   const [withNotes, setWithNotes] = useState<boolean>(true);
   const [fullscreen, setFullscreen] = useState<boolean>(true);
   const [slideshowState, setSlideshowState] = useState<ArtifactSlideshowState | null>(null);
+  const [cropPreview, setCropPreview] = useState<{ elementId: string; crop: SlideElementCrop } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
+
+  const ownedSessionIdRef = useRef<string | null>(null);
+  const activeSlideshowSessionRef = useRef<string | null>(null);
+  const currentRevisionRef = useRef<number>(-1);
+  const refreshSeqRef = useRef<number>(0);
+
+  const slideshowOpen = isSlideshowOpen(slideshowState);
+
+  useEffect(() => {
+    currentRevisionRef.current = snapshot?.revision ?? -1;
+  }, [snapshot?.revision]);
+
+  useEffect(() => {
+    activeSlideshowSessionRef.current = slideshowOpen && snapshot?.sessionId ? snapshot.sessionId : null;
+  }, [slideshowOpen, snapshot?.sessionId]);
+
+  useEffect(() => () => {
+    const activeSlideshowId = activeSlideshowSessionRef.current;
+    activeSlideshowSessionRef.current = null;
+    if (activeSlideshowId) {
+      void artifactSessionClient.closeSlideshow(activeSlideshowId).catch(() => {});
+    }
+    const owned = ownedSessionIdRef.current;
+    ownedSessionIdRef.current = null;
+    if (owned) {
+      void artifactSessionClient.close(owned).catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -111,7 +155,15 @@ export function PresentationEditor({
           title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Presentation" : "未命名演示文稿"),
           filePath: filePath ?? null,
         });
-        if (!active) return;
+        if (!active) {
+          if (!initialSessionId) {
+            void artifactSessionClient.close(handle.snapshot.sessionId).catch(() => {});
+          }
+          return;
+        }
+        if (!initialSessionId) {
+          ownedSessionIdRef.current = handle.snapshot.sessionId;
+        }
         setSessionMode(handle.mode);
         setSnapshot(handle.snapshot);
         setActiveSlideId(handle.snapshot.state?.activeSlideId || handle.snapshot.state?.slides?.[0]?.id || "slide-1");
@@ -130,24 +182,41 @@ export function PresentationEditor({
   useEffect(() => {
     if (!snapshot?.sessionId) return;
     const sid = snapshot.sessionId;
+    let alive = true;
     const unsubEvent = artifactSessionClient.onEvent((event) => {
       if (event.sessionId !== sid) return;
       if (event.snapshot && event.snapshot.artifactType === "presentation") {
         setSnapshot(event.snapshot as ArtifactSessionSnapshot<PresentationArtifactState>);
+      } else if (
+        event.event === "session.patched"
+        && (event.revision === undefined || event.revision > currentRevisionRef.current)
+      ) {
+        const seq = ++refreshSeqRef.current;
+        void artifactSessionClient.get<PresentationArtifactState>(sid).then((latest) => {
+          if (!alive || seq !== refreshSeqRef.current || !latest) return;
+          if (latest.revision >= currentRevisionRef.current) {
+            setSnapshot(latest);
+          }
+        }).catch(() => {});
       } else if (event.event === "session.saved") {
         setSnapshot((prev) => prev ? { ...prev, dirty: false, syncState: "synced" } : prev);
       }
     });
     const unsubSlideshow = artifactSessionClient.onSlideshowState((nextState) => {
       if (nextState.sessionId !== sid) return;
-      setSlideshowState(nextState.open ? nextState : null);
+      if (!isSlideshowOpen(nextState)) {
+        setSlideshowState(null);
+        return;
+      }
+      setSlideshowState(nextState);
       const slideList = snapshot.state?.slides ?? [];
       const syncedSlide = slideList[nextState.currentSlideIndex];
-      if (syncedSlide && nextState.open) {
+      if (syncedSlide) {
         setActiveSlideId(syncedSlide.id);
       }
     });
     return () => {
+      alive = false;
       unsubEvent();
       unsubSlideshow();
     };
@@ -166,7 +235,7 @@ export function PresentationEditor({
     try {
       const res = await artifactSessionClient.applyOps<PresentationArtifactState>(snapshot.sessionId, ops);
       setSnapshot(res.snapshot);
-      if (slideshowState?.open && res.snapshot.state?.slides) {
+      if (slideshowOpen && res.snapshot.state?.slides) {
         const nextIdx = Math.max(0, res.snapshot.state.slides.findIndex((s) => s.id === activeSlideId));
         void artifactSessionClient.syncSlideshow({
           sessionId: snapshot.sessionId,
@@ -196,13 +265,17 @@ export function PresentationEditor({
         type: "slide.add",
         slideId: id,
         index: activeSlideIndex + 1,
-        background: activeSlide.background,
+        background: sanitizeCssBackground(activeSlide.background),
         speakerNotes: activeSlide.speakerNotes,
       },
       ...activeSlide.elements.map((el, idx) => ({
         type: "element.upsert",
         slideId: id,
-        element: { ...el, id: `el-${Date.now().toString(36)}-${idx}` },
+        element: {
+          ...el,
+          id: `el-${Date.now().toString(36)}-${idx}`,
+          ...(el.crop ? { crop: normalizeSlideCropForHost(el.crop) } : {}),
+        },
       })),
     ];
     await applyOps(ops);
@@ -257,13 +330,77 @@ export function PresentationEditor({
 
   const updateSelectedElement = async (patch: Partial<SlideElementRecord>) => {
     if (!activeSlide || !selectedElement) return;
+    const nextElement: SlideElementRecord = {
+      ...selectedElement,
+      ...patch,
+      ...(patch.crop !== undefined
+        ? { crop: normalizeSlideCropForHost(patch.crop) }
+        : selectedElement.crop
+          ? { crop: normalizeSlideCropForHost(selectedElement.crop) }
+          : {}),
+    };
     await applyOps([
       {
         type: "element.upsert",
         slideId: activeSlide.id,
-        element: { ...selectedElement, ...patch },
+        element: nextElement,
       },
     ]);
+  };
+
+  const handleCropHandlePointerDown = (
+    event: ReactPointerEvent<HTMLSpanElement>,
+    element: SlideElementRecord,
+    handleId: CropHandleId,
+  ) => {
+    if (!activeSlide) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const baseCrop: SlideElementCrop = {
+      top: normalizeCropRatio(element.crop?.top, 0.45),
+      right: normalizeCropRatio(element.crop?.right, 0.45),
+      bottom: normalizeCropRatio(element.crop?.bottom, 0.45),
+      left: normalizeCropRatio(element.crop?.left, 0.45),
+    };
+    const elWidth = Math.max(20, element.width || 280);
+    const elHeight = Math.max(20, element.height || 180);
+    let latestCrop = baseCrop;
+
+    const computeNextCrop = (clientX: number, clientY: number): SlideElementCrop => {
+      const dxRatio = (clientX - startX) / elWidth;
+      const dyRatio = (clientY - startY) / elHeight;
+      const next = { ...baseCrop };
+      if (handleId.includes("n")) next.top = normalizeCropRatio(baseCrop.top + dyRatio, 0.45);
+      if (handleId.includes("s")) next.bottom = normalizeCropRatio(baseCrop.bottom - dyRatio, 0.45);
+      if (handleId.includes("w")) next.left = normalizeCropRatio(baseCrop.left + dxRatio, 0.45);
+      if (handleId.includes("e")) next.right = normalizeCropRatio(baseCrop.right - dxRatio, 0.45);
+      return next;
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      latestCrop = computeNextCrop(moveEvent.clientX, moveEvent.clientY);
+      setCropPreview({ elementId: element.id, crop: latestCrop });
+    };
+    const onPointerUp = (upEvent: PointerEvent) => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      latestCrop = computeNextCrop(upEvent.clientX, upEvent.clientY);
+      setCropPreview(null);
+      void applyOps([
+        {
+          type: "element.upsert",
+          slideId: activeSlide.id,
+          element: { ...element, crop: latestCrop },
+        },
+      ]);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
   };
 
   const handleStartSlideshow = async () => {
@@ -277,7 +414,7 @@ export function PresentationEditor({
         withNotes,
         fullscreen,
       });
-      setSlideshowState(state);
+      setSlideshowState(isSlideshowOpen(state) ? state : null);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -293,7 +430,7 @@ export function PresentationEditor({
       withNotes,
       fullscreen,
     });
-    if (updated) setSlideshowState(updated);
+    if (updated) setSlideshowState(isSlideshowOpen(updated) ? updated : null);
   };
 
   const handleStopSlideshow = async () => {
@@ -342,8 +479,14 @@ export function PresentationEditor({
       });
       if (!confirmed) return;
     }
-    if (slideshowState?.open && snapshot) {
-      await artifactSessionClient.closeSlideshow(snapshot.sessionId);
+    if (slideshowOpen && snapshot) {
+      activeSlideshowSessionRef.current = null;
+      await artifactSessionClient.closeSlideshow(snapshot.sessionId).catch(() => {});
+    }
+    const owned = ownedSessionIdRef.current;
+    ownedSessionIdRef.current = null;
+    if (owned) {
+      await artifactSessionClient.close(owned).catch(() => {});
     }
     onClose();
   };
@@ -385,7 +528,7 @@ export function PresentationEditor({
             <input type="checkbox" checked={fullscreen} onChange={(e) => setFullscreen(e.target.checked)} />
             {isEn ? "Fullscreen" : "全屏"}
           </label>
-          {slideshowState?.open ? (
+          {slideshowOpen ? (
             <button type="button" className="mc-art-btn" onClick={() => void handleStopSlideshow()} data-testid="presentation-stop-slideshow">
               <Square size={12} aria-hidden="true" />
               {isEn ? "End Slideshow" : "结束放映"}
@@ -422,7 +565,7 @@ export function PresentationEditor({
         </div>
       </div>
 
-      {slideshowState?.open && (
+      {slideshowOpen && slideshowState && (
         <div className="mc-ppt-slideshow-banner" data-testid="presentation-slideshow-banner">
           <span>
             {isEn
@@ -474,7 +617,7 @@ export function PresentationEditor({
               type="color"
               aria-label={isEn ? "Slide background color" : "幻灯片背景色"}
               value={/^#[0-9a-f]{6}$/i.test(activeSlide.background) ? activeSlide.background : "#ffffff"}
-              onChange={(e) => void applyOps([{ type: "slide.setBackground", slideId: activeSlide.id, background: e.target.value }])}
+              onChange={(e) => void applyOps([{ type: "slide.updateBackground", slideId: activeSlide.id, background: sanitizeCssBackground(e.target.value) }])}
             />
           </label>
         )}
@@ -515,7 +658,7 @@ export function PresentationEditor({
                 onClick={() => {
                   setActiveSlideId(slide.id);
                   setSelectedElementId(null);
-                  if (slideshowState?.open) {
+                  if (slideshowOpen) {
                     void handleStepSlideshow(idx);
                   }
                 }}
@@ -523,7 +666,7 @@ export function PresentationEditor({
                 <span style={{ fontSize: 11, fontWeight: 600 }}>
                   {isEn ? `Slide ${idx + 1}` : `第 ${idx + 1} 页`}
                 </span>
-                <div className="mc-ppt-thumb-preview" style={{ background: slide.background }}>
+                <div className="mc-ppt-thumb-preview" style={{ background: sanitizeCssBackground(slide.background) }}>
                   {slide.elements[0]?.text || slide.elements[0]?.title || `${slide.elements.length} items`}
                 </div>
               </button>
@@ -535,7 +678,7 @@ export function PresentationEditor({
               {activeSlide && (
                 <div
                   className="mc-ppt-canvas"
-                  style={{ background: activeSlide.background }}
+                  style={{ background: sanitizeCssBackground(activeSlide.background) }}
                   onMouseDown={(e) => {
                     if (e.target === e.currentTarget) setSelectedElementId(null);
                   }}
@@ -545,8 +688,9 @@ export function PresentationEditor({
                     const borderCss = el.border && el.border.style !== "none"
                       ? `${el.border.width}px ${el.border.style} ${el.border.color}`
                       : undefined;
-                    const clipInset = el.crop
-                      ? `inset(${el.crop.top}% ${el.crop.right}% ${el.crop.bottom}% ${el.crop.left}%)`
+                    const activeCrop = cropPreview?.elementId === el.id ? cropPreview.crop : el.crop;
+                    const clipInset = activeCrop
+                      ? `inset(${cropRatioToPercent(activeCrop.top)}% ${cropRatioToPercent(activeCrop.right)}% ${cropRatioToPercent(activeCrop.bottom)}% ${cropRatioToPercent(activeCrop.left)}%)`
                       : undefined;
                     return (
                       <div
@@ -583,7 +727,7 @@ export function PresentationEditor({
                               style={{ width: "100%", height: "100%", objectFit: "cover", clipPath: clipInset }}
                             />
                           ) : (
-                            <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: "#64748b" }}>
+                            <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: "#64748b", clipPath: clipInset }}>
                               {el.alt || (isEn ? "Set image URL in inspector" : "在右侧检视器填入图片 URL")}
                             </div>
                           )
@@ -603,11 +747,13 @@ export function PresentationEditor({
                             className="mc-ppt-crop-handle"
                             data-crop-handle={handle.id}
                             style={{
-                              top: "top" in handle ? handle.top : undefined,
-                              right: "right" in handle ? handle.right : undefined,
-                              bottom: "bottom" in handle ? handle.bottom : undefined,
-                              left: "left" in handle ? handle.left : undefined,
+                              top: handle.top,
+                              right: handle.right,
+                              bottom: handle.bottom,
+                              left: handle.left,
+                              cursor: handle.cursor,
                             }}
+                            onPointerDown={(event) => handleCropHandlePointerDown(event, el, handle.id)}
                           />
                         ))}
                       </div>
@@ -699,19 +845,21 @@ export function PresentationEditor({
                             type="number"
                             min={0}
                             max={45}
+                            aria-label={`Crop ${side} (%)`}
                             className="mc-art-input"
-                            value={selectedElement.crop?.[side] ?? 0}
-                            onChange={(e) =>
+                            value={cropRatioToPercent(selectedElement.crop?.[side])}
+                            onChange={(e) => {
+                              const pct = Math.max(0, Math.min(45, Number(e.target.value) || 0));
                               void updateSelectedElement({
                                 crop: {
-                                  top: selectedElement.crop?.top ?? 0,
-                                  right: selectedElement.crop?.right ?? 0,
-                                  bottom: selectedElement.crop?.bottom ?? 0,
-                                  left: selectedElement.crop?.left ?? 0,
-                                  [side]: Math.max(0, Math.min(45, Number(e.target.value) || 0)),
+                                  top: normalizeCropRatio(selectedElement.crop?.top, 0.45),
+                                  right: normalizeCropRatio(selectedElement.crop?.right, 0.45),
+                                  bottom: normalizeCropRatio(selectedElement.crop?.bottom, 0.45),
+                                  left: normalizeCropRatio(selectedElement.crop?.left, 0.45),
+                                  [side]: pct / 100,
                                 },
-                              })
-                            }
+                              });
+                            }}
                           />
                         </label>
                       ))}

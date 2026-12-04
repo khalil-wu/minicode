@@ -17,7 +17,7 @@ import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotli
 import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
 import { closePluginEditor, openPluginEditor, parsePluginEditorRoute, usePluginEditorRoute } from "./lib/plugin-editor-navigation";
 import { closeCodeReview, openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
-import { closeFeedbackDiagnosticsModal, openFeedbackDiagnosticsModal, useFeedbackDiagnosticsState } from "./lib/feedback-diagnostics-navigation";
+import { closeFeedbackDiagnosticsModal, useFeedbackDiagnosticsState } from "./lib/feedback-diagnostics-navigation";
 import { closeArtifactEditor, useArtifactEditorRoute } from "./lib/artifact-editor-navigation";
 import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabsOverviewOpen } from "./desktop/workspaceTabsBridge";
 import { attachAppToolsRelay } from "./desktop/appToolsRelay";
@@ -128,12 +128,9 @@ const AppContent = () => {
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
   useEffect(() => {
     registerHandoffStoreSnapshotGetter(() => useAppStore.getState());
-    const onSendFeedback = () => openFeedbackDiagnosticsModal();
-    window.addEventListener("send-feedback", onSendFeedback);
     const detachWorkspaceTabs = attachWorkspaceTabsBridge();
     const detachAppToolsRelay = attachAppToolsRelay();
     return () => {
-      window.removeEventListener("send-feedback", onSendFeedback);
       detachWorkspaceTabs();
       detachAppToolsRelay();
       registerHandoffStoreSnapshotGetter(null);

@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Search, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { showConfirm } from "./DialogService";
@@ -151,6 +151,34 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     return true;
   };
 
+  const normalizeDesktopConflictChord = (raw: string): string => {
+    const mac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+    return raw
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => {
+        const tokens = part.split("+").map((t) => t.trim()).filter(Boolean);
+        if (!tokens.length) return "";
+        const key = tokens[tokens.length - 1];
+        const mods = new Set(tokens.slice(0, -1).map((mod) => {
+          const lower = mod.toLowerCase();
+          if (lower === "commandorcontrol" || lower === "cmdorctrl" || lower === "mod") {
+            return mac ? "meta" : "ctrl";
+          }
+          if (lower === "command" || lower === "cmd" || lower === "super" || lower === "meta") return "meta";
+          if (lower === "control" || lower === "ctrl") return "ctrl";
+          if (lower === "option" || lower === "alt") return "alt";
+          if (lower === "shift") return "shift";
+          return lower;
+        }));
+        const normKey = key.toLowerCase().replace(/^digit(\d)$/, "$1").replace(/^key([a-z])$/, "$1");
+        return [...[...mods].sort(), normKey].join("+");
+      })
+      .filter(Boolean)
+      .join(" ");
+  };
+
   const checkDesktopShortcutConflicts = async (
     action: ShortcutActionId,
     candidateBinding: string,
@@ -160,6 +188,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     const checker = desktop()?.shortcuts?.checkConflicts;
     if (!isDesktop() || typeof checker !== "function") return null;
     const accel = toElectronAccelerator(candidateBinding) ?? candidateBinding;
+    const normalizedCandidate = normalizeDesktopConflictChord(accel);
     const current = useAppStore.getState().shortcutBindings;
     const nextList = mode === "append"
       ? [...current[action], accel]
@@ -175,15 +204,43 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     try {
       const res = await checker(keymapPayload);
       const targetKey = SETTINGS_SHORTCUT_DEFINITIONS.find((d) => d.id === action);
-      const targetAliases = new Set<string>([action, ...("nativeId" in (targetKey ?? {}) && (targetKey as { nativeId?: string }).nativeId ? [(targetKey as { nativeId: string }).nativeId] : [])]);
-      const blocking = (res?.conflicts ?? []).find((item) =>
-        item.actions.some((a) => targetAliases.has(a))
-        && item.actions.some((a) => !targetAliases.has(a)),
-      );
-      if (!blocking) return null;
-      const otherAction = blocking.actions.find((a) => !targetAliases.has(a)) ?? blocking.actions[0];
-      const otherDef = SETTINGS_SHORTCUT_DEFINITIONS.find((d) => d.id === otherAction || ("nativeId" in d && d.nativeId === otherAction));
-      return otherDef ? translateShortcutLabel(otherDef, tr, locale) : otherAction;
+      const nativeTargetKey = "nativeId" in (targetKey ?? {}) && (targetKey as { nativeId?: string }).nativeId
+        ? (targetKey as { nativeId: string }).nativeId
+        : action;
+      const targetAliases = new Set<string>([action, nativeTargetKey]);
+
+      const resolveOtherDef = (otherName: string) =>
+        SETTINGS_SHORTCUT_DEFINITIONS.find((d) => d.id === otherName || ("nativeId" in d && d.nativeId === otherName));
+
+      const isExemptPair = (otherName: string) => {
+        const otherDef = resolveOtherDef(otherName);
+        return canShortcutsCoexist(action, otherName)
+          || canShortcutsCoexist(nativeTargetKey, otherName)
+          || (otherDef ? (canShortcutsCoexist(action, otherDef.id) || canShortcutsCoexist(nativeTargetKey, otherDef.id)) : false);
+      };
+
+      for (const item of res?.conflicts ?? []) {
+        if (normalizedCandidate && item.binding) {
+          if (normalizeDesktopConflictChord(item.binding) !== normalizedCandidate) continue;
+        }
+        const candidates: string[] = [];
+        if (Array.isArray(item.pairs) && item.pairs.length > 0) {
+          for (const [left, right] of item.pairs) {
+            if (targetAliases.has(left) && !targetAliases.has(right)) candidates.push(right);
+            else if (targetAliases.has(right) && !targetAliases.has(left)) candidates.push(left);
+          }
+        } else if (item.actions.some((a) => targetAliases.has(a))) {
+          for (const a of item.actions) {
+            if (!targetAliases.has(a)) candidates.push(a);
+          }
+        }
+        for (const otherAction of candidates) {
+          if (isExemptPair(otherAction)) continue;
+          const otherDef = resolveOtherDef(otherAction);
+          return otherDef ? translateShortcutLabel(otherDef, tr, locale) : otherAction;
+        }
+      }
+      return null;
     } catch {
       return null;
     }

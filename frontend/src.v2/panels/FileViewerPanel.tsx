@@ -191,6 +191,15 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [goToLineInput, setGoToLineInput] = useState("");
   const [jumpLine, setJumpLine] = useState<number | null>(null);
   const goToLineInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!active) return;
+    const onGoToLine = () => {
+      setGoToLineOpen(true);
+      queueMicrotask(() => goToLineInputRef.current?.focus());
+    };
+    window.addEventListener("file-viewer:goto-line", onGoToLine);
+    return () => window.removeEventListener("file-viewer:goto-line", onGoToLine);
+  }, [active]);
   const delimitedType = useMemo(() => isDelimitedTableFile(tab.path), [tab.path]);
   const [renderCsvTable, setRenderCsvTable] = useState(Boolean(isDelimitedTableFile(tab.path)));
   const [lspPanel, setLspPanel] = useState<{

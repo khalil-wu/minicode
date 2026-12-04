@@ -31,7 +31,20 @@ const CODEX_APP_TOOL_NAMES = new Set([
   "switch_thread",
   "archive_thread",
   "rename_thread",
+  "wait_threads",
+  "send_message_to_thread",
+  "fork_thread",
+  "handoff_thread",
+  "get_handoff_status",
+  "set_thread_archived",
+  "set_thread_title",
+  "set_thread_pinned",
   "list_projects",
+  "create_project",
+  "move_thread_to_project",
+  "read_thread_terminal",
+  "read_settings",
+  "write_settings",
   "list_windows",
   "focus_window",
   "get_active_context",
@@ -128,6 +141,34 @@ function describeCodexTool(toolName: string, semanticState: CodexAppToolSemantic
       return active ? (isEn ? "Creating chat" : "正在创建新对话") : (isEn ? "Created chat" : "已创建新对话");
     case "switch_thread":
       return active ? (isEn ? "Switching chat" : "正在切换对话") : (isEn ? "Switched chat" : "已切换对话");
+    case "wait_threads":
+      return active ? (isEn ? "Waiting for chats" : "正在等待对话完成") : (isEn ? "Waited for chats" : "已等待对话完成");
+    case "send_message_to_thread":
+      return active ? (isEn ? "Sending message to chat" : "正在向目标对话发送消息") : (isEn ? "Sent message to chat" : "已向目标对话发送消息");
+    case "fork_thread":
+      return active ? (isEn ? "Forking chat" : "正在分叉对话") : (isEn ? "Forked chat" : "已分叉对话");
+    case "handoff_thread":
+      return active ? (isEn ? "Handing off chat" : "正在移交对话") : (isEn ? "Handed off chat" : "已移交对话");
+    case "get_handoff_status":
+      return active ? (isEn ? "Checking handoff status" : "正在查询移交状态") : (isEn ? "Checked handoff status" : "已查询移交状态");
+    case "set_thread_archived":
+    case "archive_thread":
+      return isEn ? "Update archive status" : "更新对话归档状态";
+    case "set_thread_title":
+    case "rename_thread":
+      return isEn ? "Rename chat" : "重命名对话";
+    case "set_thread_pinned":
+      return isEn ? "Update pin status" : "更新对话置顶状态";
+    case "create_project":
+      return active ? (isEn ? "Creating project" : "正在创建项目") : (isEn ? "Created project" : "已创建项目");
+    case "move_thread_to_project":
+      return isEn ? "Move chat to project" : "移动对话到项目";
+    case "read_thread_terminal":
+      return active ? (isEn ? "Reading chat terminal" : "正在读取对话终端") : (isEn ? "Read chat terminal" : "已读取对话终端");
+    case "read_settings":
+      return active ? (isEn ? "Reading settings" : "正在读取应用设置") : (isEn ? "Read settings" : "已读取应用设置");
+    case "write_settings":
+      return active ? (isEn ? "Updating settings" : "正在更新应用设置") : (isEn ? "Updated settings" : "已更新应用设置");
     case "open_review_tab":
     case "toggle_review_tab":
       return isEn ? "Workspace Review" : "工作区代码审阅";

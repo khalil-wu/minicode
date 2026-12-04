@@ -348,3 +348,53 @@ it("SETTINGS-04: toggles Mini visibility mode, records/clears openAvatarOverlay 
   await waitFor(() => expect(api.updateCustomPet).toHaveBeenCalledWith({ id: "custom:pixel-cat" }));
   expect(await screen.findByTestId("pet-upgrade-notice")).toBeTruthy();
 });
+
+it("W10FW9A-01: does not fake success when updateCustomPet returns requiresSpritesheetRegeneration and guides v2 spritesheet upload", async () => {
+  state = {
+    ...state,
+    pets: [
+      ...state.pets,
+      { id: "custom:legacy-cat", displayName: "Legacy Cat", description: "v1 pet", spriteVersionNumber: 1, updatedAt: 1, upgradeDirectoryPath: "/pets/legacy-cat" },
+    ],
+  };
+  api.updateCustomPet
+    .mockResolvedValueOnce({
+      upgraded: false,
+      requiresSpritesheetRegeneration: true,
+      id: "custom:legacy-cat",
+      upgradeDirectoryPath: "/pets/legacy-cat",
+      currentVersion: 1,
+      targetVersion: 2,
+      expectedDimensions: { width: 1536, height: 2288 },
+      actualDimensions: { width: 1536, height: 1872 },
+    })
+    .mockResolvedValueOnce({
+      upgraded: true,
+      id: "custom:legacy-cat",
+      state: { ...state, pets: state.pets.map((p) => (p.id === "custom:legacy-cat" ? { ...p, spriteVersionNumber: 2 } : p)) },
+    });
+
+  render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  const upgradeBtn = await screen.findByTestId("pet-upgrade-custom:legacy-cat");
+  fireEvent.click(upgradeBtn);
+
+  const guide = await screen.findByTestId("pet-upgrade-regeneration-guide");
+  expect(guide).toBeTruthy();
+  const notice = screen.getByTestId("pet-upgrade-notice");
+  expect(notice.textContent).toContain("1536×1872");
+  expect(notice.textContent).toContain("1536×2288");
+  expect(notice.textContent).not.toContain("已将 Legacy Cat 升级至 v2");
+
+  // Uploading a PNG spritesheet converts to dataUrl and retries updateCustomPet
+  const fileInput = screen.getByTestId("pet-upgrade-spritesheet-input") as HTMLInputElement;
+  const fakePng = new File([new Uint8Array([137, 80, 78, 71])], "v2.png", { type: "image/png" });
+  fireEvent.change(fileInput, { target: { files: [fakePng] } });
+  await waitFor(() =>
+    expect(api.updateCustomPet).toHaveBeenCalledWith(expect.objectContaining({
+      id: "custom:legacy-cat",
+      spritesheetDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
+    })),
+  );
+  await waitFor(() => expect(screen.queryByTestId("pet-upgrade-regeneration-guide")).toBeNull());
+  expect(screen.getByTestId("pet-upgrade-notice").textContent).toContain("已将 Legacy Cat 升级至 v2");
+});

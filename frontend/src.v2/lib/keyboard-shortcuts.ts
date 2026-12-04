@@ -382,8 +382,8 @@ export const canShortcutsCoexist = (actionA: string, actionB: string): boolean =
     return false;
   }
   if (
-    (actionA === "leftSidebar" && actionB === "saveAllFiles")
-    || (actionA === "saveAllFiles" && actionB === "leftSidebar")
+    ((actionA === "leftSidebar" || actionA === "toggleSidebar") && actionB === "saveAllFiles")
+    || (actionA === "saveAllFiles" && (actionB === "leftSidebar" || actionB === "toggleSidebar"))
   ) {
     return true;
   }

@@ -26,6 +26,13 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   const [shortcutError, setShortcutError] = useState("");
   const [upgradingPetId, setUpgradingPetId] = useState<string | null>(null);
   const [upgradeNotice, setUpgradeNotice] = useState("");
+  const [pendingSpriteUpgrade, setPendingSpriteUpgrade] = useState<{
+    pet: DesktopPet;
+    upgradeDirectoryPath?: string;
+    expectedDimensions?: { width: number; height: number };
+    actualDimensions?: { width: number; height: number };
+  } | null>(null);
+  const spriteFileInputRef = useRef<HTMLInputElement | null>(null);
   const [customizing, setCustomizing] = useState(false);
   const [sizeDraft, setSizeDraft] = useState<number | null>(null);
   const [sizeError, setSizeError] = useState(false);
@@ -207,7 +214,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     }
     void saveOverlayShortcut(accelerator);
   };
-  const upgradeCustomPet = async (pet: DesktopPet) => {
+  const upgradeCustomPet = async (pet: DesktopPet, spritesheetDataUrl?: string) => {
     if (!active || !api?.updateCustomPet || upgradingPetId) return;
     setUpgradingPetId(pet.id);
     setError("");
@@ -215,18 +222,43 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     const subscription = subscriptionVersion.current;
     const broadcast = broadcastVersion.current;
     try {
-      const result = await api.updateCustomPet({ id: pet.id });
+      const result = await api.updateCustomPet(
+        spritesheetDataUrl ? { id: pet.id, spritesheetDataUrl } : { id: pet.id },
+      );
       if (subscription !== subscriptionVersion.current) return;
       if (result?.state && broadcast === broadcastVersion.current) setState(result.state);
-      else {
+      else if (result?.upgraded || result?.alreadyLatest) {
         const refreshed = await api.getState();
         if (subscription === subscriptionVersion.current && broadcast === broadcastVersion.current) setState(refreshed);
       }
-      setUpgradeNotice(
-        result?.alreadyLatest
-          ? (isEn ? `${pet.displayName} is already on the latest format.` : `${pet.displayName} 已是最新版本。`)
-          : (isEn ? `Updated ${pet.displayName} to sprite v2.` : `已将 ${pet.displayName} 升级至 v2 精灵图。`),
-      );
+      if (result?.upgraded === true) {
+        setPendingSpriteUpgrade(null);
+        setUpgradeNotice(
+          isEn ? `Updated ${pet.displayName} to sprite v2.` : `已将 ${pet.displayName} 升级至 v2 精灵图。`,
+        );
+      } else if (result?.alreadyLatest) {
+        setPendingSpriteUpgrade(null);
+        setUpgradeNotice(
+          isEn ? `${pet.displayName} is already on the latest format.` : `${pet.displayName} 已是最新版本。`,
+        );
+      } else if (result?.requiresSpritesheetRegeneration || !result?.upgraded) {
+        const expected = result?.expectedDimensions ?? { width: 1536, height: 2288 };
+        const actual = result?.actualDimensions;
+        const dimDetail = actual
+          ? `${actual.width}×${actual.height} → ${expected.width}×${expected.height}`
+          : `${expected.width}×${expected.height}`;
+        setPendingSpriteUpgrade({
+          pet,
+          upgradeDirectoryPath: result?.upgradeDirectoryPath || pet.upgradeDirectoryPath,
+          expectedDimensions: expected,
+          actualDimensions: actual,
+        });
+        setUpgradeNotice(
+          isEn
+            ? `${pet.displayName} requires a v2 spritesheet (${dimDetail}) before upgrading. Upload a 1536×2288 PNG/WebP or open its folder.`
+            : `${pet.displayName} 需要升级为 v2 精灵图（${dimDetail}）后才能完成升级。请上传 1536×2288 PNG/WebP 精灵图或打开宠物目录替换。`,
+        );
+      }
     } catch (reason) {
       if (subscription === subscriptionVersion.current) {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -234,6 +266,26 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     } finally {
       if (subscription === subscriptionVersion.current) setUpgradingPetId(null);
     }
+  };
+  const handleSpritesheetFileSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !pendingSpriteUpgrade) return;
+    if (!/^image\/(png|webp)$/i.test(file.type)) {
+      setError(isEn ? "Please select a PNG or WebP spritesheet (1536×2288)." : "请选择 PNG 或 WebP 格式的 v2 精灵图（1536×2288）。");
+      return;
+    }
+    const targetPet = pendingSpriteUpgrade.pet;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        void upgradeCustomPet(targetPet, reader.result);
+      }
+    };
+    reader.onerror = () => {
+      setError(isEn ? "Failed to read spritesheet file." : "读取精灵图文件失败。");
+    };
+    reader.readAsDataURL(file);
   };
   const card = (pet: DesktopPet) => {
     const canUpgradeCustom = Boolean(
@@ -402,6 +454,43 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
       </div>
       {loading && !state && <p className="settings-page-note" role="status">{t("正在加载宠物…")}</p>}
       {upgradeNotice && <p className="settings-page-note" data-testid="pet-upgrade-notice" role="status">{upgradeNotice}</p>}
+      {pendingSpriteUpgrade && (
+        <div className="settings-card" data-testid="pet-upgrade-regeneration-guide" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "10px 12px" }}>
+          <input
+            ref={spriteFileInputRef}
+            type="file"
+            accept="image/png,image/webp"
+            data-testid="pet-upgrade-spritesheet-input"
+            style={{ display: "none" }}
+            onChange={handleSpritesheetFileSelected}
+          />
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="pet-upgrade-upload-btn"
+            disabled={busy || Boolean(upgradingPetId)}
+            onClick={() => spriteFileInputRef.current?.click()}
+          >
+            {isEn ? "Upload v2 spritesheet (1536×2288)" : "上传 v2 精灵图 (1536×2288)"}
+          </button>
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="pet-upgrade-open-dir-btn"
+            disabled={busy}
+            onClick={() => {
+              const targetDir = pendingSpriteUpgrade.upgradeDirectoryPath;
+              if (targetDir && desktop()?.revealPath) {
+                void desktop()!.revealPath!(targetDir);
+              } else {
+                void run(() => api.openFolder());
+              }
+            }}
+          >
+            {isEn ? "Open pet folder" : "打开宠物目录"}
+          </button>
+        </div>
+      )}
       {error && <p className="settings-pets-error" role="alert">{t("无法更新宠物状态：{v0}", { v0: error })}</p>}
       {state && <><div className="settings-pets-grid">
         <button type="button" className="settings-pet-card" aria-label={`${t("无")} ${t("轻量级 Mini 小伙伴")}`} aria-pressed={state.selectedPetId === null} disabled={busy}

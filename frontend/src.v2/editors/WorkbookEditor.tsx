@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   Download,
@@ -85,6 +85,21 @@ export function WorkbookEditor({
   const [statusMessage, setStatusMessage] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
+  const ownedSessionIdRef = useRef<string | null>(null);
+  const currentRevisionRef = useRef<number>(-1);
+  const refreshSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    currentRevisionRef.current = snapshot?.revision ?? -1;
+  }, [snapshot?.revision]);
+
+  useEffect(() => () => {
+    const owned = ownedSessionIdRef.current;
+    ownedSessionIdRef.current = null;
+    if (owned) {
+      void artifactSessionClient.close(owned).catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -112,7 +127,15 @@ export function WorkbookEditor({
           filePath: filePath ?? null,
           initialState,
         });
-        if (!active) return;
+        if (!active) {
+          if (!initialSessionId) {
+            void artifactSessionClient.close(handle.snapshot.sessionId).catch(() => {});
+          }
+          return;
+        }
+        if (!initialSessionId) {
+          ownedSessionIdRef.current = handle.snapshot.sessionId;
+        }
         setSessionMode(handle.mode);
         setSnapshot(handle.snapshot);
         setActiveSheetId(handle.snapshot.state?.activeSheetId || handle.snapshot.state?.sheets?.[0]?.id || "sheet-1");
@@ -131,16 +154,32 @@ export function WorkbookEditor({
   useEffect(() => {
     if (!snapshot?.sessionId) return;
     const sid = snapshot.sessionId;
-    return artifactSessionClient.onEvent((event) => {
+    let alive = true;
+    const unsub = artifactSessionClient.onEvent((event) => {
       if (event.sessionId !== sid) return;
       if (event.snapshot && event.snapshot.artifactType === "spreadsheet") {
         setSnapshot(event.snapshot as ArtifactSessionSnapshot<SpreadsheetArtifactState>);
+      } else if (
+        event.event === "session.patched"
+        && (event.revision === undefined || event.revision > currentRevisionRef.current)
+      ) {
+        const seq = ++refreshSeqRef.current;
+        void artifactSessionClient.get<SpreadsheetArtifactState>(sid).then((latest) => {
+          if (!alive || seq !== refreshSeqRef.current || !latest) return;
+          if (latest.revision >= currentRevisionRef.current) {
+            setSnapshot(latest);
+          }
+        }).catch(() => {});
       } else if (event.event === "session.paused") {
         setSnapshot((prev) => prev ? { ...prev, paused: true, pauseReason: event.reason || prev.pauseReason, syncState: "paused" } : prev);
       } else if (event.event === "session.saved") {
         setSnapshot((prev) => prev ? { ...prev, dirty: false, syncState: "synced" } : prev);
       }
     });
+    return () => {
+      alive = false;
+      unsub();
+    };
   }, [snapshot?.sessionId]);
 
   const sheets = snapshot?.state?.sheets ?? [];
@@ -299,6 +338,11 @@ export function WorkbookEditor({
         cancelLabel: isEn ? "Keep editing" : "继续编辑",
       });
       if (!confirmed) return;
+    }
+    const owned = ownedSessionIdRef.current;
+    ownedSessionIdRef.current = null;
+    if (owned) {
+      await artifactSessionClient.close(owned).catch(() => {});
     }
     onClose();
   };

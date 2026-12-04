@@ -178,14 +178,16 @@ export function FeedbackDiagnosticsModal({
     });
   };
 
+  const resolvedArchivePath = archive?.archivePath ?? archive?.path;
+  const resolvedArchiveSize = archive?.sizeBytes ?? archive?.bytes;
+
   const handleRevealArchive = async () => {
-    const archivePath = archive?.path;
-    if (!archivePath || revealing) return;
+    if (!resolvedArchivePath || revealing) return;
     const revealFn = diagnosticsApi?.revealDiagnosticArchive ?? diagnosticsApi?.reveal;
     if (!revealFn) return;
     setRevealing(true);
     try {
-      await revealFn(archivePath);
+      await revealFn(resolvedArchivePath);
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error", 4000);
     } finally {
@@ -358,21 +360,21 @@ export function FeedbackDiagnosticsModal({
                 </button>
               </div>
             )}
-            {archive.path && (
+            {resolvedArchivePath && (
               <div className="mc-feedback-kv">
-                <code>{archive.path}</code>
-                {(archive.bytes || archive.entryCount) && (
-                  <span>
+                <code>{resolvedArchivePath}</code>
+                {(resolvedArchiveSize || archive.entryCount) && (
+                  <span data-testid="feedback-archive-meta">
                     {[
                       archive.entryCount ? (isEn ? `${archive.entryCount} files` : `${archive.entryCount} 个文件`) : "",
-                      formatArchiveBytes(archive.bytes),
+                      formatArchiveBytes(resolvedArchiveSize),
                     ].filter(Boolean).join(" · ")}
                   </span>
                 )}
               </div>
             )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-              {archive.path && (diagnosticsApi?.revealDiagnosticArchive || diagnosticsApi?.reveal) && (
+              {resolvedArchivePath && (diagnosticsApi?.revealDiagnosticArchive || diagnosticsApi?.reveal) && (
                 <button
                   type="button"
                   className="mc-feedback-btn"

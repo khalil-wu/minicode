@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { AgentCapabilitiesPayload } from "../protocol/capabilities";
+import { capabilityHasInventory, type AgentCapabilitiesPayload } from "../protocol/capabilities";
 
 export type ThreadReferenceSource = "picker" | "paste" | "drop" | "sidechat";
 
@@ -219,6 +219,36 @@ export function resetThreadReferencesForTests(): void {
   notify();
 }
 
+const READ_THREAD_TOOL_NAMES = new Set([
+  "read_thread",
+  "mcp__codex_app__read_thread",
+  "codex_app:read_thread",
+  "codex_app.read_thread",
+  "codex_app/read_thread",
+]);
+
+function hasReadThreadToolInCapabilities(capabilities: AgentCapabilitiesPayload): boolean {
+  const tools = Array.isArray(capabilities.tools) ? capabilities.tools : [];
+  for (const item of tools) {
+    const rawName = typeof item?.name === "string"
+      ? item.name
+      : typeof item?.function?.name === "string"
+        ? item.function.name
+        : "";
+    if (rawName && READ_THREAD_TOOL_NAMES.has(rawName.trim().toLowerCase())) {
+      return true;
+    }
+  }
+  const views = Array.isArray(capabilities.tool_views) ? capabilities.tool_views : [];
+  for (const view of views) {
+    const rawName = typeof view?.name === "string" ? view.name : "";
+    if (rawName && READ_THREAD_TOOL_NAMES.has(rawName.trim().toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function validateThreadReferencesAvailability(
   refs: readonly ThreadReference[],
   runtimeCapabilities: AgentCapabilitiesPayload | null | undefined,
@@ -235,24 +265,31 @@ export function validateThreadReferencesAvailability(
         : "临时对话无法使用跨对话引用：当前会话未启用跨对话读取工具（read_thread）。",
     };
   }
-  const features = (runtimeCapabilities as { features?: Record<string, unknown> } | null | undefined)?.features;
-  const tools = (runtimeCapabilities as { tools?: Record<string, unknown> } | null | undefined)?.tools;
-  const disabledByFeature = features && (
-    features.read_thread === false
-    || features.cross_thread_references === false
-    || features.codex_app === false
+  const featureFlags = runtimeCapabilities?.feature_flags;
+  const disabledByFlag = Boolean(
+    featureFlags
+    && (
+      featureFlags.read_thread?.enabled === false
+      || featureFlags.cross_thread_references?.enabled === false
+      || featureFlags.codex_app?.enabled === false
+    ),
   );
-  const disabledByTool = tools && (
-    tools.read_thread === false
-    || tools.codex_app === false
-  );
-  if (disabledByFeature || disabledByTool) {
+  if (disabledByFlag) {
     return {
       allowed: false,
       code: "composer.threadReferences.toolUnavailable",
       reason: isEn
-        ? "Referenced chats cannot be sent right now because the cross-thread reader tool (read_thread) is unavailable in the active runtime."
-        : "当前运行时未启用跨对话读取工具（read_thread），暂时无法发送已引用的其他对话。请先移除引用或切换支持跨对话引用的运行时。",
+        ? "Referenced chats cannot be sent right now because the cross-thread reader tool (read_thread) is disabled in the active runtime."
+        : "当前运行时已禁用跨对话读取工具（read_thread），暂时无法发送已引用的其他对话。请先移除引用或切换运行时。",
+    };
+  }
+  if (runtimeCapabilities && capabilityHasInventory(runtimeCapabilities) && !hasReadThreadToolInCapabilities(runtimeCapabilities)) {
+    return {
+      allowed: false,
+      code: "composer.threadReferences.toolUnavailable",
+      reason: isEn
+        ? "Referenced chats cannot be sent right now because the active runtime does not expose the read_thread tool."
+        : "当前运行时未提供跨对话读取工具（read_thread），暂时无法发送已引用的其他对话。请先移除引用或等待后端支持。",
     };
   }
   return { allowed: true };
@@ -274,10 +311,12 @@ export function formatThreadReferencesPromptBlock(refs: readonly ThreadReference
 }
 
 export function buildParentChatBoundaryInstruction(boundary: SideChatParentBoundary): string {
+  const payload = JSON.stringify({
+    threadId: boundary.parentThreadId,
+    hostId: boundary.hostId,
+  });
   return [
-    "<parent_thread_context>",
-    `This side chat was opened from parent thread "${boundary.parentThreadId}" (host "${boundary.hostId}").`,
-    "Stay focused on the side question and do not overwrite the parent thread's primary plan unless explicitly asked.",
-    "</parent_thread_context>",
+    `Parent chat: ${payload}`,
+    "Use this reference with read_thread, send_message_to_thread, or wait_threads when those tools are available. Sending a message requires explicit user authorization in this side conversation.",
   ].join("\n");
 }

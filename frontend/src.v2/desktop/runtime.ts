@@ -94,7 +94,14 @@ export type DesktopPetVisibility = "always-visible" | "on-demand";
 export interface DesktopPetCustomUpgradeResult {
   upgraded: boolean;
   alreadyLatest?: boolean;
+  requiresSpritesheetRegeneration?: boolean;
   id: string;
+  upgradeDirectoryPath?: string;
+  manifestPath?: string;
+  currentVersion?: number;
+  targetVersion?: number;
+  expectedDimensions?: { width: number; height: number };
+  actualDimensions?: { width: number; height: number };
   pet?: DesktopPet | null;
   state?: DesktopPetState;
 }
@@ -109,7 +116,11 @@ export interface DesktopDiagnosticProgressEvent {
 export interface DesktopDiagnosticArchiveResult {
   reportId?: string;
   path?: string;
+  archivePath?: string;
+  format?: string;
   bytes?: number;
+  sizeBytes?: number;
+  uncompressedBytes?: number;
   entryCount?: number;
   redacted?: boolean;
   createdAt?: string;
@@ -1226,12 +1237,19 @@ export interface ArtifactSessionEvent {
 
 export interface ArtifactSlideshowState {
   sessionId: string;
-  open: boolean;
+  type?: "opened" | "updated" | "synced" | "closed";
+  open?: boolean;
+  stageWindowOpen?: boolean;
+  notesWindowOpen?: boolean;
   title?: string;
   currentSlideIndex: number;
   totalSlides: number;
   withNotes?: boolean;
   fullscreen?: boolean;
+  timerRunning?: boolean;
+  elapsedMs?: number;
+  speakerNotes?: string;
+  activeSlide?: PresentationSlideRecord | null;
   ended?: boolean;
 }
 

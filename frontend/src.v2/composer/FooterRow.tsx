@@ -713,9 +713,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       return;
     }
     void import("../desktop/AppshotsBridge")
-      .then(({ attachFrontmostAppshot }) => attachFrontmostAppshot(api, tr))
-      .then((attached) => {
-        if (!attached) {
+      .then(({ attachFrontmostAppshotWithOutcome }) => attachFrontmostAppshotWithOutcome(api, tr))
+      .then((outcome) => {
+        if (outcome === "cancelled") {
           pushToast(pick("未检测到可截取的前台应用窗口，或已被取消。", "No frontmost application window available or capture was cancelled."), "info");
         }
       })

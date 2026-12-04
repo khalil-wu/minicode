@@ -10,6 +10,7 @@ import {
   type ArtifactSlideshowState,
   type PresentationArtifactState,
   type PresentationSlideRecord,
+  type SlideElementCrop,
   type SlideElementRecord,
   type SpreadsheetArtifactState,
   type SpreadsheetCellRecord,
@@ -41,8 +42,70 @@ export const SUPPORTED_ARTIFACT_CHART_TYPES: readonly ArtifactChartType[] = [
   "combo",
 ] as const;
 
+export const MAX_FORMULA_LENGTH = 8_192;
+export const MAX_FORMULA_DEPTH = 64;
+
+const SAFE_CSS_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const SAFE_CSS_NAMED_RE = /^[a-zA-Z]{3,24}$/;
+const SAFE_CSS_COLOR_FN_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/+-]+(?:deg|rad|turn)?[0-9.%\s,/+-]*\)$/i;
+const SAFE_CSS_GRADIENT_RE = /^(?:linear|radial)-gradient\(\s*[a-zA-Z0-9#%,.\s/+-]+\)$/i;
+const UNSAFE_CSS_TOKEN_RE = /[;{}<>'"\\]|url\s*\(|expression\s*\(|javascript:|data:|@import/i;
+
+/** Mirrors `desktop/artifact-session-host.js:sanitizeCssBackground` byte-for-byte. */
+export function sanitizeCssBackground(raw: unknown): string {
+  if (typeof raw !== "string") return "#ffffff";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256) return "#ffffff";
+  if (UNSAFE_CSS_TOKEN_RE.test(trimmed)) return "#ffffff";
+  if (
+    SAFE_CSS_HEX_RE.test(trimmed)
+    || SAFE_CSS_NAMED_RE.test(trimmed)
+    || SAFE_CSS_COLOR_FN_RE.test(trimmed)
+    || SAFE_CSS_GRADIENT_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return "#ffffff";
+}
+
+/**
+ * Normalizes a single crop edge value into host protocol range `0..1`.
+ * Accepts legacy `> 1` percentage values gracefully when reading old snapshots.
+ */
+export function normalizeCropRatio(value: unknown, maxRatio = 1): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const ratio = num > 1 ? num / 100 : num;
+  return Math.max(0, Math.min(maxRatio, Math.round(ratio * 10_000) / 10_000));
+}
+
+export function cropRatioToPercent(value: unknown): number {
+  return Math.round(normalizeCropRatio(value, 1) * 100);
+}
+
+export function normalizeSlideCropForHost(crop: Partial<SlideElementCrop> | null | undefined): SlideElementCrop | null {
+  if (!crop || typeof crop !== "object") return null;
+  return {
+    top: normalizeCropRatio(crop.top, 0.45),
+    right: normalizeCropRatio(crop.right, 0.45),
+    bottom: normalizeCropRatio(crop.bottom, 0.45),
+    left: normalizeCropRatio(crop.left, 0.45),
+  };
+}
+
+/**
+ * Authoritative slideshow open check compatible with both:
+ * - Electron `desktop/window-manager.js:768-798`: `{ type, stageWindowOpen, notesWindowOpen }`
+ * - Local fallback / legacy `{ open: boolean }`
+ */
+export function isSlideshowOpen(state: ArtifactSlideshowState | null | undefined): boolean {
+  if (!state) return false;
+  if (state.type === "closed" || state.ended === true) return false;
+  return state.open === true || state.stageWindowOpen === true;
+}
+
 // ---------------------------------------------------------------------------
-// Deterministic Safe Formula Evaluator (zero eval / Function)
+// Deterministic Safe Formula Evaluator (zero eval / Function; bounded depth & length)
 // ---------------------------------------------------------------------------
 
 export function columnIndexToLetters(index: number): string {
@@ -66,7 +129,7 @@ export function columnLettersToIndex(letters: string): number {
 }
 
 export function parseCellRef(ref: string): { col: number; row: number; canonical: string } | null {
-  const match = /^\s*([A-Za-z]{1,3})([1-9]\d{0,4})\s*$/.exec(ref);
+  const match = /^\s*\$?([A-Za-z]{1,3})\$?([1-9]\d{0,4})\s*$/.exec(ref);
   if (!match) return null;
   const colLetters = match[1].toUpperCase();
   const row = Number(match[2]);
@@ -104,6 +167,8 @@ export function expandCellRange(rangeExpr: string): string[] {
   return refs;
 }
 
+type FormulaValue = string | number | boolean | null;
+
 function toNumericValue(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "boolean") return raw ? 1 : 0;
@@ -114,158 +179,367 @@ function toNumericValue(raw: unknown): number | null {
   return null;
 }
 
-function evaluateArithmeticExpression(expr: string): number {
-  const tokens: Array<{ type: "num"; value: number } | { type: "op"; value: string }> = [];
+function isTruthyFormulaValue(raw: FormulaValue): boolean {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") return raw !== 0;
+  if (typeof raw === "string") {
+    const upper = raw.trim().toUpperCase();
+    if (!upper || upper === "FALSE" || upper === "0") return false;
+    return true;
+  }
+  return false;
+}
+
+type FormulaToken =
+  | { type: "num"; value: number }
+  | { type: "str"; value: string }
+  | { type: "ident"; value: string }
+  | { type: "sheet"; value: string }
+  | { type: "op"; value: string };
+
+function tokenizeFormula(body: string): FormulaToken[] {
+  const tokens: FormulaToken[] = [];
   let i = 0;
-  while (i < expr.length) {
-    const ch = expr[i];
+  while (i < body.length) {
+    const ch = body[i];
     if (/\s/.test(ch)) {
       i += 1;
       continue;
     }
-    if (/[0-9.]/.test(ch)) {
+    if (ch === '"') {
       let end = i + 1;
-      while (end < expr.length && /[0-9.]/.test(expr[end])) end += 1;
-      const num = Number(expr.slice(i, end));
-      if (!Number.isFinite(num)) throw new Error("Invalid number");
+      let str = "";
+      while (end < body.length) {
+        if (body[end] === '"') {
+          if (body[end + 1] === '"') {
+            str += '"';
+            end += 2;
+            continue;
+          }
+          break;
+        }
+        str += body[end];
+        end += 1;
+      }
+      if (end >= body.length) throw new Error("#ERROR!");
+      tokens.push({ type: "str", value: str });
+      i = end + 1;
+      continue;
+    }
+    if (ch === "'") {
+      let end = i + 1;
+      let name = "";
+      while (end < body.length && body[end] !== "'") {
+        name += body[end];
+        end += 1;
+      }
+      if (end >= body.length || body[end + 1] !== "!") throw new Error("#ERROR!");
+      tokens.push({ type: "sheet", value: name });
+      i = end + 2;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(body[i + 1] || ""))) {
+      let end = i + 1;
+      while (end < body.length && /[0-9.]/.test(body[end])) end += 1;
+      const num = Number(body.slice(i, end));
+      if (!Number.isFinite(num)) throw new Error("#ERROR!");
       tokens.push({ type: "num", value: num });
       i = end;
       continue;
     }
-    if ("+-*/()".includes(ch)) {
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < body.length && /[A-Za-z0-9_$]/.test(body[end])) end += 1;
+      const word = body.slice(i, end);
+      if (body[end] === "!") {
+        tokens.push({ type: "sheet", value: word });
+        i = end + 1;
+      } else {
+        tokens.push({ type: "ident", value: word });
+        i = end;
+      }
+      continue;
+    }
+    const two = body.slice(i, i + 2);
+    if (two === "<=" || two === ">=" || two === "<>" || two === "!=") {
+      tokens.push({ type: "op", value: two });
+      i += 2;
+      continue;
+    }
+    if ("+-*/(),:=<>".includes(ch)) {
       tokens.push({ type: "op", value: ch });
       i += 1;
       continue;
     }
-    throw new Error(`Unexpected token: ${ch}`);
+    throw new Error("#ERROR!");
   }
-  let pos = 0;
-  const parseExpr = (): number => {
-    let left = parseTerm();
-    while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
-      const op = tokens[pos].value;
-      pos += 1;
-      const right = parseTerm();
-      left = op === "+" ? left + right : left - right;
-    }
-    return left;
-  };
-  const parseTerm = (): number => {
-    let left = parseUnary();
-    while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "*" || tokens[pos].value === "/")) {
-      const op = tokens[pos].value;
-      pos += 1;
-      const right = parseUnary();
-      if (op === "/" && right === 0) throw new Error("#DIV/0!");
-      left = op === "*" ? left * right : left / right;
-    }
-    return left;
-  };
-  const parseUnary = (): number => {
-    if (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
-      const op = tokens[pos].value;
-      pos += 1;
-      const val = parseUnary();
-      return op === "-" ? -val : val;
-    }
-    return parsePrimary();
-  };
-  const parsePrimary = (): number => {
-    const tok = tokens[pos];
-    if (!tok) throw new Error("Unexpected end");
-    if (tok.type === "num") {
-      pos += 1;
-      return tok.value;
-    }
-    if (tok.type === "op" && tok.value === "(") {
-      pos += 1;
-      const val = parseExpr();
-      if (!tokens[pos] || tokens[pos].type !== "op" || tokens[pos].value !== ")") {
-        throw new Error("Missing )");
-      }
-      pos += 1;
-      return val;
-    }
-    throw new Error("Unexpected token");
-  };
-  const result = parseExpr();
-  if (pos !== tokens.length) throw new Error("Trailing tokens");
-  return result;
+  return tokens;
 }
 
-export function evaluateSheetFormulas(sheet: SpreadsheetSheetRecord): void {
+export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): void {
+  const sheetsByName = new Map<string, SpreadsheetSheetRecord>();
+  for (const s of workbook.sheets) {
+    sheetsByName.set(s.name.toLowerCase(), s);
+    sheetsByName.set(s.id.toLowerCase(), s);
+  }
   const visiting = new Set<string>();
-  const computedCache = new Map<string, string | number | boolean | null>();
+  const cache = new Map<string, FormulaValue>();
 
-  const resolveCell = (canonical: string): string | number | boolean | null => {
-    if (computedCache.has(canonical)) return computedCache.get(canonical) ?? null;
-    const cell = sheet.cells[canonical];
+  const resolveCell = (
+    targetSheet: SpreadsheetSheetRecord,
+    canonical: string,
+    depth: number,
+  ): FormulaValue => {
+    if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
+    const cacheKey = `${targetSheet.id}!${canonical}`;
+    if (cache.has(cacheKey)) return cache.get(cacheKey) ?? null;
+    const cell = targetSheet.cells[canonical];
     if (!cell) return null;
     if (!cell.formula) {
       const val = cell.value ?? null;
       cell.computed = val;
-      computedCache.set(canonical, val);
+      cache.set(cacheKey, val);
       return val;
     }
-    if (visiting.has(canonical)) {
+    if (visiting.has(cacheKey)) {
       cell.computed = "#CYCLE!";
       return "#CYCLE!";
     }
-    visiting.add(canonical);
+    if (cell.formula.length > MAX_FORMULA_LENGTH) {
+      cell.computed = "#ERROR!";
+      cache.set(cacheKey, "#ERROR!");
+      return "#ERROR!";
+    }
+    visiting.add(cacheKey);
     try {
       const raw = cell.formula.trim();
       const body = raw.startsWith("=") ? raw.slice(1).trim() : raw;
-      const fnMatch = /^([A-Za-z]+)\(([^()]*)\)$/.exec(body);
-      let out: string | number | boolean | null = null;
-      if (fnMatch) {
-        const fnName = fnMatch[1].toUpperCase();
-        const argParts = fnMatch[2].split(",").map((s) => s.trim()).filter(Boolean);
-        const nums: number[] = [];
-        for (const arg of argParts) {
-          if (arg.includes(":") || parseCellRef(arg)) {
-            for (const ref of expandCellRange(arg)) {
-              const n = toNumericValue(resolveCell(ref));
-              if (n !== null) nums.push(n);
+      if (body.length > MAX_FORMULA_LENGTH) {
+        throw new Error("#ERROR!");
+      }
+      const tokens = tokenizeFormula(body);
+      let pos = 0;
+
+      const resolveRangeValues = (sheetForRange: SpreadsheetSheetRecord, startRef: string, endRef: string, d: number): FormulaValue[] => {
+        const refs = expandCellRange(`${startRef}:${endRef}`);
+        return refs.map((ref) => resolveCell(sheetForRange, ref, d + 1));
+      };
+
+      const parseComparison = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseAddSub(d + 1);
+        while (pos < tokens.length) {
+          const cur = tokens[pos];
+          if (cur.type !== "op" || !["=", "<>", "!=", "<", "<=", ">", ">="].includes(cur.value)) break;
+          const op = cur.value;
+          pos += 1;
+          const right = parseAddSub(d + 1);
+          const ln = toNumericValue(left);
+          const rn = toNumericValue(right);
+          const cmp = (ln !== null && rn !== null)
+            ? ln - rn
+            : String(left ?? "").localeCompare(String(right ?? ""));
+          if (op === "=") left = cmp === 0;
+          else if (op === "<>" || op === "!=") left = cmp !== 0;
+          else if (op === "<") left = cmp < 0;
+          else if (op === "<=") left = cmp <= 0;
+          else if (op === ">") left = cmp > 0;
+          else if (op === ">=") left = cmp >= 0;
+        }
+        return left;
+      };
+
+      const parseAddSub = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseMulDiv(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
+          const op = tokens[pos].value;
+          pos += 1;
+          const right = parseMulDiv(d + 1);
+          const ln = toNumericValue(left) ?? 0;
+          const rn = toNumericValue(right) ?? 0;
+          left = op === "+" ? ln + rn : ln - rn;
+        }
+        return left;
+      };
+
+      const parseMulDiv = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseUnary(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "*" || tokens[pos].value === "/")) {
+          const op = tokens[pos].value;
+          pos += 1;
+          const right = parseUnary(d + 1);
+          const ln = toNumericValue(left) ?? 0;
+          const rn = toNumericValue(right) ?? 0;
+          if (op === "/" && rn === 0) throw new Error("#DIV/0!");
+          left = op === "*" ? ln * rn : ln / rn;
+        }
+        return left;
+      };
+
+      const parseUnary = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        if (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
+          const op = tokens[pos].value;
+          pos += 1;
+          const val = toNumericValue(parseUnary(d + 1)) ?? 0;
+          return op === "-" ? -val : val;
+        }
+        return parsePrimary(d + 1);
+      };
+
+      const parseFunctionArgList = (fnName: string, d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        if (fnName === "IF") {
+          const cond = parseComparison(d + 1);
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
+          pos += 1;
+          const trueVal = parseComparison(d + 1);
+          let falseVal: FormulaValue = false;
+          if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+            pos += 1;
+            falseVal = parseComparison(d + 1);
+          }
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+          pos += 1;
+          return isTruthyFormulaValue(cond) ? trueVal : falseVal;
+        }
+
+        const values: FormulaValue[] = [];
+        while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
+          // Check range argument: [Sheet!]A1:B2
+          const savePos = pos;
+          let rangeSheet = targetSheet;
+          const sheetTok = tokens[pos];
+          if (sheetTok?.type === "sheet") {
+            const found = sheetsByName.get(sheetTok.value.toLowerCase());
+            if (!found) throw new Error("#REF!");
+            rangeSheet = found;
+            pos += 1;
+          }
+          const startNode = tokens[pos];
+          const colonNode = tokens[pos + 1];
+          const endNode = tokens[pos + 2];
+          if (
+            startNode?.type === "ident"
+            && colonNode?.type === "op"
+            && colonNode.value === ":"
+            && endNode?.type === "ident"
+          ) {
+            const startTok = startNode.value;
+            const endTok = endNode.value;
+            if (parseCellRef(startTok) && parseCellRef(endTok)) {
+              pos += 3;
+              values.push(...resolveRangeValues(rangeSheet, startTok, endTok, d + 1));
+            } else {
+              pos = savePos;
+              values.push(parseComparison(d + 1));
             }
           } else {
-            const n = toNumericValue(arg);
-            if (n !== null) nums.push(n);
+            pos = savePos;
+            values.push(parseComparison(d + 1));
+          }
+          if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+            pos += 1;
+          } else {
+            break;
           }
         }
-        if (fnName === "SUM") out = nums.reduce((a, b) => a + b, 0);
-        else if (fnName === "AVERAGE" || fnName === "AVG") out = nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
-        else if (fnName === "MIN") out = nums.length ? Math.min(...nums) : 0;
-        else if (fnName === "MAX") out = nums.length ? Math.max(...nums) : 0;
-        else if (fnName === "COUNT") out = nums.length;
-        else out = `#NAME?`;
-      } else {
-        const replaced = body.replace(/\b([A-Za-z]{1,3}[1-9]\d{0,4})\b/g, (token) => {
-          const parsed = parseCellRef(token);
-          if (!parsed) return token;
-          const n = toNumericValue(resolveCell(parsed.canonical));
-          return String(n ?? 0);
-        });
-        out = evaluateArithmeticExpression(replaced);
-      }
+        if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+        pos += 1;
+
+        const nums = values.map(toNumericValue).filter((v): v is number => v !== null);
+        if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
+        if (fnName === "AVERAGE" || fnName === "AVG") return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
+        if (fnName === "MIN") return nums.length ? Math.min(...nums) : 0;
+        if (fnName === "MAX") return nums.length ? Math.max(...nums) : 0;
+        if (fnName === "COUNT") return nums.length;
+        if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
+        if (fnName === "ROUND") {
+          const val = nums[0] ?? 0;
+          const digits = Math.max(0, Math.min(10, Math.trunc(nums[1] ?? 0)));
+          const factor = 10 ** digits;
+          return Math.round(val * factor) / factor;
+        }
+        throw new Error("#NAME?");
+      };
+
+      const parsePrimary = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        const tok = tokens[pos];
+        if (!tok) throw new Error("#ERROR!");
+        if (tok.type === "num") {
+          pos += 1;
+          return tok.value;
+        }
+        if (tok.type === "str") {
+          pos += 1;
+          return tok.value;
+        }
+        if (tok.type === "op" && tok.value === "(") {
+          pos += 1;
+          const val = parseComparison(d + 1);
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+          pos += 1;
+          return val;
+        }
+        if (tok.type === "sheet") {
+          const sheetRef = sheetsByName.get(tok.value.toLowerCase());
+          pos += 1;
+          if (!sheetRef) throw new Error("#REF!");
+          const cellTok = tokens[pos];
+          if (!cellTok || cellTok.type !== "ident") throw new Error("#REF!");
+          const parsed = parseCellRef(cellTok.value);
+          if (!parsed) throw new Error("#REF!");
+          pos += 1;
+          return resolveCell(sheetRef, parsed.canonical, d + 1);
+        }
+        if (tok.type === "ident") {
+          const upper = tok.value.toUpperCase();
+          pos += 1;
+          if (tokens[pos]?.type === "op" && tokens[pos].value === "(") {
+            pos += 1;
+            return parseFunctionArgList(upper, d + 1);
+          }
+          if (upper === "TRUE") return true;
+          if (upper === "FALSE") return false;
+          const parsed = parseCellRef(tok.value);
+          if (parsed) {
+            return resolveCell(targetSheet, parsed.canonical, d + 1);
+          }
+          throw new Error("#NAME?");
+        }
+        throw new Error("#ERROR!");
+      };
+
+      let out = parseComparison(depth + 1);
+      if (pos !== tokens.length) throw new Error("#ERROR!");
       if (typeof out === "number" && Number.isFinite(out)) {
         out = Math.round(out * 1e10) / 1e10;
       }
       cell.computed = out;
-      computedCache.set(canonical, out);
+      cache.set(cacheKey, out);
       return out;
     } catch (err) {
       const msg = err instanceof Error && err.message.startsWith("#") ? err.message : "#ERROR!";
       cell.computed = msg;
-      computedCache.set(canonical, msg);
+      cache.set(cacheKey, msg);
       return msg;
     } finally {
-      visiting.delete(canonical);
+      visiting.delete(cacheKey);
     }
   };
 
-  for (const key of Object.keys(sheet.cells)) {
-    resolveCell(key);
+  for (const sheet of workbook.sheets) {
+    for (const key of Object.keys(sheet.cells)) {
+      resolveCell(sheet, key, 0);
+    }
   }
+}
+
+export function evaluateSheetFormulas(sheet: SpreadsheetSheetRecord): void {
+  evaluateWorkbookFormulas({ activeSheetId: sheet.id, sheets: [sheet] });
 }
 
 export function buildInitialSpreadsheetFromCsv(csvText: string, sheetName = "Sheet1"): SpreadsheetArtifactState {
@@ -316,8 +590,9 @@ export function buildInitialSpreadsheetFromCsv(csvText: string, sheetName = "She
     charts: [],
     objects: [],
   };
-  evaluateSheetFormulas(sheet);
-  return { activeSheetId: sheet.id, sheets: [sheet] };
+  const workbook: SpreadsheetArtifactState = { activeSheetId: sheet.id, sheets: [sheet] };
+  evaluateWorkbookFormulas(workbook);
+  return workbook;
 }
 
 export function exportSheetToCsv(sheet: SpreadsheetSheetRecord): string {
@@ -394,6 +669,23 @@ function createDefaultState(artifactType: ArtifactSessionType): unknown {
   return { blocks: [] };
 }
 
+function validateStrictHostCrop(crop: unknown): SlideElementCrop | null {
+  if (crop === null || crop === undefined) return null;
+  if (typeof crop !== "object") throw new Error("Invalid presentation crop payload.");
+  const src = crop as Record<string, unknown>;
+  const out: SlideElementCrop = { top: 0, right: 0, bottom: 0, left: 0 };
+  for (const key of ["top", "right", "bottom", "left"] as const) {
+    if (src[key] !== undefined) {
+      const n = Number(src[key]);
+      if (!Number.isFinite(n) || n < 0 || n > 1) {
+        throw new Error(`Invalid presentation crop.${key} value (expected 0..1).`);
+      }
+      out[key] = n;
+    }
+  }
+  return out;
+}
+
 function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unknown> & { type: string }): Record<string, unknown> {
   if (session.artifactType === "spreadsheet") {
     const wb = session.state as SpreadsheetArtifactState;
@@ -434,7 +726,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
             ? { ...(existing?.style || {}), ...(op.style as Record<string, unknown>) }
             : (existing?.style || null),
         };
-        evaluateSheetFormulas(s);
+        evaluateWorkbookFormulas(wb);
         return { applied: true, cell: parsed.canonical, computed: s.cells[parsed.canonical].computed };
       }
       case "cell.clear": {
@@ -442,7 +734,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
         const parsed = parseCellRef(String(op.cell || ""));
         if (!s || !parsed) return { applied: false };
         delete s.cells[parsed.canonical];
-        evaluateSheetFormulas(s);
+        evaluateWorkbookFormulas(wb);
         return { applied: true };
       }
       case "cell.style": {
@@ -521,7 +813,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
           : `slide-${deck.slides.length + 1}-${Date.now().toString(36)}`;
         const slide: PresentationSlideRecord = {
           id,
-          background: typeof op.background === "string" ? op.background : "#ffffff",
+          background: sanitizeCssBackground(op.background),
           elements: [],
           speakerNotes: typeof op.speakerNotes === "string" ? op.speakerNotes : "",
         };
@@ -559,10 +851,10 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
         slide.speakerNotes = typeof op.speakerNotes === "string" ? op.speakerNotes : "";
         return { applied: true };
       }
-      case "slide.setBackground": {
+      case "slide.updateBackground": {
         const slide = findSlide(op.slideId);
         if (!slide) return { applied: false };
-        slide.background = typeof op.background === "string" ? op.background : "#ffffff";
+        slide.background = sanitizeCssBackground(op.background);
         return { applied: true };
       }
       case "element.upsert": {
@@ -572,6 +864,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
         const id = el.id?.trim() || `el-${Date.now().toString(36)}`;
         const idx = slide.elements.findIndex((item) => item.id === id);
         const existing = idx >= 0 ? slide.elements[idx] : undefined;
+        const validatedCrop = el.crop !== undefined ? validateStrictHostCrop(el.crop) : (existing?.crop ?? null);
         const merged: SlideElementRecord = {
           ...(existing || {}),
           ...el,
@@ -581,6 +874,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
           y: Number.isFinite(Number(el.y)) ? Number(el.y) : (existing?.y ?? 60),
           width: Number.isFinite(Number(el.width)) ? Number(el.width) : (existing?.width ?? 280),
           height: Number.isFinite(Number(el.height)) ? Number(el.height) : (existing?.height ?? 140),
+          ...(validatedCrop ? { crop: validatedCrop } : {}),
         };
         if (idx >= 0) slide.elements[idx] = merged;
         else slide.elements.push(merged);
@@ -757,7 +1051,10 @@ export const artifactSessionClient = {
     }
     return {
       sessionId: payload.sessionId,
+      type: "opened",
       open: true,
+      stageWindowOpen: true,
+      notesWindowOpen: Boolean(payload.withNotes),
       title: payload.title,
       currentSlideIndex: payload.currentSlideIndex ?? 0,
       totalSlides: payload.slides.length,
@@ -779,7 +1076,10 @@ export const artifactSessionClient = {
     }
     return {
       sessionId: payload.sessionId,
+      type: "synced",
       open: true,
+      stageWindowOpen: true,
+      notesWindowOpen: Boolean(payload.withNotes),
       currentSlideIndex: payload.currentSlideIndex ?? 0,
       totalSlides: payload.slides?.length ?? 1,
       withNotes: payload.withNotes,

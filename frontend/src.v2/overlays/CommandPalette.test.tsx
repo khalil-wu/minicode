@@ -918,7 +918,16 @@ describe("CommandPalette pending user action guard", () => {
       .mockRejectedValueOnce(new Error("disk busy"))
       .mockImplementationOnce(async () => {
         progressCb?.({ reportId: "mc-diag-20261205-abcd", phase: "archiving", progress: 0.75, message: "Building bounded ZIP" });
-        return { reportId: "mc-diag-20261205-abcd", path: "/tmp/diag/mc-diag-20261205-abcd.zip", bytes: 4096, entryCount: 4, redacted: true };
+        return {
+          reportId: "mc-diag-20261205-abcd",
+          path: "/tmp/diag/mc-diag-20261205-abcd.zip",
+          archivePath: "/tmp/diag/mc-diag-20261205-abcd.zip",
+          format: "zip",
+          sizeBytes: 4096,
+          uncompressedBytes: 12000,
+          entryCount: 4,
+          redacted: true,
+        };
       });
     const revealDiagnosticArchive = vi.fn(async (p: string) => ({ revealed: true, path: p }));
     const openExternalMock = vi.fn(async () => true);
@@ -944,10 +953,11 @@ describe("CommandPalette pending user action guard", () => {
       fireEvent.click(screen.getByTestId("feedback-export-btn"));
       expect(await screen.findByTestId("feedback-error-panel")).toBeTruthy();
 
-      // Retry succeeds
+      // Retry succeeds and renders desktop sizeBytes (4.0 KB) + reveals archivePath
       fireEvent.click(screen.getByTestId("feedback-retry-btn"));
       expect(await screen.findByTestId("feedback-archive-ready")).toBeTruthy();
       expect(screen.getByTestId("feedback-report-id").textContent).toBe("mc-diag-20261205-abcd");
+      expect(screen.getByTestId("feedback-archive-meta").textContent).toContain("4.0 KiB");
 
       fireEvent.click(screen.getByTestId("feedback-copy-report-id"));
       expect(writeText).toHaveBeenCalledWith("mc-diag-20261205-abcd");
@@ -958,6 +968,32 @@ describe("CommandPalette pending user action guard", () => {
       fireEvent.click(screen.getByTestId("feedback-open-github-issue"));
       expect(openExternalMock).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/github\.com\/minicode-ai\/minicode\/issues\/new\?/));
     } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
+
+  it("W10FW9A-06: CommandPalette captureAppshot dispatches minicode:capture-appshot via AppshotsBridge without duplicate toasts", async () => {
+    const captureEventSpy = vi.fn();
+    window.addEventListener("minicode:capture-appshot", captureEventSpy);
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        appshots: { capture: vi.fn() },
+      } as never,
+    };
+    try {
+      useAppStore.setState({ commandPaletteOpen: true, appMode: "cowork" });
+      const view = render(<CommandPalette />);
+      const dialog = await screen.findByRole("dialog", { name: "命令面板" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "appshot" } });
+      fireEvent.click(within(dialog).getByRole("option", { name: /截取应用窗口快照/ }));
+      await waitFor(() => expect(captureEventSpy).toHaveBeenCalledTimes(1));
+      view.unmount();
+    } finally {
+      window.removeEventListener("minicode:capture-appshot", captureEventSpy);
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
   });

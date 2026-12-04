@@ -11,12 +11,10 @@ import {
 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
-import { openCodeReview } from "../lib/code-review-navigation";
-import { openSettings } from "../lib/settings-navigation";
 import { guessLanguageFromPath } from "../lib/monaco-colorize";
 import {
+  buildWorkspaceTabDescriptors,
   closeWorkspaceTabsOverview,
-  openWorkspaceReviewTab,
   type WorkspaceTabKind,
 } from "../desktop/workspaceTabsBridge";
 import "./WorkspaceTabsOverview.css";
@@ -30,7 +28,7 @@ export type ReviewScopeTag =
   | "uncommitted"
   | "unstaged";
 
-export type PullRequestReviewStatus = "approved" | "changesRequested" | "required";
+export type PullRequestReviewStatus = "approved" | "changesRequested" | "required" | "pending";
 
 export interface LocalSourcesCounters {
   read: number;
@@ -150,8 +148,10 @@ function prReviewLabel(status: PullRequestReviewStatus, isEn: boolean): string {
     case "changesRequested":
       return isEn ? "Changes requested" : "需修改";
     case "required":
-    default:
       return isEn ? "Review required" : "待审阅";
+    case "pending":
+    default:
+      return isEn ? "No active PR" : "待关联 PR";
   }
 }
 
@@ -172,6 +172,7 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
   const isStreaming = useAppStore((s) => s.isStreaming);
   const subagents = useAppStore((s) => s.subagents);
   const turnDiffs = useAppStore((s) => s.turnDiffs);
+  const gitChanges = useAppStore((s) => s.gitChanges);
   const gitReviewRequest = useAppStore((s) => s.gitReviewRequest);
   const attachments = useAppStore((s) => s.attachments);
   const currentModel = useAppStore((s) => s.currentModel);
@@ -189,57 +190,22 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
   }, []);
 
   const thumbnails = useMemo<WorkspaceTabThumbnailItem[]>(() => {
-    const items: WorkspaceTabThumbnailItem[] = [];
-    const seenPaths = new Set<string>();
-
-    // 1. File thumbnails (openTabs + workspaceFileTabs)
-    for (const editorTab of openTabs) {
-      seenPaths.add(editorTab.path);
-      const lineCount = editorTab.content ? editorTab.content.split(/\r?\n/).length : 0;
-      const language = editorTab.language || guessLanguageFromPath(editorTab.path) || "plaintext";
-      items.push({
-        id: `file:${editorTab.path}`,
-        kind: "file",
-        title: editorTab.path.split(/[/\\]/).pop() || editorTab.path,
-        subtitle: editorTab.path,
-        active: activeTabPath === editorTab.path,
-        fileMeta: {
-          language,
-          lineCount,
-          unsaved: editorTab.content !== editorTab.original,
-        },
-        onOpen: () => {
-          const s = useAppStore.getState();
-          s.setActiveTab(editorTab.path);
-          if (s.appMode !== "code") s.setAppMode("code");
-          close();
-        },
-      });
-    }
-    for (const fileTab of workspaceFileTabs) {
-      if (seenPaths.has(fileTab.path)) continue;
-      seenPaths.add(fileTab.path);
-      items.push({
-        id: `file:${fileTab.id}`,
-        kind: "file",
-        title: fileTab.title || fileTab.path.split(/[/\\]/).pop() || fileTab.path,
-        subtitle: fileTab.path,
-        active: rightPanelOpen && rightStackTab === fileTab.id,
-        fileMeta: {
-          language: guessLanguageFromPath(fileTab.path) || "plaintext",
-          lineCount: 0,
-          unsaved: false,
-        },
-        onOpen: () => {
-          useAppStore.getState().activateWorkspaceFileTab(fileTab.id);
-          close();
-        },
-      });
-    }
-
-    // 2. Review thumbnail
+    const orderedDescriptors = buildWorkspaceTabDescriptors({
+      editorTabs: openTabs,
+      workspaceFileTabs,
+      activeTabPath,
+      rightPanelOpen,
+      rightStackTab,
+      workingDirectory,
+      conversationId,
+      conversations,
+      messages,
+      turnDiffs,
+      gitChanges,
+    });
     const activeTurnDiff = conversationId ? turnDiffs[conversationId] : undefined;
-    const changedFilesCount = activeTurnDiff?.files?.length ?? 0;
+    const activeConv = conversations.find((c) => c.id === conversationId);
+    const counters = deriveLocalSourcesCounters(messages, attachments.length);
     const reviewScope: ReviewScopeTag = gitReviewRequest?.source === "staged"
       ? "staged"
       : gitReviewRequest?.source === "unstaged"
@@ -251,137 +217,140 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
             : activeTurnDiff
               ? "lastTurn"
               : "uncommitted";
-    items.push({
-      id: "review:workspace",
-      kind: "review",
-      title: isEn ? "Workspace Review" : "工作区代码审阅",
-      subtitle: workingDirectory || (isEn ? "Current changes" : "当前工作区改动"),
-      active: rightPanelOpen && rightStackTab === "diff",
-      reviewMeta: {
-        scope: reviewScope,
-        changedFiles: changedFilesCount,
-      },
-      onOpen: () => {
-        openWorkspaceReviewTab();
-        close();
-      },
-    });
 
-    // 3. Pull Request thumbnail
-    const activeConv = conversations.find((c) => c.id === conversationId);
-    const prNumber = typeof (activeConv as unknown as { prNumber?: number } | undefined)?.prNumber === "number"
-      ? (activeConv as unknown as { prNumber: number }).prNumber
-      : 0;
-    items.push({
-      id: "pull-request:workspace",
-      kind: "pullRequest",
-      title: prNumber > 0
-        ? (isEn ? `Pull Request #${prNumber}` : `拉取请求 #${prNumber}`)
-        : (isEn ? "Pull Requests & Code Review" : "Pull Requests 与代码评审"),
-      subtitle: activeConv?.gitBranch || (isEn ? "Open PR review queue" : "打开 PR 评审队列"),
-      pullRequestMeta: {
-        number: prNumber,
-        reviewState: changedFilesCount > 0 ? "required" : "approved",
-        branch: activeConv?.gitBranch || undefined,
-      },
-      onOpen: () => {
-        openCodeReview(prNumber > 0 ? { initialNumber: prNumber } : undefined);
+    const items: WorkspaceTabThumbnailItem[] = orderedDescriptors.map((desc) => {
+      const onOpen = () => {
+        desc.activate();
         close();
-      },
-    });
-
-    // 4. Conversation + Subagents thumbnails
-    const visibleConversations = conversations.filter((c) => !c.archived).slice(0, 4);
-    if (visibleConversations.length > 0) {
-      for (const conv of visibleConversations) {
-        const isCurrent = conv.id === conversationId;
-        const working = isCurrent ? isStreaming : Boolean(conversationStreaming[conv.id]);
+      };
+      if (desc.kind === "file") {
+        const editorTab = desc.editorTabPath ? openTabs.find((t) => t.path === desc.editorTabPath) : undefined;
+        const lineCount = editorTab?.content ? editorTab.content.split(/\r?\n/).length : 0;
+        const language = editorTab?.language || guessLanguageFromPath(desc.subtitle || desc.title) || "plaintext";
+        return {
+          id: desc.id,
+          kind: "file",
+          title: desc.title,
+          subtitle: desc.subtitle,
+          active: desc.active,
+          shortcutIndex: desc.index <= 9 ? desc.index : undefined,
+          fileMeta: {
+            language,
+            lineCount,
+            unsaved: editorTab ? editorTab.content !== editorTab.original : false,
+          },
+          onOpen,
+        };
+      }
+      if (desc.kind === "review") {
+        return {
+          id: desc.id,
+          kind: "review",
+          title: isEn ? "Workspace Review" : "工作区代码审阅",
+          subtitle: workingDirectory || (isEn ? "Current changes" : "当前工作区改动"),
+          active: desc.active,
+          shortcutIndex: desc.index <= 9 ? desc.index : undefined,
+          reviewMeta: {
+            scope: reviewScope,
+            changedFiles: desc.changedFilesCount ?? 0,
+          },
+          onOpen,
+        };
+      }
+      if (desc.kind === "pullRequest") {
+        const prNumber = desc.prNumber ?? 0;
+        const prReviewDecision = String((activeConv as unknown as { prReviewDecision?: string } | undefined)?.prReviewDecision || "").toLowerCase();
+        const reviewState: PullRequestReviewStatus = prNumber <= 0
+          ? "pending"
+          : prReviewDecision === "approved"
+            ? "approved"
+            : prReviewDecision === "changes_requested" || prReviewDecision === "changesrequested"
+              ? "changesRequested"
+              : "required";
+        return {
+          id: desc.id,
+          kind: "pullRequest",
+          title: prNumber > 0
+            ? (isEn ? `Pull Request #${prNumber}` : `拉取请求 #${prNumber}`)
+            : (isEn ? "Pull Requests & Code Review" : "Pull Requests 与代码评审"),
+          subtitle: activeConv?.gitBranch || (isEn ? "Open PR review queue" : "打开 PR 评审队列"),
+          active: desc.active,
+          shortcutIndex: desc.index <= 9 ? desc.index : undefined,
+          pullRequestMeta: {
+            number: prNumber,
+            reviewState,
+            branch: activeConv?.gitBranch || undefined,
+          },
+          onOpen,
+        };
+      }
+      if (desc.kind === "conversation") {
+        const cid = desc.conversationId || "";
+        const isCurrent = Boolean(cid && cid === conversationId) || (!cid && !conversationId);
+        const working = isCurrent ? isStreaming : Boolean(cid && conversationStreaming[cid]);
         const needsInput = isCurrent && Boolean(pendingApproval || pendingAskUser);
         const convStatus: "working" | "failed" | "needsInput" | "idle" = needsInput
           ? "needsInput"
           : working
             ? "working"
             : "idle";
-        items.push({
-          id: `conversation:${conv.id}`,
+        return {
+          id: desc.id,
           kind: "conversation",
-          title: conv.title || (isEn ? "Untitled chat" : "未命名对话"),
-          subtitle: conv.workspaceRoot || workingDirectory || "",
-          active: isCurrent,
+          title: cid ? (conversations.find((c) => c.id === cid)?.title || (isEn ? "Untitled chat" : "未命名对话")) : (isEn ? "Active Conversation" : "当前对话"),
+          subtitle: desc.subtitle || (isEn ? "Draft thread" : "草稿对话"),
+          active: desc.active,
+          shortcutIndex: desc.index <= 9 ? desc.index : undefined,
           conversationMeta: {
             status: convStatus,
             subagentsLoadedCount: isCurrent ? subagents.length : 0,
-            conversationId: conv.id,
+            conversationId: cid,
           },
-          onOpen: () => {
-            useAppStore.getState().requestConversationSwitch(conv.id);
-            close();
-          },
-        });
+          onOpen,
+        };
       }
-    } else {
-      items.push({
-        id: "conversation:active",
-        kind: "conversation",
-        title: isEn ? "Active Conversation" : "当前对话",
-        subtitle: workingDirectory || (isEn ? "Draft thread" : "草稿对话"),
-        active: true,
-        conversationMeta: {
-          status: pendingApproval || pendingAskUser ? "needsInput" : isStreaming ? "working" : "idle",
-          subagentsLoadedCount: subagents.length,
-          conversationId: conversationId || "",
+      if (desc.kind === "localSources") {
+        return {
+          id: desc.id,
+          kind: "localSources",
+          title: isEn ? "Local Sources & Context" : "本地来源与上下文",
+          subtitle: isEn ? "Files, search & web/MCP activity" : "文件读写、搜索与 Web/MCP 活动",
+          active: desc.active,
+          shortcutIndex: desc.index <= 9 ? desc.index : undefined,
+          localSourcesMeta: counters,
+          onOpen,
+        };
+      }
+      return {
+        id: desc.id,
+        kind: "automation",
+        title: isEn ? "Workspace Automations" : "工作区自动化",
+        subtitle: workingDirectory || (isEn ? "Scheduled tasks & automations" : "定时任务与自动化策略"),
+        active: desc.active,
+        shortcutIndex: desc.index <= 9 ? desc.index : undefined,
+        automationMeta: {
+          schedule: isEn ? "On demand / Scheduled" : "按需 / 定时调度",
+          modelLabel: currentModel || (isEn ? "Default model" : "默认模型"),
+          reasoning: reasoningEffort || "medium",
+          destination: activeConv?.gitIsolated
+            ? (isEn ? "Isolated worktree" : "隔离工作树")
+            : (isEn ? "Local workspace" : "本地工作区"),
         },
-        onOpen: () => close(),
-      });
-    }
-
-    // 5. Local Sources thumbnail (7 counters)
-    const counters = deriveLocalSourcesCounters(messages, attachments.length);
-    items.push({
-      id: "local-sources:active",
-      kind: "localSources",
-      title: isEn ? "Local Sources & Context" : "本地来源与上下文",
-      subtitle: isEn ? "Files, search & web/MCP activity" : "文件读写、搜索与 Web/MCP 活动",
-      active: rightPanelOpen && rightStackTab === "tasks",
-      localSourcesMeta: counters,
-      onOpen: () => {
-        const s = useAppStore.getState();
-        s.setRightStackTab("tasks");
-        if (!useAppStore.getState().rightPanelOpen) {
-          useAppStore.setState({ rightPanelOpen: true });
-        }
-        close();
-      },
-    });
-
-    // 6. Automation thumbnail
-    items.push({
-      id: "automation:workspace",
-      kind: "automation",
-      title: isEn ? "Workspace Automations" : "工作区自动化",
-      subtitle: workingDirectory || (isEn ? "Scheduled tasks & hooks" : "定时任务与自动化策略"),
-      automationMeta: {
-        schedule: isEn ? "On demand / Scheduled" : "按需 / 定时调度",
-        modelLabel: currentModel || (isEn ? "Default model" : "默认模型"),
-        reasoning: reasoningEffort || "medium",
-        destination: activeConv?.gitIsolated
-          ? (isEn ? "Isolated worktree" : "隔离工作树")
-          : (isEn ? "Local workspace" : "本地工作区"),
-      },
-      onOpen: () => {
-        openSettings("hooks");
-        close();
-      },
+        onOpen,
+      };
     });
 
     if (extraThumbnails?.length) {
-      items.push(...extraThumbnails);
+      for (const extra of extraThumbnails) {
+        const nextIdx = items.length + 1;
+        items.push({
+          ...extra,
+          shortcutIndex: nextIdx <= 9 ? nextIdx : undefined,
+        });
+      }
     }
 
-    return items.map((item, idx) => ({
-      ...item,
-      shortcutIndex: idx < 9 ? idx + 1 : undefined,
-    }));
+    return items;
   }, [
     activeTabPath,
     attachments.length,
@@ -391,6 +360,7 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
     conversations,
     currentModel,
     extraThumbnails,
+    gitChanges,
     gitReviewRequest?.source,
     isEn,
     isStreaming,
@@ -620,7 +590,9 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
                           ? "success"
                           : item.pullRequestMeta.reviewState === "changesRequested"
                             ? "danger"
-                            : "warning"
+                            : item.pullRequestMeta.reviewState === "required"
+                              ? "warning"
+                              : undefined
                       }
                     >
                       {prReviewLabel(item.pullRequestMeta.reviewState, isEn)}

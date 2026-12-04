@@ -10,6 +10,8 @@ import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigatio
 import { openCodeReview } from "../lib/code-review-navigation";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 import { openArtifactEditor } from "../lib/artifact-editor-navigation";
+import { copyConversationSessionId } from "../lib/thread-actions";
+import { CAPTURE_APPSHOT_EVENT } from "../desktop/AppshotsBridge";
 import {
   focusWorkspaceTabByIndex,
   openWorkspaceReviewTab,
@@ -850,19 +852,9 @@ const CommandPaletteActions = ({
           );
           return;
         }
-        void import("../desktop/AppshotsBridge")
-          .then(({ attachFrontmostAppshot }) => attachFrontmostAppshot(api, tr))
-          .then((attached) => {
-            if (!attached) {
-              pushToast(
-                locale === "en-US"
-                  ? "No frontmost application window available or capture was cancelled."
-                  : "未检测到可截取的前台应用窗口，或操作已取消。",
-                "info",
-              );
-            }
-          })
-          .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+        queueMicrotask(() => {
+          window.dispatchEvent(new CustomEvent(CAPTURE_APPSHOT_EVENT));
+        });
       },
     },
     {
@@ -880,19 +872,7 @@ const CommandPaletteActions = ({
           );
           return;
         }
-        void navigator.clipboard?.writeText(activeId).then(() => {
-          pushToast(
-            locale === "en-US" ? `Copied session ID: ${activeId}` : `已复制会话 ID：${activeId}`,
-            "success",
-            3000,
-          );
-        }).catch(() => {
-          pushToast(
-            locale === "en-US" ? "Failed to copy session ID." : "复制会话 ID 失败。",
-            "error",
-            3000,
-          );
-        });
+        void copyConversationSessionId(activeId);
       },
     },
     {

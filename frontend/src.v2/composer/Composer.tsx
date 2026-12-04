@@ -236,6 +236,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
   const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
   const threadRefOwnerKey = conversationId || activeDraftId || "draft:default";
+  const isEphemeralConversation = useAppStore((s) => {
+    if (!s.conversationId) return false;
+    const conv = s.conversations.find((item) => item.id === s.conversationId);
+    return Boolean((conv as { ephemeral?: boolean } | undefined)?.ephemeral);
+  });
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   useEffect(() => {
     const onOpenPicker = () => setThreadPickerOpen(true);
@@ -1737,7 +1742,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       {!minimal && emptyConversation && !isStreaming && <ProjectScopePicker />}
       <ContextChipRegion />
       <AttachmentStrip />
-      <ThreadReferenceStrip ownerKey={threadRefOwnerKey} />
+      <ThreadReferenceStrip ownerKey={threadRefOwnerKey} isEphemeral={isEphemeralConversation} />
       <ThreadReferencePicker
         open={threadPickerOpen}
         ownerKey={threadRefOwnerKey}

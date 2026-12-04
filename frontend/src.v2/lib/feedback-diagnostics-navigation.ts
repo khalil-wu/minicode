@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from "react";
 
+export type FeedbackCategory = "bug" | "performance" | "ui" | "other";
+
 export interface FeedbackDiagnosticsRouteState {
   open: boolean;
-  initialCategory?: "bug" | "performance" | "ui" | "other";
+  initialCategory?: FeedbackCategory;
   initialSummary?: string;
 }
 

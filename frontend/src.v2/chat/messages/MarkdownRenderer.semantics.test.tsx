@@ -614,20 +614,48 @@ it("W10APP-03: renders ::created-thread card navigation, cross-thread picker/blo
     expect(getThreadReferences("conv-main")).toHaveLength(1);
     expect(tlScreen.getByTestId("thread-reference-unavailable-blocker").getAttribute("data-error-code")).toBe("composer.threadReferences.toolUnavailable");
     expect(formatThreadReferencesPromptBlock(getThreadReferences("conv-main"))).toContain("<referenced_threads>");
-    expect(validateThreadReferencesAvailability(getThreadReferences("conv-main"), { features: { read_thread: false } } as never)).toMatchObject({
+    // W10FW9A-08: Fail-Closed when capabilities inventory lacks read_thread, allow when present or when refs empty
+    expect(validateThreadReferencesAvailability(getThreadReferences("conv-main"), {
+      tools: [{ name: "read_file" }, { name: "web_search" }],
+    })).toMatchObject({
       allowed: false,
       code: "composer.threadReferences.toolUnavailable",
     });
+    expect(validateThreadReferencesAvailability(getThreadReferences("conv-main"), {
+      feature_flags: { read_thread: { enabled: false } },
+    })).toMatchObject({
+      allowed: false,
+      code: "composer.threadReferences.toolUnavailable",
+    });
+    expect(validateThreadReferencesAvailability(getThreadReferences("conv-main"), {
+      tools: [{ name: "mcp__codex_app__read_thread" }],
+    })).toEqual({ allowed: true });
+    expect(validateThreadReferencesAvailability([], {
+      tools: [{ name: "read_file" }],
+    })).toEqual({ allowed: true });
     pickerView.unmount();
 
-    // 4. SideChat inherits parent threadReferences & records parent boundary
+    // 4. SideChat inherits parent threadReferences & formats Codex-canonical Parent chat boundary instruction (W10FW9A-09)
+    const { buildParentChatBoundaryInstruction } = await import("../../lib/thread-references");
+    const { isCodexAppToolRecord } = await import("../tool-calls/renderers/CodexAppToolCard");
     const sideId = openNewSideChat({
       conversationId: "conv-main",
       workspaceRoot: "/repo",
       permissionMode: "confirm",
     });
     expect(getThreadReferences(sideId).map((r) => r.threadId)).toEqual(["conv-pinned"]);
-    expect(getSideChatParentBoundary(sideId)).toMatchObject({ parentThreadId: "conv-main" });
+    const boundary = getSideChatParentBoundary(sideId)!;
+    expect(boundary).toMatchObject({ parentThreadId: "conv-main" });
+    const instruction = buildParentChatBoundaryInstruction(boundary);
+    expect(instruction).toContain('Parent chat: {"threadId":"conv-main","hostId":"local"}');
+    expect(instruction).toContain("Sending a message requires explicit user authorization in this side conversation.");
+    for (const toolName of [
+      "wait_threads", "send_message_to_thread", "fork_thread", "handoff_thread",
+      "get_handoff_status", "set_thread_archived", "set_thread_title", "set_thread_pinned",
+      "create_project", "move_thread_to_project", "read_thread_terminal", "read_settings", "write_settings",
+    ]) {
+      expect(isCodexAppToolRecord({ name: toolName, args: {} })).toBe(true);
+    }
   } finally {
     resetThreadReferencesForTests();
     useAppStore.setState({ requestConversationSwitch: originalSwitch });

@@ -240,19 +240,29 @@ it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigate
   window.history.replaceState(null, "", "/");
 });
 
-it("W11SET-10: opens lazy FeedbackDiagnosticsModal when desktop dispatches send-feedback event", async () => {
+it("W11SET-10 + W10FW9A-02: renders lazy FeedbackDiagnosticsModal via navigation state without registering duplicate send-feedback listener in App", async () => {
+  const { closeFeedbackDiagnosticsModal, openFeedbackDiagnosticsModal } = await import("./lib/feedback-diagnostics-navigation");
+  closeFeedbackDiagnosticsModal();
   render(<App />);
+  // App.tsx itself does NOT register a duplicate send-feedback listener (useDesktopEvents is mocked here)
   act(() => {
     window.dispatchEvent(new Event("send-feedback"));
+  });
+  expect(screen.queryByText("Feedback modal")).toBeNull();
+
+  act(() => {
+    openFeedbackDiagnosticsModal({ category: "performance" });
   });
   expect(await screen.findByText("Feedback modal")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "close-feedback" }));
   expect(screen.queryByText("Feedback modal")).toBeNull();
 });
 
-it("W11DESK-10: bridges desktop review/tabs menu events and renders all 6 WorkspaceTabsOverview thumbnail kinds", async () => {
-  const { closeWorkspaceTabsOverview } = await import("./desktop/workspaceTabsBridge");
+it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 overview order with focusTab, uses honest PR/gitChanges/automations", async () => {
+  const { closeWorkspaceTabsOverview, listFocusableWorkspaceTabs } = await import("./desktop/workspaceTabsBridge");
+  const { closeAutomations, getAutomationsPageState } = await import("./lib/automations-navigation");
   closeWorkspaceTabsOverview();
+  closeAutomations();
   useAppStore.setState({
     appMode: "cowork",
     rightPanelOpen: false,
@@ -266,6 +276,12 @@ it("W11DESK-10: bridges desktop review/tabs menu events and renders all 6 Worksp
       { id: "ed-1", path: "/repo/demo/src/app.ts", content: "const a = 1;\nconst b = 2;", original: "const a = 1;", loading: false },
     ],
     activeTabPath: "/repo/demo/src/app.ts",
+    gitChanges: {
+      workingTree: [{ path: "src/app.ts", status: "M" } as never, { path: "src/extra.ts", status: "M" } as never],
+      staged: [],
+      untracked: ["src/new.ts"],
+      loading: false,
+    },
     messages: [
       {
         id: "m-1",
@@ -298,14 +314,35 @@ it("W11DESK-10: bridges desktop review/tabs menu events and renders all 6 Worksp
   for (const kind of ["file", "review", "pullRequest", "conversation", "localSources", "automation"]) {
     expect(overview.querySelector(`[data-tab-thumbnail-kind="${kind}"]`)).toBeTruthy();
   }
+  // Card order & 1..9 badges match listFocusableWorkspaceTabs 100%
+  const renderedCards = Array.from(overview.querySelectorAll<HTMLElement>("[data-tab-thumbnail-kind]"));
+  const descriptors = listFocusableWorkspaceTabs();
+  expect(renderedCards.map((el) => el.getAttribute("data-tab-thumbnail-kind"))).toEqual(descriptors.map((d) => d.kind));
+
+  // Unsaved dot, gitChanges review count (3 files), honest PR pending state (not approved when no PR)
   expect(overview.querySelector('[data-testid="tab-thumbnail-unsaved"]')).toBeTruthy();
+  expect(overview.querySelector('[data-tab-thumbnail-kind="review"]')?.textContent).toContain("3");
+  expect(overview.querySelector('[data-pr-review="pending"]')).toBeTruthy();
+  expect(overview.querySelector('[data-pr-review="approved"]')).toBeNull();
   expect(overview.querySelector('[data-testid="local-sources-metrics"]')).toBeTruthy();
 
-  // focus-tab-1 activates the first tab and closes overview
-  act(() => {
-    window.dispatchEvent(new Event("focus-tab-1"));
-  });
-  expect(screen.queryByTestId("workspace-tabs-overview")).toBeNull();
+  // Clicking Automation card opens Automations page (not Settings -> Hooks)
+  fireEvent.click(overview.querySelector('[data-tab-thumbnail-kind="automation"]')!);
+  expect(getAutomationsPageState().open).toBe(true);
+  closeAutomations();
+
+  // Simultaneous desktop focus-tab + focus-tab-1 is deduplicated to a single select-numbered-tab dispatch
+  const numberedSpy = vi.fn();
+  window.addEventListener("select-numbered-tab", numberedSpy);
+  try {
+    act(() => {
+      window.dispatchEvent(new CustomEvent("focus-tab", { detail: { index: 1 } }));
+      window.dispatchEvent(new Event("focus-tab-1"));
+    });
+    expect(numberedSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("select-numbered-tab", numberedSpy);
+  }
   closeWorkspaceTabsOverview();
 });
 
