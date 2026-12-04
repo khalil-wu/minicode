@@ -51,7 +51,7 @@ class ManagedPluginPolicy:
                 error = _marketplace_policy_rule_error(rule)
                 if error:
                     errors.append(f"{field_name}[{index}] {error}")
-        object.__setattr__(self, "policy_errors", tuple(dict.fromkeys(errors)))
+        object.__setattr__(self, "policy_errors", tuple(dict.fromkeys([*errors, *_marketplace_requirements_errors(self.marketplace_requirements)])))
 
     def assert_policy_valid(self) -> None:
         if not self.policy_errors:
@@ -407,11 +407,95 @@ def _github_repo_from_git_url(value: str) -> str:
     path = path.removesuffix(".git")
     return path.casefold() if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", path) else ""
 
+def _canonical_git_repository(value: str) -> tuple[str, str] | None:
+    """Canonicalize any Git repository URL (HTTPS/HTTP/SSH/SCP) to (host, normalized_path)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    scp = re.fullmatch(r"(?:[^@/\s]+@)?([A-Za-z0-9_.-]+):(.+)", raw)
+    if scp and "://" not in raw:
+        host = scp.group(1).casefold().rstrip(".")
+        path = unquote(scp.group(2)).strip("/")
+    else:
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return None
+        if parsed.scheme.casefold() not in {"http", "https", "ssh"} or not parsed.hostname:
+            return None
+        host = parsed.hostname.casefold().rstrip(".")
+        path = unquote(parsed.path).strip("/")
+    if not host or not path:
+        return None
+    if path.casefold().endswith(".git"):
+        path = path[:-4]
+    path = path.rstrip("/")
+    if not path:
+        return None
+    if host == "github.com":
+        path = path.casefold()
+    return (host, path)
+
+
 def _git_repositories_equal(left: str, right: str) -> bool:
     if left == right:
         return True
+    canon_left = _canonical_git_repository(left)
+    canon_right = _canonical_git_repository(right)
+    if canon_left is not None and canon_right is not None:
+        return canon_left == canon_right
     repository = _github_repo_from_git_url(left)
     return bool(repository) and repository == _github_repo_from_git_url(right)
+
+
+def _marketplace_requirements_errors(requirements: Any) -> list[str]:
+    """Eagerly validate marketplace_requirements so any invalid rule fails closed regardless of dict order."""
+    if not requirements:
+        return []
+    if not isinstance(requirements, Mapping):
+        return ["marketplace_requirements must be an object"]
+    if requirements.get("restrict_to_allowed_sources") is not True:
+        return []
+    allowed_sources = requirements.get("allowed_sources")
+    if not isinstance(allowed_sources, Mapping):
+        return ["marketplace_requirements.allowed_sources must be an object when restrict_to_allowed_sources is true"]
+    errors: list[str] = []
+    for key, rule in allowed_sources.items():
+        if not isinstance(rule, Mapping):
+            errors.append(f"marketplace_requirements.allowed_sources[{key!r}] must be an object")
+            continue
+        kind = str(rule.get("source") or "")
+        if kind == "host_pattern":
+            pattern = rule.get("host_pattern")
+            if not isinstance(pattern, str) or not pattern.strip():
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] requires non-empty host_pattern")
+                continue
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid regex: {exc}")
+        elif kind == "local":
+            path = rule.get("path")
+            if not isinstance(path, str) or not path.strip() or not Path(path).expanduser().is_absolute():
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] requires absolute local path")
+        elif kind == "git":
+            url = rule.get("url")
+            if not isinstance(url, str) or not url.strip():
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] requires non-empty git url")
+                continue
+            ref = rule.get("ref")
+            if ref is not None and (not isinstance(ref, str) or not ref.strip()):
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] ref must be a non-empty string")
+                continue
+            try:
+                from backend.plugins.materializer import parse_marketplace_source
+
+                parse_marketplace_source({"source": "git", "url": url, **({"ref": ref} if ref is not None else {})})
+            except Exception as exc:
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid git source: {exc}")
+        else:
+            errors.append(f"marketplace_requirements.allowed_sources[{key!r}] unsupported source type: {kind or '<missing>'}")
+    return errors
 
 def _source_allowed_by_marketplace_requirements(
     source: Mapping[str, Any], requirements: Mapping[str, Any]
@@ -459,7 +543,7 @@ def _source_allowed_by_marketplace_requirements(
                 )}).to_dict()
             except Exception:
                 return False
-            if actual.get("source") != "git" or actual.get("url") != expected.get("url"):
+            if actual.get("source") != "git" or not _git_repositories_equal(str(actual.get("url") or ""), str(expected.get("url") or "")):
                 continue
             if ref is not None and actual.get("ref") != expected.get("ref"):
                 continue
@@ -481,6 +565,12 @@ def _canonical_source_descriptor(source: Mapping[str, Any]) -> dict[str, Any]:
     try:
         from backend.plugins.materializer import parse_marketplace_source
 
+        if str(source.get("source") or "").strip().lower() == "settings":
+            name = source.get("name")
+            plugins = source.get("plugins")
+            if not isinstance(name, str) or not name.strip() or not isinstance(plugins, list):
+                raise ValueError("settings marketplace source requires non-empty name and plugins list")
+            return {"source": "settings", "name": name.strip(), "plugins": list(plugins)}
         return parse_marketplace_source(source).to_dict()
     except Exception as exc:
         raise PluginSettingsError(

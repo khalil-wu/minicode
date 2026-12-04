@@ -57,6 +57,140 @@ class MCPAuthenticationRequired(ConnectionError):
         self.authorization_url = authorization_url
 
 
+def _url_origin(url: str) -> tuple[str, str, int] | None:
+    parsed = urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, effective_port)
+
+
+def _metadata_issuer(metadata: Any) -> str | None:
+    if metadata is None:
+        return None
+    raw = getattr(metadata, "issuer", None)
+    if raw is None and isinstance(metadata, Mapping):
+        raw = metadata.get("issuer")
+    cleaned = str(raw).strip() if raw is not None else ""
+    return cleaned or None
+
+
+def _metadata_supports_iss_param(metadata: Any) -> bool:
+    if metadata is None:
+        return False
+    extra = getattr(metadata, "model_extra", None)
+    if isinstance(extra, Mapping) and "authorization_response_iss_parameter_supported" in extra:
+        return extra.get("authorization_response_iss_parameter_supported") is True
+    if isinstance(metadata, Mapping):
+        return metadata.get("authorization_response_iss_parameter_supported") is True
+    return getattr(metadata, "authorization_response_iss_parameter_supported", False) is True
+
+
+def _origin_ascii(origin: tuple[str, str, int]) -> str:
+    scheme, host, port = origin
+    host_str = f"[{host}]" if ":" in host else host
+    default_port = 443 if scheme == "https" else 80
+    if port == default_port:
+        return f"{scheme}://{host_str}"
+    return f"{scheme}://{host_str}:{port}"
+
+
+def validate_authorization_server_endpoints(metadata: Any) -> None:
+    """Reject non-HTTP(S) authorization endpoints or endpoints unbound to their issuer (1:1 with issuer_binding.rs)."""
+    if metadata is None:
+        return
+    raw_auth = getattr(metadata, "authorization_endpoint", None)
+    if raw_auth is None and isinstance(metadata, Mapping):
+        raw_auth = metadata.get("authorization_endpoint")
+    if not raw_auth:
+        return
+    auth_endpoint = str(raw_auth).strip()
+    auth_origin = _url_origin(auth_endpoint)
+    if auth_origin is None:
+        raise ValueError("OAuth authorization endpoint must use HTTP or HTTPS with a valid host")
+
+    issuer = _metadata_issuer(metadata)
+    issuer_origin: tuple[str, str, int] | None = None
+    if issuer is not None:
+        issuer_origin = _url_origin(issuer)
+        if issuer_origin is None:
+            raise ValueError("OAuth authorization server issuer must be a valid HTTP(S) URL")
+
+    if _metadata_supports_iss_param(metadata):
+        if issuer is None:
+            raise ValueError("OAuth issuer-bound callbacks require an authorization server issuer")
+        return
+
+    raw_token = getattr(metadata, "token_endpoint", None)
+    if raw_token is None and isinstance(metadata, Mapping):
+        raw_token = metadata.get("token_endpoint")
+    if not raw_token:
+        return
+    token_origin = _url_origin(str(raw_token).strip())
+    if token_origin is None:
+        raise ValueError("OAuth token endpoint must be a valid HTTP(S) URL")
+
+    if issuer_origin is not None and issuer is not None:
+        if auth_origin == issuer_origin or auth_origin == token_origin:
+            return
+        compat_tuple = (issuer, _origin_ascii(auth_origin), _origin_ascii(token_origin))
+        if compat_tuple in {
+            ("https://mcp.mercadopago.com/mcp", "https://auth.mercadopago.com", "https://mcp.mercadopago.com"),
+            ("https://agent.robinhood.com/mcp/trading", "https://robinhood.com", "https://api.robinhood.com"),
+        }:
+            return
+        raise ValueError(
+            "OAuth authorization endpoint origin does not match the authorization server origin without issuer-bound callbacks"
+        )
+
+    if token_origin != auth_origin:
+        raise ValueError(
+            "OAuth token endpoint origin does not match the authorization server origin without issuer-bound callbacks"
+        )
+
+
+def validate_refresh_token_issuer(
+    metadata: Any,
+    stored_issuer: str | None,
+    *,
+    has_refresh_token: bool,
+    server_name: str = "",
+) -> None:
+    """Verify stored refresh token remains bound to its original issuer (1:1 with issuer_binding.rs)."""
+    if not has_refresh_token:
+        return
+    current_issuer = _metadata_issuer(metadata)
+    if stored_issuer is None and current_issuer is None:
+        return
+    if stored_issuer is None:
+        raise MCPAuthenticationRequired()
+    if current_issuer is None or current_issuer != stored_issuer:
+        logger.warning(
+            "OAuth authorization server issuer mismatch for server %s (stored=%r current=%r); re-authorization required",
+            server_name,
+            stored_issuer,
+            current_issuer,
+        )
+        raise MCPAuthenticationRequired()
+
+
+def callback_id_from_server_url(server_url: str) -> str:
+    """Derive Codex-parity per-server callback ID from the complete MCP URL minus fragment."""
+    parsed = urlsplit(server_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"invalid MCP server URL {server_url!r}")
+    normalized = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
+    return base64.urlsafe_b64encode(
+        hashlib.sha256(normalized.encode("utf-8")).digest()[:9]
+    ).decode("ascii").rstrip("=")
+
+
 def _credential_lock_path(service: str, server: str, path: Path) -> Path:
     identity = hashlib.sha256(f"{service}:{server}".encode()).hexdigest()
     return path.parent / f".mcp-oauth-{identity}.lock"
@@ -294,6 +428,7 @@ class SDKTokenStorage:
         self.oauth_metadata: Any = None
         self.protected_resource_metadata: Any = None
         self.auth_server_url: str | None = None
+        self.bound_issuer: str | None = None
         self.context: Any = None
 
     async def _get(self, suffix: str) -> str | None:
@@ -331,7 +466,7 @@ class SDKTokenStorage:
             raise asyncio.CancelledError
 
     @staticmethod
-    def _parse_tokens(raw: str) -> tuple[Any, float | None, Any, Any, str | None]:
+    def _parse_tokens(raw: str) -> tuple[Any, float | None, Any, Any, str | None, str | None]:
         from mcp.shared.auth import OAuthMetadata, OAuthToken, ProtectedResourceMetadata
 
         try:
@@ -346,50 +481,69 @@ class SDKTokenStorage:
             metadata = payload.pop("_minicode_oauth_metadata", None)
             resource = payload.pop("_minicode_resource_metadata", None)
             auth_server_url = payload.pop("_minicode_auth_server_url", None)
+            bound_issuer = payload.pop("_minicode_bound_issuer", None)
             if auth_server_url is not None and not isinstance(auth_server_url, str):
                 raise ValueError("stored auth server URL must be a string")
+            if bound_issuer is not None and not isinstance(bound_issuer, str):
+                raise ValueError("stored bound issuer must be a string")
             oauth_metadata = OAuthMetadata.model_validate(metadata) if metadata is not None else None
             protected_resource_metadata = ProtectedResourceMetadata.model_validate(resource) if resource is not None else None
             tokens = OAuthToken.model_validate(payload)
             if not tokens.access_token.strip():
                 raise ValueError("stored access token must not be empty")
+            if bound_issuer is None and oauth_metadata is not None:
+                bound_issuer = _metadata_issuer(oauth_metadata)
         except (TypeError, ValueError, OverflowError) as exc:
             raise MCPTokenStoreError("MCP SDK token record is invalid") from exc
-        return tokens, expires_at, oauth_metadata, protected_resource_metadata, auth_server_url
+        return tokens, expires_at, oauth_metadata, protected_resource_metadata, auth_server_url, bound_issuer
 
     async def get_tokens(self) -> Any | None:
         raw = await self._get("tokens")
         if raw is None:
             self.expires_at = None
+            self.bound_issuer = None
             return None
-        tokens, expires_at, oauth_metadata, protected_resource_metadata, auth_server_url = self._parse_tokens(raw)
+        tokens, expires_at, oauth_metadata, protected_resource_metadata, auth_server_url, bound_issuer = self._parse_tokens(raw)
         self.expires_at = expires_at
         self.oauth_metadata = oauth_metadata
         self.protected_resource_metadata = protected_resource_metadata
         self.auth_server_url = auth_server_url
+        self.bound_issuer = bound_issuer
         return tokens
 
     async def set_tokens(self, tokens: Any) -> None:
         payload = tokens.model_dump(mode="json")
         expires_at = time.time() + tokens.expires_in if tokens.expires_in is not None else None
         payload["_minicode_expires_at"] = expires_at
+        bound_issuer = self.bound_issuer
         if self.context is not None:
             metadata = self.context.oauth_metadata
             resource = self.context.protected_resource_metadata
             payload["_minicode_oauth_metadata"] = metadata.model_dump(mode="json") if metadata is not None else None
             payload["_minicode_resource_metadata"] = resource.model_dump(mode="json") if resource is not None else None
             payload["_minicode_auth_server_url"] = self.context.auth_server_url
+            meta_issuer = _metadata_issuer(metadata)
+            if meta_issuer is not None:
+                bound_issuer = meta_issuer
+        if bound_issuer is not None:
+            payload["_minicode_bound_issuer"] = bound_issuer
         serialized = json.dumps(payload)
         if self._oauth_login is None:
             await self._set("tokens", serialized)
         else:
             # An explicit login registers for its current callback. Commit that
-            # client and the validated grant together, as the native flow does.
-            changes = {"tokens": serialized, "client": self._login_client_info.model_dump_json()}
-            await self._finish_write(lambda: self._store._commit_credentials(self._server, changes))
+            # client and the validated grant together, acquiring the cross-process
+            # lock only for the brief persistence write (never across the browser wait).
+            changes: dict[str, str | None] = {"tokens": serialized}
+            if self._login_client_info is not None:
+                changes["client"] = self._login_client_info.model_dump_json()
+            self.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
+            async with self.refresh_lock:
+                await self._finish_write(lambda: self._store._commit_credentials(self._server, changes))
             self._oauth_login = None
             self._login_client_info = None
         self.expires_at = expires_at
+        self.bound_issuer = bound_issuer
 
     async def get_client_info(self) -> Any | None:
         if self._oauth_login is not None:
@@ -429,6 +583,8 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
         configured_oauth_resource: str = "",
         oauth_login: MCPOAuthLoginFlow | None = None,
         refresh_http_client_factory: Any = None,
+        callback_owner: Any = None,
+        expected_callback_id: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -437,6 +593,8 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
         self._oauth_login = oauth_login
         self._force_authorization = oauth_login is not None
         self._refresh_http_client_factory = refresh_http_client_factory
+        self._callback_owner = callback_owner
+        self._expected_callback_id = str(expected_callback_id or "").strip()
         self.context.storage.context = self.context
         if self._configured_oauth_resource:
             self.context.get_resource_url = lambda: self._configured_oauth_resource
@@ -646,6 +804,48 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
             self.context.clear_tokens()
             self._force_authorization = False
 
+    async def _handle_oauth_metadata_response(self, response: httpx.Response) -> None:
+        await super()._handle_oauth_metadata_response(response)
+        validate_authorization_server_endpoints(self.context.oauth_metadata)
+
+    async def _refresh_token(self) -> httpx.Request:
+        storage = self.context.storage
+        tokens = self.context.current_tokens
+        validate_refresh_token_issuer(
+            self.context.oauth_metadata,
+            getattr(storage, "bound_issuer", None),
+            has_refresh_token=bool(tokens and getattr(tokens, "refresh_token", None)),
+            server_name=str(getattr(storage, "_server", "") or ""),
+        )
+        return await super()._refresh_token()
+
+    async def _perform_authorization_code_grant(self) -> tuple[str, str]:
+        from mcp.client.auth import OAuthFlowError
+
+        metadata = self.context.oauth_metadata
+        validate_authorization_server_endpoints(metadata)
+        supports_iss = _metadata_supports_iss_param(metadata)
+        expected_issuer = _metadata_issuer(metadata)
+        if not supports_iss and self._expected_callback_id and self.context.client_metadata.redirect_uris:
+            redirect_uri = str(self.context.client_metadata.redirect_uris[0])
+            segments = [seg for seg in urlsplit(redirect_uri).path.split("/") if seg]
+            if not segments or segments[-1] != self._expected_callback_id:
+                raise OAuthFlowError(
+                    "OAuth callback requires its server-specific callback ID when authorization_response_iss_parameter_supported is not advertised"
+                )
+        auth_code, code_verifier = await super()._perform_authorization_code_grant()
+        received_iss = getattr(self._callback_owner, "received_iss", None) if self._callback_owner is not None else None
+        if supports_iss:
+            if not received_iss or not expected_issuer or received_iss != expected_issuer:
+                raise OAuthFlowError(
+                    f"OAuth authorization response issuer mismatch (expected {expected_issuer!r}, got {received_iss!r})"
+                )
+        elif received_iss and expected_issuer and received_iss != expected_issuer:
+            raise OAuthFlowError(
+                f"OAuth authorization response issuer mismatch (expected {expected_issuer!r}, got {received_iss!r})"
+            )
+        return auth_code, code_verifier
+
     async def _handle_token_response(self, response: Any) -> None:
         await super()._handle_token_response(response)
         login = self._oauth_login
@@ -738,9 +938,9 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
                         pending_retry = request
 
         if pending_retry is None:
-            storage.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
-            async with storage.refresh_lock:
-                if not force_auth:
+            if not force_auth:
+                storage.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
+                async with storage.refresh_lock:
                     async with self.context.lock:
                         # Re-read inside the lock: another manager/process may
                         # have rotated tokens during the concurrent 401 window.
@@ -755,29 +955,31 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
                             self._add_auth_header(request)
                             pending_retry = request
 
-                if pending_retry is None:
-                    if force_auth:
-                        async with self.context.lock:
-                            self._initialized = True
-                            self.context.clear_tokens()
-                    flow = super().async_auth_flow(request)
-                    fed_initial_response = False
-                    try:
-                        outgoing = await anext(flow)
-                        while True:
-                            if outgoing is request:
-                                if not fed_initial_response:
-                                    fed_initial_response = True
-                                    outgoing = await flow.asend(response)
-                                    continue
-                                pending_retry = outgoing
-                                break
-                            auth_response = yield outgoing
-                            outgoing = await flow.asend(auth_response)
-                    except StopAsyncIteration:
-                        return
-                    finally:
-                        await flow.aclose()
+            # NEVER hold storage.refresh_lock (60s FileLock) across the interactive
+            # browser OAuth flow (which awaits callback_handler for up to 300s).
+            if pending_retry is None:
+                if force_auth:
+                    async with self.context.lock:
+                        self._initialized = True
+                        self.context.clear_tokens()
+                flow = super().async_auth_flow(request)
+                fed_initial_response = False
+                try:
+                    outgoing = await anext(flow)
+                    while True:
+                        if outgoing is request:
+                            if not fed_initial_response:
+                                fed_initial_response = True
+                                outgoing = await flow.asend(response)
+                                continue
+                            pending_retry = outgoing
+                            break
+                        auth_response = yield outgoing
+                        outgoing = await flow.asend(auth_response)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    await flow.aclose()
 
         if pending_retry is not None:
             yield pending_retry
@@ -793,17 +995,26 @@ class LoopbackOAuthCallback:
         callback_path: str,
         handler_tasks: set[asyncio.Task[None]],
         redirect_host: str = "127.0.0.1",
+        received_iss_box: list[str | None] | None = None,
     ) -> None:
         self.server = server
         self.future = future
         self._oauth_login = oauth_login
         self.callback_path = callback_path
         self._handler_tasks = handler_tasks
+        self._received_iss_box = received_iss_box if received_iss_box is not None else [None]
         socket = server.sockets[0]
         host_authority = f"[{redirect_host}]" if ":" in redirect_host else redirect_host
         self.redirect_uri = f"http://{host_authority}:{socket.getsockname()[1]}{callback_path}"
 
+    @property
+    def received_iss(self) -> str | None:
+        return self._received_iss_box[0] if self._received_iss_box else None
+
     async def redirect(self, url: str) -> None:
+        parsed = urlsplit(str(url or "").strip())
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ValueError(f"OAuth authorization URL must use HTTP or HTTPS: {url!r}")
         # Startup/status discovery may learn that auth is required. Only an
         # explicit login publishes the URL for the desktop to open.
         if self._oauth_login is None:
@@ -823,11 +1034,14 @@ class LoopbackOAuthCallback:
         # those callbacks before taking ownership of their handler tasks.
         await asyncio.sleep(0)
         await self.server.wait_closed()
-        # Server.wait_closed only closes the listener on Python 3.11. Own the
-        # accepted callbacks explicitly until their stream/finally has settled.
+        # Cancel idle/pre-connect peers so they cannot stall shutdown or raise
+        # out of close() and clobber an already-received valid (code, state).
         peers = set(self._handler_tasks)
+        for peer in peers:
+            if not peer.done():
+                peer.cancel()
         if peers:
-            await asyncio.gather(*peers)
+            await asyncio.gather(*peers, return_exceptions=True)
         if not self.future.done():
             self.future.cancel()
 
@@ -1007,10 +1221,21 @@ async def create_loopback_callback(
     loop = asyncio.get_running_loop()
     result: asyncio.Future[tuple[str, str | None]] = loop.create_future()
     handler_tasks: set[asyncio.Task[None]] = set()
+    received_iss_box: list[str | None] = [None]
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
+            try:
+                header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
+            except (
+                asyncio.IncompleteReadError,
+                asyncio.LimitOverrunError,
+                TimeoutError,
+                asyncio.TimeoutError,
+                ConnectionError,
+                OSError,
+            ):
+                return
             first_line = header.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
             request_parts = first_line.split(" ", 2)
             target = request_parts[1] if len(request_parts) == 3 else ""
@@ -1018,6 +1243,7 @@ async def create_loopback_callback(
             query = parse_qs(parsed_target.query, keep_blank_values=True)
             code = str((query.get("code") or [""])[0])
             state = str((query.get("state") or [""])[0]) or None
+            iss_param = str((query.get("iss") or [""])[0]).strip() or None
             error = str((query.get("error") or [""])[0])
             error_description = str((query.get("error_description") or [""])[0])
             valid_route = (
@@ -1037,21 +1263,28 @@ async def create_loopback_callback(
             elif not result.done():
                 status = b"200 OK"
                 body = b"MiniCode authorization completed. You can close this window."
+                received_iss_box[0] = iss_param
                 result.set_result((code, state))
             else:
                 status = b"409 Conflict"
                 body = b"OAuth callback has already completed."
-            writer.write(
-                b"HTTP/1.1 "
-                + status
-                + b"\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
-                + body
-            )
-            await writer.drain()
+            try:
+                writer.write(
+                    b"HTTP/1.1 "
+                    + status
+                    + b"\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                    + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + body
+                )
+                await writer.drain()
+            except (ConnectionError, OSError):
+                pass
         finally:
-            writer.close()
-            await writer.wait_closed()
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except (ConnectionError, OSError, asyncio.CancelledError):
+                pass
 
     def own_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.create_task(handle(reader, writer))
@@ -1066,6 +1299,7 @@ async def create_loopback_callback(
         callback_path=callback_path,
         handler_tasks=handler_tasks,
         redirect_host=redirect_host,
+        received_iss_box=received_iss_box,
     )
 
 
@@ -1118,6 +1352,9 @@ async def create_sdk_oauth_provider(
             if normalized_client_id
             else None
         )
+        expected_callback_id = ""
+        if server_url and not str(callback_url or "").strip():
+            expected_callback_id = callback_id_from_server_url(server_url)
         provider = CredentialOAuthProvider(
             server_url,
             metadata,
@@ -1127,6 +1364,8 @@ async def create_sdk_oauth_provider(
             configured_client_info=configured_client_info,
             configured_oauth_resource=normalized_oauth_resource,
             oauth_login=oauth_login,
+            callback_owner=callback,
+            expected_callback_id=expected_callback_id,
         )
     except BaseException:
         await callback.close()

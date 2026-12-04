@@ -182,19 +182,33 @@ class PluginStore:
                 False,
                 strict=True,
             )
-            if activate and not existing.active:
-                self.activate(existing.plugin_id, existing.version)
-                existing = self._read_record(
-                    target,
-                    name,
-                    marketplace,
-                    clean_version,
-                    source_descriptor,
-                    True,
-                    strict=True,
-                )
-            if after_activate is not None:
-                after_activate(existing)
+            selector_path = target.parent / "active.json"
+            previous_selector = selector_path.read_bytes() if selector_path.exists() else None
+            activated_existing = False
+            try:
+                if activate and not existing.active:
+                    self.activate(existing.plugin_id, existing.version)
+                    activated_existing = True
+                    existing = self._read_record(
+                        target,
+                        name,
+                        marketplace,
+                        clean_version,
+                        source_descriptor,
+                        True,
+                        strict=True,
+                    )
+                if after_activate is not None:
+                    after_activate(existing)
+            except BaseException:
+                if activated_existing:
+                    if previous_selector is None:
+                        selector_path.unlink(missing_ok=True)
+                    else:
+                        from backend.atomic_io import atomic_write_bytes
+
+                        atomic_write_bytes(selector_path, previous_selector)
+                raise
             return existing
         _ensure_safe_store_parent(self.root, target.parent)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -206,12 +220,6 @@ class PluginStore:
         previous_selector = selector_path.read_bytes() if selector_path.exists() else None
         try:
             shutil.copytree(source_dir, temp, symlinks=False)
-            if _lexists(target):
-                if target.is_symlink() or not target.is_dir():
-                    raise PluginStoreRecordError(f"existing plugin store target is unsafe: {target}")
-                target.replace(backup)
-                backup_created = True
-            temp.replace(target)
             record = StoredPlugin(
                 plugin_id=plugin_id(name, marketplace),
                 marketplace=marketplace,
@@ -221,8 +229,16 @@ class PluginStore:
                 source=source_descriptor,
                 active=bool(activate),
             )
+            # Write metadata sidecar into staged `temp` BEFORE atomic rename to `target`
+            # so concurrent readers or crash recovery never observe an unannotated directory.
+            self._write_metadata(temp, record)
+            if _lexists(target):
+                if target.is_symlink() or not target.is_dir():
+                    raise PluginStoreRecordError(f"existing plugin store target is unsafe: {target}")
+                target.replace(backup)
+                backup_created = True
+            temp.replace(target)
             target_replaced = True
-            self._write_metadata(target, record)
             if activate:
                 self.activate(record.plugin_id, record.version)
                 record = StoredPlugin(
@@ -239,13 +255,26 @@ class PluginStore:
             if backup_created and backup.exists():
                 shutil.rmtree(backup)
             return record
-        except Exception:
+        except BaseException as exc:
+            rollback_error: BaseException | None = None
             if temp.exists():
                 shutil.rmtree(temp, ignore_errors=True)
             if target_replaced and target.exists():
-                shutil.rmtree(target, ignore_errors=True)
+                try:
+                    shutil.rmtree(target)
+                except Exception as rmtree_exc:
+                    rollback_error = rmtree_exc
+                    if target.exists() and backup_created and backup.exists():
+                        failed_aside = target.parent / f".{target.name}.{uuid4().hex}.failed"
+                        try:
+                            target.replace(failed_aside)
+                        except Exception as move_exc:
+                            rollback_error = move_exc
             if backup_created and backup.exists() and not target.exists():
-                backup.replace(target)
+                try:
+                    backup.replace(target)
+                except Exception as restore_exc:
+                    rollback_error = rollback_error or restore_exc
             if activate:
                 if previous_selector is None:
                     selector_path.unlink(missing_ok=True)
@@ -253,6 +282,10 @@ class PluginStore:
                     from backend.atomic_io import atomic_write_bytes
 
                     atomic_write_bytes(selector_path, previous_selector)
+            if rollback_error is not None and not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise PluginStoreRecordError(
+                    f"{exc}; failed to roll back plugin store target {target}: {rollback_error}"
+                ) from exc
             raise
 
     @_synchronized_store_mutation
@@ -373,6 +406,18 @@ class PluginStore:
                 "errors": [f"unsafe store root: {self.root}"],
                 "repaired": [],
             }
+        # Garbage-collect crash-orphaned staged removals under .removals/.
+        removals_dir = self.root / ".removals"
+        if _lexists(removals_dir) and not removals_dir.is_symlink() and removals_dir.is_dir():
+            for entry in list(removals_dir.iterdir()):
+                try:
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink(missing_ok=True)
+                    repaired.append(str(entry))
+                except OSError as exc:
+                    errors.append(f"failed to clean orphaned staged removal {entry}: {exc}")
         for market_root in self.root.iterdir():
             if market_root.name.startswith("."):
                 continue
@@ -391,6 +436,41 @@ class PluginStore:
                 if not _is_safe_segment(name_root.name):
                     errors.append(f"invalid plugin path segment: {name_root}")
                     continue
+                # Recover or GC crash-orphaned .tmp / .failed / .backup staging artifacts.
+                for artifact in list(name_root.iterdir()):
+                    art_name = artifact.name
+                    if not art_name.startswith(".") or artifact.is_symlink():
+                        continue
+                    if art_name.endswith((".tmp", ".failed")):
+                        try:
+                            if artifact.is_dir():
+                                shutil.rmtree(artifact)
+                            else:
+                                artifact.unlink(missing_ok=True)
+                            repaired.append(str(artifact))
+                        except OSError as exc:
+                            errors.append(f"failed to clean staging artifact {artifact}: {exc}")
+                    elif art_name.endswith(".backup"):
+                        # Naming pattern: .<version>.<uuid>.backup
+                        stem = art_name[1 : -len(".backup")]
+                        version_part, dot_sep, _uuid = stem.rpartition(".")
+                        if dot_sep and _is_safe_version_segment(version_part):
+                            version_target = name_root / version_part
+                            if not _lexists(version_target):
+                                try:
+                                    artifact.replace(version_target)
+                                    repaired.append(str(version_target))
+                                except OSError as exc:
+                                    errors.append(f"failed to restore backup {artifact}: {exc}")
+                                continue
+                        try:
+                            if artifact.is_dir():
+                                shutil.rmtree(artifact)
+                            else:
+                                artifact.unlink(missing_ok=True)
+                            repaired.append(str(artifact))
+                        except OSError as exc:
+                            errors.append(f"failed to clean stale backup {artifact}: {exc}")
                 selector_path = name_root / "active.json"
                 selector_present = _lexists(selector_path)
                 selector_valid = _read_active_selector(selector_path) if selector_present else None

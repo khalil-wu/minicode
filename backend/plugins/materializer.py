@@ -389,13 +389,21 @@ def _activate(
         if backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
         return result
-    except Exception as exc:
-        rollback_error: Exception | None = None
+    except BaseException as exc:
+        rollback_error: BaseException | None = None
         if activated and destination.exists():
             try:
                 shutil.rmtree(destination)
             except Exception as rollback_exc:  # pragma: no cover - platform/filesystem failure
                 rollback_error = rollback_exc
+                # If partial deletion left destination present, move it aside so
+                # backup can still be atomically restored into place.
+                if destination.exists() and backup.exists():
+                    failed_aside = destination.parent / f".{destination.name}.{uuid4().hex}.failed"
+                    try:
+                        destination.replace(failed_aside)
+                    except Exception:
+                        pass
         if staged_copy.exists():
             shutil.rmtree(staged_copy, ignore_errors=True)
         if backup.exists() and not destination.exists():
@@ -403,7 +411,7 @@ def _activate(
                 backup.replace(destination)
             except Exception as rollback_exc:  # pragma: no cover - platform/filesystem failure
                 rollback_error = rollback_error or rollback_exc
-        if rollback_error is not None:
+        if rollback_error is not None and not isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise MaterializationError(
                 f"{exc}; failed to restore previous materialization at {destination}: {rollback_error}"
             ) from exc
@@ -564,13 +572,14 @@ def _clone_git(
                 "-c",
                 'core.alternateRefsCommand=echo "$CODEX_MARKETPLACE_HAVE" && :',
                 "clone",
+                "--no-recurse-submodules",
                 "--reference",
                 str(reference_git_dir),
                 "--dissociate",
                 "--no-tags",
             )
         else:
-            args = _git_args("clone", "--depth", "1", "--no-tags")
+            args = _git_args("clone", "--no-recurse-submodules", "--depth", "1", "--no-tags")
         if source.sparse_paths:
             args.extend(["--filter=blob:none", "--no-checkout"])
         if branch_ref:
@@ -709,42 +718,197 @@ def _pack_npm(source: MarketplaceSource, staged: Path, *, command_runner: Comman
     _validate_npm_package_metadata(package_root, source.locator)
 
 
-def _download(url: str, destination: Path, *, urlopen: Callable[..., Any] | None, timeout_seconds: float) -> None:
-    if urlopen is None:
-        opener: Callable[..., Any] = urllib.request.build_opener(_MarketplaceRedirectHandler()).open
-    else:
-        opener = urlopen
-    try:
-        response = opener(url, timeout=timeout_seconds)
-        with response:
-            final_url_getter = getattr(response, "geturl", None)
-            if callable(final_url_getter):
-                final_url = str(final_url_getter() or "").strip()
-                if final_url:
-                    _validate_remote_url(final_url, resolve_host=urlopen is None)
-            header_value = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
-            if header_value:
+def _is_disallowed_remote_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
+        or (isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.IPv4Network("100.64.0.0/10"))
+    )
+
+
+def _build_public_sync_http_transport(*, ssl_context: Any, proxy_url: str | None) -> Any:
+    import httpcore
+    import httpx
+
+    if proxy_url:
+        return httpx.HTTPTransport(verify=ssl_context, proxy=proxy_url)
+
+    class _SyncPublicNetworkBackend(httpcore.SyncBackend):
+        def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            clean_host = str(host or "").strip().casefold().rstrip(".")
+            if (
+                not clean_host
+                or clean_host in {"localhost", "localhost.localdomain"}
+                or clean_host.endswith(".localhost")
+                or clean_host.endswith(".local")
+            ):
+                raise MaterializationError("remote marketplace source resolves to a local host")
+            try:
+                infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise MaterializationError(f"unable to resolve remote marketplace host: {clean_host}") from exc
+            verified_ips: list[str] = []
+            for info in infos:
+                if not info[4]:
+                    continue
+                addr = str(info[4][0])
+                ip = ipaddress.ip_address(addr)
+                if _is_disallowed_remote_ip(ip):
+                    raise MaterializationError("remote marketplace source resolves to a private address")
+                if addr not in verified_ips:
+                    verified_ips.append(addr)
+            if not verified_ips:
+                raise MaterializationError(f"unable to resolve remote marketplace host: {clean_host}")
+            # Connect directly to the validated IP (eliminates DNS rebinding TOCTOU).
+            last_exc: Exception | None = None
+            for ip_addr in verified_ips:
                 try:
-                    content_length = int(header_value)
-                except ValueError:
-                    pass
-                else:
-                    if content_length > MAX_MARKETPLACE_ARCHIVE_BYTES:
-                        raise MaterializationError(
-                            f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
-                        )
-            with destination.open("wb") as output:
-                total = 0
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > MAX_MARKETPLACE_ARCHIVE_BYTES:
-                        raise MaterializationError(
-                            f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
-                        )
-                    output.write(chunk)
+                    return super().connect_tcp(
+                        ip_addr,
+                        port,
+                        timeout=timeout,
+                        local_address=local_address,
+                        socket_options=socket_options,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+            assert last_exc is not None
+            raise last_exc
+
+        def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: Any = None) -> Any:
+            raise MaterializationError("unix sockets are forbidden for remote marketplace downloads")
+
+    class _SyncPublicHTTPTransport(httpx.HTTPTransport):
+        def __init__(self) -> None:
+            super().__init__(verify=ssl_context)
+            self._pool = httpcore.ConnectionPool(
+                ssl_context=ssl_context,
+                network_backend=_SyncPublicNetworkBackend(),
+                http1=True,
+                http2=False,
+            )
+
+    return _SyncPublicHTTPTransport()
+
+
+def _download(url: str, destination: Path, *, urlopen: Callable[..., Any] | None, timeout_seconds: float) -> None:
+    if urlopen is not None:
+        try:
+            response = urlopen(url, timeout=timeout_seconds)
+            with response:
+                final_url_getter = getattr(response, "geturl", None)
+                if callable(final_url_getter):
+                    final_url = str(final_url_getter() or "").strip()
+                    if final_url:
+                        _validate_remote_url(final_url, resolve_host=False)
+                header_value = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+                if header_value:
+                    try:
+                        content_length = int(header_value)
+                    except ValueError:
+                        pass
+                    else:
+                        if content_length > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                            raise MaterializationError(
+                                f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                            )
+                with destination.open("wb") as output:
+                    total = 0
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                            raise MaterializationError(
+                                f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                            )
+                        output.write(chunk)
+        except MaterializationError:
+            raise
+        except Exception as exc:
+            raise MaterializationError(f"failed to download marketplace source: {exc}") from exc
+        return
+
+    import httpx
+    from backend.application_network import ApplicationNetworkDenied, application_network_policy
+    from backend.llm.proxy_policy import provider_proxy_url_for_base_url
+    from backend.llm.tls_policy import application_http_ssl_context
+
+    policy = application_network_policy()
+    ssl_context = application_http_ssl_context()
+    current_url = url
+    max_redirects = 5
+    try:
+        for _hop in range(max_redirects + 1):
+            _validate_remote_url(current_url, resolve_host=False)
+            permit = policy.acquire(current_url)
+            permit.check()
+            proxy_url = provider_proxy_url_for_base_url(current_url) or None
+            transport = _build_public_sync_http_transport(ssl_context=ssl_context, proxy_url=proxy_url)
+            with httpx.Client(
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
+                timeout=timeout_seconds,
+            ) as client:
+                with client.stream("GET", current_url) as response:
+                    permit.check()
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        location = str(response.headers.get("location") or "").strip()
+                        if not location:
+                            raise MaterializationError("marketplace download redirect missing Location header")
+                        next_url = urllib.parse.urljoin(current_url, location)
+                        prev_scheme = urllib.parse.urlparse(current_url).scheme.casefold()
+                        next_scheme = urllib.parse.urlparse(next_url).scheme.casefold()
+                        if prev_scheme == "https" and next_scheme != "https":
+                            raise MaterializationError("marketplace download refused an HTTPS downgrade redirect")
+                        _validate_remote_url(next_url, resolve_host=False)
+                        current_url = next_url
+                        continue
+                    response.raise_for_status()
+                    header_value = response.headers.get("content-length")
+                    if header_value:
+                        try:
+                            content_length = int(header_value)
+                        except ValueError:
+                            pass
+                        else:
+                            if content_length > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                                raise MaterializationError(
+                                    f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                                )
+                    with destination.open("wb") as output:
+                        total = 0
+                        for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                            permit.check()
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                                raise MaterializationError(
+                                    f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                                )
+                            output.write(chunk)
+                    return
+        raise MaterializationError("marketplace download exceeded maximum redirects")
+    except MaterializationError:
+        raise
+    except ApplicationNetworkDenied as exc:
+        raise MaterializationError(f"failed to download marketplace source: {exc}") from exc
     except Exception as exc:
         raise MaterializationError(f"failed to download marketplace source: {exc}") from exc
 
@@ -899,8 +1063,14 @@ def _validate_remote_url(url: str, *, resolve_host: bool = True) -> None:
     if parsed.fragment:
         raise MaterializationError("remote marketplace source must not contain a URL fragment")
     host = parsed.hostname.casefold().rstrip(".")
-    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost") or host.endswith(".local"):
         raise MaterializationError("remote marketplace source resolves to a local host")
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None and _is_disallowed_remote_ip(literal_ip):
+        raise MaterializationError("remote marketplace source resolves to a private address")
     if not resolve_host:
         return
     try:
@@ -909,7 +1079,7 @@ def _validate_remote_url(url: str, *, resolve_host: bool = True) -> None:
         raise MaterializationError(f"unable to resolve remote marketplace host: {host}") from exc
     for address in addresses:
         ip = ipaddress.ip_address(address)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+        if _is_disallowed_remote_ip(ip):
             raise MaterializationError("remote marketplace source resolves to a private address")
 
 
@@ -920,13 +1090,25 @@ def _is_full_git_sha(value: str) -> bool:
 
 def _git_args(*args: str) -> list[str]:
     """Build the stable non-interactive Git command prefix used by MiniCode."""
-
+    hooks_path = "NUL" if os.name == "nt" else "/dev/null"
     return [
         "git",
         "-c",
         _GIT_SAFE_BARE_REPOSITORY_CONFIG,
         "-c",
         _GIT_SSH_COMMAND_CONFIG,
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        f"core.hooksPath={hooks_path}",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "protocol.ext.allow=never",
         *args,
     ]
 
@@ -1100,6 +1282,7 @@ def _command_environment() -> dict[str, str]:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = ""
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
     env["npm_config_ignore_scripts"] = "true"
     return env
 

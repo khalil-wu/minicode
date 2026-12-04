@@ -446,10 +446,65 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
         }
         if disabled_roots:
             catalog.entries = [entry for entry in catalog.entries if entry.authority_id not in disabled_roots]
-        if getattr(skills, "cloud_skill_state", None) is not None:
+        if getattr(skills, "cloud_skill_state", None) is not None or catalog.entries:
+            from backend.skills.cloud_catalog import (
+                SelectedPluginInfo,
+                SelectedPluginSnapshot,
+                SkillCatalogAliases,
+            )
+
+            selected_plugin_infos: list[SelectedPluginInfo] = []
+            seen_plugin_keys: set[tuple[str, str | None]] = set()
+            for discovery in discoveries:
+                root = discovery.root
+                if root.id in disabled_roots or root.id in disabled_plugin_ids:
+                    continue
+                if discovery.bundle.get("error") is not None or discovery.bundle.get("plugin") is None:
+                    continue
+                exec_root_id = f"{root.environment_id}:{root.id}"
+                key = (root.id, exec_root_id)
+                if key not in seen_plugin_keys:
+                    seen_plugin_keys.add(key)
+                    selected_plugin_infos.append(
+                        SelectedPluginInfo(plugin_id=root.id, selected_root_id=exec_root_id)
+                    )
+            for entry in catalog.entries:
+                pid = getattr(entry, "plugin_id", None)
+                if pid and entry.environment_id and pid not in disabled_plugin_ids and entry.authority_id not in disabled_roots:
+                    exec_root_id = f"{entry.environment_id}:{pid}"
+                    key = (pid, exec_root_id)
+                    if key not in seen_plugin_keys:
+                        seen_plugin_keys.add(key)
+                        selected_plugin_infos.append(
+                            SelectedPluginInfo(plugin_id=pid, selected_root_id=exec_root_id)
+                        )
+                rpid = getattr(entry, "remote_plugin_id", None)
+                if rpid and rpid not in disabled_plugin_ids:
+                    key = (rpid, None)
+                    if key not in seen_plugin_keys:
+                        seen_plugin_keys.add(key)
+                        selected_plugin_infos.append(
+                            SelectedPluginInfo(plugin_id=rpid, selected_root_id=None)
+                        )
+            selected_snapshot = SelectedPluginSnapshot(
+                plugins=tuple(selected_plugin_infos),
+                disabled_plugin_ids=frozenset(disabled_plugin_ids),
+            )
+            prior_aliases = (
+                previous.skill_manager.unified_skill_catalog.aliases
+                if (
+                    previous is not None
+                    and previous.thread_id == thread_id
+                    and getattr(previous, "skill_manager", None) is not None
+                    and getattr(previous.skill_manager, "unified_skill_catalog", None) is not None
+                )
+                else SkillCatalogAliases()
+            )
             await skills.prepare_step_skill_catalog(
                 turn_id=turn_id,
                 discovery_v2=bool(feature_flags.enabled("skill_discovery_v2", False)),
+                selected_plugins=selected_snapshot,
+                aliases=prior_aliases,
             )
         for config in reversed(plugins):
             current = configs.get(config.name)
