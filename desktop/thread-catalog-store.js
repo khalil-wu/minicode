@@ -225,63 +225,26 @@ function createThreadCatalogStore({
     return refreshBootstrapCache(limit);
   }
 
-  async function syncFromBackend({
-    apiBaseUrl,
-    runtimeToken = "",
+  async function syncFromLocalStorage({
+    dataRoot = userData,
+    conversationsDir = "",
     hostId = "local",
     hostKind = "local",
     displayName = "Local",
-    fetchImpl = globalThis.fetch,
-    timeoutMs = 5_000,
   } = {}) {
-    if (!apiBaseUrl || typeof fetchImpl !== "function") return { upserted: 0, skipped: true };
-    const normalizedBase = String(apiBaseUrl).replace(/\/+$/, "");
-    const headers = { Accept: "application/json" };
-    if (runtimeToken) headers["X-MiniCode-Token"] = runtimeToken;
-    const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    timer?.unref?.();
     try {
-      const response = await fetchImpl(`${normalizedBase}/api/conversations`, {
-        method: "GET",
-        headers,
-        signal: controller?.signal,
+      const result = await callWorker("syncFromLocalStorage", {
+        dataRoot: dataRoot || "",
+        conversationsDir: conversationsDir || "",
+        hostId: String(hostId || "local"),
+        hostKind: String(hostKind || "local"),
+        displayName: String(displayName || hostId || "Local"),
       });
-      if (!response || !response.ok) {
-        return { upserted: 0, status: response?.status || 0 };
-      }
-      const data = await response.json();
-      const rawItems = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.conversations)
-          ? data.conversations
-          : Array.isArray(data?.items)
-            ? data.items
-            : [];
-      const entries = rawItems
-        .filter((item) => item && typeof item === "object")
-        .map((item) => ({
-          threadId: item.id || item.conversation_id || item.conversationId || item.thread_id || item.threadId,
-          title: item.title || item.name || "",
-          preview: item.preview || item.last_message || item.lastMessage || "",
-          workspaceRoot: item.workspace_root || item.workspaceRoot || item.cwd || "",
-          projectId: item.project_id || item.projectId || "",
-          branch: item.branch || item.git_branch || "",
-          updatedAt: item.updated_at || item.updatedAt,
-          createdAt: item.created_at || item.createdAt,
-          archived: Boolean(item.archived),
-          pinned: Boolean(item.pinned),
-          unread: Boolean(item.unread),
-          metadata: item.metadata && typeof item.metadata === "object" ? item.metadata : {},
-        }))
-        .filter((item) => item.threadId);
-      const upserted = await upsertThreads(hostId, entries, { hostKind, displayName });
-      return { upserted, fetched: entries.length };
+      await refreshBootstrapCache();
+      return result;
     } catch (error) {
-      logger(`[thread-catalog] backend sync skipped (${hostId}): ${error?.message || String(error)}`);
-      return { upserted: 0, error: error?.message || String(error) };
-    } finally {
-      if (timer) clearTimeout(timer);
+      logger(`[thread-catalog] local storage sync failed (${hostId}): ${error?.message || String(error)}`);
+      return { upserted: 0, removed: 0, scanned: 0, error: error?.message || String(error) };
     }
   }
 
@@ -336,7 +299,7 @@ function createThreadCatalogStore({
     listCatalog,
     getInitialSidebarBootstrap,
     getInitialSidebarBootstrapAsync,
-    syncFromBackend,
+    syncFromLocalStorage,
     close,
   };
 }

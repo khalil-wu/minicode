@@ -46,9 +46,11 @@ let views = new Map();
 const activeViewIds = new Map();
 const pendingNavigations = new Map();
 const configuredSessions = new WeakSet();
+const cookieTrackedSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
 const activeDraggedImagesByOwnerWebContentsId = new Map();
 const MAX_DRAGGED_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_TRACKED_COOKIE_TIMESTAMPS = 4000;
 const SITE_PERMISSIONS = new Set(["clipboard-read", "geolocation", "media", "notifications"]);
 const SITE_CATEGORIES = [
   { id: "camera", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
@@ -70,8 +72,9 @@ const LEGACY_SITE_CATEGORIES = { media: ["camera", "microphone"], geolocation: [
 const sessionDeviceGrants = new Map();
 let browserSettingsPath = "";
 let browserSettingsLoaded = false;
-let sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} };
+let sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
 let sitePolicyMetaLoaded = false;
+let sitePolicyMetaSaveTimer = null;
 let browserGuestMode = false;
 const DEFAULT_BROWSER_SETTINGS = { downloadDirectory: null, promptForDownloadLocation: false,
   browserEnabled: true, deviceToolbarAlwaysOnNewTabs: false, sitePermissions: {} };
@@ -242,8 +245,12 @@ function init(deps = {}) {
     browserSettingsPath = deps.browserSettingsPath;
     browserSettingsLoaded = false;
     browserSettings = { ...DEFAULT_BROWSER_SETTINGS };
+    if (sitePolicyMetaSaveTimer) {
+      clearTimeout(sitePolicyMetaSaveTimer);
+      sitePolicyMetaSaveTimer = null;
+    }
     sitePolicyMetaLoaded = false;
-    sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} };
+    sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
     downloadRecords = null;
     sessionDeviceGrants.clear();
     browserUseSessionGrants.clear();
@@ -254,6 +261,11 @@ function init(deps = {}) {
   } else if (typeof deps.guestMode === "boolean") {
     browserGuestMode = deps.guestMode;
   }
+  try {
+    if (session && typeof session.fromPartition === "function") {
+      attachCookieChangeTracker(session.fromPartition(DEFAULT_PARTITION));
+    }
+  } catch {}
 }
 
 function settingsPath() {
@@ -291,9 +303,27 @@ function sitePolicyMetaPath() {
   return file ? path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.policy-meta.json`) : "";
 }
 
+function cookieMetaKey(cookie) {
+  const domain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "").toLowerCase() : "";
+  const name = typeof cookie?.name === "string" ? cookie.name : "";
+  if (!domain || !name) return "";
+  const cookiePath = typeof cookie?.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${domain}|${cookiePath}|${name}`;
+}
+
+function pruneCookieUpdatedAt(map) {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_TRACKED_COOKIE_TIMESTAMPS) return;
+  entries.sort((a, b) => Number(a[1] || 0) - Number(b[1] || 0));
+  const excess = entries.length - MAX_TRACKED_COOKIE_TIMESTAMPS;
+  for (let i = 0; i < excess; i += 1) {
+    delete map[entries[i][0]];
+  }
+}
+
 function loadSitePolicyMeta() {
   if (sitePolicyMetaLoaded) return sitePolicyMeta;
-  sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} };
+  sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
   const file = sitePolicyMetaPath();
   if (file && fs.existsSync(file)) {
     try {
@@ -320,6 +350,14 @@ function loadSitePolicyMeta() {
             }
           }
         }
+        if (parsed.cookieUpdatedAt && typeof parsed.cookieUpdatedAt === "object") {
+          for (const [key, ts] of Object.entries(parsed.cookieUpdatedAt)) {
+            if (typeof key === "string" && key && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.cookieUpdatedAt[key] = Number(ts);
+            }
+          }
+          pruneCookieUpdatedAt(sitePolicyMeta.cookieUpdatedAt);
+        }
       }
     } catch {}
   }
@@ -328,10 +366,17 @@ function loadSitePolicyMeta() {
 }
 
 function saveSitePolicyMeta(nextMeta) {
+  if (sitePolicyMetaSaveTimer) {
+    clearTimeout(sitePolicyMetaSaveTimer);
+    sitePolicyMetaSaveTimer = null;
+  }
+  const cookieUpdatedAt = { ...(nextMeta?.cookieUpdatedAt ?? sitePolicyMeta.cookieUpdatedAt ?? {}) };
+  pruneCookieUpdatedAt(cookieUpdatedAt);
   sitePolicyMeta = {
     originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
     defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
     deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
+    cookieUpdatedAt,
   };
   sitePolicyMetaLoaded = true;
   const file = sitePolicyMetaPath();
@@ -341,12 +386,60 @@ function saveSitePolicyMeta(nextMeta) {
   } catch {}
 }
 
+function scheduleSitePolicyMetaSave(nextMeta) {
+  const cookieUpdatedAt = { ...(nextMeta?.cookieUpdatedAt ?? sitePolicyMeta.cookieUpdatedAt ?? {}) };
+  pruneCookieUpdatedAt(cookieUpdatedAt);
+  sitePolicyMeta = {
+    originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
+    defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
+    deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
+    cookieUpdatedAt,
+  };
+  sitePolicyMetaLoaded = true;
+  if (sitePolicyMetaSaveTimer) clearTimeout(sitePolicyMetaSaveTimer);
+  sitePolicyMetaSaveTimer = setTimeout(() => {
+    sitePolicyMetaSaveTimer = null;
+    saveSitePolicyMeta(sitePolicyMeta);
+  }, 150);
+  sitePolicyMetaSaveTimer.unref?.();
+}
+
+function flushSitePolicyMeta() {
+  if (sitePolicyMetaSaveTimer) {
+    clearTimeout(sitePolicyMetaSaveTimer);
+    sitePolicyMetaSaveTimer = null;
+    saveSitePolicyMeta(sitePolicyMeta);
+  }
+}
+
+function attachCookieChangeTracker(browserSession) {
+  if (!browserSession || cookieTrackedSessions.has(browserSession)) return;
+  if (!browserSession.cookies || typeof browserSession.cookies.on !== "function") return;
+  cookieTrackedSessions.add(browserSession);
+  browserSession.cookies.on("changed", (_event, cookie, _cause, removed) => {
+    const key = cookieMetaKey(cookie);
+    if (!key) return;
+    const meta = effectiveSitePolicyMeta();
+    if (removed) {
+      if (key in meta.cookieUpdatedAt) {
+        delete meta.cookieUpdatedAt[key];
+        scheduleSitePolicyMetaSave(meta);
+      }
+    } else {
+      meta.cookieUpdatedAt[key] = Date.now();
+      pruneCookieUpdatedAt(meta.cookieUpdatedAt);
+      scheduleSitePolicyMetaSave(meta);
+    }
+  });
+}
+
 function effectiveSitePolicyMeta() {
   loadBrowserSettings();
   const meta = loadSitePolicyMeta();
   const originUpdatedAt = { ...meta.originUpdatedAt };
   const defaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
   const deviceGrantedAt = { ...meta.deviceGrantedAt };
+  const cookieUpdatedAt = { ...meta.cookieUpdatedAt };
   const raw = browserSettings.sitePolicy;
   if (raw?.originUpdatedAt && typeof raw.originUpdatedAt === "object") {
     for (const [origin, ts] of Object.entries(raw.originUpdatedAt)) {
@@ -367,7 +460,7 @@ function effectiveSitePolicyMeta() {
       deviceGrantedAt[device.id] = Number(device.grantedAt);
     }
   }
-  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt };
+  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt, cookieUpdatedAt };
 }
 
 function readSitePolicy() {
@@ -876,6 +969,44 @@ function handleImageDragEnded(event) {
   return true;
 }
 
+function releaseDraggedImageRecord(ownerId, record) {
+  if (!record) return;
+  if (record.cleanupTimer) {
+    clearTimeout(record.cleanupTimer);
+    record.cleanupTimer = null;
+  }
+  record.cached = null;
+  record.entry = null;
+  if (activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+    activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+  }
+}
+
+function clearDraggedImagesForEntry(entry) {
+  if (!entry) return;
+  for (const [ownerId, record] of Array.from(activeDraggedImagesByOwnerWebContentsId.entries())) {
+    if (record?.entry === entry) {
+      releaseDraggedImageRecord(ownerId, record);
+    }
+  }
+}
+
+function clearDraggedImagesForWindow(windowInstanceId) {
+  if (!windowInstanceId) return;
+  for (const [ownerId, record] of Array.from(activeDraggedImagesByOwnerWebContentsId.entries())) {
+    if (record?.entry?.windowInstanceId === windowInstanceId) {
+      releaseDraggedImageRecord(ownerId, record);
+    }
+  }
+}
+
+function clearAllDraggedImages() {
+  for (const [ownerId, record] of Array.from(activeDraggedImagesByOwnerWebContentsId.entries())) {
+    releaseDraggedImageRecord(ownerId, record);
+  }
+  activeDraggedImagesByOwnerWebContentsId.clear();
+}
+
 function readDraggedImageForOwner(ownerWebContentsId, rawUrl) {
   const record = activeDraggedImagesByOwnerWebContentsId.get(ownerWebContentsId);
   if (!record) return null;
@@ -1327,6 +1458,7 @@ async function promptAutomaticDownloads(entry, item, origin) {
 function configureGuestSession(session) {
   if (!session || configuredSessions.has(session)) return;
   configuredSessions.add(session);
+  attachCookieChangeTracker(session);
   if (ipcMain && typeof ipcMain.on === "function") {
     if (ipcMain.listenerCount("minicode:browserWebMcp:getPolicy") === 0) {
       ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => {
@@ -2371,6 +2503,7 @@ async function getBrowsingDataSummary(timeRange = "lastHour") {
     historySites.add(host);
   }
   const browserSession = session.fromPartition(DEFAULT_PARTITION);
+  attachCookieChangeTracker(browserSession);
   let siteData = null;
   if (browserSession?.cookies?.get) {
     try {
@@ -2446,12 +2579,6 @@ function collectRecentBrowsingOrigins(cutoff) {
   return Array.from(origins);
 }
 
-function cookieTimestampMs(cookie) {
-  const raw = Number(cookie?.lastAccessTime ?? cookie?.creationTime ?? 0);
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  return raw < 1e12 ? raw * 1000 : raw;
-}
-
 function cookieMatchesHostnames(cookie, hostnames) {
   const rawDomain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "").toLowerCase() : "";
   if (!rawDomain || !hostnames.size) return false;
@@ -2492,6 +2619,7 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
   const wantsCache = types.includes("cache");
   if (wantsCookies || wantsSiteData || wantsCache) {
     const browserSession = session.fromPartition(DEFAULT_PARTITION);
+    attachCookieChangeTracker(browserSession);
     const hasNativeClearData = typeof browserSession?.clearData === "function";
     if (cutoff === 0) {
       if (hasNativeClearData) {
@@ -2512,19 +2640,55 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
         if (storages.length) await browserSession.clearStorageData({ storages });
         if (wantsCache) await browserSession.clearCache();
       }
+      if (wantsCookies) {
+        const meta = effectiveSitePolicyMeta();
+        if (Object.keys(meta.cookieUpdatedAt).length > 0) {
+          meta.cookieUpdatedAt = {};
+          saveSitePolicyMeta(meta);
+        }
+      }
     } else {
-      // Strictly honor non-allTime timeRange: never issue an unscoped wipe of
-      // all-time cookies, site storage, or cache when the user picked a bounded window.
+      // Strictly honor bounded timeRange using only documented Electron APIs:
+      // 1) Never pass an unsupported `timeRange` property to session.clearData().
+      // 2) Never bundle "cookies" into origin-scoped session.clearData() which would
+      //    destroy older persistent login cookies on recently visited sites.
+      // 3) Remove cookies individually based on real sidecar timestamps captured via
+      //    session.cookies.on("changed") (plus untracked ephemeral session cookies on
+      //    recently visited hosts), preserving all older persistent cookies.
+      if (wantsCookies && browserSession?.cookies?.get && browserSession?.cookies?.remove) {
+        const meta = effectiveSitePolicyMeta();
+        const allCookies = await browserSession.cookies.get({});
+        let removedAny = false;
+        let metaChanged = false;
+        for (const cookie of allCookies || []) {
+          const key = cookieMetaKey(cookie);
+          const trackedTs = key ? Number(meta.cookieUpdatedAt[key] || 0) : 0;
+          const inRange = trackedTs > 0
+            ? trackedTs >= cutoff
+            : Boolean(cookie?.session === true && cookieMatchesHostnames(cookie, recentHostnames));
+          if (!inRange) continue;
+          const url = cookieRemovalUrl(cookie);
+          if (url && cookie.name) {
+            await browserSession.cookies.remove(url, cookie.name);
+            removedAny = true;
+            if (key && key in meta.cookieUpdatedAt) {
+              delete meta.cookieUpdatedAt[key];
+              metaChanged = true;
+            }
+          }
+        }
+        if (removedAny) await browserSession.cookies.flushStore?.();
+        if (metaChanged) saveSitePolicyMeta(meta);
+      }
+
       if (hasNativeClearData) {
-        const clearDataTypes = [];
-        if (wantsCookies) clearDataTypes.push("cookies");
-        if (wantsSiteData) clearDataTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
-        if (wantsCache) clearDataTypes.push("cache");
-        if (clearDataTypes.length && recentOrigins.length > 0) {
+        const siteAndCacheTypes = [];
+        if (wantsSiteData) siteAndCacheTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
+        if (wantsCache) siteAndCacheTypes.push("cache");
+        if (siteAndCacheTypes.length > 0 && recentOrigins.length > 0) {
           await browserSession.clearData({
-            dataTypes: clearDataTypes,
+            dataTypes: siteAndCacheTypes,
             origins: recentOrigins,
-            timeRange: normalized.timeRange,
           });
         }
         if (wantsSiteData && recentOrigins.length > 0 && typeof browserSession.clearStorageData === "function") {
@@ -2532,45 +2696,7 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
             await browserSession.clearStorageData({ origin, storages: ["cachestorage"] });
           }
         }
-        if (wantsCookies && browserSession?.cookies?.get && browserSession?.cookies?.remove) {
-          const allCookies = await browserSession.cookies.get({});
-          let removedAny = false;
-          for (const cookie of allCookies || []) {
-            const ts = cookieTimestampMs(cookie);
-            if (ts >= cutoff) {
-              const url = cookieRemovalUrl(cookie);
-              if (url && cookie.name) {
-                await browserSession.cookies.remove(url, cookie.name);
-                removedAny = true;
-              }
-            }
-          }
-          if (removedAny) await browserSession.cookies.flushStore?.();
-        }
       } else {
-        if (wantsCookies) {
-          if (browserSession?.cookies?.get && browserSession?.cookies?.remove) {
-            const allCookies = await browserSession.cookies.get({});
-            let removedAny = false;
-            for (const cookie of allCookies || []) {
-              const ts = cookieTimestampMs(cookie);
-              const inRange = ts > 0
-                ? ts >= cutoff
-                : cookieMatchesHostnames(cookie, recentHostnames);
-              if (!inRange) continue;
-              const url = cookieRemovalUrl(cookie);
-              if (url && cookie.name) {
-                await browserSession.cookies.remove(url, cookie.name);
-                removedAny = true;
-              }
-            }
-            if (removedAny) await browserSession.cookies.flushStore?.();
-          } else if (typeof browserSession?.clearStorageData === "function") {
-            for (const origin of recentOrigins) {
-              await browserSession.clearStorageData({ origin, storages: ["cookies"] });
-            }
-          }
-        }
         if (wantsSiteData && typeof browserSession?.clearStorageData === "function") {
           for (const origin of recentOrigins) {
             await browserSession.clearStorageData({
@@ -2579,9 +2705,8 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
             });
           }
         }
-        if (wantsCache && recentOrigins.length > 0 && typeof browserSession?.clearCache === "function") {
-          await browserSession.clearCache();
-        }
+        // Note: without session.clearData({ origins }), Electron's clearCache() is
+        // globally unscoped and cannot honor bounded timeRange, so never call it here.
       }
     }
   }
@@ -3592,6 +3717,7 @@ async function runPageCommand(payload = {}) {
 
 function closeEntry(entry) {
   const requestedId = entry.id;
+  clearDraggedImagesForEntry(entry);
   dismissGuestPermissions(entry);
   entry.agentControls.clear();
   entry.allowedDownload = null;
@@ -3718,6 +3844,8 @@ function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, to
 }
 
 function disposeAll() {
+  flushSitePolicyMeta();
+  clearAllDraggedImages();
   clearBrowserOwnerPermissions();
   pendingNavigations.clear();
   for (const entry of Array.from(views.values())) closeEntry(entry);
@@ -3725,6 +3853,7 @@ function disposeAll() {
 }
 
 function releaseWindow(windowInstanceId) {
+  clearDraggedImagesForWindow(windowInstanceId);
   clearBrowserOwnerPermissions(windowInstanceId);
   for (const [key, request] of pendingNavigations) {
     if (request.windowInstanceId === windowInstanceId) pendingNavigations.delete(key);

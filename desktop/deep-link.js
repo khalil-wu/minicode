@@ -22,6 +22,7 @@ const OAUTH_CALLBACK_ALLOWED_PARAMS = new Set([
   "scope",
 ]);
 const MCP_APP_ALLOWED_PARAMS = new Set(["hostId", "pluginId", "conversationId", "view", "tab", "params"]);
+const THREAD_ALLOWED_PARAMS = new Set(["hostId", "browserUrl", "browserTabId", "browserActive", "threadAccess", "prompt"]);
 const PLUGIN_INSTALL_ALLOWED_PARAMS = new Set(["marketplace"]);
 const PLUGIN_LOCAL_ALLOWED_PARAMS = new Set(["marketplacePath", "mode"]);
 const PLUGIN_DETAIL_ALLOWED_PARAMS = new Set(["hostId"]);
@@ -146,7 +147,8 @@ function parseMcpAppRoute(segments, sp, { pluginId: defaultPluginId = null } = {
   const conversationId = parseSingleNonEmptyParam(sp, "conversationId");
   const view = parseSingleNonEmptyParam(sp, "view");
   const tab = parseSingleNonEmptyParam(sp, "tab");
-  if (!hostId.valid || !pluginId.valid || !conversationId.valid || !view.valid || !tab.valid) {
+  const params = parseSingleNonEmptyParam(sp, "params");
+  if (!hostId.valid || !pluginId.valid || !conversationId.valid || !view.valid || !tab.valid || !params.valid) {
     return null;
   }
   const resolvedPluginId = pluginId.value || defaultPluginId || null;
@@ -159,6 +161,7 @@ function parseMcpAppRoute(segments, sp, { pluginId: defaultPluginId = null } = {
     ...(conversationId.value ? { conversationId: conversationId.value } : {}),
     ...(view.value ? { view: view.value } : {}),
     ...(tab.value ? { tab: tab.value } : {}),
+    ...(params.value ? { params: params.value } : {}),
   };
 }
 
@@ -348,6 +351,7 @@ function parseSettingsRoute(segments, sp, hash) {
     };
   }
 
+  if (hasDuplicateParams(sp)) return null;
   const section = segments[0] || "general";
   const subpath = segments.slice(1).join("/");
   const params = {};
@@ -416,6 +420,9 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       const toolName = target.toolName ? String(target.toolName).trim() : "";
       if (!server || !SAFE_SEGMENT_RE.test(server)) return null;
       if (toolName && !SAFE_SEGMENT_RE.test(toolName)) return null;
+      const view = target.view !== undefined ? String(target.view).trim() : "";
+      const tab = target.tab !== undefined ? String(target.tab).trim() : "";
+      const params = target.params !== undefined ? String(target.params).trim() : "";
       return {
         kind: "mcp_app",
         server,
@@ -423,6 +430,9 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
         ...(target.pluginId ? { pluginId: String(target.pluginId).trim() } : {}),
         ...(target.hostId ? { hostId: String(target.hostId).trim() } : {}),
         ...(target.conversationId ? { conversationId: String(target.conversationId).trim() } : {}),
+        ...(view ? { view } : {}),
+        ...(tab ? { tab } : {}),
+        ...(params ? { params } : {}),
       };
     }
     if (target.kind === "file") {
@@ -561,6 +571,7 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       };
     }
     if (host === "threads" && segments[0]) {
+      if (!hasOnlyAllowedParams(sp, THREAD_ALLOWED_PARAMS) || hasDuplicateParams(sp)) return null;
       const browserParams = parseThreadBrowserParams(sp);
       if (!browserParams) return null;
       const threadAccessParam = parseSingleNonEmptyParam(sp, "threadAccess");
@@ -568,13 +579,15 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       if (threadAccessParam.present && !THREAD_ACCESS_ALLOWED.has(threadAccessParam.value)) return null;
       const hostIdParam = parseSingleNonEmptyParam(sp, "hostId");
       if (!hostIdParam.valid) return null;
+      const promptParam = parseSingleNonEmptyParam(sp, "prompt");
+      if (!promptParam.valid) return null;
       return {
         kind: "conversation",
         conversationId: segments[0],
         ...(hostIdParam.value ? { hostId: hostIdParam.value } : {}),
         ...browserParams,
         ...(threadAccessParam.value ? { threadAccess: threadAccessParam.value } : {}),
-        ...(sp.get("prompt") ? { prompt: sp.get("prompt") } : {}),
+        ...(promptParam.value ? { prompt: promptParam.value } : {}),
       };
     }
     if (host === "settings") {
@@ -623,23 +636,30 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
     const conversationId = sp.get("conversation_id") || sp.get("task_id") ||
       (conversationIndex >= 0 ? route[conversationIndex + 1] : "");
     if (conversationId) return { kind: "conversation", conversationId };
+    // Fail closed on unknown or malformed local custom-protocol routes (minicode:// / codex://).
+    return null;
   }
 
   return { kind: "url", url: urlStr };
 }
 
-function isConnectorOAuthCallbackUrl(rawUrl) {
+function isLocalDeepLinkUrl(rawUrl) {
   if (typeof rawUrl !== "string") return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   const lower = trimmed.toLowerCase();
-  if (!lower.startsWith("minicode://") && !lower.startsWith("codex://")) return false;
-  const parsed = normalizeDeepLinkTarget(trimmed);
+  return lower.startsWith("minicode://") || lower.startsWith("codex://");
+}
+
+function isConnectorOAuthCallbackUrl(rawUrl) {
+  if (!isLocalDeepLinkUrl(rawUrl)) return false;
+  const parsed = normalizeDeepLinkTarget(rawUrl.trim());
   return Boolean(parsed && parsed.kind === "connector_oauth_callback");
 }
 
 module.exports = {
   normalizeDeepLinkTarget,
   parseSafeHttpUrl,
+  isLocalDeepLinkUrl,
   isConnectorOAuthCallbackUrl,
 };

@@ -196,3 +196,94 @@ test("cold startup launches main window concurrently with backend readiness and 
   assert.equal(loadCount, 1);
   await ptyManager.killSession(spawned.session_id, "conv-lazy-pty", "win-lazy-pty");
 });
+
+test("W10DW2-01: managed startup locks backend port before window creation, reveals after ready, creates failure surface before destroying failed window, and guards window-all-closed on Windows/Linux", async () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const startupSource = mainSource.match(/async function attemptAppStartup\(source = "startup"\) \{[\s\S]*?\n\}/)[0];
+  const windowAllClosedSource = mainSource.match(/app\.on\("window-all-closed",[\s\S]*?\}\);/)[0];
+
+  // 1) Success path: resolveBackendRuntime locks port before createMainWindow({ deferShow: true }), then revealMainWindow runs after backend ready.
+  const order = [];
+  const lockedRuntime = { apiBaseUrl: "http://127.0.0.1:8009", backendPort: 8009 };
+  let receivedDeferShow = null;
+  let receivedRuntimeArg = null;
+  let revealedWindow = null;
+  const fakeWin = { isDestroyed: () => false, destroy: () => order.push("destroy-main") };
+  const okCtx = {
+    startupRetryInFlight: false, rollbackPreparationInProgress: false, desktopCleanupFailed: false,
+    appendDesktopLog() {}, process: { env: {} }, EMBEDDED_BROWSER_TOKEN: "tok", MANAGE_BACKEND: true,
+    petManager: null, petInitialization: null, generalMaintenance: null, path,
+    popoutWindow: { initialize() {} },
+    appshots: { async initialize() { order.push("appshots"); } },
+    taskPresence: { syncPreferences() {} },
+    dialog: { showErrorBox() {} },
+    app: { isPackaged: false, getPath: () => "fixture-home" }, getAppRoot: () => "fixture-app",
+    createPetManager: () => ({ initialize: async () => {}, restoreMini: async () => {} }),
+    desktopPreferences: { getPreferences: () => ({}) }, startGeneralMaintenance: () => ({ dispose() {} }),
+    backendSidecar: { resetStopRequested() {} },
+    embeddedBrowserBridge: { async start() { order.push("bridge"); return "http://127.0.0.1:43123"; } },
+    resolveBackendRuntime: async () => { order.push("resolve-port"); return lockedRuntime; },
+    launchManagedBackend: async (rt) => { receivedRuntimeArg = rt; order.push("backend"); },
+    windowManager: {
+      createMainWindow: async (opts) => { receivedDeferShow = opts?.deferShow; order.push("create-window"); return fakeWin; },
+      revealMainWindow: (win) => { revealedWindow = win; order.push("reveal-window"); },
+    },
+    serializeError: (e) => ({ message: e.message }),
+    createStartupFailureWindow: async () => { order.push("create-error"); },
+    closeStartupFailureWindow: () => { order.push("close-error"); },
+  };
+  const okStartup = vm.runInNewContext(`${startupSource}\nattemptAppStartup;`, okCtx);
+  assert.equal(await okStartup("cold-start"), true);
+  assert.equal(receivedDeferShow, true);
+  assert.equal(receivedRuntimeArg, lockedRuntime);
+  assert.equal(revealedWindow, fakeWin);
+  assert.ok(order.indexOf("resolve-port") < order.indexOf("create-window"));
+  assert.ok(order.indexOf("backend") < order.indexOf("reveal-window"));
+
+  // 2) Failure path on Windows/Linux: failure window is created BEFORE main window is destroyed, and window-all-closed never calls app.quit() during startupRetryInFlight.
+  for (const platform of ["win32", "linux"]) {
+    const failOrder = [];
+    let quitCalled = 0;
+    let windowAllClosedHandler = null;
+    const failCtx = {
+      startupRetryInFlight: false, rollbackPreparationInProgress: false, appQuitRequested: false, desktopCleanupFailed: false,
+      appendDesktopLog() {}, process: { env: {}, platform }, EMBEDDED_BROWSER_TOKEN: "tok", MANAGE_BACKEND: true,
+      petManager: null, petInitialization: null, generalMaintenance: null, path,
+      popoutWindow: { initialize() {} },
+      appshots: { async initialize() {} },
+      taskPresence: { syncPreferences() {} },
+      dialog: { showErrorBox() {} },
+      app: {
+        isPackaged: false,
+        getPath: () => "fixture-home",
+        on: (ev, fn) => { if (ev === "window-all-closed") windowAllClosedHandler = fn; },
+        quit: () => { quitCalled += 1; },
+      },
+      getAppRoot: () => "fixture-app",
+      createPetManager: () => ({ initialize: async () => {}, restoreMini: async () => {} }),
+      desktopPreferences: { getPreferences: () => ({}) }, startGeneralMaintenance: () => ({ dispose() {} }),
+      backendSidecar: { resetStopRequested() {} },
+      embeddedBrowserBridge: { async start() { return "http://127.0.0.1:43123"; } },
+      resolveBackendRuntime: async () => lockedRuntime,
+      launchManagedBackend: async () => { throw new Error("backend failed"); },
+      windowManager: {
+        createMainWindow: async () => ({
+          isDestroyed: () => false,
+          destroy: () => {
+            failOrder.push("destroy-main");
+            // Simulate Electron emitting window-all-closed if a window disappears during transition.
+            windowAllClosedHandler?.();
+          },
+        }),
+        revealMainWindow: () => { failOrder.push("unexpected-reveal"); },
+      },
+      serializeError: (e) => ({ message: e.message }),
+      createStartupFailureWindow: async () => { failOrder.push("create-failure-window"); },
+      closeStartupFailureWindow: () => {},
+    };
+    const failStartup = vm.runInNewContext(`${windowAllClosedSource}\n${startupSource}\nattemptAppStartup;`, failCtx);
+    assert.equal(await failStartup("cold-start-fail"), false);
+    assert.deepEqual(failOrder, ["create-failure-window", "destroy-main"]);
+    assert.equal(quitCalled, 0);
+  }
+});

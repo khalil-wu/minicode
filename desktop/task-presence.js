@@ -219,15 +219,26 @@ function createTaskPresence({
     const indexed = cachedMenu ?? createIndexedMenu(Menu, buildTrayTemplate());
     const menu = indexed.menu;
     openMenu = indexed;
-    if (typeof menu?.once === "function") {
-      menu.once("menu-will-show", () => {
-        isNativeTrayMenuOpen = true;
-      });
-      menu.once("menu-will-close", () => {
-        if (openMenu === indexed) openMenu = null;
-        isNativeTrayMenuOpen = false;
-        handleNativeTrayMenuClosed();
-      });
+    if (typeof menu?.on === "function" || typeof menu?.once === "function") {
+      if (!indexed._lifecycleAttached) {
+        indexed._lifecycleAttached = true;
+        const onWillShow = () => {
+          isNativeTrayMenuOpen = true;
+        };
+        const onWillClose = () => {
+          if (openMenu === indexed) openMenu = null;
+          isNativeTrayMenuOpen = false;
+          handleNativeTrayMenuClosed();
+        };
+        if (typeof menu.on === "function") {
+          menu.on("menu-will-show", onWillShow);
+          menu.on("menu-will-close", onWillClose);
+        } else {
+          indexed._lifecycleAttached = false;
+          menu.once("menu-will-show", onWillShow);
+          menu.once("menu-will-close", onWillClose);
+        }
+      }
     }
     if (typeof tray.popUpContextMenu === "function") {
       tray.popUpContextMenu(menu);

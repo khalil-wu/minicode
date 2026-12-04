@@ -625,9 +625,17 @@ function releaseWindowResources(record, retry = false) {
   return record.cleanupTask;
 }
 
-async function launchManagedBackend() {
+async function launchManagedBackend(preResolvedRuntime = null) {
+  let reusedRuntime = preResolvedRuntime;
   return backendSidecar.launchBackendSidecar({
-    resolveRuntime: resolveBackendRuntime,
+    resolveRuntime: async () => {
+      if (reusedRuntime) {
+        const locked = reusedRuntime;
+        reusedRuntime = null;
+        return locked;
+      }
+      return resolveBackendRuntime();
+    },
     getRuntime: getBackendRuntimeConfig,
     timeoutMs: BACKEND_STARTUP_TIMEOUT_MS,
   });
@@ -674,7 +682,10 @@ function getRendererAdditionalArguments() {
 // Deep link & menu helpers
 // ---------------------------------------------------------------------------
 
-const { normalizeDeepLinkTarget: parseDeepLinkTarget } = require("./deep-link");
+const {
+  normalizeDeepLinkTarget: parseDeepLinkTarget,
+  isLocalDeepLinkUrl,
+} = require("./deep-link");
 
 function normalizeDeepLinkTarget(target) {
   return parseDeepLinkTarget(target);
@@ -687,7 +698,7 @@ function extractLaunchFileTarget(argv = []) {
     const arg = argv[i];
     if (typeof arg !== "string") continue;
     const trimmed = arg.trim();
-    if (!trimmed || trimmed.startsWith("-") || trimmed.startsWith("minicode://")) continue;
+    if (!trimmed || trimmed.startsWith("-") || isLocalDeepLinkUrl(trimmed)) continue;
     if (i === 1 && /\.c?js$/i.test(trimmed)) continue;
     if (!path.isAbsolute(trimmed)) continue;
     const resolved = path.resolve(trimmed);
@@ -1211,7 +1222,17 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         if (!assigned.has(action)) {
           assigned.add(action);
           item.id = "minicode-shortcut-" + action;
-          if (state?.accelerators) item.accelerator = state.accelerators[action] ?? undefined;
+          if (state?.accelerators) {
+            let nextAccel = state.accelerators[action] ?? undefined;
+            if (process.platform === "darwin" && !overrides.has(action)) {
+              if (action === "browserBack" && typeof nextAccel === "string" && /^Alt\+(?:Arrow)?Left$/i.test(nextAccel.trim())) {
+                nextAccel = "Command+Left";
+              } else if (action === "browserForward" && typeof nextAccel === "string" && /^Alt\+(?:Arrow)?Right$/i.test(nextAccel.trim())) {
+                nextAccel = "Command+Right";
+              }
+            }
+            item.accelerator = nextAccel;
+          }
           if (action === "closeTab" && state?.editorFocused && state.accelerators?.closeEditor) item.accelerator = state.accelerators.closeEditor;
           if (action === "leftSidebar" && state?.editorFocused && state.accelerators?.leftSidebar
             && state.accelerators.leftSidebar === state.accelerators.saveAllFiles) {
@@ -1223,6 +1244,11 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
             item.accelerator = undefined;
           }
           for (const accelerator of (state?.acceleratorBindings?.[action] || []).slice(1)) {
+            if (process.platform === "darwin" && !overrides.has(action)
+              && ((action === "browserBack" && /^Alt\+(?:Arrow)?Left$/i.test(String(accelerator).trim()))
+                || (action === "browserForward" && /^Alt\+(?:Arrow)?Right$/i.test(String(accelerator).trim())))) {
+              continue;
+            }
             if (accelerator === item.accelerator || action === "leftSidebar" && state.editorFocused && state.acceleratorBindings.saveAllFiles.includes(accelerator)) continue;
             if (shouldYieldAccelerator(action, accelerator, true)) continue;
             additionalShortcuts.push({ ...item, id: undefined, accelerator, visible: false, acceleratorWorksWhenHidden: true });
@@ -1622,9 +1648,14 @@ async function attemptAppStartup(source = "startup") {
     process.env.MINICODE_EMBEDDED_BROWSER_TOKEN = EMBEDDED_BROWSER_TOKEN;
     let backendReadyPromise = null;
     if (MANAGE_BACKEND) {
-      // Managed sidecar cold start: overlap backend launch with appshots, pets,
-      // and main window creation so the shell mounts without blocking behind /readyz.
-      backendReadyPromise = launchManagedBackend();
+      // Lock the backend port first so the concurrently warming renderer binds
+      // to the final runtime port without triggering a dynamic-port reload.
+      const preResolvedRuntime = typeof resolveBackendRuntime === "function"
+        ? await resolveBackendRuntime()
+        : null;
+      backendReadyPromise = preResolvedRuntime
+        ? launchManagedBackend(preResolvedRuntime)
+        : launchManagedBackend();
     } else {
       // External backend host: prove host-private peer identity before opening
       // any main window or initializing capture routes against the peer.
@@ -1662,7 +1693,9 @@ async function attemptAppStartup(source = "startup") {
     }
     petInitialization = petManager.initialize();
     const initializedPets = petManager;
-    mainWindowReady = windowManager.createMainWindow();
+    mainWindowReady = MANAGE_BACKEND
+      ? windowManager.createMainWindow({ deferShow: true })
+      : windowManager.createMainWindow();
     const [backendResult, appshotsResult, windowResult] = await Promise.allSettled([
       backendReadyPromise ?? Promise.resolve(),
       appshotsPromise,
@@ -1671,6 +1704,9 @@ async function attemptAppStartup(source = "startup") {
     if (backendResult.status === "rejected") throw backendResult.reason;
     if (appshotsResult.status === "rejected") throw appshotsResult.reason;
     if (windowResult.status === "rejected") throw windowResult.reason;
+    if (MANAGE_BACKEND && typeof windowManager.revealMainWindow === "function") {
+      windowManager.revealMainWindow(windowResult.value);
+    }
     void petInitialization.then(async () => {
       await mainWindowReady;
       if (petManager === initializedPets) return initializedPets.restoreMini();
@@ -1693,10 +1729,10 @@ async function attemptAppStartup(source = "startup") {
     catch (error) { dialog.showErrorBox("Popout Window shortcut", error.message); }
     try { taskPresence.syncPreferences(); }
     catch (error) { appendDesktopLog(`[tray] ${error.message}`); dialog.showErrorBox("MiniCode", error.message); }
-    if (typeof threadCatalogStore !== "undefined" && threadCatalogStore?.syncFromBackend && typeof resolvedApiBaseUrl === "string" && resolvedApiBaseUrl) {
-      void threadCatalogStore.syncFromBackend({
-        apiBaseUrl: resolvedApiBaseUrl,
-        runtimeToken: RUNTIME_TOKEN,
+    if (typeof threadCatalogStore !== "undefined" && threadCatalogStore?.syncFromLocalStorage) {
+      const stateRoot = process.env.MINICODE_STATE_ROOT || app.getPath("userData");
+      void threadCatalogStore.syncFromLocalStorage({
+        dataRoot: stateRoot,
         hostId: "local",
         hostKind: "local",
         displayName: "Local",
@@ -1706,17 +1742,19 @@ async function attemptAppStartup(source = "startup") {
     appendDesktopLog(`[desktop] startup attempt succeeded (${source})`);
     return true;
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendDesktopLog(`[desktop] startup attempt failed (${source}): ${message}`);
+    // Create and show the recovery surface BEFORE destroying any concurrently
+    // opened main window so Windows/Linux never hit a 0-window state and quit.
+    await createStartupFailureWindow(
+      serializeError(error, "MiniCode could not reach the backend or load the app shell."),
+    );
     if (mainWindowReady) {
       const openedWindow = await Promise.resolve(mainWindowReady).catch(() => null);
       if (openedWindow && typeof openedWindow.isDestroyed === "function" && !openedWindow.isDestroyed()) {
         try { openedWindow.destroy(); } catch {}
       }
     }
-    const message = error instanceof Error ? error.message : String(error);
-    appendDesktopLog(`[desktop] startup attempt failed (${source}): ${message}`);
-    await createStartupFailureWindow(
-      serializeError(error, "MiniCode could not reach the backend or load the app shell."),
-    );
     return false;
   } finally {
     startupRetryInFlight = false;
@@ -1728,9 +1766,7 @@ async function attemptAppStartup(source = "startup") {
 // ---------------------------------------------------------------------------
 
 app.on("second-instance", (_event, argv) => {
-  const deepLinks = argv.filter(
-    (arg) => typeof arg === "string" && arg.startsWith("minicode://"),
-  );
+  const deepLinks = argv.filter((arg) => isLocalDeepLinkUrl(arg));
   if (deepLinks.length > 0) {
     for (const deepLink of deepLinks) dispatchDeepLink(deepLink);
   } else {
@@ -1846,7 +1882,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("window-all-closed", () => {
-  if (rollbackPreparationInProgress) return;
+  if (rollbackPreparationInProgress || startupRetryInFlight) return;
   if (appQuitRequested || process.platform !== "darwin") {
     app.quit();
   }

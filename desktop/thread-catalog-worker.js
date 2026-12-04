@@ -588,6 +588,176 @@ function createThreadCatalogEngine({
     return { hosts, threads, dbPath };
   }
 
+  function resolveConversationsDirectory({ dataRoot = "", conversationsDir = "" } = {}) {
+    if (conversationsDir && typeof conversationsDir === "string") {
+      return conversationsDir;
+    }
+    if (!dataRoot || typeof dataRoot !== "string") return "";
+    const directDataConversations = path.join(dataRoot, "data", "conversations");
+    if (fs.existsSync(directDataConversations)) return directDataConversations;
+    const directConversations = path.join(dataRoot, "conversations");
+    if (fs.existsSync(directConversations)) return directConversations;
+    return directDataConversations;
+  }
+
+  function parseTimestampMs(raw, fallbackMs) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+    if (typeof raw === "string" && raw.trim()) {
+      const asNum = Number(raw);
+      if (Number.isFinite(asNum) && asNum > 0) return Math.floor(asNum);
+      const parsed = Date.parse(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+    }
+    return Number.isFinite(fallbackMs) && fallbackMs > 0 ? Math.floor(fallbackMs) : Date.now();
+  }
+
+  function syncFromLocalStorage({
+    dataRoot = "",
+    conversationsDir = "",
+    hostId = "local",
+    hostKind = "local",
+    displayName = "Local",
+  } = {}) {
+    const dir = resolveConversationsDirectory({ dataRoot, conversationsDir });
+    if (!dir || !fs.existsSync(dir)) {
+      return { upserted: 0, removed: 0, scanned: 0, skipped: true, conversationsDir: dir };
+    }
+    let dirEntries;
+    try {
+      dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return { upserted: 0, removed: 0, scanned: 0, skipped: true, conversationsDir: dir };
+    }
+
+    const pinnedIds = new Set();
+    const pinnedPath = path.join(dir, ".pinned-thread-order.json");
+    if (fs.existsSync(pinnedPath)) {
+      try {
+        const pinnedDoc = JSON.parse(fs.readFileSync(pinnedPath, "utf8"));
+        if (Array.isArray(pinnedDoc?.thread_ids)) {
+          for (const id of pinnedDoc.thread_ids) {
+            if (typeof id === "string" && id.trim()) pinnedIds.add(id.trim());
+          }
+        }
+      } catch {
+        // Ignore unreadable pin-order hint file
+      }
+    }
+
+    const manifestIds = new Set();
+    const manifestFiles = [];
+    const legacyMetaFiles = [];
+    for (const dirent of dirEntries) {
+      if (!dirent.isFile()) continue;
+      const name = dirent.name;
+      if (!name || name.startsWith(".")) continue;
+      if (name.endsWith(".manifest.json")) {
+        const id = name.slice(0, -".manifest.json".length);
+        if (id && !id.includes(".")) {
+          manifestIds.add(id);
+          manifestFiles.push({ id, filePath: path.join(dir, name) });
+        }
+      } else if (name.endsWith(".meta.json")) {
+        const stem = name.slice(0, -".meta.json".length);
+        // Skip per-generation checkpoints `<id>.g1.meta.json`; only scan legacy `<id>.meta.json`.
+        if (stem && !stem.includes(".")) {
+          legacyMetaFiles.push({ id: stem, filePath: path.join(dir, name) });
+        }
+      }
+    }
+
+    const entries = [];
+    const deletedIds = [];
+    let scanned = 0;
+
+    const collectRecord = (fallbackId, meta, { deleted = false, readReceipt = null, revision = 0, mtimeMs = 0 } = {}) => {
+      const threadId = String(meta?.id || fallbackId || "").trim();
+      if (!threadId) return;
+      if (deleted) {
+        deletedIds.push(threadId);
+        return;
+      }
+      if (!meta || typeof meta !== "object") return;
+      if (meta.ephemeral === true) return;
+      if (meta.conversation_type && meta.conversation_type !== "main") return;
+      if (typeof meta.parent_conversation_id === "string" && meta.parent_conversation_id.trim()) return;
+
+      const updatedAt = parseTimestampMs(meta.updated_at || meta.content_updated_at, mtimeMs);
+      const createdAt = parseTimestampMs(meta.created_at, updatedAt);
+      const unread = Boolean(
+        meta.has_unread_turn
+        || (readReceipt && typeof readReceipt === "object" && readReceipt.unread === true),
+      );
+      entries.push({
+        threadId,
+        title: String(meta.title || "New chat"),
+        preview: String(meta.summary || meta.compaction_summary || ""),
+        workspaceRoot: String(meta.workspace_root || meta.execution_cwd || ""),
+        projectId: String(meta.project_id || ""),
+        branch: String(meta.git_branch || ""),
+        updatedAt,
+        createdAt,
+        archived: Boolean(meta.archived),
+        pinned: Boolean(meta.pinned || pinnedIds.has(threadId)),
+        unread,
+        metadata: {
+          messageCount: Number(meta.message_count || 0),
+          revision: Number(revision || meta.revision || 0),
+          worktreePath: String(meta.worktree_path || ""),
+          threadSource: String(meta.thread_source || "user"),
+        },
+      });
+    };
+
+    for (const item of manifestFiles) {
+      scanned += 1;
+      try {
+        const stat = fs.statSync(item.filePath);
+        const manifest = JSON.parse(fs.readFileSync(item.filePath, "utf8"));
+        if (!manifest || typeof manifest !== "object") continue;
+        const cid = String(manifest.conversation_id || manifest.metadata?.id || item.id).trim();
+        collectRecord(cid, manifest.metadata, {
+          deleted: manifest.deleted === true,
+          readReceipt: manifest.read_receipt || null,
+          revision: manifest.revision || manifest.current_generation || 0,
+          mtimeMs: stat.mtimeMs,
+        });
+      } catch {
+        // Skip corrupt/partially written manifest file without aborting catalog sync
+      }
+    }
+
+    for (const item of legacyMetaFiles) {
+      if (manifestIds.has(item.id)) continue;
+      scanned += 1;
+      try {
+        const stat = fs.statSync(item.filePath);
+        const meta = JSON.parse(fs.readFileSync(item.filePath, "utf8"));
+        collectRecord(item.id, meta, { mtimeMs: stat.mtimeMs });
+      } catch {
+        // Skip unreadable legacy metadata file
+      }
+    }
+
+    const upsertRes = upsertThreads({
+      hostId,
+      entries,
+      hostKind,
+      displayName,
+    });
+    let removed = 0;
+    for (const deletedId of deletedIds) {
+      removed += removeThread({ hostId, threadId: deletedId }).removed;
+    }
+    return {
+      upserted: upsertRes.upserted,
+      removed,
+      scanned,
+      watermarkUpdatedAt: upsertRes.watermarkUpdatedAt,
+      conversationsDir: dir,
+    };
+  }
+
   function close() {
     if (db) {
       try { db.close(); } catch {}
@@ -619,6 +789,8 @@ function createThreadCatalogEngine({
         return listCatalog(payload);
       case "getBootstrap":
         return getBootstrap(payload);
+      case "syncFromLocalStorage":
+        return syncFromLocalStorage(payload);
       case "close":
         return close();
       default:
@@ -639,6 +811,7 @@ function createThreadCatalogEngine({
     clearActiveTurn,
     listCatalog,
     getBootstrap,
+    syncFromLocalStorage,
     close,
   };
 }

@@ -1023,4 +1023,42 @@ test("W11DESK-06: deep-link.js parses all 6 Codex local protocol route families 
   assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserActive=true"), null);
   assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserTabId=bad%20id"), null);
   assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?threadAccess=root_admin"), null);
+
+  // W10DW2-06: mcp_app preserves view/tab/params (URL and object forms), unknown local routes fail closed,
+  // duplicate/unknown params are rejected in general settings & threads/:id, and codex:// is recognized by second-instance.
+  const { isLocalDeepLinkUrl } = require("./deep-link");
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?view=diff&tab=files&params=%7B%22pr%22%3A1%7D"),
+    {
+      kind: "mcp_app",
+      server: "github",
+      toolName: "list_prs",
+      view: "diff",
+      tab: "files",
+      params: '{"pr":1}',
+    },
+  );
+  assert.deepEqual(
+    normalizeDeepLinkTarget({ kind: "mcp_app", server: "github", toolName: "list_prs", view: "diff", tab: "files", params: '{"pr":1}' }),
+    {
+      kind: "mcp_app",
+      server: "github",
+      toolName: "list_prs",
+      view: "diff",
+      tab: "files",
+      params: '{"pr":1}',
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?params=a&params=b"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://unknown-host/foo/bar"), null);
+  assert.equal(normalizeDeepLinkTarget("codex://unknown-host/foo"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/general?a=1&a=2"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?unknown=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?prompt=a&prompt=b"), null);
+  assert.equal(isLocalDeepLinkUrl("minicode://threads/conv-9"), true);
+  assert.equal(isLocalDeepLinkUrl("codex://threads/wake/conv-9"), true);
+  assert.equal(isLocalDeepLinkUrl("https://example.com"), false);
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /app\.on\("second-instance"[\s\S]*isLocalDeepLinkUrl/);
 });

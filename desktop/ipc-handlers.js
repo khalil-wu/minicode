@@ -1888,13 +1888,31 @@ function registerIpcHandlers() {
     return popupImageContextMenu(Menu, items, position, getWin(event));
   }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
-    const keys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
-    if (!state || Object.keys(state).length !== keys.length + 5 || keys.some(key => typeof state[key] !== "boolean") || typeof state.shortcutRecording !== "boolean" || typeof state.workspaceRoot !== "string"
+    const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
+    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused"];
+    const allowedKeys = new Set([
+      ...requiredBoolKeys,
+      ...optionalBoolKeys,
+      "shortcutRecording",
+      "workspaceRoot",
+      "accelerators",
+      "acceleratorBindings",
+      "shortcutOverrides",
+    ]);
+    const stateKeys = state && typeof state === "object" && !Array.isArray(state) ? Object.keys(state) : null;
+    if (
+      !stateKeys
+      || stateKeys.some(key => !allowedKeys.has(key))
+      || requiredBoolKeys.some(key => typeof state[key] !== "boolean")
+      || optionalBoolKeys.some(key => key in state && typeof state[key] !== "boolean")
+      || typeof state.shortcutRecording !== "boolean"
+      || typeof state.workspaceRoot !== "string"
       || !state.accelerators || typeof state.accelerators !== "object" || Array.isArray(state.accelerators)
       || Object.values(state.accelerators).some(value => value !== null && typeof value !== "string")
       || !state.acceleratorBindings || typeof state.acceleratorBindings !== "object" || Array.isArray(state.acceleratorBindings)
       || Object.values(state.acceleratorBindings).some(value => !Array.isArray(value) || value.some(chord => typeof chord !== "string"))
-      || !Array.isArray(state.shortcutOverrides) || state.shortcutOverrides.some(value => typeof value !== "string")) {
+      || !Array.isArray(state.shortcutOverrides) || state.shortcutOverrides.some(value => typeof value !== "string")
+    ) {
       throw new TypeError("Native menu state requires capability fields, the current accelerator map and its recording state.");
     }
     return setApplicationMenuState(getWin(event), state);

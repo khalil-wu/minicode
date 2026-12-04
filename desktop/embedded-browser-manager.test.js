@@ -1324,22 +1324,52 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
     },
   }), "utf8");
 
-  // Part A: fallback session (no clearData) -> removes only recent cookies/siteData, never unscoped wipe!
+  // Part A: fallback session (no clearData) with real Electron.Cookie fields (NO creationTime/lastAccessTime!)
+  // and real session.cookies.on("changed") sidecar timestamp tracking.
+  const { EventEmitter } = require("node:events");
   const fallbackStorageCalls = [];
-  const removedCookies = [];
-  let cacheCleared = 0;
+  const removedCookiesA = [];
+  let cacheClearedA = 0;
+  const fallbackCookiesEmitter = new EventEmitter();
+  const fallbackCookies = [
+    // Persistent login cookie on the SAME recently visited site, written 2 days ago: MUST survive lastHour clear!
+    { domain: ".new-site.example", name: "old_login_sid", path: "/", secure: true, session: false, value: "v0" },
+    // Recent cookie on new-site.example tracked via cookies.on("changed"): MUST be removed!
+    { domain: ".new-site.example", name: "recent_sid", path: "/", secure: true, session: false, value: "v1" },
+    // Cross-domain SSO cookie tracked via cookies.on("changed") even if not in history: MUST be removed!
+    { domain: ".sso.example", name: "sso_recent", path: "/", secure: true, session: false, value: "v2" },
+    // Persistent cookie on an old site: MUST survive!
+    { domain: ".old-site.example", name: "old_site_sid", path: "/", secure: true, session: false, value: "v3" },
+  ];
   const fallbackSession = {
     clearStorageData: async opts => { fallbackStorageCalls.push(opts); },
-    clearCache: async () => { cacheCleared += 1; },
-    cookies: {
-      get: async () => [
-        { domain: ".old-site.example", name: "old_sid", path: "/", secure: true },
-        { domain: ".new-site.example", name: "new_sid", path: "/", secure: true },
-      ],
-      remove: async (url, name) => { removedCookies.push([url, name]); },
+    clearCache: async () => { cacheClearedA += 1; },
+    cookies: Object.assign(fallbackCookiesEmitter, {
+      get: async () => fallbackCookies,
+      remove: async (url, name) => { removedCookiesA.push([url, name]); },
       flushStore: async () => {},
-    },
+    }),
   };
+  // Pre-seed sidecar policy-meta with the 2-day-old persistent login cookie timestamp.
+  const metaFile = path.join(root, "browser-settings.policy-meta.json");
+  fs.writeFileSync(metaFile, JSON.stringify({
+    originUpdatedAt: {
+      "https://old-site.example": twoDaysAgo,
+      "https://new-site.example": halfHourAgo,
+    },
+    defaultsUpdatedAt: {
+      pdfDocuments: twoDaysAgo,
+      notifications: halfHourAgo,
+    },
+    deviceGrantedAt: {
+      "dev-old": twoDaysAgo,
+      "dev-new": halfHourAgo,
+    },
+    cookieUpdatedAt: {
+      "new-site.example|/|old_login_sid": twoDaysAgo,
+      "old-site.example|/|old_site_sid": twoDaysAgo,
+    },
+  }), "utf8");
 
   function loadManagerWithSession(mockSession) {
     const managerBox = { exports: {} };
@@ -1366,18 +1396,25 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
 
   const managerA = loadManagerWithSession(fallbackSession);
   managerA.init({ browserSettingsPath: settingsFile, browserHistory: history, browserPersonalData: reloadedPersonal, getMainWindows: () => [] });
+  // Emit real Electron cookies "changed" events for the two recently written cookies.
+  fallbackCookiesEmitter.emit("changed", {}, fallbackCookies[1], "explicit", false);
+  fallbackCookiesEmitter.emit("changed", {}, fallbackCookies[2], "explicit", false);
 
   await managerA.clearBrowsingData({
     dataTypes: ["cookies", "siteData", "cache", "formData", "siteSettings"],
     timeRange: "lastHour",
   });
 
-  // Cookies: ONLY recent site removed, older site cookie preserved.
-  assert.deepEqual(removedCookies, [["https://new-site.example/", "new_sid"]]);
+  // Cookies: ONLY the two recently written cookies are removed; same-site 2-day-old login cookie & old-site cookie stay intact!
+  assert.deepEqual(removedCookiesA, [
+    ["https://new-site.example/", "recent_sid"],
+    ["https://sso.example/", "sso_recent"],
+  ]);
   // SiteData: scoped strictly to recent origin, never an unscoped wipe without `origin`.
   assert.equal(fallbackStorageCalls.every(call => typeof call.origin === "string" && call.origin === "https://new-site.example"), true);
   assert.equal(fallbackStorageCalls.length, 1);
-  assert.equal(cacheCleared, 1);
+  // Fallback without session.clearData({ origins }) MUST NOT invoke unscoped global clearCache() for bounded timeRange!
+  assert.equal(cacheClearedA, 0);
   // FormData: Old Contact preserved, Recent Contact deleted.
   assert.deepEqual(reloadedPersonal.listContacts().map(c => c.fullName), ["Old Contact"]);
   // SiteSettings: old origin policy, old device, and old PDF default preserved; recent ones cleared.
@@ -1387,22 +1424,35 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
   assert.equal(policyAfterHour.defaults.pdfDocuments, "download");
   assert.equal(policyAfterHour.defaults.notifications, "ask");
 
-  // Part B: native Chromium session.clearData receives scoped origins + timeRange for bounded window.
+  // Part B: native Electron 43 session.clearData receives ONLY documented options ({ dataTypes, origins }) —
+  // NO undocumented `timeRange` property and NO `"cookies"` bundled into origin-wide wipe!
   const nativeClearDataCalls = [];
+  const nativeRemovedCookies = [];
+  const nativeCookiesEmitter = new EventEmitter();
+  const nativeCookies = [
+    { domain: ".new-site.example", name: "old_login_sid", path: "/", secure: true, session: false, value: "v0" },
+    { domain: ".new-site.example", name: "recent_ephem", path: "/", secure: true, session: true, value: "v1" },
+  ];
   const nativeSession = {
     clearData: async opts => { nativeClearDataCalls.push(opts); },
     clearStorageData: async () => {},
-    cookies: { get: async () => [], remove: async () => {} },
+    cookies: Object.assign(nativeCookiesEmitter, {
+      get: async () => nativeCookies,
+      remove: async (url, name) => { nativeRemovedCookies.push([url, name]); },
+      flushStore: async () => {},
+    }),
   };
   const managerB = loadManagerWithSession(nativeSession);
   managerB.init({ browserSettingsPath: settingsFile, browserHistory: history, browserPersonalData: reloadedPersonal, getMainWindows: () => [] });
   await managerB.clearBrowsingData({ dataTypes: ["cookies", "siteData", "cache"], timeRange: "lastHour" });
   assert.equal(nativeClearDataCalls.length, 1);
   assert.deepEqual(Array.from(nativeClearDataCalls[0].origins), ["https://new-site.example"]);
-  assert.equal(nativeClearDataCalls[0].timeRange, "lastHour");
-  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cookies"), true);
+  assert.equal("timeRange" in nativeClearDataCalls[0], false);
+  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cookies"), false);
+  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cache"), true);
+  assert.deepEqual(nativeRemovedCookies, [["https://new-site.example/", "recent_ephem"]]);
 
-  // Part C: allTime clears remaining historical contacts, siteSettings, and runs unscoped clearData.
+  // Part C: allTime clears remaining historical contacts, siteSettings, and runs unscoped clearData (including cookies).
   await managerB.clearBrowsingData({ dataTypes: ["cookies", "formData", "siteSettings"], timeRange: "allTime" });
   assert.equal(reloadedPersonal.listContacts().length, 0);
   assert.equal(reloadedPersonal.listPasswords().items.length, 1);
@@ -1411,6 +1461,125 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
   assert.equal(managerB.getSitePolicy().defaults.pdfDocuments, "open-in-browser");
   assert.equal(nativeClearDataCalls.length, 2);
   assert.equal("origins" in nativeClearDataCalls[1], false);
+  assert.equal(nativeClearDataCalls[1].dataTypes.includes("cookies"), true);
+  managerA.disposeAll();
+  managerB.disposeAll();
+});
+
+test("W10DW2-05: closing a tab, releasing a window, or disposeAll clears activeDraggedImagesByOwnerWebContentsId and pending timers without leaking buffers", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-drag-cleanup-"));
+  const ipcHandlers = new Map();
+  let nextContentsId = 900;
+  let lastCreatedContents = null;
+
+  const mockGuestSession = {
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setCertificateVerifyProc() {},
+    setSpellCheckerLanguages() {},
+    on() {},
+    webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {}, onHeadersReceived() {}, onCompleted() {}, onErrorOccurred() {} },
+  };
+
+  class MockWebContents extends EventEmitter {
+    constructor() {
+      super();
+      this.id = nextContentsId++;
+      this.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+      this.debugger = { isAttached: () => false, on() {}, removeListener() {}, attach() {}, detach() {} };
+      this.session = mockGuestSession;
+      lastCreatedContents = this;
+    }
+    isDestroyed() { return false; }
+    isLoading() { return false; }
+    getURL() { return "https://images.example/"; }
+    getTitle() { return "Images"; }
+    getZoomFactor() { return 1; }
+    setZoomFactor() {}
+    setAudioMuted() {}
+    setWindowOpenHandler() {}
+    loadURL() { return Promise.resolve(); }
+    setBackgroundThrottling() {}
+    destroy() {}
+    close() {}
+  }
+
+  class MockWebContentsView {
+    constructor() { this.webContents = new MockWebContents(); }
+    setBounds() {}
+    setVisible() {}
+    setBackgroundColor() {}
+  }
+
+  const fakeWin = {
+    isDestroyed: () => false,
+    getContentBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    on() {},
+    removeListener() {},
+    contentView: { addChildView() {}, removeChildView() {} },
+    webContents: { id: 5001, send() {}, getZoomFactor: () => 1 },
+  };
+
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox, exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename), __filename: managerFilename, process, console, URL, Buffer, AbortController, Date, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: MockWebContentsView,
+          app: { getPath: () => root, getLocale: () => "en-US" },
+          dialog: {},
+          Menu: {},
+          shell: {},
+          ipcMain: {
+            on: (ch, fn) => ipcHandlers.set(ch, fn),
+            listenerCount: ch => (ipcHandlers.has(ch) ? 1 : 0),
+          },
+          session: { fromPartition: () => mockGuestSession },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+
+  const manager = managerBox.exports;
+  manager.init({
+    browserSettingsPath: path.join(root, "browser-settings.json"),
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  const sampleDataUrl = `data:image/png;base64,${Buffer.from("fake-png-bytes").toString("base64")}`;
+
+  // 1) Closing the tab while a drag (or grace timer) is active clears the cached image immediately.
+  await manager.create({ id: "manual_drag_1", url: "https://images.example/", conversation_id: "conv-d1", window_instance_id: "win-d1" });
+  const guest1 = lastCreatedContents;
+  assert.equal(manager.handleImageDragStarted({ sender: guest1 }, { url: "https://images.example/pic.png", dataUrl: sampleDataUrl }), true);
+  assert.ok(manager.readDraggedImageForOwner(fakeWin.webContents.id, "https://images.example/pic.png"));
+  manager.close({ id: "manual_drag_1", conversation_id: "conv-d1", window_instance_id: "win-d1" });
+  assert.equal(manager.readDraggedImageForOwner(fakeWin.webContents.id, "https://images.example/pic.png"), null);
+
+  // 2) Releasing the owning window after dragend (during 2s grace timer) clears the record and cancels the timer.
+  await manager.create({ id: "manual_drag_2", url: "https://images.example/", conversation_id: "conv-d2", window_instance_id: "win-d2" });
+  const guest2 = lastCreatedContents;
+  assert.equal(manager.handleImageDragStarted({ sender: guest2 }, { url: "https://images.example/pic2.png", dataUrl: sampleDataUrl }), true);
+  assert.equal(manager.handleImageDragEnded({ sender: guest2 }), true);
+  assert.ok(manager.readDraggedImageForOwner(fakeWin.webContents.id, "https://images.example/pic2.png"));
+  manager.releaseWindow("win-d2");
+  assert.equal(manager.readDraggedImageForOwner(fakeWin.webContents.id, "https://images.example/pic2.png"), null);
+
+  // 3) disposeAll clears any remaining active drag state.
+  await manager.create({ id: "manual_drag_3", url: "https://images.example/", conversation_id: "conv-d3", window_instance_id: "win-d3" });
+  const guest3 = lastCreatedContents;
+  assert.equal(manager.handleImageDragStarted({ sender: guest3 }, { url: "https://images.example/pic3.png", dataUrl: sampleDataUrl }), true);
+  manager.disposeAll();
+  assert.equal(manager.readDraggedImageForOwner(fakeWin.webContents.id, "https://images.example/pic3.png"), null);
 });
 
 test("W11DESK-06: embedded browser main-frame will-navigate and will-redirect intercept minicode://connector/oauth_callback into deep-link queue without error", async () => {

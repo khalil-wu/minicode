@@ -592,3 +592,104 @@ test("A11Y-01: browser back/forward never hijack Alt+Left/Right outside browser 
   assert.equal(winView.find(item => item.id === "minicode-shortcut-bottomPanel").accelerator, undefined);
   assert.equal(winView.find(item => item.label === "Browser").submenu.find(item => item.id === "minicode-shortcut-browserTab").accelerator, undefined);
 });
+
+test("W10DW2-02: minicode:menu:setState IPC accepts optional terminalFocused/editableFocused/textInputFocused, rejects invalid types/unknown keys, and macOS protects default browserBack/Forward from Alt+Left/Right overwrite", async () => {
+  const security = require("./security");
+  const mac = applicationMenuHarness("en-US", "darwin");
+  mac.setBrowser(true);
+
+  const asyncHandlers = new Map();
+  const mainFrame = { routingId: 1 };
+  const webContents = Object.assign(mac.owner.webContents, { id: 55, mainFrame, isDestroyed: () => false, getURL: () => "http://127.0.0.1:5173/" });
+  const ipcWin = mac.owner;
+  const ipcFile = require.resolve("./ipc-handlers");
+  const ipcBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(ipcFile, "utf8"), {
+    module: ipcBox,
+    exports: ipcBox.exports,
+    __dirname: path.dirname(ipcFile),
+    __filename: ipcFile,
+    require: name => name === "electron" ? {
+      app: { getPath: () => "/tmp", getLocale: () => "en-US", getVersion: () => "0.0.0" },
+      dialog: {},
+      ipcMain: { handle: (ch, fn) => asyncHandlers.set(ch, fn), on: () => {} },
+      BrowserWindow: { fromWebContents: () => ipcWin },
+      shell: {},
+      nativeImage: { createFromPath: () => ({ isEmpty: () => true }), createFromDataURL: () => ({ isEmpty: () => true }) },
+    } : require(name),
+    process,
+    console,
+    Buffer,
+    URL,
+    setTimeout,
+    clearTimeout,
+  }, { filename: ipcFile });
+
+  ipcBox.exports.init({
+    setApplicationMenuState: (win, state) => mac.setApplicationMenuState(win, state),
+    getWindowForSender: () => ipcWin,
+    getWindowRecord: () => ({ remoteHostId: null, windowInstanceId: "w-menu", runtime: {} }),
+    getMainWindows: () => [ipcWin],
+    isMainWindow: () => true,
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    appendDesktopLog: () => {},
+    desktopPreferences: { getPreferences: () => ({}) },
+    security: {
+      assertWindowSender: () => {},
+      assertIpcCapability: ch => security.assertIpcCapability(ch, { logger: () => {} }),
+      assertTrustedPath: p => p,
+      assertReadablePath: p => p,
+    },
+  });
+  ipcBox.exports.registerIpcHandlers();
+  const setStateHandler = asyncHandlers.get("minicode:menu:setState");
+  assert.equal(typeof setStateHandler, "function");
+
+  const baseState = {
+    terminalEnabled: true,
+    bottomPanelToggleEnabled: true,
+    newProjectEnabled: true,
+    editorFocused: false,
+    imagePreviewOpen: false,
+    shortcutRecording: false,
+    workspaceRoot: "/tmp/ws",
+    accelerators: { browserBack: "Alt+Left", browserForward: "Alt+Right" },
+    acceleratorBindings: { browserBack: ["Alt+Left"], browserForward: ["Alt+Right"] },
+    shortcutOverrides: [],
+  };
+
+  // 1) Through real IPC, macOS protects un-overridden browserBack/Forward from being overwritten back to Alt+Left/Right.
+  await setStateHandler({ sender: webContents, senderFrame: mainFrame }, baseState);
+  assert.equal(submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserBack").accelerator, "Command+Left");
+  assert.equal(submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserForward").accelerator, "Command+Right");
+
+  // 2) Optional focus fields (terminalFocused, editableFocused, textInputFocused) pass IPC validation and yield browserBack/Forward.
+  await setStateHandler({ sender: webContents, senderFrame: mainFrame }, {
+    ...baseState,
+    terminalFocused: false,
+    editableFocused: true,
+    textInputFocused: true,
+  });
+  assert.equal(submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserBack").accelerator, undefined);
+  assert.equal(submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserForward").accelerator, undefined);
+
+  // 3) Explicit user override on macOS is still respected when editableFocused is false.
+  await setStateHandler({ sender: webContents, senderFrame: mainFrame }, {
+    ...baseState,
+    accelerators: { browserBack: "Alt+Left", browserForward: "Command+Right" },
+    shortcutOverrides: ["browserBack"],
+    terminalFocused: false,
+    editableFocused: false,
+  });
+  assert.equal(submenu(mac, "view").find(item => item.id === "minicode-shortcut-browserBack").accelerator, "Alt+Left");
+
+  // 4) Unknown keys and non-boolean optional focus flags are strictly rejected with TypeError.
+  assert.throws(
+    () => setStateHandler({ sender: webContents, senderFrame: mainFrame }, { ...baseState, terminalFocused: "yes" }),
+    { name: "TypeError", message: /Native menu state requires capability fields/ },
+  );
+  assert.throws(
+    () => setStateHandler({ sender: webContents, senderFrame: mainFrame }, { ...baseState, injectedFlag: true }),
+    { name: "TypeError", message: /Native menu state requires capability fields/ },
+  );
+});

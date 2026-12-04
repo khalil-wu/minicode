@@ -319,6 +319,13 @@ test("W11DESK-01: macOS mouse-down debounce, usageLimits section, in-place open-
   tray.emit("click");
   assert.equal(tray.popups.length, 1);
 
+  // W10DW2-07: repeatedly popping up the reused cachedMenu never accumulates duplicate menu-will-show/close listeners.
+  for (let i = 0; i < 4; i += 1) {
+    tray.emit("right-click");
+  }
+  assert.equal(openMenu.listenerCount("menu-will-show"), 1);
+  assert.equal(openMenu.listenerCount("menu-will-close"), 1);
+
   // Verify end-to-end IPC + security capability + preload bridge for minicode:taskPresence:updateThreadTitle.
   const security = require("./security");
   assert.equal(security.IPC_CAPABILITIES.has("minicode:taskPresence:updateThreadTitle"), true);
