@@ -5645,6 +5645,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         workspace_root=authoritative_workspace,
                         conversation_id=tid,
                         token_budget=int(getattr(getattr(cfg, "token_budget", None), "total", 0) or 0),
+                        settings=cfg.memories,
                     )
                     if owns_llm and memory_llm is not None:
                         close_fn = getattr(memory_llm, "aclose", None)

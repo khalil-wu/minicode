@@ -138,11 +138,16 @@ def _responses_function_call_output_item(message: LLMMessage) -> dict[str, Any]:
     """
     call_id = str(message.tool_call_id or "")
     if message.content_kind == "code_mode.notify":
+        call_label = f" ({call_id})" if call_id else ""
         return {
-            "type": "custom_tool_call_output",
-            "call_id": call_id,
-            "name": message.name or "tool_exec",
-            "output": str(message.content or ""),
+            "type": "message",
+            "role": "user",
+            "content": [
+                {
+                    "type": "input_text",
+                    "text": f"[code_mode notify{call_label}]\n{str(message.content or '')}",
+                }
+            ],
         }
     if message.tool_search_output is not None:
         return {"type": "tool_search_output", "call_id": call_id,

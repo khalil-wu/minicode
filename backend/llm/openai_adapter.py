@@ -830,9 +830,12 @@ def _openai_chat_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
 
         accepting_leading_instructions = False
         if role == "tool" and message.content_kind == "code_mode.notify":
-            chat_messages.append({
+            # Defer notify messages until after every contiguous role="tool" result
+            # so assistant(tool_calls) is always followed immediately by its tool outputs.
+            call_label = f" ({message.tool_call_id})" if message.tool_call_id else ""
+            tool_images.append({
                 "role": "user",
-                "content": f"[code_mode notify ({message.tool_call_id or ''})]\n{message.content}",
+                "content": f"[code_mode notify{call_label}]\n{message.content}",
             })
             continue
         chat_messages.append(message.to_openai_message())
@@ -5912,14 +5915,21 @@ class OpenAIAdapter(LLMAdapter):
         self.validate_context(messages)
         result: list[dict[str, Any]] = []
         custom_call_ids: set[str] = set()
+        deferred_tool_notes: list[dict[str, Any]] = []
         for msg in messages:
             windows = native_compaction_windows(msg)
             if windows:
+                if deferred_tool_notes:
+                    result.extend(deferred_tool_notes)
+                    deferred_tool_notes.clear()
                 for window in windows:
                     result.extend(window["output"])
                     custom_call_ids.update(item["call_id"] for item in window["output"] if item["type"] == "custom_tool_call")
                 continue
             role = str(msg.role or "").strip().lower()
+            if role != "tool" and deferred_tool_notes:
+                result.extend(deferred_tool_notes)
+                deferred_tool_notes.clear()
             if role == "system":
                 continue
             elif role == "developer":
@@ -6022,11 +6032,19 @@ class OpenAIAdapter(LLMAdapter):
                             result.append(_responses_function_call_input_item(tc))
             elif role == "tool":
                 output_item = _responses_function_call_output_item(msg)
+                if msg.content_kind == "code_mode.notify":
+                    # Emit code_mode notifications as user messages after the
+                    # contiguous tool outputs so Responses never sees a mismatched
+                    # or duplicate custom_tool_call_output for a function_call.
+                    deferred_tool_notes.append(output_item)
+                    continue
                 if msg.tool_call_id in custom_call_ids:
                     output_item["type"] = "custom_tool_call_output"
                     output_item.pop("status", None)
                 result.append(output_item)
 
+        if deferred_tool_notes:
+            result.extend(deferred_tool_notes)
         return prepare_content_item_kinds(result, enabled=self._content_item_kinds_enabled)
 
     def _responses_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -3714,6 +3714,7 @@ def _schedule_long_term_memory_forgetting(
                 getattr(getattr(session.config, "token_budget", None), "total", 0)
                 or 0
             ),
+            settings=config.memories,
         )
         from backend.ws.agent_runner import _lease_session_llm_for_task
 

@@ -348,18 +348,22 @@ class GuardianAsyncService:
         scores = policy.mode(scope) == "adaptive"
         if scores and scope == "shell" and policy.sandboxed_exec_commands is False and tc.name == "run_command":
             scores = tc.arguments.get("with_escalated_permissions") is True
-        if not scores and policy.unscored_action == "ignore":
-            return
         is_js_execution = (
             scope == "computer_use"
             and isinstance(tool, MCPToolProxy)
             and tool._tool_def.name == "js"
         )
+        # Count JS execution attempts even when policy disables background scoring
+        # or unscored_action ignores the observation (codex observation.rs:84-87).
+        if is_js_execution:
+            self.progress.observe_js_execution()
+        if not scores and policy.unscored_action == "ignore":
+            return
         index = self.progress.observe(
             tc.id,
             wrapper=wrapper,
             parent_wrapper_call_id=source.parent_call_id if source.kind == "code_mode" else None,
-            is_js_execution=is_js_execution,
+            is_js_execution=False,
         )
         if not scores:
             if policy.unscored_action == "invalidate_score" or tc.arguments.get("sandbox_permissions") == "with_additional_permissions":
@@ -373,7 +377,7 @@ class GuardianAsyncService:
         requirements = execution.config.config_layer_stack.requirements if execution.config.config_layer_stack is not None else None
         model_required = requirements is not None and execution.model_info is not None and requirements.auto_review_required_for_model(execution.model_info.id)
         if model_required and not (scope == "computer_use" and policy.allows_initial_cua_call):
-            self.progress.score = None
+            self.progress.clear_score()
             return
         sampled_at = time.time_ns()
         try:
@@ -419,7 +423,12 @@ class GuardianAsyncService:
         comparison_enabled = context.model_execution.config.feature_flags.enabled("guardianv2_decisions_comparison")
         comparison_reason = "not_initialized"
         superseded = False
+        pending = self.progress.pending_score(index, config.max_tool_call_lag)
         try:
+            if pending.is_expired():
+                superseded = True
+                self.audit.append({"call_id": call_id, "status": "superseded", "sampled_at": sampled_at})
+                return
             execution = context.model_execution
             checkpoint = select_async_parent_checkpoint(evidence, config, sampler, execution.model_info)
             permissions = GuardianPermissionEvidence.from_context(context, environment_id=context.environment_id)
@@ -431,7 +440,19 @@ class GuardianAsyncService:
                 reservation.submit(ConversationRequest(
                     CollectedAsyncEvidence(evidence, action, permissions, config, reviews, images, checkpoint is not None),
                     instructions, checkpoint, context, authorization, config.conversation_token_limit, ready))
-                result = await ready
+                expiry_task = asyncio.create_task(pending.expired())
+                try:
+                    done, _ = await asyncio.wait({ready, expiry_task}, return_when=asyncio.FIRST_COMPLETED)
+                    if expiry_task in done and not ready.done():
+                        ready.cancel()
+                        superseded = True
+                        self.audit.append({"call_id": call_id, "status": "superseded", "sampled_at": sampled_at})
+                        return
+                    result = await ready
+                finally:
+                    if not expiry_task.done():
+                        expiry_task.cancel()
+                        await asyncio.gather(expiry_task, return_exceptions=True)
             else:
                 items = build_async_evidence(evidence, action, permissions, config, reviews, loaded_checkpoint=checkpoint is not None)
                 if images:
@@ -446,9 +467,27 @@ class GuardianAsyncService:
                     decisions_task = decisions.spawn(instructions, items, checkpoint=checkpoint,
                         max_input_tokens=sampler.max_input_tokens, unsupported=unsupported)
                 started = time.monotonic()
-                result = await sampler.sample(items, instructions=instructions,
-                    context=context, parent_compaction=checkpoint, reasoning_effort=config.reasoning_effort)
+                sample_task = asyncio.create_task(sampler.sample(items, instructions=instructions,
+                    context=context, parent_compaction=checkpoint, reasoning_effort=config.reasoning_effort))
+                expiry_task = asyncio.create_task(pending.expired())
+                try:
+                    done, _ = await asyncio.wait({sample_task, expiry_task}, return_when=asyncio.FIRST_COMPLETED)
+                    if expiry_task in done and not sample_task.done():
+                        sample_task.cancel()
+                        await asyncio.gather(sample_task, return_exceptions=True)
+                        superseded = True
+                        self.audit.append({"call_id": call_id, "status": "superseded", "sampled_at": sampled_at})
+                        return
+                    result = await sample_task
+                finally:
+                    if not expiry_task.done():
+                        expiry_task.cancel()
+                        await asyncio.gather(expiry_task, return_exceptions=True)
                 response_duration = int((time.monotonic() - started) * 1000)
+            if pending.is_expired():
+                superseded = True
+                self.audit.append({"call_id": call_id, "status": "superseded", "sampled_at": sampled_at})
+                return
             if result not in {"high", "low"}:
                 raise GuardianSamplingError("invalid_classification", "invalid Guardian V2 classification")
             current = self.context_source()
@@ -545,8 +584,15 @@ class GuardianAsyncService:
         initial_cua = (scope == "computer_use" and policy.allows_initial_cua_call and action.payload["tool_name"] == "js"
             and action.payload["server"] in {"node_repl", "cua_repl"} and cached.js_executions == 1)
         authorization = ScoreAuthorization.capture(evidence, context)
-        if cached.oversized or not initial_cua and (not authorization.local[1] or cached.lag > config.max_tool_call_lag
-            or cached.has_unscored_failure or cached.action_risk is None or not cached.action_risk < config.review_threshold or cached.authorization != authorization):
+        if cached.oversized or not initial_cua and (
+            not authorization.local[1]
+            or cached.lag > config.max_tool_call_lag
+            or cached.has_unscored_failure
+            or cached.action_risk is None
+            or not cached.action_risk < config.review_threshold
+            or cached.authorization != authorization
+            or (bool(action.call_id) and not cached.score_at_or_before_action)
+        ):
             return None
         self.audit.append({"call_id": action.call_id, "status": "approved", "reason": "initial_cua_call" if initial_cua else "low_risk"})
         return GuardianReceipt(uuid4().hex, action.request_digest, action.policy_identity, action.turn_id, action.environment_id, "approved",

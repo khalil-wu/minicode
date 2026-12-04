@@ -4263,28 +4263,24 @@ class ContextBuilder:
         ids = {call.id for call in message.tool_calls}
         tail = self._history[index + 1:]
         results: dict[str, LLMMessage] = {}
-        result_positions: dict[str, int] = {}
-        for pos, item in enumerate(tail):
-            if item.role == "tool" and item.tool_call_id in ids and item.content_kind != "code_mode.notify":
-                results[item.tool_call_id] = item
-                result_positions[item.tool_call_id] = pos
-        prior_notifications: dict[str, list[LLMMessage]] = {call.id: [] for call in message.tool_calls}
+        notifications: list[LLMMessage] = []
         placed_ids: set[int] = set()
-        for pos, item in enumerate(tail):
-            if (
-                item.role == "tool"
-                and item.content_kind == "code_mode.notify"
-                and item.tool_call_id in result_positions
-                and pos < result_positions[item.tool_call_id]
-            ):
-                prior_notifications[item.tool_call_id].append(item)
-                placed_ids.add(id(item))
+        for item in tail:
+            if item.role == "tool" and item.tool_call_id in ids:
+                if item.content_kind == "code_mode.notify":
+                    notifications.append(item)
+                    placed_ids.add(id(item))
+                else:
+                    results[item.tool_call_id] = item
         ordered_results: list[LLMMessage] = []
         for call in message.tool_calls:
             if call.id in results:
-                ordered_results.extend(prior_notifications.get(call.id, ()))
                 ordered_results.append(results[call.id])
                 placed_ids.add(id(results[call.id]))
+        # Place code_mode.notify items strictly AFTER all matched tool results
+        # so OpenAI Chat / Anthropic / Responses never see a user/notify item
+        # interleaved between assistant(tool_calls) and its tool outputs.
+        ordered_results.extend(notifications)
         remainder = [item for item in tail if id(item) not in placed_ids]
         self._history[index + 1:] = ordered_results + remainder
         self._history_store.rebuild_token_cache(changed_from=index + 1)

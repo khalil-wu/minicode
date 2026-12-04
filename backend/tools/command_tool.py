@@ -167,6 +167,78 @@ def _with_network_approval_context(policy, context):
     return replace(policy, network_approval_factory=register)
 
 
+def _rebase_intercepted_patch_for_context(
+    patch_text: str,
+    *,
+    cd_dir: str | None,
+    effective_cwd: str,
+    context: ToolExecutionContext | None,
+) -> str:
+    """Rebase intercepted shell apply_patch paths against cwd + optional cd_dir
+    WITHOUT ever modifying ``context.workspace_root``.
+    """
+    from backend.tools.apply_patch_parser import rebase_patch_paths
+
+    scope = (
+        getattr(context, "environment_scope", None)
+        or (
+            context.permission.environment_scope
+            if getattr(context, "permission", None) is not None
+            else None
+        )
+    )
+    if context is not None and (getattr(context, "turn_environment", None) is not None or scope is not None):
+        if scope is None:
+            return patch_text
+        from backend.workspace.executor_paths import ExecutorPath
+
+        base_path = scope.resolve_path(effective_cwd or scope.cwd_uri)
+        if cd_dir:
+            base_path = ExecutorPath.resolve(
+                cd_dir,
+                cwd_uri=base_path.uri,
+                platform_os=scope.platform_os,
+                user_home_uri=scope.user_home_uri,
+            )
+
+        def _resolve_remote(raw_path: str) -> str:
+            target = ExecutorPath.resolve(
+                raw_path,
+                cwd_uri=base_path.uri,
+                platform_os=scope.platform_os,
+                user_home_uri=scope.user_home_uri,
+            )
+            return target.uri
+
+        return rebase_patch_paths(patch_text, _resolve_remote)
+
+    workspace_root = (
+        Path(context.workspace_root).expanduser().resolve(strict=False)
+        if context is not None and context.workspace_root is not None
+        else None
+    )
+    base_dir = Path(effective_cwd).expanduser()
+    if not base_dir.is_absolute():
+        base_dir = ((workspace_root / base_dir) if workspace_root is not None else base_dir).resolve(strict=False)
+    else:
+        base_dir = base_dir.resolve(strict=False)
+    if cd_dir:
+        cd_path = Path(cd_dir).expanduser()
+        base_dir = (cd_path if cd_path.is_absolute() else (base_dir / cd_path)).resolve(strict=False)
+
+    def _resolve_local(raw_path: str) -> str:
+        candidate = Path(raw_path).expanduser()
+        resolved = (candidate if candidate.is_absolute() else (base_dir / candidate)).resolve(strict=False)
+        if workspace_root is not None:
+            try:
+                return str(resolved.relative_to(workspace_root))
+            except ValueError:
+                return str(resolved)
+        return str(resolved)
+
+    return rebase_patch_paths(patch_text, _resolve_local)
+
+
 class RunCommandTool(BaseTool):
     """Execute shell commands."""
 
@@ -319,6 +391,39 @@ class RunCommandTool(BaseTool):
 
     def check_permission(self, args=None, context=None):
         """The final native requirement owns shell approval routing."""
+        command = str((args or {}).get("command") or "")
+        if command:
+            from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
+
+            try:
+                intercepted = extract_intercepted_apply_patch(command)
+            except ApplyPatchError:
+                intercepted = None
+            if intercepted is not None:
+                if context is not None and context.mode == "plan":
+                    return PermissionLevel.ALWAYS_DENY
+                patch_text, cd_dir = intercepted
+                if context is not None:
+                    rebased = _rebase_intercepted_patch_for_context(
+                        patch_text,
+                        cd_dir=cd_dir,
+                        effective_cwd=str(
+                            context.captured_exec_policy.command.cwd
+                            if getattr(context, "captured_exec_policy", None) is not None
+                            else ((args or {}).get("cwd") or context.workspace_root or ".")
+                        ),
+                        context=context,
+                    )
+                    from backend.tools.apply_patch import ApplyPatchTool
+
+                    patch_tool = ApplyPatchTool()
+                    patch_level = patch_tool.check_permission({"patch": rebased}, context=context)
+                    if patch_level is not None:
+                        return patch_level
+                    if context.mode not in {"bypass", "auto", "accept_edits"} and context.approval_policy != "never":
+                        return PermissionLevel.DIFF_REVIEW
+                    if context.strict_auto_review:
+                        return PermissionLevel.CONFIRM
         native = context.captured_exec_policy if context is not None else None
         if native is not None:
             return {"skip": PermissionLevel.AUTO, "needs_approval": PermissionLevel.CONFIRM,
@@ -557,9 +662,9 @@ class RunCommandTool(BaseTool):
         base_policy = native.command.policy
         if escalated and not base_policy.allow_unsandboxed_commands:
             return self._error_result("Managed sandbox policy does not allow this command to run outside the sandbox.")
-        # Codex parity (apply_patch.rs:423-449): transparently intercept direct shell
-        # invocations of apply_patch/applypatch so file changes flow through ApplyPatchTool
-        # diff tracking and optimistic hash accounting.
+        # Codex parity (apply_patch.rs:423-476): transparently intercept direct shell
+        # invocations of apply_patch/applypatch while strictly preserving workspace
+        # isolation, OS sandbox write boundaries, and file-edit approval policy.
         from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
 
         try:
@@ -568,16 +673,17 @@ class RunCommandTool(BaseTool):
             return self._error_result(f"apply_patch verification failed: {exc}")
         if intercepted is not None:
             patch_text, cd_dir = intercepted
-            from backend.tools.apply_patch import ApplyPatchTool
-
-            patch_context = context
-            if patch_context is not None and patch_context.turn_environment is None:
-                target_root = Path(effective_cwd)
-                if cd_dir:
-                    candidate = Path(cd_dir).expanduser()
-                    target_root = candidate.resolve() if candidate.is_absolute() else (target_root / candidate).resolve()
-                patch_context = replace(patch_context, workspace_root=target_root)
-            return await ApplyPatchTool().execute({"patch": patch_text}, context=patch_context)
+            return await self._execute_intercepted_apply_patch(
+                patch_text=patch_text,
+                cd_dir=cd_dir,
+                effective_cwd=effective_cwd,
+                base_policy=base_policy,
+                resolved_profile=native.command.resolved_profile,
+                escalated=escalated,
+                approved=approved,
+                expected_hashes=args.get("_expected_hashes") if isinstance(args.get("_expected_hashes"), dict) else None,
+                context=context,
+            )
         background_manager = self._resolve_background_manager(context)
 
         if run_in_background:
@@ -616,6 +722,115 @@ class RunCommandTool(BaseTool):
             shell=shell, login=login, tty=tty,
             original_tool_args=args,
         )
+
+    async def _execute_intercepted_apply_patch(
+        self,
+        *,
+        patch_text: str,
+        cd_dir: str | None,
+        effective_cwd: str,
+        base_policy: Any,
+        resolved_profile: Any,
+        escalated: bool,
+        approved: bool,
+        expected_hashes: dict[str, str] | None,
+        context: ToolExecutionContext | None,
+    ) -> ToolResult:
+        """Apply an intercepted shell apply_patch strictly inside workspace, OS sandbox, and approval bounds."""
+        from backend.permissions.grants import current_granted_permissions, permission_profile_allows_path
+        from backend.sandbox.policy import FileSystemAccessMode, SandboxEnforcement
+        from backend.tools.apply_patch import ApplyPatchTool
+        from backend.tools.apply_patch_parser import ApplyPatchError, patch_target_paths
+        from backend.tools.path_resolution import _is_bypass_mode
+
+        if context is not None and context.permission.mode == "plan":
+            return self._error_result("apply_patch is not allowed in plan mode.")
+
+        try:
+            rebased_patch = _rebase_intercepted_patch_for_context(
+                patch_text,
+                cd_dir=cd_dir,
+                effective_cwd=effective_cwd,
+                context=context,
+            )
+            target_paths = patch_target_paths(rebased_patch)
+        except (ApplyPatchError, ValueError) as exc:
+            return self._error_result(f"apply_patch verification failed: {exc}")
+
+        # 1. Defense-in-depth approval check: sandboxed command auto-allow must
+        # never bypass file-edit approval policy for unsandboxed host patch writes.
+        if context is not None and not approved:
+            permission = context.permission
+            auto_edit_mode = (
+                _is_bypass_mode(context)
+                or permission.mode in {"auto", "accept_edits"}
+                or permission.approval_policy == "never"
+            )
+            granted_all = bool(target_paths) and all(
+                permission_profile_allows_path(
+                    current_granted_permissions(context),
+                    raw_path,
+                    cwd=context.workspace_root,
+                    workspace_root=context.workspace_root,
+                    environment_scope=permission.environment_scope,
+                    write=True,
+                )
+                for raw_path in target_paths
+            )
+            if permission.strict_auto_review or (not auto_edit_mode and not granted_all):
+                return self._error_result(
+                    "Intercepted apply_patch requires explicit file-edit approval before writing."
+                )
+
+        # 2. Enforce OS sandbox writability (read-only / workspace-write / protected metadata)
+        # before executing host-side ApplyPatchTool outside the OS sandbox.
+        if not escalated:
+            from backend.permissions.environment_command import EnvironmentCommandPolicy
+
+            if isinstance(base_policy, EnvironmentCommandPolicy):
+                scope = base_policy.scope
+                if scope.permission_profile.enforcement is SandboxEnforcement.MANAGED:
+                    for raw_path in target_paths:
+                        access = scope.resolve_access(raw_path)
+                        if access is not FileSystemAccessMode.WRITE:
+                            return self._error_result(
+                                f"apply_patch blocked by sandbox policy: '{raw_path}' is not writable."
+                            )
+            else:
+                sandbox_resolved = resolved_profile
+                if sandbox_resolved is None and hasattr(base_policy, "resolve"):
+                    sandbox_resolved = base_policy.resolve(cwd=effective_cwd)
+                if (
+                    sandbox_resolved is not None
+                    and sandbox_resolved.enforcement is SandboxEnforcement.MANAGED
+                ):
+                    workspace_root = (
+                        Path(context.workspace_root).expanduser().resolve(strict=False)
+                        if context is not None and context.workspace_root is not None
+                        else Path(effective_cwd).expanduser().resolve(strict=False)
+                    )
+                    for raw_path in target_paths:
+                        candidate = Path(raw_path).expanduser()
+                        abs_target = (
+                            candidate.resolve(strict=False)
+                            if candidate.is_absolute()
+                            else (workspace_root / candidate).resolve(strict=False)
+                        )
+                        access = sandbox_resolved.resolve_access(abs_target)
+                        within_writable = sandbox_resolved.full_disk_write or any(
+                            root.is_path_writable(abs_target)
+                            for root in sandbox_resolved.writable_roots
+                        )
+                        if access is not FileSystemAccessMode.WRITE or not within_writable:
+                            return self._error_result(
+                                f"apply_patch blocked by sandbox policy: '{raw_path}' is not writable."
+                            )
+
+        patch_args: dict[str, Any] = {"patch": rebased_patch}
+        if isinstance(expected_hashes, dict):
+            patch_args["_expected_hashes"] = expected_hashes
+        # Keep the ORIGINAL context (never overwrite workspace_root with cd_dir).
+        return await ApplyPatchTool().execute(patch_args, context=context)
 
     def _resolve_cwd(
         self,

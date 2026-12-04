@@ -28,6 +28,7 @@ model can correct the call without entering a second execution path.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import difflib
 import re
 from dataclasses import dataclass, field
@@ -315,6 +316,59 @@ def patch_target_paths(text: str) -> list[str]:
             if clean and clean not in paths:
                 paths.append(clean)
     return paths
+
+
+def rebase_patch_paths(text: str, resolver: Callable[[str], str]) -> str:
+    """Rewrite only file-header paths in a validated patch envelope.
+
+    Preserves every hunk/body line verbatim while remapping relative paths
+    from a shell ``cwd``/``cd`` base into paths resolved against the owning
+    workspace/executor scope without ever modifying ``workspace_root``.
+    """
+    parse_patch(text)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    trailing_newline = bool(lines and lines[-1] == "")
+    if trailing_newline:
+        lines.pop()
+
+    out = [lines[0]]
+    body = lines[1:-1]
+    i = 0
+    n = len(body)
+    while i < n:
+        line = body[i]
+        if line.startswith(ENVIRONMENT_ID):
+            out.append(line)
+            i += 1
+        elif line.startswith(ADD_FILE):
+            raw_path = line[len(ADD_FILE):].strip()
+            out.append(f"{ADD_FILE}{resolver(raw_path)}")
+            i += 1
+            while i < n and not _is_section_header(body[i]):
+                out.append(body[i])
+                i += 1
+        elif line.startswith(DELETE_FILE):
+            raw_path = line[len(DELETE_FILE):].strip()
+            out.append(f"{DELETE_FILE}{resolver(raw_path)}")
+            i += 1
+        elif line.startswith(UPDATE_FILE):
+            raw_path = line[len(UPDATE_FILE):].strip()
+            out.append(f"{UPDATE_FILE}{resolver(raw_path)}")
+            i += 1
+            if i < n and body[i].startswith(MOVE_TO):
+                raw_dest = body[i][len(MOVE_TO):].strip()
+                out.append(f"{MOVE_TO}{resolver(raw_dest)}")
+                i += 1
+            while i < n and not _is_section_header(body[i]):
+                out.append(body[i])
+                i += 1
+        else:
+            out.append(line)
+            i += 1
+    out.append(lines[-1])
+    rebuilt = "\n".join(out)
+    return rebuilt + "\n" if trailing_newline else rebuilt
 
 
 def _is_section_header(line: str) -> bool:

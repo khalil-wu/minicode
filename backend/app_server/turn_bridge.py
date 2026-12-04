@@ -1329,66 +1329,126 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
                 result["strict_auto_review"] = strict
             return result
         return {"action": "reject"}
+    def _extract_execpolicy_amendment(raw: Any) -> list[str] | None:
+        candidate = raw
+        if isinstance(candidate, Mapping):
+            for key in (
+                "execpolicy_amendment",
+                "execpolicyAmendment",
+                "proposed_execpolicy_amendment",
+                "proposedExecpolicyAmendment",
+                "command",
+            ):
+                if key in candidate:
+                    candidate = candidate.get(key)
+                    break
+        if isinstance(candidate, Mapping) and "command" in candidate:
+            candidate = candidate.get("command")
+        if not isinstance(candidate, (list, tuple)) or not candidate:
+            return None
+        tokens = [str(item) for item in candidate if isinstance(item, str) and item]
+        return tokens if len(tokens) == len(candidate) else None
+
+    def _extract_network_amendment(raw: Any) -> tuple[str, str] | None:
+        candidate = raw
+        if isinstance(candidate, Mapping):
+            for key in ("network_policy_amendment", "networkPolicyAmendment"):
+                if key in candidate:
+                    candidate = candidate.get(key)
+                    break
+        if not isinstance(candidate, Mapping):
+            return None
+        host = str(candidate.get("host") or "").strip()
+        net_action = str(candidate.get("action") or "").strip().lower()
+        if not host or net_action not in {"allow", "deny"}:
+            return None
+        return host, net_action
+
     raw_decision = response.get("decision")
     if isinstance(raw_decision, Mapping):
         if "acceptWithExecpolicyAmendment" in raw_decision or "accept_with_execpolicy_amendment" in raw_decision:
             inner = raw_decision.get("acceptWithExecpolicyAmendment")
             if inner is None:
                 inner = raw_decision.get("accept_with_execpolicy_amendment")
-            amendment = (
-                inner.get("execpolicy_amendment")
-                if isinstance(inner, Mapping) and "execpolicy_amendment" in inner
-                else (
-                    inner.get("execpolicyAmendment")
-                    if isinstance(inner, Mapping) and "execpolicyAmendment" in inner
-                    else inner
-                )
-            )
+            tokens = _extract_execpolicy_amendment(inner)
+            if tokens is None:
+                return {"action": "reject", "decision": "abort"}
             return {
                 "action": "approve",
-                "execpolicy_amendment": amendment,
+                "decision": {
+                    "approved_execpolicy_amendment": {
+                        "proposed_execpolicy_amendment": tokens,
+                    }
+                },
+                "execpolicy_amendment": tokens,
             }
         if "applyNetworkPolicyAmendment" in raw_decision or "apply_network_policy_amendment" in raw_decision:
             inner = raw_decision.get("applyNetworkPolicyAmendment")
             if inner is None:
                 inner = raw_decision.get("apply_network_policy_amendment")
-            amendment = (
-                inner.get("network_policy_amendment")
-                if isinstance(inner, Mapping) and "network_policy_amendment" in inner
-                else (
-                    inner.get("networkPolicyAmendment")
-                    if isinstance(inner, Mapping) and "networkPolicyAmendment" in inner
-                    else inner
-                )
-            )
+            parsed_net = _extract_network_amendment(inner)
+            if parsed_net is None:
+                return {"action": "reject", "decision": "abort"}
+            net_host, net_action = parsed_net
+            amendment_obj = {"host": net_host, "action": net_action}
             return {
-                "action": "approve",
-                "network_policy_amendment": amendment,
+                "action": "reject" if net_action == "deny" else "approve",
+                "decision": {
+                    "network_policy_amendment": {
+                        "network_policy_amendment": amendment_obj,
+                    }
+                },
+                "network_policy_amendment": dict(amendment_obj),
             }
-        return {"action": "reject"}
+        return {"action": "reject", "decision": "abort"}
     decision = str(raw_decision or "").strip()
     if decision in {"accept", "acceptForSession"}:
         return {
             "action": "approve",
+            "decision": "approved_for_session" if decision == "acceptForSession" else "approved",
             **({"persist": True} if decision == "acceptForSession" else {}),
         }
     if decision == "acceptWithExecpolicyAmendment":
+        raw_exec = (
+            response.get("execpolicy_amendment")
+            if "execpolicy_amendment" in response
+            else response.get("execpolicyAmendment")
+        )
+        tokens = _extract_execpolicy_amendment(raw_exec)
+        if tokens is None:
+            return {"action": "reject", "decision": "abort"}
         return {
             "action": "approve",
-            "execpolicy_amendment": response.get("execpolicy_amendment")
-            if "execpolicy_amendment" in response
-            else response.get("execpolicyAmendment"),
+            "decision": {
+                "approved_execpolicy_amendment": {
+                    "proposed_execpolicy_amendment": tokens,
+                }
+            },
+            "execpolicy_amendment": tokens,
         }
     if decision == "applyNetworkPolicyAmendment":
-        return {
-            "action": "approve",
-            "network_policy_amendment": response.get("network_policy_amendment")
+        raw_net = (
+            response.get("network_policy_amendment")
             if "network_policy_amendment" in response
-            else response.get("networkPolicyAmendment"),
+            else response.get("networkPolicyAmendment")
+        )
+        parsed_net = _extract_network_amendment(raw_net)
+        if parsed_net is None:
+            return {"action": "reject", "decision": "abort"}
+        net_host, net_action = parsed_net
+        amendment_obj = {"host": net_host, "action": net_action}
+        return {
+            "action": "reject" if net_action == "deny" else "approve",
+            "decision": {
+                "network_policy_amendment": {
+                    "network_policy_amendment": amendment_obj,
+                }
+            },
+            "network_policy_amendment": dict(amendment_obj),
         }
     if decision == "cancel":
-        return {"action": "reject", "abort_turn": True}
-    return {"action": "reject"}
+        return {"action": "reject", "decision": "abort", "abort_turn": True}
+    return {"action": "reject", "decision": "abort"}
 
 
 def _minicode_approval_to_codex_request(
@@ -1868,7 +1928,39 @@ async def run_thread_turn(
     artifact_store: ArtifactStore | None = None
     context_builder: Any | None = None
     owned_model_runtime: ModelRuntime | None = None
+    owned_llm_adapter: Any | None = None
+    llm_lease_count = 1
+    llm_resources_released = False
     run_context: Any | None = None
+
+    def _release_turn_llm_resources_sync(*, schedule_close: bool = True) -> Any | None:
+        nonlocal llm_lease_count, llm_resources_released
+        llm_lease_count = max(0, llm_lease_count - 1)
+        if llm_lease_count > 0 or llm_resources_released:
+            return None
+        llm_resources_released = True
+        if owned_model_runtime is not None:
+            try:
+                owned_model_runtime.retire()
+            except Exception:
+                pass
+        if owned_llm_adapter is not None:
+            close_fn = getattr(owned_llm_adapter, "aclose", None)
+            if callable(close_fn):
+                if not schedule_close:
+                    return close_fn
+                try:
+                    asyncio.get_running_loop().create_task(close_fn())
+                except Exception:
+                    pass
+        return None
+
+    def _lease_turn_llm_for_task(task: asyncio.Task[Any] | None) -> None:
+        nonlocal llm_lease_count
+        if task is None or task.done() or llm_resources_released:
+            return
+        llm_lease_count += 1
+        task.add_done_callback(lambda _done: _release_turn_llm_resources_sync())
     record: Any | None = None
     assistant_msg_id = f"ast_{uuid.uuid4().hex}"
     status = "completed"
@@ -2244,6 +2336,7 @@ async def run_thread_turn(
                     llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
             else:
                 llm_adapter = await to_thread_cancel_safe(create_session_llm, config)
+            owned_llm_adapter = llm_adapter
 
         model_execution = ModelExecutionSnapshot.capture(config, llm_adapter)
         if model_execution.model_runtime is None and turn_model_runtime is not None:
@@ -2795,13 +2888,15 @@ async def run_thread_turn(
                         )
 
                         await to_thread_cancel_safe(evict_thread_memory_outputs, cwd, thread_id)
-                        schedule_memory_forgetting(
+                        forget_task = schedule_memory_forgetting(
                             repository=repo,
                             llm=llm_adapter,
                             workspace_root=cwd,
                             conversation_id=thread_id,
                             token_budget=int(getattr(getattr(config, "token_budget", None), "total", 0) or 0),
+                            settings=config.memories,
                         )
+                        _lease_turn_llm_for_task(forget_task)
                     except Exception:
                         logger.exception("AppServer failed to schedule memory forgetting for thread %s", thread_id)
 
@@ -2828,7 +2923,7 @@ async def run_thread_turn(
                     if startup_policy.writable_roots
                     else "read-only"
                 )
-                schedule_memory_startup(
+                startup_task = schedule_memory_startup(
                     repository=repo,
                     llm=llm_adapter,
                     workspace_root=cwd,
@@ -2842,6 +2937,7 @@ async def run_thread_turn(
                     ),
                     settings=config.memories,
                 )
+                _lease_turn_llm_for_task(startup_task)
             except Exception:
                 logger.debug("AppServer memory startup schedule skipped for thread %s", thread_id, exc_info=True)
 
@@ -3903,9 +3999,10 @@ async def run_thread_turn(
                     artifact_store.shutdown()
                 except Exception:
                     pass
-            if owned_model_runtime is not None:
+            close_llm_fn = _release_turn_llm_resources_sync(schedule_close=False)
+            if callable(close_llm_fn):
                 try:
-                    owned_model_runtime.retire()
+                    await close_llm_fn()
                 except Exception:
                     pass
 

@@ -136,7 +136,8 @@ def executor_changes_diff(service: ExecutorWorkspaceService, plans: list[Executo
 async def emit_executor_change(service: ExecutorWorkspaceService, plan: ExecutorChange) -> None:
     await _emit_write_diff(service.context, file_path=plan.path.uri, old_content=plan.old, new_content=plan.new,
         display_path=service.display(plan.destination), old_display_path=service.display(plan.path),
-        old_executor_uri=plan.path.uri, new_executor_uri=plan.destination.uri)
+        old_executor_uri=plan.path.uri, new_executor_uri=plan.destination.uri,
+        overwritten_new_content=plan.overwritten_move_content)
 
 
 async def execute_executor_patch(tool, args: dict, context):

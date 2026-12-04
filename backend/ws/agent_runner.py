@@ -6243,6 +6243,7 @@ class SessionAgentRunnerMixin:
                             token_budget=int(
                                 getattr(run_agent_session.token_budget, "total", 0) or 0
                             ),
+                            settings=run_config.memories,
                         )
                         _lease_session_llm_for_task(self, memory_llm, memory_task)
                     except Exception:

@@ -270,11 +270,18 @@ def schedule_memory_forgetting(
     workspace_root: Path | str | None,
     conversation_id: str,
     token_budget: int | None = None,
+    settings: MemoriesConfig | None = None,
 ) -> asyncio.Task[Any] | None:
     if not workspace_root or not conversation_id or _memory_scheduling_paused():
         return None
+    caller_settings = settings
+
     async def forget_versions():
-        settings = await _to_thread_cancel_safe(memory_settings_for_workspace, workspace_root)
+        resolved_settings = (
+            caller_settings
+            if caller_settings is not None
+            else await _to_thread_cancel_safe(memory_settings_for_workspace, workspace_root)
+        )
         for version in MemoryVersion:
             root = await _to_thread_cancel_safe(FileMemory.workspace_memory_dir, workspace_root, version=version)
             if not root.exists():
@@ -282,11 +289,11 @@ def schedule_memory_forgetting(
             memory = FileMemory(root, version=version, initialize=False)
             store = MemoryJobStore(root / MEMORY_DB_NAME, reset_lock=memory.reset_lock, version=version)
             await _to_thread_cancel_safe(store.remove_thread_output, conversation_id)
-            if llm is None or not settings.generate_memories:
+            if llm is None or not resolved_settings.generate_memories:
                 continue
             coordinator = await _to_thread_cancel_safe(MemoryGenerationCoordinator,
                 repository=repository, llm=llm, workspace_root=workspace_root, token_budget=token_budget,
-                settings=replace(settings, version=version))
+                settings=replace(resolved_settings, version=version))
             await coordinator._run_phase2()
     task = asyncio.create_task(
         forget_versions(),

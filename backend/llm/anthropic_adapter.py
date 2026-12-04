@@ -1894,7 +1894,18 @@ class AnthropicAdapter(LLMAdapter):
         protected_media_ids: set[int] = set()
 
         # 第一遍：提取 system + 初步转换
+        deferred_tool_notes: list[str] = []
+
+        def _flush_deferred_tool_notes() -> None:
+            if not deferred_tool_notes:
+                return
+            for note in deferred_tool_notes:
+                raw_messages.append({"role": "user", "content": note})
+            deferred_tool_notes.clear()
+
         for msg in messages:
+            if msg.role != "tool":
+                _flush_deferred_tool_notes()
             if msg.role in {"system", "developer"}:
                 if (accepting_leading_instructions or msg.role == "developer") and msg.content:
                     system_parts.append(msg.content)
@@ -1983,11 +1994,12 @@ class AnthropicAdapter(LLMAdapter):
 
             elif msg.role == "tool":
                 if msg.content_kind == "code_mode.notify":
-                    raw_messages.append(
-                        {
-                            "role": "user",
-                            "content": f"[code_mode notify ({msg.tool_call_id or ''})]\n{msg.content}",
-                        }
+                    # Defer notify text until after all contiguous tool_result
+                    # blocks so assistant(tool_use) is immediately followed by
+                    # tool_result(s) and merged cleanly into a single user turn.
+                    call_label = f" ({msg.tool_call_id})" if msg.tool_call_id else ""
+                    deferred_tool_notes.append(
+                        f"[code_mode notify{call_label}]\n{msg.content}"
                     )
                     continue
                 native_output = msg.native_tool_output if msg.native_tool_output is not None else msg.code_mode_output
@@ -2015,6 +2027,8 @@ class AnthropicAdapter(LLMAdapter):
                         "images": tool_images,
                     }
                 )
+
+        _flush_deferred_tool_notes()
 
         # 第二遍：保证 user/assistant 交替 + 合并连续 tool_result
         api_messages: list[dict[str, Any]] = []
@@ -2067,7 +2081,24 @@ class AnthropicAdapter(LLMAdapter):
                 ):
                     tool_results.append(_tool_result_block(raw_messages[j]))
                     j += 1
-                api_messages.append({"role": "user", "content": tool_results})
+                if api_messages and api_messages[-1]["role"] == "user":
+                    # Anthropic forbids consecutive user messages and requires
+                    # tool_result blocks to lead any text/image blocks in that turn.
+                    prev = api_messages[-1]
+                    prev_blocks = (
+                        list(prev["content"])
+                        if isinstance(prev["content"], list)
+                        else [{"type": "text", "text": prev["content"]}]
+                    )
+                    prev_tool_results = [
+                        b for b in prev_blocks if isinstance(b, dict) and b.get("type") == "tool_result"
+                    ]
+                    prev_other = [
+                        b for b in prev_blocks if not (isinstance(b, dict) and b.get("type") == "tool_result")
+                    ]
+                    prev["content"] = prev_tool_results + tool_results + prev_other
+                else:
+                    api_messages.append({"role": "user", "content": tool_results})
                 i = j
 
             elif msg["role"] == "user":
