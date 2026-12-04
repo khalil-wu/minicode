@@ -3737,7 +3737,35 @@ async def _handle_conversation_truncate_claimed(
             )
 
     # Truncation removes transcript content like delete/clear/archive do;
-    # forgetting follows the same unconditional scheduling they use.
+    # prune orphaned attachments no longer referenced in the rewound transcript
+    # and schedule forgetting.
+    from backend.services.chat_api_service import transcript_attachment_ids
+
+    dropped_attachment_ids = (
+        transcript_attachment_ids(getattr(target, "transcript", []))
+        - transcript_attachment_ids(getattr(updated, "transcript", []))
+    )
+    if dropped_attachment_ids and getattr(session, "attachment_store", None) is not None:
+        truncate_ws = str(
+            session.session_lifecycle.workspace_root_for_conversation(updated) or ""
+        )
+        truncate_art_store = getattr(session, "artifact_store", None)
+        for orphan_id in dropped_attachment_ids:
+            with suppress(Exception):
+                await asyncio.to_thread(
+                    session.attachment_store.delete_one,
+                    orphan_id,
+                    conversation_id=request.conversation_id,
+                    workspace_root=truncate_ws,
+                )
+            if truncate_art_store is not None and callable(getattr(truncate_art_store, "delete_one", None)):
+                with suppress(Exception):
+                    await asyncio.to_thread(
+                        truncate_art_store.delete_one,
+                        orphan_id,
+                        conversation_id=request.conversation_id,
+                        workspace_root=truncate_ws,
+                    )
     _schedule_long_term_memory_forgetting(session, updated)
 
     projection_errors = await _broadcast_conversation_lists(session)

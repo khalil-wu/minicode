@@ -955,6 +955,77 @@ def turn_diff_file_summaries(diff: str) -> list[dict[str, Any]]:
     return files
 
 
+def build_structured_turn_error(
+    message: str,
+    *,
+    error_type: str = "",
+    provider_error_type: str = "",
+    error_code: str = "",
+    provider_error_code: str = "",
+    status_code: int | None = None,
+    request_id: str = "",
+    cf_ray: str = "",
+    additional_details: str | None = None,
+) -> dict[str, Any]:
+    """Build a Codex v2 ``TurnError`` dict (`{message, codexErrorInfo, additionalDetails}`)."""
+    clean_message = public_text(message, max_chars=12_000) or "Turn failed"
+    pet = str(provider_error_type or "").strip().lower()
+    et = str(error_type or "").strip().lower()
+    code = str(provider_error_code or error_code or "").strip().lower()
+    http_status: int | None = None
+    if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+        http_status = status_code
+
+    codex_error_info: Any
+    if pet == "prompt_too_long" or et == "prompt_too_long" or code in {"context_length_exceeded", "prompt_too_long"}:
+        codex_error_info = "contextWindowExceeded"
+    elif et == "budget" or code in {"session_budget_exceeded", "budget_exceeded"}:
+        codex_error_info = "sessionBudgetExceeded"
+    elif pet == "rate_limit" or et == "rate_limit" or http_status == 429 or "rate_limit" in code:
+        codex_error_info = "rateLimitExceeded"
+    elif code in {"usage_limit_exceeded", "insufficient_quota"} or "quota" in code:
+        codex_error_info = "usageLimitExceeded"
+    elif pet == "busy" or http_status in {503, 529} or "overloaded" in code:
+        codex_error_info = "serverOverloaded"
+    elif pet == "model" or et == "model" or code in {"model_not_found", "invalid_model"}:
+        codex_error_info = "modelNotFound"
+    elif pet == "auth" or et == "auth" or http_status in {401, 403}:
+        codex_error_info = "unauthorized"
+    elif et == "bad_request" or http_status == 400:
+        codex_error_info = "badRequest"
+    elif et == "sandbox" or "sandbox" in code:
+        codex_error_info = "sandboxError"
+    elif pet == "network" or et in {"network", "timeout"} or "disconnect" in code:
+        if "stream" in code or "disconnect" in code or "eof" in code:
+            codex_error_info = {"responseStreamDisconnected": {"httpStatusCode": http_status}}
+        else:
+            codex_error_info = {"httpConnectionFailed": {"httpStatusCode": http_status}}
+    elif http_status is not None and http_status >= 500:
+        codex_error_info = "internalServerError"
+    else:
+        codex_error_info = "other"
+
+    detail_parts: list[str] = []
+    if additional_details and str(additional_details).strip():
+        detail_parts.append(str(additional_details).strip())
+    if code:
+        detail_parts.append(f"code={code}")
+    if http_status is not None:
+        detail_parts.append(f"status={http_status}")
+    if str(request_id or "").strip():
+        detail_parts.append(f"request_id={str(request_id).strip()}")
+    if str(cf_ray or "").strip():
+        detail_parts.append(f"cf_ray={str(cf_ray).strip()}")
+
+    turn_error: dict[str, Any] = {
+        "message": clean_message,
+        "codexErrorInfo": codex_error_info,
+    }
+    if detail_parts:
+        turn_error["additionalDetails"] = public_text("; ".join(detail_parts), max_chars=4_096)
+    return turn_error
+
+
 def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = False) -> dict[str, Any]:
     source = _with_tool_artifact_ownership(value) if isinstance(value, Mapping) else {}
     data_url_budget = [_MAX_PUBLIC_DATA_URL_CHARS]

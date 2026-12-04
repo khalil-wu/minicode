@@ -431,6 +431,172 @@ class AttachmentStore:
             preview += f"\n... ({len(content_lines)} lines total)"
         return preview
 
+    def delete_one(
+        self,
+        artifact_id: str,
+        *,
+        conversation_id: str,
+        workspace_root: str = "",
+    ) -> bool:
+        """Delete one attachment owned by ``conversation_id`` (unlinking when no owners remain)."""
+        owner = str(conversation_id or "").strip()
+        if not owner:
+            return False
+        try:
+            safe_id = self._safe_artifact_id(artifact_id)
+        except ValueError:
+            return False
+        path = self._path_for(safe_id)
+        with self._lock, file_mutation_locks([self._index_path, path]):
+            if not path.is_file():
+                return False
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeError):
+                return False
+            if not isinstance(payload, dict):
+                return False
+            metadata = payload.get("metadata")
+            if not isinstance(metadata, dict):
+                return False
+            scopes = _metadata_owner_scopes(metadata)
+            if not _attachment_owner_matches(scopes, owner, workspace_root):
+                return False
+            remaining_scopes = remove_conversation_scopes(scopes, owner)
+            if remaining_scopes:
+                _write_owner_scopes(metadata, remaining_scopes)
+                atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+                return True
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                return False
+            try:
+                self._index = self._load_index()
+            except (OSError, UnicodeError):
+                self._index = {}
+            self._remove_index_id(safe_id)
+            if not self._index_ready:
+                self._rebuild_index()
+            else:
+                self._persist_index()
+            return True
+
+    def mark_committed(
+        self,
+        artifact_ids: list[str] | tuple[str, ...] | set[str],
+        *,
+        conversation_id: str,
+        workspace_root: str = "",
+    ) -> int:
+        """Promote composer draft uploads to committed once submitted in a user turn."""
+        owner = str(conversation_id or "").strip()
+        if not owner or not artifact_ids:
+            return 0
+        safe_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in artifact_ids:
+            try:
+                safe_id = self._safe_artifact_id(str(raw_id or ""))
+            except ValueError:
+                continue
+            if safe_id not in seen:
+                seen.add(safe_id)
+                safe_ids.append(safe_id)
+        if not safe_ids:
+            return 0
+        paths = [self._path_for(safe_id) for safe_id in safe_ids]
+        committed = 0
+        now = time.time()
+        with self._lock, file_mutation_locks(paths):
+            for path in paths:
+                if not path.is_file():
+                    continue
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                metadata = payload.get("metadata")
+                if not isinstance(metadata, dict):
+                    continue
+                if metadata.get("draft") is not True:
+                    continue
+                scopes = _metadata_owner_scopes(metadata)
+                if not _attachment_owner_matches(scopes, owner, workspace_root):
+                    continue
+                metadata["draft"] = False
+                metadata["committed_at"] = now
+                atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+                committed += 1
+        return committed
+
+    def prune_unreferenced_drafts(
+        self,
+        *,
+        max_age_seconds: float = 86_400.0,
+        now: float | None = None,
+        artifact_store: Any = None,
+    ) -> int:
+        """Delete abandoned uncommitted composer drafts older than ``max_age_seconds``."""
+        cutoff = (time.time() if now is None else float(now)) - max(0.0, float(max_age_seconds))
+        candidate_paths = [path for path in self._base_dir.glob("*.json") if path != self._index_path]
+        removed = 0
+        pruned_targets: list[tuple[str, tuple[OwnerScope, ...]]] = []
+        with self._lock, file_mutation_locks([self._index_path, *candidate_paths]):
+            try:
+                self._index = self._load_index()
+            except (OSError, UnicodeError):
+                self._index = {}
+            for path in candidate_paths:
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                metadata = payload.get("metadata")
+                if not isinstance(metadata, dict) or metadata.get("draft") is not True:
+                    continue
+                created_at = metadata.get("created_at")
+                try:
+                    ts = float(created_at) if created_at is not None else path.stat().st_mtime
+                except (OSError, TypeError, ValueError):
+                    continue
+                if ts > cutoff:
+                    continue
+                scopes = _metadata_owner_scopes(metadata)
+                try:
+                    path.unlink()
+                    removed += 1
+                    self._remove_index_id(path.stem)
+                    pruned_targets.append((path.stem, scopes))
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    continue
+            if removed:
+                try:
+                    if not self._index_ready:
+                        self._rebuild_index()
+                    else:
+                        self._persist_index()
+                except (OSError, UnicodeError):
+                    pass
+        if artifact_store is not None and callable(getattr(artifact_store, "delete_one", None)):
+            for pruned_id, scopes in pruned_targets:
+                for scope in scopes:
+                    try:
+                        artifact_store.delete_one(
+                            pruned_id,
+                            conversation_id=scope.conversation_id,
+                            workspace_root=scope.workspace_root,
+                        )
+                    except Exception:
+                        pass
+        return removed
+
     def delete_for_conversation(self, conversation_id: str) -> int:
         """Process all readable owned uploads before reporting partial cleanup."""
         owner = str(conversation_id or "").strip()

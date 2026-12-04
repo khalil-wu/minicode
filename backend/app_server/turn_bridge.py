@@ -4028,7 +4028,18 @@ async def run_thread_turn(
                         error_payload = error_payload or recoverable_error_payload
                     recoverable_error_payload = None
                 elif etype == "error":
-                    event_error = {"message": str(data.get("message") or data.get("error") or "Turn failed")}
+                    from backend.conversations.public_projection import build_structured_turn_error
+
+                    event_error = build_structured_turn_error(
+                        str(data.get("message") or data.get("error") or "Turn failed"),
+                        error_type=str(data.get("error_type") or ""),
+                        provider_error_type=str(data.get("provider_error_type") or ""),
+                        error_code=str(data.get("error_code") or ""),
+                        provider_error_code=str(data.get("provider_error_code") or ""),
+                        status_code=data.get("status_code") if isinstance(data.get("status_code"), int) else None,
+                        request_id=str(data.get("request_id") or ""),
+                        cf_ray=str(data.get("cf_ray") or ""),
+                    )
                     # Source StreamError notifies the client without failing
                     # the turn. Keep its detail only if the SDK later seals
                     # this operation as failed; terminal errors remain final.

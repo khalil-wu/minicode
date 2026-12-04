@@ -2575,7 +2575,12 @@ class ContextBuilder:
                     )
                 )
             if self._side_conversation_boundary_index is not None:
-                side_split_pos = max(0, min(len(history), int(self._side_conversation_boundary_index)))
+                clamped = max(0, min(len(self._history), int(self._side_conversation_boundary_index)))
+                active_identities = {id(item) for item in self._history[clamped:]}
+                side_split_pos = next(
+                    (idx for idx, item in enumerate(history) if id(item) in active_identities),
+                    len(history),
+                )
             else:
                 side_split_pos = 0
         attachment_tokens_left = max(

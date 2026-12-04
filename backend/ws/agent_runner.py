@@ -328,6 +328,43 @@ def _generated_image_rejection_notice(
     )
 
 
+def _should_persist_progress_block(data: dict[str, Any]) -> bool:
+    """Mirror live frontend `runtimeEvents.ts` filtering so reload never invents extra cards."""
+    if str(data.get("visibility") or "").strip().lower() == "debug":
+        return False
+    stage = str(data.get("stage") or "").strip().lower()
+    if stage == "image_generation":
+        return True
+    if str(data.get("tool_call_id") or "").strip():
+        return False
+    progress_id = str(data.get("id") or "").strip()
+    if progress_id.startswith("provider:"):
+        return True
+    if str(data.get("subagent_id") or "").strip():
+        return True
+    return False
+
+
+def _attachment_artifact_ids(attachments: Any) -> list[str]:
+    ids: list[str] = []
+    if not isinstance(attachments, list):
+        return ids
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        aid = str(
+            item.get("artifact_id")
+            or item.get("artifactId")
+            or item.get("doc_id")
+            or item.get("docId")
+            or item.get("id")
+            or ""
+        ).strip()
+        if aid:
+            ids.append(aid)
+    return ids
+
+
 def _resolver_accepts_positional_arguments(resolver: Any, *args: Any) -> bool:
     """Whether a host resolver can accept this exact positional call shape.
 
@@ -5689,6 +5726,15 @@ class SessionAgentRunnerMixin:
                 run_trace.mark("admission.committed")
                 if committed is None:
                     raise RuntimeError("conversation disappeared during turn admission")
+                admitted_artifact_ids = _attachment_artifact_ids(admitted_attachments)
+                if admitted_artifact_ids and getattr(self, "attachment_store", None) is not None:
+                    with suppress(Exception):
+                        await to_thread_cancel_safe(
+                            self.attachment_store.mark_committed,
+                            admitted_artifact_ids,
+                            conversation_id=conversation.id,
+                            workspace_root=str(run_workspace_root or ""),
+                        )
                 if consumed_steer is None and run_metadata.get("_retry_projection") is not None and thread_runtime is not None:
                     from backend.ws.passive_context import reset_passive_context_key
 
@@ -5921,6 +5967,15 @@ class SessionAgentRunnerMixin:
                 agent_state.prompt_context["plugin_injections"] = plugin_injections
         agent_state.workspace_context = run_workspace_context
         agent_state.attachments = normalized_attachments
+        initial_artifact_ids = _attachment_artifact_ids(normalized_attachments)
+        if initial_artifact_ids and getattr(self, "attachment_store", None) is not None:
+            with suppress(Exception):
+                await to_thread_cancel_safe(
+                    self.attachment_store.mark_committed,
+                    initial_artifact_ids,
+                    conversation_id=conversation.id,
+                    workspace_root=str(run_workspace_root or ""),
+                )
         agent_state.checkpoint_manager = getattr(self, "checkpoint_manager", None)
         agent_state.conversation_id = conversation.id
         goal = dict(getattr(conversation, "goal", {}) or {})
@@ -6133,6 +6188,7 @@ class SessionAgentRunnerMixin:
         usage_payload: dict[str, int] | None = None
         run_failed_message = ""
         run_failure_recoverable: bool | None = None
+        run_failure_event_data: dict[str, Any] = {}
         done_event_sent = False
         query_terminal_status = ""
         query_terminal_reason = ""
@@ -6757,15 +6813,27 @@ class SessionAgentRunnerMixin:
                             conversation.id,
                             exc,
                         )
-                        await self.send_event(
-                            _generated_image_rejection_notice(
-                                conversation_id=conversation.id,
-                                message_id=assistant_message_id,
-                                media_type=raw_media_type,
-                                encoded_characters=len(raw_image_data),
-                                reason=str(exc),
-                            )
+                        rejection_notice = _generated_image_rejection_notice(
+                            conversation_id=conversation.id,
+                            message_id=assistant_message_id,
+                            media_type=raw_media_type,
+                            encoded_characters=len(raw_image_data),
+                            reason=str(exc),
                         )
+                        await self.send_event(rejection_notice)
+                        if getattr(self, "conversation_repo", None) is not None:
+                            with suppress(Exception):
+                                await to_thread_cancel_safe(
+                                    self.conversation_repo.append_transcript_message,
+                                    conversation.id,
+                                    {
+                                        "id": f"system-notice:{assistant_message_id}:generated_image_rejected:{len(assistant_artifacts)}",
+                                        "role": "system",
+                                        "content": str(rejection_notice.data.get("content") or ""),
+                                        "timestamp": datetime.now(UTC).isoformat(),
+                                        "customType": "generated_image_rejected",
+                                    },
+                                )
                     else:
                         artifact_id = self.artifact_store.save(
                             image_data,
@@ -6828,7 +6896,8 @@ class SessionAgentRunnerMixin:
                         )
                     await _maybe_emit_source_citation(event.data)
                 elif event.type == "agent.progress":
-                    turn_state.record_progress(event.data)
+                    if _should_persist_progress_block(event.data):
+                        turn_state.record_progress(event.data)
                 elif event.type == "agent.item":
                     turn_state.record_process_item(event.data)
                 elif event.type == "agent.item.delta":
@@ -6860,12 +6929,14 @@ class SessionAgentRunnerMixin:
                     if effective_terminal_status == "completed":
                         run_failed_message = ""
                         run_failure_recoverable = None
+                        run_failure_event_data = {}
                     elif isinstance(event.data.get("failure_recoverable"), bool):
                         run_failure_recoverable = bool(event.data["failure_recoverable"])
                     if not durable_status:
                         query_terminal_reason = str(event.data.get("reason") or "").strip()
                 elif event.type == "error":
                     run_failed_message = turn_state.record_error(event.data)
+                    run_failure_event_data = dict(event.data)
                     if isinstance(event.data.get("recoverable"), bool):
                         run_failure_recoverable = bool(event.data["recoverable"])
                     # Emit rate_limit event if this is a rate-limit error
@@ -6920,6 +6991,11 @@ class SessionAgentRunnerMixin:
                     "The provider stream ended without its required terminal event."
                 )
                 run_failure_recoverable = False
+                run_failure_event_data = {
+                    "message": run_failed_message,
+                    "error_type": "network",
+                    "error_code": "provider_terminal_missing",
+                }
                 turn_state.record_error({"message": run_failed_message})
             await _flush_pending_reasoning()
         except asyncio.CancelledError:
@@ -6934,6 +7010,11 @@ class SessionAgentRunnerMixin:
         except AttachmentUnavailableError as exc:
             run_failed_message = str(exc)
             run_failure_recoverable = True
+            run_failure_event_data = {
+                "message": run_failed_message,
+                "error_type": "attachment",
+                "error_code": "attachment_unavailable",
+            }
             await _cancel_child_subagents_for_run("attachment_unavailable")
             await self.send_event(
                 AgentEvent(
@@ -6952,6 +7033,10 @@ class SessionAgentRunnerMixin:
         except Exception as exc:
             run_failed_message = f"Chat run failed: {exc}"
             run_failure_recoverable = False
+            run_failure_event_data = {
+                "message": run_failed_message,
+                "error_type": "runtime",
+            }
             await _cancel_child_subagents_for_run("parent_failed")
             await self.send_event(
                 AgentEvent(
@@ -7082,9 +7167,25 @@ class SessionAgentRunnerMixin:
                     "metadata": {"completion_notification": turn_completion_notification},
                 }
                 if run_failed_message:
+                    from backend.conversations.public_projection import build_structured_turn_error
+
                     assistant_message["failure_message"] = run_failed_message
                     if isinstance(run_failure_recoverable, bool):
                         assistant_message["failure_recoverable"] = run_failure_recoverable
+                    assistant_message["turn_error"] = build_structured_turn_error(
+                        run_failed_message,
+                        error_type=str(run_failure_event_data.get("error_type") or ""),
+                        provider_error_type=str(run_failure_event_data.get("provider_error_type") or ""),
+                        error_code=str(run_failure_event_data.get("error_code") or ""),
+                        provider_error_code=str(run_failure_event_data.get("provider_error_code") or ""),
+                        status_code=(
+                            run_failure_event_data.get("status_code")
+                            if isinstance(run_failure_event_data.get("status_code"), int)
+                            else None
+                        ),
+                        request_id=str(run_failure_event_data.get("request_id") or ""),
+                        cf_ray=str(run_failure_event_data.get("cf_ray") or ""),
+                    )
                 if assistant_tool_calls:
                     assistant_message["tool_calls"] = assistant_tool_calls
                     reply_attachments = _reply_attachments_from_tool_calls(assistant_tool_calls)

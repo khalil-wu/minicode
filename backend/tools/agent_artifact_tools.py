@@ -261,6 +261,10 @@ class ReadArtifactTool(BaseTool):
                 conversation_id=conversation_id,
                 workspace_root=workspace_root,
             )
+            if payload is not None:
+                payload_meta = payload.get("metadata")
+                if isinstance(payload_meta, dict) and payload_meta.get("draft") is True:
+                    return self._error_result(f"Artifact not found: {artifact_id}")
         if payload is not None:
             artifact_id = payload["artifact_id"]
             content = str(payload.get("content") or "")

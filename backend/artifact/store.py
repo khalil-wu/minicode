@@ -636,6 +636,63 @@ class ArtifactStore:
             self._metadata_index.clear()
             self._preview_lines_index.clear()
 
+    def delete_one(
+        self,
+        artifact_id: str,
+        *,
+        conversation_id: str,
+        workspace_root: str = "",
+    ) -> bool:
+        """Delete one artifact owned by ``conversation_id`` (unlinking when no owners remain)."""
+        owner = str(conversation_id or "").strip()
+        clean_id = str(artifact_id or "").strip()
+        if not owner or not clean_id or not ARTIFACT_ID_RE.fullmatch(clean_id):
+            return False
+        meta_path = self._storage_dir / f"{clean_id}{META_SIDECAR_SUFFIX}"
+        content_path = self._storage_dir / f"{clean_id}{CONTENT_UNIT_SUFFIX}"
+        with file_mutation_locks([meta_path, content_path]):
+            if not meta_path.is_file():
+                return False
+            try:
+                sidecar = _read_meta_sidecar(meta_path)
+            except ArtifactPersistenceError:
+                return False
+            if sidecar is None:
+                return False
+            scopes = sidecar.owner_scopes
+            if not owner_scope_matches(scopes, conversation_id=owner, workspace_root=workspace_root):
+                return False
+            remaining_scopes = remove_conversation_scopes(scopes, owner)
+            if remaining_scopes:
+                remaining = tuple(dict.fromkeys(
+                    scope.conversation_id for scope in remaining_scopes if scope.conversation_id
+                ))
+                updated = replace(
+                    sidecar,
+                    schema_version=META_SIDECAR_SCHEMA_VERSION,
+                    conversation_id=remaining[0] if remaining else "",
+                    conversation_ids=remaining,
+                    workspace_root=remaining_scopes[0].workspace_root,
+                    owner_scopes=remaining_scopes,
+                )
+                atomic_write_text(
+                    meta_path,
+                    json.dumps(updated.to_json_payload(), ensure_ascii=False, indent=2),
+                )
+                with self._lock:
+                    self._metadata_index[updated.artifact_id] = updated.to_meta()
+                return True
+            try:
+                content_path.unlink(missing_ok=True)
+                meta_path.unlink()
+            except FileNotFoundError:
+                return False
+        with self._lock:
+            self._content_cache.pop(clean_id)
+            self._metadata_index.pop(clean_id, None)
+            self._preview_lines_index.pop(clean_id, None)
+        return True
+
     def delete_for_conversation(self, conversation_id: str) -> int:
         """Delete durable tool artifacts owned by one conversation."""
         owner = str(conversation_id or "").strip()

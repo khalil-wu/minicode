@@ -31,21 +31,34 @@ def conversation_resource_page(
     workspace_root = str(session.session_lifecycle.workspace_root_for_conversation(conversation) or "")
     if expected_workspace_root is not None and canonical_workspace_root(expected_workspace_root) != canonical_workspace_root(workspace_root):
         raise ChatApiServiceError(409, "The conversation workspace changed. Refresh its resources.")
+    from backend.services.chat_api_service import transcript_attachment_ids
+
+    referenced_attachments = transcript_attachment_ids(conversation.transcript)
+    attachment_failures: list[tuple[str, Exception]] = []
+    uncommitted_draft_ids: set[str] = set()
+    visible_attachments: list[tuple[str, dict[str, Any]]] = []
+    for artifact_id, metadata in session.attachment_store.list_metadata(
+        conversation_id=conversation_id, workspace_root=workspace_root, read_errors=attachment_failures,
+    ):
+        if metadata.get("draft") is True and artifact_id not in referenced_attachments:
+            uncommitted_draft_ids.add(artifact_id)
+            continue
+        visible_attachments.append((artifact_id, metadata))
+
     items: dict[str, dict[str, Any]] = {}
     artifact_failures: list[tuple[str, Exception]] = []
     for meta in session.artifact_store.list_artifacts(
         conversation_id=conversation_id, workspace_root=workspace_root, read_errors=artifact_failures,
     ):
+        if meta.artifact_id in uncommitted_draft_ids:
+            continue
         items[f"artifact:{meta.artifact_id}"] = {
             "id": f"artifact:{meta.artifact_id}", "artifact_id": meta.artifact_id,
             "source": "artifact", "kind": meta.type, "name": meta.source or meta.artifact_id,
             "media_type": meta.media_type, "size_bytes": meta.size,
             "occurred_at": meta.created_at * 1000, "execution_result": False,
         }
-    attachment_failures: list[tuple[str, Exception]] = []
-    for artifact_id, metadata in session.attachment_store.list_metadata(
-        conversation_id=conversation_id, workspace_root=workspace_root, read_errors=attachment_failures,
-    ):
+    for artifact_id, metadata in visible_attachments:
         attachment = metadata.get("attachment", {})
         items[f"attachment:{artifact_id}"] = {
             "id": f"attachment:{artifact_id}", "artifact_id": artifact_id,
