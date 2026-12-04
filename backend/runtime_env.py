@@ -683,6 +683,83 @@ async def detect_fsmonitor_override_async(
     return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
 
 
+def detect_fsmonitor_override(
+    cwd: str | Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 2.0,
+) -> str:
+    """Synchronous mirror of `detect_fsmonitor_override_async` (codex-rs/git-utils/src/fsmonitor.rs)."""
+    import subprocess
+
+    probe_env = {
+        **(dict(env) if env is not None else sanitized_git_env(cwd)),
+        "LC_MESSAGES": "C",
+        "LANGUAGE": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    base_probe = (
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={_git_null_hooks_path()}",
+        "-c",
+        "core.fsmonitor=false",
+    )
+
+    def _run_probe(*probe_args: str) -> bytes | None:
+        try:
+            completed = subprocess.run(
+                [*base_probe, *probe_args],
+                cwd=cwd,
+                env=probe_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except Exception:
+            return None
+        return completed.stdout if completed.returncode == 0 else None
+
+    raw_bytes = _run_probe("config", "--null", "--get", "core.fsmonitor")
+    if raw_bytes is None:
+        return "core.fsmonitor=false"
+    raw_value = _parse_fsmonitor_raw_config(raw_bytes)
+    if raw_value is None:
+        return "core.fsmonitor=false"
+
+    lowered = raw_value.lower()
+    if lowered in {"true", "yes", "on"}:
+        configured = True
+    elif lowered in {"false", "no", "off"}:
+        configured = False
+    else:
+        typed = _run_probe(
+            "config",
+            "--null",
+            "--type=bool",
+            "--fixed-value",
+            "--get",
+            "core.fsmonitor",
+            raw_value,
+        )
+        configured = typed == b"true\x00"
+    if not configured:
+        return "core.fsmonitor=false"
+
+    git_bin = shutil.which("git") or "git"
+    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(git_bin)
+    if capable is None:
+        build_options = _run_probe("version", "--build-options")
+        capable = bool(build_options and _git_build_options_has_fsmonitor_daemon(build_options))
+        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[git_bin] = capable
+    return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
+
+
 def _git_config_param_entry(key: str, value: str) -> str:
     escaped_key = key.replace("'", "'\\''")
     escaped_value = value.replace("'", "'\\''")

@@ -237,7 +237,11 @@ async def bootstrap_agent_loop(
         context.bind_context_window_model(model_snapshot,
             startup=context._context_window_source_config is None,
             inherit_activation=resolved_metadata.get("fork_turns", resolved_metadata.get("_fork_turns")) == "all")
-        register_context_window_tools(request.tool_registry, context._context_window_config)
+        register_context_window_tools(
+            request.tool_registry,
+            context._context_window_config,
+            model_messages=getattr(getattr(model_snapshot.config, "llm", None), "model_messages", None),
+        )
     else:
         context.configure_context_window(context_tool.config if context_tool is not None else None)
     if run_context.llm_turn_context is not None:

@@ -86,6 +86,14 @@ class OAuthTokens:
         return f"{scheme} {self.access_token}"
 
 
+def _load_mcp_credential_backend():
+    """Load the MCP OAuth credential backend honoring `mcp_oauth_credentials_store`."""
+    try:
+        return load_credential_backend(purpose="mcp_oauth")
+    except TypeError:
+        return load_credential_backend()
+
+
 class TokenStore:
     """Per-server OAuth persistence in the OS credential store."""
 
@@ -146,7 +154,7 @@ class TokenStore:
             pass
 
     def get(self, server: str) -> OAuthTokens | None:
-        keyring, credential_errors, _ = load_credential_backend()
+        keyring, credential_errors, _ = _load_mcp_credential_backend()
         with file_mutation_locks([self._path]):
             try:
                 secret = keyring.get_password(self._service, f"{server}:legacy")
@@ -175,7 +183,7 @@ class TokenStore:
             return tokens
 
     def _commit_credentials(self, server: str, changes: dict[str, str | None]) -> None:
-        keyring, credential_errors, PasswordDeleteError = load_credential_backend()
+        keyring, credential_errors, PasswordDeleteError = _load_mcp_credential_backend()
         with file_mutation_locks([self._path]):
             legacy_data = self._load_unlocked()
             original_file = self._path.read_bytes() if self._path.exists() else None
@@ -241,7 +249,7 @@ class TokenStore:
         return SDKTokenStorage(self, server, oauth_login=oauth_login)
 
     def has_sdk_tokens(self, server: str) -> bool:
-        keyring, credential_errors, _ = load_credential_backend()
+        keyring, credential_errors, _ = _load_mcp_credential_backend()
         try:
             raw = keyring.get_password(self._service, f"{server}:tokens")
         except credential_errors as exc:
@@ -254,7 +262,7 @@ class TokenStore:
     def startup_identity(self, server: str) -> tuple[str, bool]:
         """Fingerprint protected discovery credentials without publishing their values."""
         legacy = self.get(server)
-        keyring, credential_errors, _ = load_credential_backend()
+        keyring, credential_errors, _ = _load_mcp_credential_backend()
         try:
             tokens = keyring.get_password(self._service, f"{server}:tokens")
             client = keyring.get_password(self._service, f"{server}:client")
@@ -285,7 +293,7 @@ class SDKTokenStorage:
 
     async def _get(self, suffix: str) -> str | None:
         def read():
-            keyring, credential_errors, _ = load_credential_backend()
+            keyring, credential_errors, _ = _load_mcp_credential_backend()
             try:
                 return keyring.get_password(self._service, f"{self._server}:{suffix}")
             except credential_errors as exc:
@@ -295,7 +303,7 @@ class SDKTokenStorage:
 
     async def _set(self, suffix: str, value: str) -> None:
         def publish():
-            keyring, credential_errors, _ = load_credential_backend()
+            keyring, credential_errors, _ = _load_mcp_credential_backend()
             try:
                 keyring.set_password(self._service, f"{self._server}:{suffix}", value)
             except credential_errors as exc:

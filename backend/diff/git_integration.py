@@ -251,6 +251,7 @@ async def _run_ui_git(service, args, *, env=None, output_limit=20 * 1024 * 1024,
     host metadata; actual filesystem read restrictions keep their enforcing
     scope. This path never retries under another scope, host or environment.
     """
+    from backend.runtime_env import detect_fsmonitor_override_async
     from backend.sandbox.policy import PermissionProfile
     from backend.workspace.executor_git import executor_git_environment
 
@@ -261,8 +262,14 @@ async def _run_ui_git(service, args, *, env=None, output_limit=20 * 1024 * 1024,
     host_scope = (replace(service.scope, permission_profile=PermissionProfile.disabled())
         if service.scope.has_full_disk_read_access() else service.scope)
     hooks = "NUL" if service.cwd.convention == "windows" else "/dev/null"
+    local_cwd = None if getattr(getattr(service.context, "turn_environment", None), "is_remote", False) else service.cwd.to_local_path()
+    fsmonitor_cfg = (
+        await detect_fsmonitor_override_async(local_cwd)
+        if local_cwd is not None
+        else "core.fsmonitor=false"
+    )
     return await service.run(["git", "--no-optional-locks", "-c", "safe.bareRepository=explicit",
-        "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false", "--literal-pathspecs", *args],
+        "-c", f"core.hooksPath={hooks}", "-c", fsmonitor_cfg, "--literal-pathspecs", *args],
         timeout=timeout, output_limit=output_limit, env_policy=env_policy, env=overrides, permission_scope=host_scope)
 
 

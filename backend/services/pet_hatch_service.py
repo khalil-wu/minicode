@@ -121,13 +121,14 @@ def publish_hatched_pet(files: dict[str, bytes]) -> dict:
             or any(direction["verdict"] not in {"pass", "warning"} for direction in directions):
         raise ValueError("All 16 pet look directions require a passing or reviewed-warning visual verdict.")
     blind = json.loads(files["qa/direction-blind-validation.json"])
-    if "qa/direction-blind-answer-key.json" in files:
-        answer_key = json.loads(files["qa/direction-blind-answer-key.json"])
-        expected_sha = str(answer_key.get("atlas_sha256") or "").strip().lower()
-        if expected_sha and expected_sha != atlas_sha256:
-            raise ValueError("Pet blind direction answer key does not match the final spritesheet atlas SHA-256.")
+    if "qa/direction-blind-answer-key.json" not in files:
+        raise ValueError("Pet blind direction answer key (qa/direction-blind-answer-key.json) is missing.")
+    answer_key = json.loads(files["qa/direction-blind-answer-key.json"])
+    expected_sha = str(answer_key.get("atlas_sha256") or "").strip().lower()
+    if len(expected_sha) != 64 or expected_sha != atlas_sha256:
+        raise ValueError("Pet blind direction answer key does not match the final spritesheet atlas SHA-256.")
     blind_sha = str(blind.get("atlas_sha256") or "").strip().lower()
-    if blind_sha and blind_sha != atlas_sha256:
+    if len(blind_sha) != 64 or blind_sha != atlas_sha256:
         raise ValueError("Pet blind direction validation does not match the final spritesheet atlas SHA-256.")
     has_hard_blind_failure = bool(blind.get("errors")) or bool(blind.get("unconfirmed")) or any(
         isinstance(pair, dict)

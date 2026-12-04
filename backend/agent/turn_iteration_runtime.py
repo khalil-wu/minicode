@@ -114,7 +114,11 @@ class TurnIterationRuntime:
         if snapshot is not None and self.context._context_window_source_config is not None:
             from backend.agent.token_budget_activation import register_context_window_tools
             self.context.bind_context_window_model(snapshot)
-            register_context_window_tools(active_registry, self.context._context_window_config)
+            register_context_window_tools(
+                active_registry,
+                self.context._context_window_config,
+                model_messages=getattr(getattr(snapshot.config, "llm", None), "model_messages", None),
+            )
         else:
             self.context.configure_context_window(context_tool.config if context_tool is not None else None)
         self.context.bind_history_notes(

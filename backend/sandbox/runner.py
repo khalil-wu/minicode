@@ -1499,15 +1499,37 @@ class SandboxRunner:
 
         if capability.backend == "bubblewrap":
             ready_path = self._prepare_bubblewrap_mount_targets(resolved)
+            seccomp_fd: int | None = None
+            if sys.platform.startswith("linux") and self._bubblewrap_mount_targets is not None:
+                from backend.sandbox.seccomp_bpf import build_linux_seccomp_bpf, seccomp_mode_for_policy
+
+                seccomp_mode, allow_all_unix = seccomp_mode_for_policy(resolved)
+                if seccomp_mode is not None:
+                    bpf_bytes = build_linux_seccomp_bpf(
+                        seccomp_mode,
+                        allow_all_unix_sockets=allow_all_unix,
+                    )
+                    if bpf_bytes:
+                        seccomp_fd = self._bubblewrap_mount_targets.seccomp_descriptor(bpf_bytes)
             return _bubblewrap_command(
                 shell_command,
                 resolved,
                 ready_path=ready_path,
                 mount_path_overrides=self._synthetic_mount_overrides,
                 private_mount_targets=self._bubblewrap_mount_targets,
+                seccomp_fd=seccomp_fd,
             )
 
         if capability.backend == "seatbelt":
+            for raw_root in (
+                *(self._policy.writable_roots or ()),
+                *((self._policy.workspace_root,) if self._policy.workspace_root is not None else ()),
+            ):
+                symlink_component = _seatbelt_nested_symlink_component(Path(raw_root))
+                if symlink_component is not None:
+                    raise SandboxUnavailableError(
+                        f"Cannot enforce macOS Seatbelt sandbox for {raw_root} because it crosses nested symlink {symlink_component}"
+                    )
             profile = _seatbelt_profile(resolved)
             return [MACOS_SEATBELT_EXECUTABLE, "-p", profile, "--", "sh", "-c", shell_command]
 
@@ -2256,6 +2278,7 @@ def _bubblewrap_command(
     private_mount_targets: BubblewrapMountTargets | None = None,
     mask_wsl_interop: bool | None = None,
     mask_wslg_distro: bool | None = None,
+    seccomp_fd: int | None = None,
 ) -> str:
     """Build Codex-style layered mounts for a canonical filesystem policy."""
 
@@ -2271,6 +2294,8 @@ def _bubblewrap_command(
         "--cap-drop",
         "ALL",
     ]
+    if seccomp_fd is not None:
+        args.extend(("--seccomp", str(seccomp_fd)))
     if not resolved.allow_network:
         args.append("--unshare-net")
 
@@ -2345,10 +2370,50 @@ def _bubblewrap_command(
     return " ".join(_shell_quote(part) for part in args)
 
 
+_MACOS_TOP_LEVEL_SYSTEM_ALIASES = frozenset({"tmp", "var", "etc"})
+
+
+def _seatbelt_nested_symlink_component(path: Path) -> Path | None:
+    """Return the first user-controllable symlink component, matching Codex `nested_symlink_component`.
+
+    Exempts macOS top-level system aliases (`/tmp`, `/var`, `/etc`).
+    """
+    raw = path.expanduser().absolute()
+    if len(raw.parts) <= 1:
+        return None
+    current = Path(raw.parts[0])
+    for index, part in enumerate(raw.parts[1:], start=1):
+        current = current / part
+        if index == 1 and current.parent == Path("/") and part in _MACOS_TOP_LEVEL_SYSTEM_ALIASES:
+            continue
+        try:
+            if current.is_symlink():
+                return current
+        except OSError:
+            continue
+    return None
+
+
 def _seatbelt_profile(
     policy: ResolvedSandboxPolicy | SandboxPolicy,
 ) -> str:
     resolved = _resolved_policy(policy)
+
+    # Reject user-controllable nested symlinks on writable roots and protected subpaths
+    # (matching codex-rs/sandboxing/src/seatbelt.rs:400-442).
+    for root in resolved.writable_roots:
+        for candidate in (root.root, *root.read_only_subpaths):
+            symlink_component = _seatbelt_nested_symlink_component(candidate)
+            if symlink_component is not None:
+                raise SandboxUnavailableError(
+                    f"Cannot enforce macOS Seatbelt sandbox for {candidate} because it crosses nested symlink {symlink_component}"
+                )
+    for unreadable in resolved.unreadable_roots:
+        symlink_component = _seatbelt_nested_symlink_component(unreadable)
+        if symlink_component is not None:
+            raise SandboxUnavailableError(
+                f"Cannot enforce macOS Seatbelt sandbox for {unreadable} because it crosses nested symlink {symlink_component}"
+            )
 
     def literal(path: Path) -> str:
         return str(path).replace("\\", "\\\\").replace('"', '\\"')
@@ -2361,6 +2426,25 @@ def _seatbelt_profile(
         # with `literal` so rename/unlink/replace cannot bypass a directory
         # carveout, matching Codex's macOS profile generation.
         return f'(literal "{escaped}") (subpath "{escaped}")'
+
+    def _path_variants(path: Path) -> tuple[Path, ...]:
+        variants: list[Path] = [path]
+        try:
+            canon = path.resolve(strict=False)
+            if canon != path:
+                variants.append(canon)
+        except OSError:
+            pass
+        return tuple(variants)
+
+    def _collect_protected_ancestors(root_path: Path, protected_path: Path, out: set[Path]) -> None:
+        root_variants = _path_variants(root_path)
+        for candidate in _path_variants(protected_path):
+            for ancestor in candidate.parents:
+                if any(ancestor == rv or ancestor.is_relative_to(rv) for rv in root_variants):
+                    out.add(ancestor)
+                else:
+                    break
 
     rules = ["(version 1)", "(deny default)"]
     rules.append("(allow process-exec)")
@@ -2378,26 +2462,37 @@ def _seatbelt_profile(
         rules.append(MACOS_READ_ONLY_PLATFORM_DEFAULTS)
     if resolved.root_write_baseline:
         rules.append("(allow file-write*)")
+
+    # Phase 1: Emit ALL allow rules BEFORE any deny rules so overlapping writable
+    # roots can never override prior carveouts under Seatbelt's last-match-wins semantics.
     for root in resolved.readable_roots:
         rules.append(f"(allow file-read* {filters_for(root)})")
     for root in resolved.writable_roots:
         rules.append(f"(allow file-read* file-write* {filters_for(root.root)})")
-        escaped_root = literal(root.root)
-        rules.append(
-            f'(deny file-write-unlink (require-all (literal "{escaped_root}") (vnode-type DIRECTORY)))'
-        )
+
+    # Phase 2: Emit ALL read-only carveouts, protected metadata denies, and unreadable roots.
+    protected_ancestors: set[Path] = set()
+    for root in resolved.writable_roots:
+        for rv in _path_variants(root.root):
+            protected_ancestors.add(rv)
         for readonly in root.read_only_subpaths:
             rules.append(f"(deny file-write* {filters_for(readonly)})")
+            _collect_protected_ancestors(root.root, readonly, protected_ancestors)
         for name in root.protected_metadata_names:
             protected = root.root / name
             if protected not in root.read_only_subpaths:
                 rules.append(
                     f"(deny file-write* {filters_for(protected, directory=_protected_metadata_target_is_directory(name))})"
                 )
-    for root in resolved.unreadable_roots:
+            _collect_protected_ancestors(root.root, protected, protected_ancestors)
+    for unreadable in resolved.unreadable_roots:
         rules.append(
-            f"(deny file-read* file-read-metadata file-write* {filters_for(root)})"
+            f"(deny file-read* file-read-metadata file-write* {filters_for(unreadable)})"
         )
+        for root in resolved.writable_roots:
+            _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
+
+    glob_ancestor_deny_rules: list[str] = []
     for pattern in resolved.unreadable_globs:
         patterns = {pattern}
         canonical = _canonicalized_glob_static_prefix(pattern)
@@ -2421,9 +2516,10 @@ def _seatbelt_profile(
                 if not ancestor_str or ancestor_str == ".":
                     continue
                 ancestor_regex = _seatbelt_regex_for_unreadable_glob(ancestor_str, exact=True).replace('"', '\\"')
-                rules.append(
+                glob_ancestor_deny_rules.append(
                     f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"{ancestor_regex}")))'
                 )
+
     if resolved.enforce_managed_network:
         from collections.abc import Mapping
 
@@ -2460,6 +2556,18 @@ def _seatbelt_profile(
                 rules.append(f'(allow network-bind (local unix-socket (path-literal "{escaped_socket}")))')
     elif resolved.allow_network:
         rules.append("(allow network*)")
+
+    # Phase 3 (LAST): Keep ancestor directory file-write-unlink denies and destructive
+    # fcntl denies at the very end so no broader allowance can reopen rename/unlink.
+    for ancestor in sorted(protected_ancestors, key=str):
+        escaped_ancestor = literal(ancestor)
+        rules.append(
+            f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal "{escaped_ancestor}")))'
+        )
+    rules.extend(dict.fromkeys(glob_ancestor_deny_rules))
+    if not resolved.root_write_baseline:
+        # F_MAKECOMPRESSED = 80, F_TRANSFEREXTENTS = 110 (codex seatbelt.rs:1027-1029)
+        rules.append("(deny system-fcntl (fcntl-command 80 110))")
     return "\n".join(rules)
 
 

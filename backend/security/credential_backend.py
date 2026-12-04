@@ -143,10 +143,12 @@ class _AutoCredentialProxy:
         keyring_module: Any,
         file_backend: _FileCredentialBackend,
         unavailable_errors: tuple[type[Exception], ...],
+        write_fallback_errors: tuple[type[Exception], ...] = (),
     ) -> None:
         self._keyring = keyring_module
         self._file = file_backend
         self._unavailable_errors = unavailable_errors
+        self._write_fallback_errors = write_fallback_errors or unavailable_errors
 
     def get_password(self, service: str, username: str) -> str | None:
         try:
@@ -161,8 +163,17 @@ class _AutoCredentialProxy:
     def set_password(self, service: str, username: str, password: str) -> None:
         try:
             self._keyring.set_password(service, username, password)
-        except self._unavailable_errors:
+        except self._write_fallback_errors:
             self._file.set_password(service, username, password)
+            return
+        # Evict any older headless fallback copy so a revoked/removed keyring entry
+        # cannot later resurrect a stale credential from the fallback file.
+        try:
+            self._file.delete_password(service, username)
+        except CredentialNotFoundError:
+            pass
+        except CredentialBackendError:
+            logger.debug("Could not prune stale fallback file credential for %s:%s", service, username)
 
     def delete_password(self, service: str, username: str) -> None:
         deleted_keyring = False
@@ -254,7 +265,14 @@ def load_credential_backend(
     # configuration, tool catalog and empty credential-index reads.
     try:
         import keyring
-        from keyring.errors import InitError, KeyringError, NoKeyringError, PasswordDeleteError
+        from keyring.errors import (
+            InitError,
+            KeyringError,
+            KeyringLocked,
+            NoKeyringError,
+            PasswordDeleteError,
+            PasswordSetError,
+        )
     except ImportError as exc:
         if mode == "auto":
             logger.debug("OS keyring package unavailable; falling back to mode-0600 file credential store: %s", exc)
@@ -276,4 +294,13 @@ def load_credential_backend(
         logger.debug("No working OS keyring detected; using mode-0600 local file credential store.")
         return file_backend, errors, delete_errors
 
-    return _AutoCredentialProxy(keyring, file_backend, (NoKeyringError, InitError)), errors, delete_errors
+    return (
+        _AutoCredentialProxy(
+            keyring,
+            file_backend,
+            (NoKeyringError, InitError, KeyringLocked),
+            write_fallback_errors=(NoKeyringError, InitError, KeyringLocked, PasswordSetError),
+        ),
+        errors,
+        delete_errors,
+    )

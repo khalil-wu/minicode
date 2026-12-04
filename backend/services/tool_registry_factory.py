@@ -138,8 +138,20 @@ def build_tool_registry(
     if config_snapshot.feature_flags.enabled("request_permissions_tool"):
         registry.register(RequestPermissionsTool())
     if config_snapshot.feature_flags.enabled("token_budget"):
-        registry.register(NewContextTool(resolve_context_window_config(config_snapshot)))
-        registry.register(GetContextRemainingTool())
+        from backend.agent.token_budget_activation import resolve_context_window_tool_message
+
+        model_messages = getattr(getattr(config_snapshot, "llm", None), "model_messages", None)
+        registry.register(
+            NewContextTool(
+                resolve_context_window_config(config_snapshot),
+                tool_message=resolve_context_window_tool_message(model_messages, "new_context"),
+            )
+        )
+        registry.register(
+            GetContextRemainingTool(
+                tool_message=resolve_context_window_tool_message(model_messages, "get_context_remaining"),
+            )
+        )
     registry.register(BriefTool())
     from backend.tools.goal_tools import GoalTool
     for name in ("create_goal", "get_goal", "update_goal"):

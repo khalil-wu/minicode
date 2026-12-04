@@ -335,11 +335,15 @@ def run_ui_git_metadata(root: Path, *args: str, timeout: float = 10) -> subproce
     Model Git tools retain their ToolExecutionContext and sandbox runner; the
     workbench's own inventory does not require a model execution environment.
     """
+    from backend.runtime_env import detect_fsmonitor_override
+
     hooks_path = "NUL" if os.name == "nt" else "/dev/null"
+    env = sanitized_git_env(root)
+    fsmonitor_cfg = detect_fsmonitor_override(root, env=env)
     return subprocess.run(
         ["git", "--no-optional-locks", "--literal-pathspecs", "-c", "safe.bareRepository=explicit",
-         "-c", f"core.hooksPath={hooks_path}", "-c", "core.fsmonitor=false", *args], cwd=root,
-        env=sanitized_git_env(root), stdin=subprocess.DEVNULL, capture_output=True,
+         "-c", f"core.hooksPath={hooks_path}", "-c", fsmonitor_cfg, *args], cwd=root,
+        env=env, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, encoding="utf-8", timeout=timeout,
     )
 

@@ -68,6 +68,14 @@ class BubblewrapMountTargets:
         self._preserved_files.append(source)
         return source.fileno()
 
+    def seccomp_descriptor(self, bpf_bytes: bytes) -> int:
+        source = tempfile.TemporaryFile()
+        source.write(bpf_bytes)
+        source.flush()
+        source.seek(0)
+        self._preserved_files.append(source)
+        return source.fileno()
+
     @property
     def preserved_fds(self) -> tuple[int, ...]:
         return tuple(source.fileno() for source in self._preserved_files)

@@ -17,6 +17,7 @@ async def read_hatch_files(value, context):
         "final/spritesheet-extended.webp",
         "qa/review.json",
         "qa/direction-semantics.json",
+        "qa/direction-blind-answer-key.json",
         "qa/direction-blind-validation.json",
     )
     if uses_executor_io(context):
@@ -32,12 +33,6 @@ async def read_hatch_files(value, context):
                 files["qa/chroma-despill-extended.json"] = await service.read_bytes(
                     directory.joinpath("qa/chroma-despill-extended.json"), limit=50 * 1024 * 1024
                 )
-            try:
-                files["qa/direction-blind-answer-key.json"] = await service.read_bytes(
-                    directory.joinpath("qa/direction-blind-answer-key.json"), limit=50 * 1024 * 1024
-                )
-            except FileNotFoundError:
-                pass
             if not json.loads(files["qa/direction-blind-validation.json"]).get("ok"):
                 try:
                     files["qa/blind-review-resolution.json"] = await service.read_bytes(
@@ -57,10 +52,6 @@ async def read_hatch_files(value, context):
         chroma_key = request.get("chroma_key") if isinstance(request, dict) else None
         if isinstance(chroma_key, dict) and chroma_key.get("hex"):
             files["qa/chroma-despill-extended.json"] = await read("qa/chroma-despill-extended.json")
-        try:
-            files["qa/direction-blind-answer-key.json"] = await read("qa/direction-blind-answer-key.json")
-        except FileNotFoundError:
-            pass
         if not json.loads(files["qa/direction-blind-validation.json"]).get("ok"):
             try:
                 files["qa/blind-review-resolution.json"] = await read("qa/blind-review-resolution.json")

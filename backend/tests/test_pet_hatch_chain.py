@@ -158,10 +158,14 @@ def test_publish_validates_v2_and_emits_selection_event_for_the_actual_pet(tmp_p
             x, y = column * 192, row * 208
             draw.ellipse((x + 60, y + 75, x + 130, y + 145), fill=(30, 70, 200, 255))
     atlas.save(run / "final" / "spritesheet-extended.webp", lossless=True)
+    import hashlib
+    atlas_sha = hashlib.sha256((run / "final" / "spritesheet-extended.webp").read_bytes()).hexdigest()
     request = {"pet_id": "test-pet", "display_name": "Test Pet", "description": "A test fixture", "chroma_key": {"hex": "#00FF00"}}
     (run / "pet_request.json").write_text(json.dumps(request))
     labels = ["000", "022.5", "045", "067.5", "090", "112.5", "135", "157.5", "180", "202.5", "225", "247.5", "270", "292.5", "315", "337.5"]
-    for name, data in {"review": {"errors": []}, "chroma-despill-extended": {"ok": True}, "direction-blind-validation": {"ok": True},
+    for name, data in {"review": {"errors": []}, "chroma-despill-extended": {"ok": True},
+            "direction-blind-answer-key": {"atlas_sha256": atlas_sha},
+            "direction-blind-validation": {"ok": True, "atlas_sha256": atlas_sha},
             "direction-semantics": {"directions": [{"label": label, "verdict": "pass", "reason": "Fixture only"} for label in labels]}}.items():
         (run / "qa" / f"{name}.json").write_text(json.dumps(data))
     events = []

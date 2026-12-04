@@ -44,14 +44,73 @@ def _service(path: str) -> tuple[WorkspaceService, Path]:
     return WorkspaceService(get_workspace_root=lambda: root), target
 
 
-def _trust(path: str) -> str:
+_FORBIDDEN_TRUST_EXACT_DIRS = (
+    Path("/etc"),
+    Path("/private"),
+    Path("/private/etc"),
+    Path("/var"),
+    Path("/private/var"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/lib"),
+    Path("/lib64"),
+    Path("/opt"),
+    Path("/root"),
+    Path("/boot"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/Users"),
+    Path("/home"),
+    Path("/System"),
+    Path("/Library"),
+    Path("/Applications"),
+)
+
+
+def _is_forbidden_trust_directory(
+    target: Path,
+    *,
+    daemon_dir: Path | None = None,
+    state_root: Path | None = None,
+) -> bool:
+    resolved_target = target.expanduser().resolve(strict=False)
+    if resolved_target.parent == resolved_target:
+        return True
+    if _is_forbidden_remote_attachment_path(
+        resolved_target,
+        daemon_dir=daemon_dir,
+        state_root=state_root,
+    ):
+        return True
+    try:
+        home = Path.home().resolve(strict=False)
+        if resolved_target == home or home.is_relative_to(resolved_target):
+            return True
+    except OSError:
+        pass
+    for exact_dir in _FORBIDDEN_TRUST_EXACT_DIRS:
+        try:
+            if resolved_target == exact_dir or resolved_target == exact_dir.resolve(strict=False):
+                return True
+        except OSError:
+            if resolved_target == exact_dir:
+                return True
+    return False
+
+
+def _trust(
+    path: str,
+    *,
+    daemon_dir: Path | None = None,
+    state_root: Path | None = None,
+) -> str:
     target = Path(path).expanduser().resolve(strict=True)
     if not target.is_dir():
         raise HTTPException(409, "remote workspace path is not a directory")
-    if target.parent == target:
-        raise HTTPException(403, "refusing to trust filesystem root as a remote workspace")
-    if is_protected_write_path(target):
-        raise HTTPException(403, "refusing to trust a protected system or metadata directory")
+    if _is_forbidden_trust_directory(target, daemon_dir=daemon_dir, state_root=state_root):
+        raise HTTPException(403, "refusing to trust a filesystem root, home, system, or protected directory")
     with file_mutation_locks([TRUSTED_WORKSPACES_FILE]):
         payload = json.loads(TRUSTED_WORKSPACES_FILE.read_text(encoding="utf-8")) if TRUSTED_WORKSPACES_FILE.exists() else []
         roots = payload if isinstance(payload, list) else payload["roots"]
@@ -62,9 +121,59 @@ def _trust(path: str) -> str:
     return str(target)
 
 
-_SENSITIVE_REMOTE_HOME_SUBDIRS = (".ssh", ".gnupg", ".aws", ".kube", ".docker", ".codex", ".minicode")
-_SENSITIVE_REMOTE_HOME_FILES = (".netrc", ".npmrc", ".pypirc", ".git-credentials")
-_SENSITIVE_SYSTEM_PATHS = (Path("/etc/shadow"), Path("/etc/passwd"), Path("/etc/sudoers"), Path("/proc"))
+_SENSITIVE_REMOTE_HOME_SUBDIRS = (
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".codex",
+    ".minicode",
+    ".agents",
+    ".config/gh",
+    ".config/gcloud",
+    ".config/op",
+    ".config/aws",
+    ".config/helm",
+    ".config/stripe",
+    ".config/hub",
+    ".cargo",
+    ".gem",
+    ".m2",
+    ".composer",
+    ".password-store",
+    "Library/Keychains",
+    "Library/Application Support",
+)
+_SENSITIVE_REMOTE_HOME_FILES = (
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".vault-token",
+    ".env",
+    ".zsh_history",
+    ".bash_history",
+    ".sh_history",
+    ".python_history",
+    ".psql_history",
+    ".mysql_history",
+    ".node_repl_history",
+    ".lesshst",
+    ".sqlite_history",
+)
+_SENSITIVE_SYSTEM_PATHS = (
+    Path("/etc"),
+    Path("/private/etc"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/var/db"),
+    Path("/private/var/db"),
+    Path("/root"),
+    Path("/boot"),
+)
 
 
 def _is_forbidden_remote_attachment_path(
@@ -92,8 +201,14 @@ def _is_forbidden_remote_attachment_path(
     try:
         home = Path.home().resolve(strict=False)
         for subdir in _SENSITIVE_REMOTE_HOME_SUBDIRS:
-            sensitive_dir = home / subdir
-            if resolved_target == sensitive_dir or resolved_target.is_relative_to(sensitive_dir):
+            sensitive_dir = (home / subdir).resolve(strict=False)
+            raw_sensitive_dir = home / subdir
+            if (
+                resolved_target == raw_sensitive_dir
+                or resolved_target.is_relative_to(raw_sensitive_dir)
+                or resolved_target == sensitive_dir
+                or resolved_target.is_relative_to(sensitive_dir)
+            ):
                 return True
         for filename in _SENSITIVE_REMOTE_HOME_FILES:
             if resolved_target == home / filename:
@@ -103,7 +218,12 @@ def _is_forbidden_remote_attachment_path(
     for sys_path in _SENSITIVE_SYSTEM_PATHS:
         try:
             resolved_sys = sys_path.resolve(strict=False)
-            if resolved_target == resolved_sys or resolved_target.is_relative_to(resolved_sys):
+            if (
+                resolved_target == sys_path
+                or resolved_target.is_relative_to(sys_path)
+                or resolved_target == resolved_sys
+                or resolved_target.is_relative_to(resolved_sys)
+            ):
                 return True
         except OSError:
             pass
@@ -132,11 +252,13 @@ def _count_folder_files(
 
     directories_remaining = _FOLDER_FILE_COUNT_LIMIT
 
-    def walk(directory: Path, files_remaining: int) -> int | None:
+    def walk(directory: Path, files_remaining: int, depth: int = 0) -> int | None:
         nonlocal directories_remaining
         try:
             entries = list(os.scandir(directory))
         except (PermissionError, OSError):
+            if depth == 0:
+                raise
             return 0
         count = 0
         for entry in entries:
@@ -155,7 +277,7 @@ def _count_folder_files(
             if directories_remaining == 0:
                 return None
             directories_remaining -= 1
-            child_count = walk(Path(entry.path), files_remaining - count)
+            child_count = walk(Path(entry.path), files_remaining - count, depth + 1)
             if child_count is None:
                 return None
             count += child_count
@@ -163,19 +285,53 @@ def _count_folder_files(
                 break
         return count
 
-    return walk(target, _FOLDER_FILE_COUNT_LIMIT)
+    return walk(target, _FOLDER_FILE_COUNT_LIMIT, 0)
 
 
-def _directory_entries(path: str | None, directories_only: bool) -> dict:
+def _directory_entries(
+    path: str | None,
+    directories_only: bool,
+    *,
+    daemon_dir: Path | None = None,
+    state_root: Path | None = None,
+) -> dict:
     directory = path.strip() if path and path.strip() else str(Path.home())
-    target = Path(directory)
-    if not target.is_dir():
+    target = Path(directory).expanduser()
+    try:
+        resolved_target = target.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, f"Directory not found: {target}") from exc
+    if not resolved_target.is_dir():
         raise HTTPException(404, f"Directory not found: {target}")
-    with os.scandir(target) as contents:
+    if _is_forbidden_remote_attachment_path(
+        resolved_target,
+        daemon_dir=daemon_dir,
+        state_root=state_root,
+    ):
+        raise HTTPException(403, "remote directory path is a protected or sensitive host path")
+    with os.scandir(resolved_target) as contents:
         entries = []
         for entry in contents:
+            entry_path = Path(entry.path)
+            if _is_forbidden_remote_attachment_path(
+                entry_path,
+                daemon_dir=daemon_dir,
+                state_root=state_root,
+            ):
+                continue
             try:
-                mode = os.stat(entry.path, follow_symlinks=True).st_mode
+                link_stat = os.lstat(entry.path)
+                if stat.S_ISLNK(link_stat.st_mode):
+                    resolved_entry = entry_path.resolve(strict=True)
+                    if _is_forbidden_remote_attachment_path(
+                        resolved_entry,
+                        daemon_dir=daemon_dir,
+                        state_root=state_root,
+                    ):
+                        continue
+                    mode = resolved_entry.stat().st_mode
+                else:
+                    mode = link_stat.st_mode
             except OSError:
                 # Source fs/readDirectory omits an entry whose target metadata
                 # cannot be read, including a dangling directory link.
@@ -222,9 +378,20 @@ class RemoteNative:
             return {"released": True}
         await self._binding(request)
         if channel == "workspace:directoryEntries":
-            return await asyncio.to_thread(_directory_entries, args[0], args[1])
+            return await asyncio.to_thread(
+                _directory_entries,
+                args[0],
+                args[1],
+                daemon_dir=self.daemon_dir,
+                state_root=self.state_root,
+            )
         if channel == "workspace:trust":
-            return await asyncio.to_thread(_trust, args[0])
+            return await asyncio.to_thread(
+                _trust,
+                args[0],
+                daemon_dir=self.daemon_dir,
+                state_root=self.state_root,
+            )
         if channel == "attachments:importRemoteFile":
             return await self._import_attachment(request, args[0])
         if channel == "attachments:countFolderFiles":

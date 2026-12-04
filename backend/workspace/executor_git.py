@@ -31,14 +31,27 @@ async def run_executor_git_metadata(service, args, *, cwd=None, timeout=5):
     A real read restriction keeps the original enforcing scope. Model Git
     tools and Git mutations use run_executor_git instead of this capability.
     """
+    from backend.runtime_env import detect_fsmonitor_override_async
+
     policy, overrides = executor_git_environment(service)
     env_policy = {"inherit": policy.inherit, "ignoreDefaultExcludes": policy.ignore_default_excludes,
         "exclude": list(policy.exclude), "set": dict(policy.set_values), "includeOnly": list(policy.include_only)}
     metadata_scope = (replace(service.scope, permission_profile=PermissionProfile.disabled())
         if service.scope.has_full_disk_read_access() else service.scope)
     hooks_path = "NUL" if service.cwd.convention == "windows" else "/dev/null"
+    target_cwd = cwd if cwd is not None else service.cwd
+    local_cwd = (
+        None
+        if getattr(getattr(service.context, "turn_environment", None), "is_remote", False)
+        else (target_cwd.to_local_path() if hasattr(target_cwd, "to_local_path") else None)
+    )
+    fsmonitor_cfg = (
+        await detect_fsmonitor_override_async(local_cwd)
+        if local_cwd is not None
+        else "core.fsmonitor=false"
+    )
     argv = ["git", "--no-optional-locks", "-c", "safe.bareRepository=explicit",
-        "-c", f"core.hooksPath={hooks_path}", "-c", "core.fsmonitor=false", "--literal-pathspecs", *args]
+        "-c", f"core.hooksPath={hooks_path}", "-c", fsmonitor_cfg, "--literal-pathspecs", *args]
     return await service.run(argv, cwd=cwd, timeout=timeout, env_policy=env_policy,
         env=overrides, permission_scope=metadata_scope)
 
