@@ -267,27 +267,38 @@ export interface BrowserDataSummary {
   downloads: { count: number } | null;
   capabilities?: Partial<Record<Exclude<BrowserDataType, "cookies">, boolean>>;
 }
+export type ImportableBrowserSource = "chrome" | "edge" | "brave" | "arc" | "chromium";
 export interface ImportableBrowserProfile {
-  source: "chrome";
+  source: ImportableBrowserSource;
   appName: string;
   profileName: string;
   profileDirectoryName: string;
   profilePath: string;
   rootPath: string;
   hasHistory: boolean;
+  hasBookmarks?: boolean;
+  hasCookies?: boolean;
+  hasPasswords?: boolean;
+  hasExtensions?: boolean;
 }
 export interface BrowserProfileImportRequest {
   source: ImportableBrowserProfile["source"];
   profilePath: string;
-  importHistory: true;
-  importCookies: false;
-  importPasswords: false;
-  importExtensions: false;
+  importHistory?: boolean;
+  importBookmarks?: boolean;
+  importCookies?: boolean;
+  importPasswords?: boolean;
+  importExtensions?: boolean;
+  allowUnverifiedExtensions?: boolean;
 }
 export interface BrowserProfileImportResult {
   source: ImportableBrowserProfile["source"];
   profilePath: string;
-  history: { status: "completed"; discovered: number; imported: number; skippedExisting: number; skippedInvalid: number; failed: number };
+  history: { status: "completed" | "skipped"; discovered: number; imported: number; skippedExisting: number; skippedInvalid: number; failed: number };
+  bookmarks?: { status: "completed" | "skipped"; discovered: number; imported: number; items?: Array<{ title: string; url: string; folder: string }> };
+  cookies?: { status: "skipped" | "unsupported_encrypted"; reason?: string };
+  passwords?: { status: "skipped" | "unsupported_encrypted"; reason?: string };
+  extensions?: { status: "completed" | "skipped" | "blocked_unverified"; discovered: number; items?: Array<{ id: string; name: string; version: string; path: string }> };
 }
 
 export type BrowserUseResource = "origin" | "download" | "upload" | "webMcp" | "fullCdp";
@@ -607,6 +618,22 @@ export interface MiniCodeDesktop {
     update(snapshot: DesktopTaskPresence): Promise<void>;
     clear(): Promise<void>;
   };
+  power?: {
+    setDisplaySleepBlock(active: boolean): Promise<string | null>;
+  };
+  sidebar?: {
+    getInitialBootstrap(): {
+      hosts: Array<{ hostId: string; hostKind: string; displayName: string; lastSyncedAt: number }>;
+      threads: Array<Record<string, unknown>>;
+    };
+  };
+  threadCatalog?: {
+    upsert(payload: { hostId?: string; hostKind?: string; displayName?: string; threads?: Array<Record<string, unknown>>; turnSummaries?: Array<{ threadId: string; turnId: string; summaryText: string }> }): Promise<{ upserted: number }>;
+    list(options?: { hostId?: string; includeArchived?: boolean; limit?: number }): Promise<Array<Record<string, unknown>>>;
+  };
+  chatSearch?: {
+    query(payload: { query: string; hostIds?: string[]; includeArchived?: boolean; limit?: number }): Promise<{ query: string; results: Array<Record<string, unknown>> }>;
+  };
   realtimeVoice?: {
     claim(payload: { threadId: string; transferId?: string }): Promise<DesktopVoiceClaim>;
     update(payload: { claimId: string; phase: "active" | "stopping" }): Promise<void>;
@@ -715,10 +742,11 @@ export interface MiniCodeDesktop {
     openConversation(conversationId: string): Promise<{ windowOwnerId: string; windowInstanceId: string }>;
     detachTarget?(payload:
       | { kind: "file"; path: string; workspaceRoot?: string }
-      | { kind: "browser"; url: string; workspaceRoot?: string; conversationId?: string }
+      | { kind: "browser"; url: string; viewId?: string; workspaceRoot?: string; conversationId?: string }
       | { kind: "conversation"; conversationId: string }
     ): Promise<{ windowOwnerId: string; windowInstanceId: string }>;
     getState(): Promise<DesktopWindowState>;
+    setAlwaysOnTop?(flag: boolean): Promise<boolean>;
     getAppearance(): Promise<WindowAppearanceState>;
     setAppearance(options: { themeMode: "system" | "light" | "dark"; opaqueWindows: boolean }): Promise<WindowAppearanceState>;
     onAppearanceChanged(callback: (state: WindowAppearanceState) => void): () => void;
@@ -747,7 +775,19 @@ export interface MiniCodeDesktop {
   notificationPermissionsSupported?: boolean;
   onDeepLink(callback: (payload: {
     id: string;
-    target: { kind: "conversation"; conversationId: string } | { kind: "url"; url: string } | { kind: "file"; path: string } | { kind: "browser"; url: string };
+    target:
+      | { kind: "conversation"; conversationId: string; hostId?: string; browserUrl?: string; prompt?: string }
+      | { kind: "url"; url: string }
+      | { kind: "file"; path: string; isRemote?: boolean }
+      | { kind: "browser"; url: string; viewId?: string }
+      | { kind: "new_thread"; prompt?: string; path?: string; mode?: string; projectId?: string; browserUrl?: string; originUrl?: string }
+      | { kind: "settings"; section?: string; subpath?: string; params?: Record<string, string>; hash?: string }
+      | { kind: "plugins"; action?: "open" | "install"; pluginId?: string; hostId?: string; marketplace?: string; marketplacePath?: string; mode?: string }
+      | { kind: "skills"; category?: string }
+      | { kind: "automations"; automationId?: string; automationSource?: string; edit?: boolean }
+      | { kind: "review"; pullRequest?: string; path?: string; line?: number; side?: "left" | "right" }
+      | { kind: "launch" }
+      | { kind: "pets"; action?: string; params?: Record<string, string> };
   }) => void): (() => void) | void;
   ackDeepLink(id: string): Promise<boolean>;
   updates: {

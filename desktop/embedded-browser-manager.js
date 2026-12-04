@@ -3231,6 +3231,45 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   return transferred;
 }
 
+function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, toConversationId = null } = {}) {
+  if (!fromWindowInstanceId || !toWindowInstanceId || fromWindowInstanceId === toWindowInstanceId) {
+    return null;
+  }
+  const requestedId = assertViewId(id);
+  const oldKey = viewKey(fromWindowInstanceId, requestedId);
+  const entry = views.get(oldKey);
+  if (!entry || entry.view.webContents.isDestroyed()) return null;
+  const targetWindow = requireWindow(toWindowInstanceId);
+  const sourceWindow = entry.window;
+  if (sourceWindow && !sourceWindow.isDestroyed()) {
+    try { sourceWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
+  }
+  if (activeViewIds.get(fromWindowInstanceId) === entry.id) {
+    activeViewIds.delete(fromWindowInstanceId);
+  }
+  views.delete(oldKey);
+  const nextKey = viewKey(toWindowInstanceId, entry.id);
+  const pending = pendingNavigations.get(oldKey);
+  if (pending) {
+    pendingNavigations.delete(oldKey);
+    pending.windowInstanceId = toWindowInstanceId;
+    if (toConversationId) pending.conversationId = requireConversationId(toConversationId);
+    pendingNavigations.set(nextKey, pending);
+  }
+  entry.windowInstanceId = toWindowInstanceId;
+  entry.window = targetWindow;
+  entry.key = nextKey;
+  if (toConversationId) entry.conversationId = requireConversationId(toConversationId);
+  entry.layoutBound = false;
+  entry.presented = false;
+  views.set(nextKey, entry);
+  targetWindow.contentView.addChildView(entry.view);
+  entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  entry.view.setVisible(false);
+  activeViewIds.set(toWindowInstanceId, entry.id);
+  return targetState(entry);
+}
+
 function disposeAll() {
   clearBrowserOwnerPermissions();
   pendingNavigations.clear();
@@ -3267,6 +3306,7 @@ module.exports = {
   close,
   closeConversation,
   transferOwner,
+  transferViewToWindow,
   clearSiteData,
   getBrowsingDataSummary,
   clearBrowsingData,

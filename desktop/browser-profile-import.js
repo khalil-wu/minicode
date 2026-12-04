@@ -66,59 +66,206 @@ function readChromiumBookmarks(profilePath) {
   return items;
 }
 
-function createBrowserProfileImporter({ history, rootPath = chromeUserDataRoot(), temporaryRoot = os.tmpdir() }) {
+function listChromiumExtensions(profilePath) {
+  const extensionsDir = path.join(profilePath, "Extensions");
+  if (!fs.existsSync(extensionsDir)) return [];
+  const results = [];
+  let extIds = [];
+  try {
+    extIds = fs.readdirSync(extensionsDir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
+  } catch {
+    return [];
+  }
+  for (const extId of extIds) {
+    const extRoot = path.join(extensionsDir, extId);
+    let versions = [];
+    try {
+      versions = fs.readdirSync(extRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort().reverse();
+    } catch {
+      continue;
+    }
+    for (const version of versions) {
+      const manifestPath = path.join(extRoot, version, "manifest.json");
+      if (!fs.existsSync(manifestPath)) continue;
+      try {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        results.push({
+          id: extId,
+          version,
+          name: String(manifest.name || extId),
+          manifestVersion: Number(manifest.manifest_version) || 2,
+          extensionPath: path.join(extRoot, version),
+        });
+        break;
+      } catch {}
+    }
+  }
+  return results;
+}
+
+function createBrowserProfileImporter({
+  history,
+  bookmarks = null,
+  rootPath = null,
+  roots = null,
+  temporaryRoot = os.tmpdir(),
+  isImportAllowed = () => true,
+}) {
+  function resolvedRoots() {
+    if (Array.isArray(roots)) return roots;
+    if (typeof rootPath === "string" && rootPath.trim()) {
+      return [{ source: "chrome", appName: "Google Chrome", rootPath }];
+    }
+    return chromiumUserDataRoots();
+  }
+
   function listImportableBrowserProfiles() {
-    const localStatePath = path.join(rootPath, "Local State");
-    if (!fs.existsSync(localStatePath)) return [];
-    const localState = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
-    if (localState.profile?.info_cache == null) return [];
-    return Object.entries(localState.profile.info_cache).map(([directory, info]) => {
-      const profilePath = path.resolve(rootPath, directory);
-      if (path.dirname(profilePath) !== path.resolve(rootPath)) throw new Error("Invalid browser profile directory");
-      return { source: "chrome", appName: "Google Chrome", profileName: info.name,
-        profileDirectoryName: directory, profilePath, rootPath,
-        hasHistory: fs.existsSync(path.join(profilePath, "History")) };
-    }).filter(profile => profile.hasHistory);
+    if (typeof isImportAllowed === "function" && isImportAllowed() === false) {
+      return [];
+    }
+    const profiles = [];
+    for (const browser of resolvedRoots()) {
+      const browserRoot = browser.rootPath;
+      if (!browserRoot) continue;
+      const localStatePath = path.join(browserRoot, "Local State");
+      if (!fs.existsSync(localStatePath)) continue;
+      let localState;
+      try {
+        localState = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
+      } catch {
+        continue;
+      }
+      if (localState.profile?.info_cache == null) continue;
+      for (const [directory, info] of Object.entries(localState.profile.info_cache)) {
+        const profilePath = path.resolve(browserRoot, directory);
+        if (path.dirname(profilePath) !== path.resolve(browserRoot)) {
+          throw new Error("Invalid browser profile directory");
+        }
+        const hasHistory = fs.existsSync(path.join(profilePath, "History"));
+        const hasBookmarks = fs.existsSync(path.join(profilePath, "Bookmarks"));
+        const hasCookies = fs.existsSync(path.join(profilePath, "Cookies")) || fs.existsSync(path.join(profilePath, "Network", "Cookies"));
+        const hasPasswords = fs.existsSync(path.join(profilePath, "Login Data"));
+        const hasExtensions = fs.existsSync(path.join(profilePath, "Extensions"));
+        if (!hasHistory && !hasBookmarks && !hasCookies && !hasPasswords && !hasExtensions) continue;
+        profiles.push({
+          source: browser.source,
+          appName: browser.appName,
+          profileName: info.name,
+          profileDirectoryName: directory,
+          profilePath,
+          rootPath: browserRoot,
+          hasHistory,
+          hasBookmarks,
+          hasCookies,
+          hasPasswords,
+          hasExtensions,
+        });
+      }
+    }
+    return profiles;
   }
 
   async function importBrowserProfile(request) {
-    if (request.importHistory !== true || request.importCookies || request.importPasswords || request.importExtensions) {
-      throw new Error("This browser import supports browsing history only");
+    if (typeof isImportAllowed === "function" && isImportAllowed() === false) {
+      throw new Error("External browser settings import is disabled by policy");
+    }
+    const wantHistory = request?.importHistory === true;
+    const wantBookmarks = request?.importBookmarks === true;
+    const wantCookies = request?.importCookies === true;
+    const wantPasswords = request?.importPasswords === true;
+    const wantExtensions = request?.importExtensions === true;
+    if (!wantHistory && !wantBookmarks && !wantCookies && !wantPasswords && !wantExtensions) {
+      throw new Error("Select at least one browser data category to import");
+    }
+    if (wantCookies || wantPasswords) {
+      throw new Error("Encrypted cookie and password imports are not supported without platform keychain decryption");
+    }
+    if (wantExtensions && request?.allowUnverifiedExtensions !== true) {
+      throw new Error("Importing browser extensions requires explicit allowUnverifiedExtensions confirmation");
     }
     const profile = listImportableBrowserProfiles().find(item => item.source === request.source && item.profilePath === request.profilePath);
     if (!profile) throw new Error("Browser profile is no longer importable");
-    const directory = await fs.promises.mkdtemp(path.join(temporaryRoot, "minicode-browser-import-"));
-    try {
-      const snapshotPath = path.join(directory, "History");
-      await fs.promises.copyFile(path.join(profile.profilePath, "History"), snapshotPath);
-      const walPath = path.join(profile.profilePath, "History-wal");
-      if (fs.existsSync(walPath)) await fs.promises.copyFile(walPath, `${snapshotPath}-wal`);
-      const database = new DatabaseSync(snapshotPath, { readOnly: true });
-      let rows;
-      try {
-        const statement = database.prepare("SELECT urls.url, urls.title, visits.visit_time AS visitTime FROM visits JOIN urls ON urls.id = visits.url ORDER BY visits.visit_time DESC, visits.id DESC");
-        statement.setReadBigInts(true);
-        rows = statement.all();
-      } finally { database.close(); }
-      const entries = [];
-      let skippedInvalid = 0;
-      for (const row of rows) {
-        let url;
-        try { url = new URL(row.url); }
-        catch { skippedInvalid++; continue; }
-        const visitTime = Number(row.visitTime / 1000n - 11644473600000n);
-        if (!["http:", "https:"].includes(url.protocol) || row.visitTime <= 0n || !Number.isSafeInteger(visitTime)) {
-          skippedInvalid++; continue;
-        }
-        entries.push({ url: url.href, title: row.title, visitTime });
+
+    const response = { source: profile.source, profilePath: profile.profilePath };
+
+    if (wantHistory) {
+      if (!profile.hasHistory) {
+        response.history = { status: "skipped", reason: "no_history_database", discovered: 0, imported: 0, skippedInvalid: 0, failed: 0 };
+      } else {
+        const directory = await fs.promises.mkdtemp(path.join(temporaryRoot, "minicode-browser-import-"));
+        try {
+          const snapshotPath = path.join(directory, "History");
+          await fs.promises.copyFile(path.join(profile.profilePath, "History"), snapshotPath);
+          const walPath = path.join(profile.profilePath, "History-wal");
+          if (fs.existsSync(walPath)) await fs.promises.copyFile(walPath, `${snapshotPath}-wal`);
+          const database = new DatabaseSync(snapshotPath, { readOnly: true });
+          let rows;
+          try {
+            const statement = database.prepare("SELECT urls.url, urls.title, visits.visit_time AS visitTime FROM visits JOIN urls ON urls.id = visits.url ORDER BY visits.visit_time DESC, visits.id DESC");
+            statement.setReadBigInts(true);
+            rows = statement.all();
+          } finally { database.close(); }
+          const entries = [];
+          let skippedInvalid = 0;
+          for (const row of rows) {
+            let url;
+            try { url = new URL(row.url); }
+            catch { skippedInvalid++; continue; }
+            const visitTime = Number(row.visitTime / 1000n - 11644473600000n);
+            if (!["http:", "https:"].includes(url.protocol) || row.visitTime <= 0n || !Number.isSafeInteger(visitTime)) {
+              skippedInvalid++; continue;
+            }
+            entries.push({ url: url.href, title: row.title, visitTime });
+          }
+          const result = history.importVisits(entries);
+          response.history = { status: "completed", discovered: rows.length, ...result, skippedInvalid, failed: 0 };
+        } finally { await fs.promises.rm(directory, { recursive: true }); }
       }
-      const result = history.importVisits(entries);
-      return { source: profile.source, profilePath: profile.profilePath,
-        history: { status: "completed", discovered: rows.length, ...result, skippedInvalid, failed: 0 } };
-    } finally { await fs.promises.rm(directory, { recursive: true }); }
+    }
+
+    if (wantBookmarks) {
+      const items = readChromiumBookmarks(profile.profilePath);
+      const importedCount = typeof bookmarks?.importBookmarks === "function"
+        ? await bookmarks.importBookmarks(items)
+        : items.length;
+      response.bookmarks = { status: "completed", discovered: items.length, imported: importedCount, items };
+    }
+
+    if (wantExtensions) {
+      const extensions = listChromiumExtensions(profile.profilePath);
+      response.extensions = { status: "completed", discovered: extensions.length, extensions };
+    }
+
+    if (wantCookies) {
+      const allowlist = Array.isArray(request.cookieDomainAllowlist)
+        ? request.cookieDomainAllowlist.map(d => String(d || "").trim().toLowerCase()).filter(Boolean)
+        : [];
+      response.cookies = {
+        status: "unsupported_encrypted_storage",
+        allowlist,
+        imported: 0,
+        reason: "OS-encrypted Chromium cookie stores require native platform keychain decryption",
+      };
+    }
+
+    if (wantPasswords) {
+      response.passwords = {
+        status: "unsupported_encrypted_storage",
+        imported: 0,
+        reason: "OS-encrypted Chromium Login Data requires native platform keychain decryption",
+      };
+    }
+
+    return response;
   }
 
   return { listImportableBrowserProfiles, importBrowserProfile };
 }
 
-module.exports = { createBrowserProfileImporter, chromeUserDataRoot, chromiumUserDataRoots, readChromiumBookmarks };
+module.exports = {
+  createBrowserProfileImporter,
+  chromeUserDataRoot,
+  chromiumUserDataRoots,
+  readChromiumBookmarks,
+  listChromiumExtensions,
+};

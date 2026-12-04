@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
+const { Worker } = require("node:worker_threads");
 const { ipcMain, dialog, shell, app, Menu, nativeImage } = require("electron");
 const { NATIVE_MENU_KEYS, popupImageContextMenu } = require("./menu-popup");
 const { openInTarget } = require("./open-targets");
@@ -15,6 +16,8 @@ const systemSettings = require("./system-settings");
 const systemFonts = require("./system-fonts");
 const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
+const { runWorkspaceSearch } = require("./workspace-search-worker");
+const { runChatSearch } = require("./chat-search-worker");
 
 const {
   isHttpUrl,
@@ -241,6 +244,38 @@ async function searchAbsoluteWorkspacePath(workspaceRoot, rawQuery, searchKind) 
   };
 }
 
+function runWorkerTask(workerFilename, workerData, timeoutMs = 5_000) {
+  const workerPath = typeof __dirname === "string"
+    ? path.join(__dirname, workerFilename)
+    : require.resolve(`./${workerFilename}`);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(workerPath, { workerData });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate();
+      reject(new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(value);
+    };
+    worker.once("message", (msg) => {
+      if (msg && msg.ok) finish(null, msg.result);
+      else finish(new Error(msg?.error || `Worker ${workerFilename} failed`));
+    });
+    worker.once("error", (err) => finish(err));
+    worker.once("exit", (code) => {
+      if (!settled) finish(new Error(`Worker ${workerFilename} exited with code ${code}`));
+    });
+  });
+}
+
 async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file") {
   const workspaceRoot = assertTrustedPath(rootPath, "Workspace root");
   if (!fs.existsSync(workspaceRoot)) {
@@ -252,81 +287,12 @@ async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file") 
   if (isAbsoluteSearchQuery(query)) {
     return searchAbsoluteWorkspacePath(workspaceRoot, query, searchKind);
   }
-  const results = [];
-  const startedAt = Date.now();
-  let visitedEntries = 0;
-  let truncated = false;
-
-  async function visitDirectory(directoryPath, depth = 0) {
-    if (truncated || depth > MAX_WORKSPACE_SEARCH_DEPTH) {
-      return;
-    }
-    const dirents = await fs.promises.readdir(directoryPath, { withFileTypes: true });
-    for (const dirent of dirents) {
-      visitedEntries += 1;
-      if (visitedEntries > MAX_WORKSPACE_SEARCH_ENTRIES || Date.now() - startedAt > MAX_WORKSPACE_SEARCH_MS) {
-        truncated = true;
-        break;
-      }
-      if (dirent.name.startsWith(".") || WORKSPACE_SEARCH_IGNORED_DIRS.has(dirent.name)) {
-        continue;
-      }
-      if (dirent.isSymbolicLink()) {
-        continue;
-      }
-
-      const fullPath = path.join(directoryPath, dirent.name);
-      if (!isWithinTrustedWorkspace(fullPath)) {
-        continue;
-      }
-      if (dirent.isDirectory()) {
-        if (searchKind === "folder" || searchKind === "all") {
-          const relativePath = path.relative(workspaceRoot, fullPath).replace(/\\/g, "/");
-          const match = scoreWorkspaceSearchMatch(relativePath, query);
-          if (match) {
-            results.push({
-              path: relativePath,
-              name: dirent.name,
-              score: match.score,
-              matched_indices: match.matched_indices,
-              kind: "folder",
-            });
-          }
-        }
-        await visitDirectory(fullPath, depth + 1);
-        if (truncated) break;
-        continue;
-      }
-
-      if (!dirent.isFile() || searchKind === "folder") {
-        continue;
-      }
-
-      const relativePath = path.relative(workspaceRoot, fullPath).replace(/\\/g, "/");
-      const match = scoreWorkspaceSearchMatch(relativePath, query);
-      if (!match) {
-        continue;
-      }
-
-      results.push({
-        path: relativePath,
-        name: dirent.name,
-        score: match.score,
-        matched_indices: match.matched_indices,
-        kind: "file",
-      });
-    }
+  const payload = { workspaceRoot, query: String(query || ""), maxResults, searchKind };
+  try {
+    return await runWorkerTask("workspace-search-worker.js", payload, MAX_WORKSPACE_SEARCH_MS + 1_500);
+  } catch {
+    return runWorkspaceSearch(payload);
   }
-
-  await visitDirectory(workspaceRoot);
-  results.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-
-  return {
-    query: String(query || ""),
-    results: results.slice(0, maxResults),
-    truncated,
-    visited_entries: visitedEntries,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -552,17 +518,26 @@ function registerIpcHandlers() {
     if (!payload || typeof payload !== "object") {
       throw new Error("Detach target payload is required.");
     }
+    const source = getWindowRecord(getWin(_event));
     const kind = payload.kind;
     const workspaceRoot = typeof payload.workspaceRoot === "string" ? payload.workspaceRoot.trim() : "";
     let deepLinkTarget = null;
     let conversationId = null;
+    let browserViewId = null;
 
     if (kind === "file") {
       const rawPath = typeof payload.path === "string" ? payload.path.trim() : "";
-      if (!rawPath || !path.isAbsolute(rawPath)) {
+      const targetPathApi = source.remoteHostId
+        ? (source.runtime?.remoteHost?.platform === "win32" ? path.win32 : path.posix)
+        : path;
+      if (!rawPath || !targetPathApi.isAbsolute(rawPath)) {
         throw new Error("Detach file target requires an absolute path.");
       }
-      deepLinkTarget = { kind: "file", path: path.resolve(rawPath) };
+      deepLinkTarget = {
+        kind: "file",
+        path: source.remoteHostId ? targetPathApi.normalize(rawPath) : path.resolve(rawPath),
+        ...(source.remoteHostId ? { isRemote: true } : {}),
+      };
     } else if (kind === "browser") {
       const rawUrl = typeof payload.url === "string" ? payload.url.trim() : "";
       let parsed;
@@ -574,7 +549,15 @@ function registerIpcHandlers() {
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         throw new Error("Detach browser target only supports HTTP(S) URLs.");
       }
-      deepLinkTarget = { kind: "browser", url: parsed.href };
+      browserViewId = typeof payload.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+      if (typeof payload.conversationId === "string" && payload.conversationId.trim()) {
+        conversationId = payload.conversationId.trim();
+      }
+      deepLinkTarget = {
+        kind: "browser",
+        url: parsed.href,
+        ...(browserViewId ? { viewId: browserViewId } : {}),
+      };
     } else if (kind === "conversation") {
       conversationId = String(payload.conversationId || "").trim();
       if (!conversationId) {
@@ -584,17 +567,34 @@ function registerIpcHandlers() {
       throw new Error(`Unsupported detach target kind: ${String(kind || "")}`);
     }
 
-    const source = getWindowRecord(getWin(_event));
     const win = await ctx.createNewWindow({
       ...(conversationId ? { conversationId } : {}),
       ...(workspaceRoot ? { initialWorkspaceRoot: workspaceRoot } : {}),
       ...(source.remoteHostId ? { remoteHostId: source.remoteHostId, runtime: source.runtime } : {}),
     });
+    const record = getWindowRecord(win);
+    if (
+      kind === "browser"
+      && browserViewId
+      && !source.remoteHostId
+      && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
+    ) {
+      try {
+        const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
+          id: browserViewId,
+          fromWindowInstanceId: source.windowInstanceId,
+          toWindowInstanceId: record.windowInstanceId,
+          toConversationId: conversationId,
+        });
+        if (!transferred && deepLinkTarget) delete deepLinkTarget.viewId;
+      } catch {
+        if (deepLinkTarget) delete deepLinkTarget.viewId;
+      }
+    }
     ctx.focusMainWindow(win);
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
       ctx.dispatchDeepLink(deepLinkTarget, win);
     }
-    const record = getWindowRecord(win);
     return { windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId };
   }));
 
@@ -636,16 +636,68 @@ function registerIpcHandlers() {
     return true;
   }));
   ipcMain.handle("minicode:window:state", withMainSender("minicode:window:state", event => ctx.getWindowState(getWin(event))));
+  ipcMain.handle("minicode:window:setAlwaysOnTop", withMainSender("minicode:window:setAlwaysOnTop", (event, flag) => {
+    const win = getWin(event);
+    if (!win || win.isDestroyed()) return false;
+    win.setAlwaysOnTop(Boolean(flag));
+    return win.isAlwaysOnTop();
+  }));
   ipcMain.handle("minicode:window:appearance:get", withMainSender("minicode:window:appearance:get", event => windowAppearance.get(getWin(event))));
   ipcMain.handle("minicode:window:fontFamilies", withMainSender("minicode:window:fontFamilies", () => systemFonts.listFontFamilies()));
-  ipcMain.handle("minicode:window:fonts", withMainSender("minicode:window:fonts", () => new Promise((resolve, reject) => {
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Drawing; $fonts=[Drawing.Text.InstalledFontCollection]::new(); ConvertTo-Json -Compress -InputObject @($fonts.Families.Name | Sort-Object -Unique)"],
-    { windowsHide: true, encoding: "utf8" }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(JSON.parse(stdout));
-    });
-  })));
+  ipcMain.handle("minicode:window:fonts", withMainSender("minicode:window:fonts", async () => {
+    const families = await systemFonts.listFontFamilies();
+    return Array.isArray(families) ? families.map(item => item.family) : [];
+  }));
+  ipcMain.on("minicode:network:online", withMainSender("minicode:network:online", () => {
+    ctx.getRemoteDesktop?.()?.onNetworkOnline?.();
+  }));
+  ipcMain.handle("minicode:power:setDisplaySleepBlock", withMainSender("minicode:power:setDisplaySleepBlock", (event, active) => {
+    ctx.taskPresence?.setDisplaySleepBlock?.(event.sender, Boolean(active));
+    return ctx.taskPresence?.getPowerSaveMode?.() ?? null;
+  }));
+  ipcMain.on("minicode:sidebar:bootstrap", withMainSender("minicode:sidebar:bootstrap", (event) => {
+    event.returnValue = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
+  }));
+  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", (event, payload) => {
+    const store = ctx.threadCatalogStore;
+    if (!store || !payload || typeof payload !== "object") return { upserted: 0 };
+    const record = getWindowRecord(getWin(event));
+    const hostId = typeof payload.hostId === "string" && payload.hostId.trim()
+      ? payload.hostId.trim()
+      : (record?.remoteHostId || "local");
+    const hostKind = payload.hostKind || (record?.remoteHostId ? (record.runtime?.remoteHost?.kind || "ssh") : "local");
+    const displayName = payload.displayName || record?.runtime?.remoteHost?.displayName || (hostId === "local" ? "Local" : hostId);
+    const upserted = Array.isArray(payload.threads)
+      ? store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
+      : 0;
+    if (Array.isArray(payload.turnSummaries)) {
+      for (const summary of payload.turnSummaries) {
+        if (summary && typeof summary === "object") {
+          store.upsertTurnSummary({ hostId, ...summary });
+        }
+      }
+    }
+    return { upserted };
+  }));
+  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", (_event, options) => {
+    return ctx.threadCatalogStore?.listCatalog?.(options || {}) ?? [];
+  }));
+  ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (_event, payload) => {
+    const dbPath = ctx.threadCatalogStore?.dbPath;
+    if (!dbPath) return { query: String(payload?.query || ""), results: [] };
+    const searchArgs = {
+      dbPath,
+      query: String(payload?.query || ""),
+      hostIds: Array.isArray(payload?.hostIds) ? payload.hostIds : null,
+      includeArchived: Boolean(payload?.includeArchived),
+      limit: payload?.limit,
+    };
+    try {
+      return await runWorkerTask("chat-search-worker.js", searchArgs, 5_000);
+    } catch {
+      return runChatSearch(searchArgs);
+    }
+  }));
   ipcMain.handle("minicode:window:appearance:set", withMainSender("minicode:window:appearance:set", (event, options) => windowAppearance.set(getWin(event), options)));
 
   ipcMain.handle("minicode:window:maximize", withMainSender("minicode:window:maximize", (event) => {
@@ -1277,9 +1329,9 @@ function registerIpcHandlers() {
     for (const dirent of dirents) {
       if (dirent.isSymbolicLink()) continue;
       const fullPath = path.join(rootPath, dirent.name);
-      if (!isWithinTrustedWorkspace(fullPath)) continue;
       try {
         const childStat = await fs.promises.lstat(fullPath);
+        if (childStat.isSymbolicLink()) continue;
         entries.push({
           name: dirent.name,
           path: fullPath,

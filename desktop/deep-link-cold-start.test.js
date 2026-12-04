@@ -62,10 +62,13 @@ test("real Electron cold argv, late subscription, ack and responsive cleanup", {
     await new Promise(resolve => requestAnimationFrame(() => { frames++; resolve(); }));
     const result = { deliveries, staleDeliveries, noPending, sameOwner: sameOwner.map(result => ({ status:result.status, error:result.status === 'rejected' ? String(result.reason) : undefined })), tabsBefore: tabsBefore.length, closed, tabsAfter: tabsAfter.length, frames };
     await fetch('/oracle-result', { method:'POST', body:JSON.stringify(result) });
-    await desktop.windowControls.close();
+    if (desktop.platformInfo?.platform === 'darwin') await desktop.menu.execute('quit');
+    else await desktop.windowControls.close();
   })().catch(async error => {
     await fetch('/oracle-result', { method:'POST', body:JSON.stringify({ error:String(error), stack:error.stack }) });
-    await window.__MINICODE_RUNTIME__.desktop.windowControls.close();
+    const d = window.__MINICODE_RUNTIME__.desktop;
+    if (d.platformInfo?.platform === 'darwin') await d.menu.execute('quit');
+    else await d.windowControls.close();
   });</script>`;
   const server = http.createServer((request, response) => {
     if (request.url === "/oracle-stage") {

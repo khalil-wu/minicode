@@ -33,7 +33,19 @@ function fixture(t) {
 
 test("discovers named Chrome profiles with history without offering empty profiles", t => {
   const { service, rootPath, profilePath } = fixture(t);
-  assert.deepEqual(service.listImportableBrowserProfiles(), [{ source: "chrome", appName: "Google Chrome", profileName: "Personal", profileDirectoryName: "Default", profilePath, rootPath, hasHistory: true }]);
+  assert.deepEqual(service.listImportableBrowserProfiles(), [{
+    source: "chrome",
+    appName: "Google Chrome",
+    profileName: "Personal",
+    profileDirectoryName: "Default",
+    profilePath,
+    rootPath,
+    hasHistory: true,
+    hasBookmarks: false,
+    hasCookies: false,
+    hasPasswords: false,
+    hasExtensions: false,
+  }]);
   const missing = createBrowserProfileImporter({ history, rootPath: path.join(rootPath, "not-installed") });
   assert.deepEqual(missing.listImportableBrowserProfiles(), []);
   fs.writeFileSync(path.join(rootPath, "Local State"), JSON.stringify({}));
@@ -61,8 +73,10 @@ test("imports a live WAL snapshot, preserves native history and deduplicates aft
 test("rejects undiscovered paths and unsupported secret imports before reading their files", async t => {
   const { service, request } = fixture(t);
   await assert.rejects(service.importBrowserProfile({ ...request, profilePath: path.join(os.tmpdir(), "unselected-profile") }), /no longer importable/);
-  await assert.rejects(service.importBrowserProfile({ ...request, importCookies: true }), /history only/);
-  await assert.rejects(service.importBrowserProfile({ ...request, importHistory: false }), /history only/);
+  await assert.rejects(service.importBrowserProfile({ ...request, importCookies: true }), /not supported/);
+  await assert.rejects(service.importBrowserProfile({ ...request, importPasswords: true }), /not supported/);
+  await assert.rejects(service.importBrowserProfile({ ...request, importHistory: false }), /Select at least one/);
+  await assert.rejects(service.importBrowserProfile({ ...request, importHistory: false, importExtensions: true }), /allowUnverifiedExtensions/);
   assert.deepEqual(history.search(), []);
 });
 

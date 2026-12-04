@@ -40,6 +40,7 @@ const { createPopoutWindow } = require("./popout-window");
 const { createTaskPresence } = require("./task-presence");
 const { createDockIcon } = require("./dock-icon");
 const { RemoteDesktop } = require("./remote-desktop");
+const { createThreadCatalogStore } = require("./thread-catalog-store");
 let remoteDesktop = null;
 let petManager = null;
 let petInitialization = null;
@@ -218,7 +219,8 @@ function installRendererCspHeaders(targetSession = session.defaultSession) {
 // Module-level state
 // ---------------------------------------------------------------------------
 
-let pendingDeepLink = null;
+const pendingDeepLinksByWindow = new Map();
+const unassignedPendingDeepLinks = [];
 let startupFailureWindow = null;
 let startupRetryInFlight = false;
 let lastPickedWorkspaceRoot = "";
@@ -262,6 +264,7 @@ desktopPreferences.init(path.join(app.getPath("userData"), "desktop-preferences.
   defaultTaskDirectory: process.env.MINICODE_DEFAULT_TASK_DIRECTORY || path.join(app.getPath("documents"), "MiniCode"),
 });
 browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"));
+const threadCatalogStore = createThreadCatalogStore({ userData: app.getPath("userData") });
 const browserPersonalData = createBrowserPersonalData({ filePath: path.join(app.getPath("userData"), "browser-personal-data.enc"), safeStorage });
 crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
 
@@ -629,68 +632,10 @@ function getRendererAdditionalArguments() {
 // Deep link & menu helpers
 // ---------------------------------------------------------------------------
 
+const { normalizeDeepLinkTarget: parseDeepLinkTarget } = require("./deep-link");
+
 function normalizeDeepLinkTarget(target) {
-  if (!target) return false;
-
-  if (typeof target === "object" && target.kind === "conversation") {
-    const conversationId = String(target.conversationId || "").trim();
-    return conversationId ? { kind: "conversation", conversationId } : null;
-  }
-
-  if (typeof target === "object" && target.kind === "file") {
-    const rawPath = typeof target.path === "string" ? target.path.trim() : "";
-    return rawPath && path.isAbsolute(rawPath) ? { kind: "file", path: path.resolve(rawPath) } : null;
-  }
-
-  if (typeof target === "object" && target.kind === "browser") {
-    const rawUrl = typeof target.url === "string" ? target.url.trim() : "";
-    if (!rawUrl) return null;
-    try {
-      const parsed = new URL(rawUrl);
-      const protocol = parsed.protocol.toLowerCase();
-      return protocol === "http:" || protocol === "https:" ? { kind: "browser", url: parsed.href } : null;
-    } catch {
-      return null;
-    }
-  }
-
-  const urlStr = String(target);
-  const configuredDeepLinkHosts = new Set(
-    String(process.env.MINICODE_DEEP_LINK_ALLOWED_HOSTS || "")
-      .split(",")
-      .map((host) => host.trim().toLowerCase())
-      .filter(Boolean),
-  );
-  try {
-    const parsed = new URL(urlStr);
-    const protocol = parsed.protocol.toLowerCase();
-    if (protocol !== "minicode:" && protocol !== "https:") {
-      console.warn("[desktop] Blocked deep link with disallowed protocol:", parsed.protocol);
-      return null;
-    }
-    if (protocol === "https:" && !configuredDeepLinkHosts.has(parsed.hostname.toLowerCase())) {
-      console.warn("[desktop] Blocked deep link for untrusted host:", parsed.hostname);
-      return null;
-    }
-  } catch {
-    // Not a valid URL — block it
-    console.warn("[desktop] Blocked malformed deep link:", urlStr.slice(0, 100));
-    return null;
-  }
-
-  const parsed = new URL(urlStr);
-  if (parsed.protocol.toLowerCase() === "minicode:") {
-    if (parsed.hostname.toLowerCase() === "file") {
-      const filePath = String(parsed.searchParams.get("path") || "").trim();
-      return filePath && path.isAbsolute(filePath) ? { kind: "file", path: path.resolve(filePath) } : null;
-    }
-    const route = [parsed.hostname, ...parsed.pathname.split("/").filter(Boolean)];
-    const conversationIndex = route.findIndex((part) => part === "conversation" || part === "task");
-    const conversationId = parsed.searchParams.get("conversation_id") || parsed.searchParams.get("task_id") ||
-      (conversationIndex >= 0 ? route[conversationIndex + 1] : "");
-    if (conversationId) return { kind: "conversation", conversationId };
-  }
-  return { kind: "url", url: urlStr };
+  return parseDeepLinkTarget(target);
 }
 
 function extractLaunchFileTarget(argv = []) {
@@ -720,25 +665,51 @@ function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow()) {
   const normalizedTarget = normalizeDeepLinkTarget(target);
   if (!normalizedTarget) return false;
 
-  pendingDeepLink = { id: crypto.randomUUID(), target: normalizedTarget, windowInstanceId: win ? windowManager.getWindowRecord(win).windowInstanceId : null };
+  const entry = {
+    id: crypto.randomUUID(),
+    target: normalizedTarget,
+    windowInstanceId: win ? windowManager.getWindowRecord(win)?.windowInstanceId ?? null : null,
+  };
+  if (entry.windowInstanceId) {
+    const queue = pendingDeepLinksByWindow.get(entry.windowInstanceId) || [];
+    queue.push(entry);
+    pendingDeepLinksByWindow.set(entry.windowInstanceId, queue);
+  } else {
+    unassignedPendingDeepLinks.push(entry);
+  }
   if (win && !win.isDestroyed()) {
     windowManager.focusMainWindow(win);
-    win.webContents.send("minicode:deep-link", { id: pendingDeepLink.id, target: pendingDeepLink.target });
+    win.webContents.send("minicode:deep-link", { id: entry.id, target: entry.target });
   }
   return true;
 }
 
 function getPendingDeepLink(win) {
-  if (!pendingDeepLink) return null;
-  const { windowInstanceId } = windowManager.getWindowRecord(win);
-  if (!pendingDeepLink.windowInstanceId) pendingDeepLink.windowInstanceId = windowInstanceId;
-  return pendingDeepLink.windowInstanceId === windowInstanceId ? { id: pendingDeepLink.id, target: pendingDeepLink.target } : null;
+  const record = windowManager.getWindowRecord(win);
+  if (!record) return null;
+  const { windowInstanceId } = record;
+  let queue = pendingDeepLinksByWindow.get(windowInstanceId);
+  if ((!queue || queue.length === 0) && unassignedPendingDeepLinks.length > 0) {
+    const adopted = unassignedPendingDeepLinks.shift();
+    adopted.windowInstanceId = windowInstanceId;
+    queue = queue || [];
+    queue.push(adopted);
+    pendingDeepLinksByWindow.set(windowInstanceId, queue);
+  }
+  if (!queue || queue.length === 0) return null;
+  return { id: queue[0].id, target: queue[0].target };
 }
 
 function acknowledgeDeepLink(id, win) {
-  if (!pendingDeepLink || pendingDeepLink.id !== String(id || "")) return false;
-  if (pendingDeepLink.windowInstanceId !== windowManager.getWindowRecord(win).windowInstanceId) return false;
-  pendingDeepLink = null;
+  const record = windowManager.getWindowRecord(win);
+  if (!record) return false;
+  const { windowInstanceId } = record;
+  const queue = pendingDeepLinksByWindow.get(windowInstanceId);
+  if (!queue || queue.length === 0) return false;
+  const idx = queue.findIndex((item) => item.id === String(id || ""));
+  if (idx < 0) return false;
+  queue.splice(idx, 1);
+  if (queue.length === 0) pendingDeepLinksByWindow.delete(windowInstanceId);
   return true;
 }
 
@@ -767,10 +738,11 @@ function hideDesktopNotifications(selector, owner) {
 }
 
 function showDesktopNotification(payload, owner) {
-  const focused = windowManager.getMainWindows().some((window) => window.isFocused());
+  const focused = !windowManager.isSystemFocusSuppressed()
+    && windowManager.getMainWindows().some((window) => window.isFocused());
   if (!desktopPreferences.shouldNotify(payload.kind, focused)) return false;
-  if ((payload.kind === "permission" || payload.kind === "question")
-    && payload.conversationVisible && owner.isFocused()) return false;
+  if ((payload.kind === "permission" || payload.kind === "question" || payload.kind === "dot")
+    && payload.conversationVisible && !windowManager.isSystemFocusSuppressed() && owner.isFocused()) return false;
   if (!Notification.isSupported()) return false;
 
   const notificationTarget = normalizeDeepLinkTarget(payload?.target);
@@ -1396,7 +1368,14 @@ windowManager.init({
     dictationHotkeys.releaseWindow(record.dictationSenderId);
     appshots.releaseWindow(record.dictationSenderId);
     void releaseWindowResources(record);
-    if (pendingDeepLink?.windowInstanceId === record.windowInstanceId) pendingDeepLink.windowInstanceId = null;
+    const orphanedDeepLinks = pendingDeepLinksByWindow.get(record.windowInstanceId);
+    if (orphanedDeepLinks?.length) {
+      pendingDeepLinksByWindow.delete(record.windowInstanceId);
+      for (const entry of orphanedDeepLinks) {
+        entry.windowInstanceId = null;
+        unassignedPendingDeepLinks.push(entry);
+      }
+    }
     if (appQuitRequested && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) app.quit();
   },
   onMainWindowCloseCancelled: () => { appQuitRequested = false; miniQuickChat.cancelClose(); backendSidecar.resetStopRequested(); },
@@ -1454,6 +1433,7 @@ ipcHandlers.init({
   onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); },
   popoutWindow,
   browserHistory,
+  threadCatalogStore,
   getMainWindows: windowManager.getMainWindows,
   browserProfileImport: createBrowserProfileImporter({ history: browserHistory }),
   createNewWindow: windowManager.createNewWindow,
@@ -1655,6 +1635,7 @@ async function drainDesktopResources() {
     petManager = null;
     petInitialization = null;
     if (remoteDesktop) await remoteDesktop.close();
+    threadCatalogStore.close();
     await backendSidecar.stopBackendSidecar();
     if (backendSidecar.getBackendProcess()) throw new Error("The backend is still running; rollback data cannot be prepared.");
     const bridgeStop = embeddedBrowserBridge.stop();
@@ -1752,6 +1733,26 @@ app.whenReady().then(async () => {
   }
   buildApplicationMenu();
   ipcHandlers.registerIpcHandlers();
+  if (powerMonitor && typeof powerMonitor.on === "function") {
+    powerMonitor.on("suspend", () => {
+      windowManager.setSystemFocusSuppressed(true);
+      remoteDesktop?.setSystemSuspended?.(true);
+    });
+    powerMonitor.on("resume", () => {
+      windowManager.setSystemFocusSuppressed(false);
+      remoteDesktop?.setSystemSuspended?.(false);
+    });
+    powerMonitor.on("lock-screen", () => {
+      windowManager.setSystemFocusSuppressed(true);
+    });
+    powerMonitor.on("unlock-screen", () => {
+      windowManager.setSystemFocusSuppressed(false);
+      remoteDesktop?.retrySshAuthenticationPausedConnections?.();
+    });
+  }
+  app.on("browser-window-focus", () => {
+    remoteDesktop?.retrySshAuthenticationPausedConnections?.();
+  });
   appendDesktopLog("[desktop] app ready");
   const initialDeepLink = process.argv.find(
     (arg) => typeof arg === "string" && arg.startsWith("minicode://"),

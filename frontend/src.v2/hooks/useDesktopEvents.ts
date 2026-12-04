@@ -4,6 +4,7 @@ import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEve
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { openSettings } from "../lib/settings-navigation";
+import { openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
@@ -114,7 +115,7 @@ export const useDesktopEvents = () => {
   }, []);
   useEffect(() => {
     const navigation = window.__MINICODE_RUNTIME__?.initialNavigation;
-    if (!navigation?.popout || !navigation.workspaceRoot) return;
+    if (!navigation?.workspaceRoot) return;
     const current = useAppStore.getState();
     if (current.isConnected && !current.conversationId) current.setWorkingDirectory(navigation.workspaceRoot);
     return useAppStore.subscribe((state, previous) => {
@@ -359,16 +360,97 @@ export const useDesktopEvents = () => {
       if (event.type === "closed") discardClosedBrowserPresentation(event);
     });
     const removeBrowserPresentationState = useAppStore.subscribe(discardInactiveBrowserPresentation);
+    const SETTINGS_SECTION_MAP: Record<string, import("../stores/types").SettingsTab> = {
+      general: "general",
+      import: "import",
+      notifications: "notifications",
+      storage: "storage",
+      data: "storage",
+      config: "config",
+      configuration: "config",
+      hooks: "hooks",
+      codereview: "codeReview",
+      "code-review": "codeReview",
+      worktrees: "worktrees",
+      environments: "worktrees",
+      voice: "voice",
+      appearance: "appearance",
+      personalization: "personalization",
+      pets: "pets",
+      shortcuts: "shortcuts",
+      provider: "provider",
+      models: "provider",
+      account: "provider",
+      plugins: "plugins",
+      filetypehandlers: "fileTypeHandlers",
+      "file-type-handlers": "fileTypeHandlers",
+      marketplace: "marketplace",
+      skills: "skills",
+      connectors: "connectors",
+      mcp: "connectors",
+      computeruse: "computerUse",
+      "computer-use": "computerUse",
+      appshots: "appshots",
+      connections: "connections",
+      browser: "browser",
+      scheduler: "scheduler",
+      workspacegit: "workspaceGit",
+      git: "workspaceGit",
+      features: "features",
+      advanced: "advanced",
+      archived: "archived",
+    };
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
-      if (payload.target.kind === "conversation" && payload.target.conversationId) {
-        await useAppStore.getState().requestConversationSwitch(payload.target.conversationId);
-      } else if (payload.target.kind === "file" && payload.target.path) {
-        await useAppStore.getState().openEditorFile(payload.target.path, undefined, { exact: true, preview: false });
-      } else if (payload.target.kind === "browser" && /^https?:\/\//i.test(payload.target.url)) {
-        openWebInBrowser(payload.target.url);
-      } else if (payload.target.kind === "url" && /^https?:\/\//i.test(payload.target.url)) {
-        await desktopRuntime.openExternal(payload.target.url);
+      const target = payload.target;
+      if (target.kind === "conversation" && target.conversationId) {
+        await useAppStore.getState().requestConversationSwitch(target.conversationId);
+        if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) openWebInBrowser(target.browserUrl);
+        if (target.prompt) useAppStore.setState({ draft: target.prompt });
+      } else if (target.kind === "new_thread") {
+        const store = useAppStore.getState();
+        const mode = target.mode === "code" || target.mode === "cowork" || target.mode === "chat" ? target.mode : undefined;
+        store.startConversationDraft({
+          ...currentNewConversationOptions(store),
+          ...(mode ? { appMode: mode } : {}),
+          ...(target.path ? { workspaceRoot: target.path, bindWorkspace: true } : {}),
+        });
+        if (target.prompt) useAppStore.setState({ draft: target.prompt });
+        if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) openWebInBrowser(target.browserUrl);
+      } else if (target.kind === "settings") {
+        const rawSection = String(target.section || "general").trim().toLowerCase();
+        const mappedTab = SETTINGS_SECTION_MAP[rawSection] || "general";
+        openSettings(mappedTab);
+      } else if (target.kind === "plugins") {
+        const store = useAppStore.getState();
+        if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace("app", "plugins");
+        useAppStore.setState({
+          skillsMarketplaceTab: "plugins",
+          ...(target.pluginId ? { skillsMarketplaceSelectedPluginId: target.pluginId } : {}),
+        });
+      } else if (target.kind === "skills") {
+        const store = useAppStore.getState();
+        if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace("app", "skills");
+        useAppStore.setState({
+          skillsMarketplaceTab: "skills",
+          ...(target.category ? { skillsMarketplaceSelectedCategoryId: target.category } : {}),
+        });
+      } else if (target.kind === "automations") {
+        openAutomations();
+      } else if (target.kind === "review") {
+        if (target.path) {
+          useAppStore.getState().openEditorFile(target.path, undefined, { line: target.line, exact: true, preview: false });
+        } else {
+          toggleChangesPanel();
+        }
+      } else if (target.kind === "pets") {
+        openSettings("pets");
+      } else if (target.kind === "file" && target.path) {
+        await useAppStore.getState().openEditorFile(target.path, undefined, { exact: true, preview: false });
+      } else if (target.kind === "browser" && /^https?:\/\//i.test(target.url)) {
+        openWebInBrowser(target.url);
+      } else if (target.kind === "url" && /^https?:\/\//i.test(target.url)) {
+        await desktopRuntime.openExternal(target.url);
       }
       await desktopRuntime.ackDeepLink(payload.id);
     });

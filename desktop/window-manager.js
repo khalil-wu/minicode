@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { BrowserWindow, shell, dialog } = require("electron");
 const desktopPreferences = require("./preferences");
+const { atomicWriteTextSync } = require("./utils");
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -18,6 +19,7 @@ const DEFAULT_WINDOW_STATE = {
   x: undefined,
   y: undefined,
   isMaximized: false,
+  isFullScreen: false,
 };
 
 function windowButtonPosition(zoomFactor) {
@@ -31,6 +33,7 @@ function windowButtonPosition(zoomFactor) {
 const mainWindows = new Map();
 const auxiliaryWindows = new Map();
 const windowStateSaveTimers = new Map();
+let systemFocusSuppressed = false;
 
 // Dependencies injected via init()
 let appendDesktopLog = () => {};
@@ -88,6 +91,9 @@ function sanitizeWindowState(rawState) {
   if (typeof rawState.isMaximized === "boolean") {
     nextState.isMaximized = rawState.isMaximized;
   }
+  if (typeof rawState.isFullScreen === "boolean") {
+    nextState.isFullScreen = rawState.isFullScreen;
+  }
 
   if (nextState.x !== undefined && nextState.y !== undefined) {
     const { screen } = require("electron");
@@ -133,7 +139,8 @@ function persistOneWindowState(win) {
   const record = getWindowRecord(win);
 
   try {
-    const bounds = win.isMaximized()
+    const isFullScreen = typeof win.isFullScreen === "function" ? win.isFullScreen() : false;
+    const bounds = (win.isMaximized() || isFullScreen)
       ? win.getNormalBounds()
       : win.getBounds();
     const payload = {
@@ -143,10 +150,10 @@ function persistOneWindowState(win) {
       width: bounds.width,
       height: bounds.height,
       isMaximized: win.isMaximized(),
+      isFullScreen,
     };
     const statePath = getWindowStateFilePath(record.windowOwnerId);
-    fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    fs.writeFileSync(statePath, JSON.stringify(payload, null, 2), "utf8");
+    atomicWriteTextSync(statePath, JSON.stringify(payload, null, 2));
   } catch (error) {
     appendDesktopLog(`[desktop] failed to persist window state: ${error.message}`);
   }
@@ -318,7 +325,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   const record = { window: mainWindow, webContents: mainWindow.webContents, windowOwnerId, windowInstanceId, windowBindingToken,
     remoteHostId, runtime, initialNavigation: initialSettingsTarget ? { conversationId: null, settingsTarget: initialSettingsTarget }
       : popout ? { conversationId, popout, workspaceRoot: initialWorkspaceRoot, restoreLastConversation }
-      : restoreLastConversation ? null : { conversationId },
+      : restoreLastConversation
+        ? (initialWorkspaceRoot ? { conversationId: null, workspaceRoot: initialWorkspaceRoot, restoreLastConversation } : null)
+        : { conversationId, ...(initialWorkspaceRoot ? { workspaceRoot: initialWorkspaceRoot } : {}) },
     pendingProviderSettings: settingsTab === "provider",
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
   mainWindows.set(record.webContents, record);
@@ -333,6 +342,8 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   mainWindow.on("resize", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("maximize", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("unmaximize", () => queueWindowStatePersist(mainWindow));
+  mainWindow.on("enter-full-screen", () => queueWindowStatePersist(mainWindow));
+  mainWindow.on("leave-full-screen", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("close", (event) => {
     const source = record.closeSource ?? "native";
     record.closeSource = undefined;
@@ -410,7 +421,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     mainWindow.webContents.openDevTools();
   }
 
-  if (savedWindowState.isMaximized) {
+  if (savedWindowState.isFullScreen) {
+    mainWindow.setFullScreen(true);
+  } else if (savedWindowState.isMaximized) {
     mainWindow.maximize();
   }
 
@@ -424,10 +437,23 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
 function getWindowState(win) {
   return {
     isMaximized: win.isMaximized(),
-    isFocused: win.isFocused(),
+    isFocused: !systemFocusSuppressed && win.isFocused(),
     isFullScreen: win.isFullScreen(),
     zoomFactor: win.webContents.getZoomFactor(),
   };
+}
+
+function setSystemFocusSuppressed(suppressed) {
+  const next = Boolean(suppressed);
+  if (systemFocusSuppressed === next) return;
+  systemFocusSuppressed = next;
+  for (const win of getMainWindows()) {
+    if (!win.isDestroyed()) publishWindowState(win);
+  }
+}
+
+function isSystemFocusSuppressed() {
+  return systemFocusSuppressed;
 }
 
 function publishWindowState(win) {
@@ -544,6 +570,8 @@ module.exports = {
   // Window state
   readWindowState: readWindowStatePublic,
   getWindowState,
+  setSystemFocusSuppressed,
+  isSystemFocusSuppressed,
   publishWindowState,
   persistWindowState,
   queueWindowStatePersist,

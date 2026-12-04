@@ -182,6 +182,19 @@ const runtimeConfig = {
       update: snapshot => ipcRenderer.invoke("minicode:taskPresence:update", snapshot),
       clear: () => ipcRenderer.invoke("minicode:taskPresence:clear"),
     },
+    power: {
+      setDisplaySleepBlock: active => ipcRenderer.invoke("minicode:power:setDisplaySleepBlock", Boolean(active)),
+    },
+    sidebar: {
+      getInitialBootstrap: () => ipcRenderer.sendSync("minicode:sidebar:bootstrap"),
+    },
+    threadCatalog: {
+      upsert: payload => ipcRenderer.invoke("minicode:threadCatalog:upsert", payload),
+      list: options => ipcRenderer.invoke("minicode:threadCatalog:list", options),
+    },
+    chatSearch: {
+      query: payload => ipcRenderer.invoke("minicode:chatSearch:query", payload),
+    },
     preferences: {
       getStartupStatus: () => ipcRenderer.invoke("minicode:preferences:getStartupStatus"),
       openStartupSettings: () => ipcRenderer.invoke("minicode:preferences:openStartupSettings"),
@@ -211,6 +224,7 @@ const runtimeConfig = {
       openConversation: (conversationId) => ipcRenderer.invoke("minicode:window:openConversation", conversationId),
       detachTarget: (payload) => ipcRenderer.invoke("minicode:window:detachTarget", payload),
       getState: () => ipcRenderer.invoke("minicode:window:state"),
+      setAlwaysOnTop: (flag) => ipcRenderer.invoke("minicode:window:setAlwaysOnTop", Boolean(flag)),
       getAppearance: () => ipcRenderer.invoke("minicode:window:appearance:get"),
       setAppearance: (options) => ipcRenderer.invoke("minicode:window:appearance:set", options),
       onAppearanceChanged: (callback) => {
@@ -432,6 +446,12 @@ ipcRenderer.on("minicode:runtime:changed", (_event, payload) => {
   if (nextRevision <= runtimeRevision) return;
   window.location.reload();
 });
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("online", () => {
+    ipcRenderer.send("minicode:network:online");
+  });
+}
 
 if (process.contextIsolated) {
   ipcRenderer.on("minicode:menu:new-chat", () => window.dispatchEvent(new Event("new-conversation")));

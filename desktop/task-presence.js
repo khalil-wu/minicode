@@ -5,8 +5,10 @@ function createTaskPresence({ app, Tray, Menu, nativeImage, powerSaveBlocker, ge
   const owners = new Map();
   const catalogs = new Map();
   const trackedContents = new Set();
+  const displaySleepBlockers = new Set();
   let tray = null;
   let blockerId = null;
+  let blockerMode = null;
 
   const label = (zh, en) => /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(getPreferences().localeOverride ?? app.getLocale()) ? zh : en;
   const invoke = action => { void action().catch(onError); };
@@ -54,12 +56,44 @@ function createTaskPresence({ app, Tray, Menu, nativeImage, powerSaveBlocker, ge
   }
 
   function syncPower() {
-    const block = getPreferences().preventSleepWhileRunning && [...owners.values()].some(owner => owner.hasRunningLocalTask);
-    if (block && blockerId === null) blockerId = powerSaveBlocker.start("prevent-app-suspension");
-    else if (!block && blockerId !== null) {
+    // Codex parity (early-bootstrap-916 syncPowerSaveBlocker):
+    // 1. prevent-display-sleep takes priority when any active CUA/voice/browser session requests it.
+    // 2. Otherwise prevent-app-suspension while local tasks run (when preference enabled).
+    const needDisplaySleep = displaySleepBlockers.size > 0;
+    const needAppSuspension = !needDisplaySleep
+      && Boolean(getPreferences().preventSleepWhileRunning)
+      && [...owners.values()].some(owner => owner.hasRunningLocalTask);
+    const desiredMode = needDisplaySleep
+      ? "prevent-display-sleep"
+      : needAppSuspension
+        ? "prevent-app-suspension"
+        : null;
+    if (desiredMode === blockerMode) return;
+    if (blockerId !== null) {
       powerSaveBlocker.stop(blockerId);
       blockerId = null;
+      blockerMode = null;
     }
+    if (desiredMode !== null) {
+      blockerId = powerSaveBlocker.start(desiredMode);
+      blockerMode = desiredMode;
+    }
+  }
+
+  function setDisplaySleepBlock(contents, active) {
+    if (!contents || contents.id == null) return false;
+    if (!trackedContents.has(contents.id)) {
+      trackedContents.add(contents.id);
+      contents.once("destroyed", () => {
+        trackedContents.delete(contents.id);
+        displaySleepBlockers.delete(contents.id);
+        releaseOwner(contents.id);
+      });
+    }
+    if (active) displaySleepBlockers.add(contents.id);
+    else displaySleepBlockers.delete(contents.id);
+    syncPower();
+    return displaySleepBlockers.has(contents.id);
   }
 
   function syncBadge() {
@@ -72,6 +106,7 @@ function createTaskPresence({ app, Tray, Menu, nativeImage, powerSaveBlocker, ge
 
   function releaseOwner(id) {
     owners.delete(id);
+    displaySleepBlockers.delete(id);
     syncPower();
     refreshMenu();
     syncBadge();
@@ -135,13 +170,14 @@ function createTaskPresence({ app, Tray, Menu, nativeImage, powerSaveBlocker, ge
   function dispose() {
     owners.clear();
     catalogs.clear();
+    displaySleepBlockers.clear();
     syncPower();
     syncBadge();
     tray?.destroy();
     tray = null;
   }
 
-  return { update, updateThreadTitle, releaseOwner, syncPreferences, dispose };
+  return { update, updateThreadTitle, releaseOwner, setDisplaySleepBlock, getPowerSaveMode: () => blockerMode, syncPreferences, dispose };
 }
 
 module.exports = { createTaskPresence };

@@ -7,11 +7,31 @@ const MESSAGE_CHANNEL = "minicode:mcpApp:message";
 // own origin, so App code never receives Electron APIs or the host document.
 window.addEventListener("message", event => {
   const frame = document.querySelector("iframe");
-  if (event.source === frame?.contentWindow && event.origin === new URL(frame.src).origin) {
+  if (!frame || !frame.contentWindow || !frame.src) return;
+  let frameOrigin = "";
+  try { frameOrigin = new URL(frame.src).origin; } catch { return; }
+  if (event.source === frame.contentWindow && event.origin === frameOrigin) {
     ipcRenderer.sendToHost(MESSAGE_CHANNEL, event.data);
   }
 });
 ipcRenderer.on(MESSAGE_CHANNEL, (_event, message) => {
   const frame = document.querySelector("iframe");
-  frame.contentWindow.postMessage(message, new URL(frame.src).origin);
+  if (!frame || !frame.contentWindow || !frame.src) return;
+  let frameOrigin = "";
+  try { frameOrigin = new URL(frame.src).origin; } catch { return; }
+  try {
+    frame.contentWindow.postMessage(message, frameOrigin);
+  } catch {}
 });
+
+// Forward mouse 4th/5th side buttons to host window navigation (Codex DESKTOP-05).
+for (const type of ["mousedown", "auxclick"]) {
+  window.addEventListener(type, event => {
+    if (!event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    ipcRenderer.sendToHost("minicode:mcpApp:mouseNavigation", {
+      direction: event.button === 3 ? "back" : "forward",
+    });
+  }, true);
+}
