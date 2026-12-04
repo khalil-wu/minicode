@@ -1851,6 +1851,17 @@ class SessionLifecycle:
             )
         except Exception:
             logger.debug("Failed to finalize session hooks during shutdown", exc_info=True)
+        try:
+            registry = getattr(self._session, "tool_registry", None)
+            if registry is not None and callable(getattr(registry, "aclose", None)):
+                await registry.aclose()
+            cached_registries = getattr(self._session, "_conversation_tool_registries", None)
+            if isinstance(cached_registries, dict):
+                for conv_reg in list(cached_registries.values()):
+                    if conv_reg is not None and conv_reg is not registry and callable(getattr(conv_reg, "aclose", None)):
+                        await conv_reg.aclose()
+        except Exception:
+            logger.debug("Failed to close session tool registries during shutdown", exc_info=True)
         current = asyncio.current_task()
         command_dispatcher = self._session.command_dispatcher
         command_tasks = [

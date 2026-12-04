@@ -438,16 +438,17 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
     result = await git_tools.GitStatusTool(root).execute({}, context)
     assert not result.is_error, result.content
     status_result, location_result = captured
-    assert status_result.args[:11] == [
+    assert status_result.args[:13] == [
         "git", "--no-optional-locks",
         "-c", "safe.bareRepository=explicit",
         "-c", f"core.hooksPath={'NUL' if os.name == 'nt' else '/dev/null'}",
         "-c", "core.fsmonitor=false",
         "-c", "core.pager=cat",
+        "-c", "protocol.file.allow=never",
         "--literal-pathspecs",
     ]
-    assert status_result.args[11:] == ["status", "--porcelain=v1", "--branch", "-z"]
-    assert location_result.args[11:] == ["rev-parse", "--show-toplevel"]
+    assert status_result.args[13:] == ["status", "--porcelain=v1", "--branch", "-z"]
+    assert location_result.args[13:] == ["rev-parse", "--show-toplevel"]
     # Codex git-utils config isolation prevents untrusted repo core.fsmonitor from executing at all.
     assert b"MINICODE_FSMONITOR_ATTEMPTED" not in status_result.stderr
     assert not (outside / "marker").exists()

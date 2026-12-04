@@ -102,10 +102,19 @@ class _MiniCodeBdb(bdb.Bdb):
                 return False
         return True
 
+    def set_continue(self) -> None:
+        # Keep the trace function installed even when zero breakpoints are set
+        # so mid-run DAP `pause` and late `setBreakpoints` requests always take
+        # effect on the running target thread instead of being silently ignored.
+        self._set_stopinfo(self.botframe, None, -1)
+
     def user_line(self, frame: Any) -> None:
         if not self._is_user_frame(frame):
             return
         filename = self.canonic(frame.f_code.co_filename)
+        if self._adapter.consume_pause_request():
+            self._adapter.on_paused(frame, reason="pause", description=f"Paused at {filename}:{frame.f_lineno}")
+            return
         hit_break = bool(self.break_here(frame))
         if self._adapter.consume_initial_skip() and not hit_break:
             self.set_continue()
@@ -142,6 +151,7 @@ class PythonDapAdapter:
         self._program_cwd: str = os.getcwd()
         self._stop_on_entry: bool = False
         self._initial_skip: bool = False
+        self._pause_requested: bool = False
         self.stop_reason: str = "step"
         self._exception_filters: set[str] = set()
         self._resume_event = threading.Event()
@@ -170,6 +180,30 @@ class PythonDapAdapter:
                 self._initial_skip = False
                 return True
             return False
+
+    def consume_pause_request(self) -> bool:
+        with self._state_lock:
+            if self._pause_requested:
+                self._pause_requested = False
+                self._initial_skip = False
+                return True
+            return False
+
+    def _reattach_target_trace(self) -> None:
+        target = self._target_thread
+        if target is None or target.ident is None or not target.is_alive():
+            return
+        try:
+            frame = sys._current_frames().get(target.ident)
+            while frame is not None:
+                try:
+                    if frame.f_trace is None:
+                        frame.f_trace = self._bdb.trace_dispatch
+                except Exception:
+                    pass
+                frame = frame.f_back
+        except Exception:
+            pass
 
     def send_raw(self, payload: dict[str, Any]) -> None:
         with self._write_lock:
@@ -431,7 +465,9 @@ class PythonDapAdapter:
             with self._state_lock:
                 self.stop_reason = "pause"
                 self._initial_skip = False
+                self._pause_requested = True
                 self._bdb.set_step()
+            self._reattach_target_trace()
             self.send_response(req)
             return
 

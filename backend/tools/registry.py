@@ -1032,6 +1032,18 @@ class CapabilityRegistry:
             "skill_catalog": bool(self._skills),
         }
 
+    async def aclose(self) -> None:
+        """Close any registered tools that hold async network/client resources."""
+        for tool in list(self._tools.values()):
+            closer = getattr(tool, "aclose", None)
+            if callable(closer):
+                try:
+                    maybe = closer()
+                    if asyncio.iscoroutine(maybe) or hasattr(maybe, "__await__"):
+                        await maybe
+                except Exception:
+                    logger.debug("Tool %s aclose() failed", getattr(tool, "name", tool), exc_info=True)
+
     def _touch(self) -> None:
         self._version += 1
         # Schema cache entries are keyed by the direct tool fingerprint. Deferred

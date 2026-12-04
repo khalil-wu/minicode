@@ -81,11 +81,11 @@ def test_ui_metadata_uses_fixed_git_flags_and_scrubbed_host_environment(monkeypa
 
     monkeypatch.setattr("backend.services.workspace_api_service.subprocess.run", capture)
     result = run_ui_git_metadata(tmp_path, "branch", "--show-current")
-    argv, options = calls[0]
+    argv, options = calls[-1]
     assert argv == ["git", "--no-optional-locks", "--literal-pathspecs", "-c", "safe.bareRepository=explicit",
         "-c", f"core.hooksPath={'NUL' if os.name == 'nt' else '/dev/null'}", "-c", "core.fsmonitor=false", "branch", "--show-current"]
+    assert all("TAVILY_API_KEY" not in call_opts["env"] and "GIT_DIR" not in call_opts["env"] for _, call_opts in calls)
     assert options["cwd"] == tmp_path and options["stdin"] == subprocess.DEVNULL
-    assert "TAVILY_API_KEY" not in options["env"] and "GIT_DIR" not in options["env"]
     assert result.stdout == "main\n"
 
 

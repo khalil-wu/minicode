@@ -64,6 +64,7 @@ def _git_hardened_argv(
             "-c", f"core.hooksPath={hooks_path}",
             "-c", "core.fsmonitor=false",
             "-c", "core.pager=cat",
+            "-c", "protocol.file.allow=never",
         ]
     )
     has_pathspec_magic = any(arg.startswith(":(") for arg in rest)

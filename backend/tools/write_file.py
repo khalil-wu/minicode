@@ -208,7 +208,7 @@ class WriteFileTool(BaseTool):
             return self._error_result("Missing file_path argument")
 
         bypass_mode = _is_bypass_mode(context)
-        from backend.tools.edit_file import _candidate_has_symlink, _unresolved_candidate_path
+        from backend.tools.edit_file import _candidate_has_symlink, _plan_trusted_roots, _unresolved_candidate_path
 
         raw_candidate = _unresolved_candidate_path(file_path, context)
         ws_root_raw = (
@@ -216,7 +216,8 @@ class WriteFileTool(BaseTool):
             if context is not None and getattr(context, "workspace_root", None)
             else None
         )
-        raw_is_symlink = _candidate_has_symlink(raw_candidate, ws_root_raw)
+        trusted_roots = _plan_trusted_roots(context, ws_root_raw)
+        raw_is_symlink = _candidate_has_symlink(raw_candidate, ws_root_raw, trusted_roots=trusted_roots)
         try:
             path = _resolve_path(
                 file_path,
@@ -265,7 +266,7 @@ class WriteFileTool(BaseTool):
             # committing, and also makes two simultaneous creates deterministic.
             def commit_write():
                 with file_mutation_locks([path]):
-                    locked_symlink = _candidate_has_symlink(raw_candidate, ws_root_raw)
+                    locked_symlink = _candidate_has_symlink(raw_candidate, ws_root_raw, trusted_roots=trusted_roots)
                     locked_plan = is_current_plan_file(path, context) or is_current_plan_file(raw_candidate, context)
                     if locked_symlink and locked_plan:
                         raise ValueError(f"Refusing to write through a plan-file symlink: {file_path}")

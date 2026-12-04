@@ -1053,6 +1053,10 @@ class WebSearchTool(BaseTool):
         if search_config is not None and search_config.allowed_domains:
             configured_allowed = _normalize_domain_list(list(search_config.allowed_domains))
             if configured_allowed:
+                if blocked_domains:
+                    return self._error_result(
+                        "Cannot specify blocked_domains when [tools.web_search].allowed_domains is configured."
+                    )
                 if allowed_domains:
                     allowed_domains = [
                         domain for domain in allowed_domains
@@ -1065,7 +1069,7 @@ class WebSearchTool(BaseTool):
                         return self._error_result(
                             "Requested allowed_domains do not overlap with configured [tools.web_search].allowed_domains."
                         )
-                elif not blocked_domains:
+                else:
                     allowed_domains = configured_allowed
 
         direct_search_kwargs: dict[str, Any] = {

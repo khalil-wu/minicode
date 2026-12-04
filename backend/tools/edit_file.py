@@ -46,40 +46,78 @@ def _unresolved_candidate_path(file_path: str, context: Any) -> Path:
     return raw
 
 
-def _candidate_has_symlink(raw_candidate: Path, workspace_root: Path | None) -> bool:
-    """Detect symlinks on the raw unresolved candidate or workspace-relative parents."""
+def _plan_trusted_roots(context: Any, workspace_root: Path | None) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    if context is not None:
+        try:
+            from backend.agent.plans import current_plan_paths, get_plans_directory
+
+            for plan_path in current_plan_paths(context):
+                roots.append(plan_path.parent)
+            plans_dir = get_plans_directory(workspace_root, create=False)
+            roots.append(plans_dir)
+        except Exception:
+            pass
+    return tuple(roots)
+
+
+def _parts_prefix_matches(raw_parts: tuple[str, ...], root_parts: tuple[str, ...]) -> bool:
+    if not root_parts or len(raw_parts) <= len(root_parts):
+        return False
+    if os.name == "nt":
+        return tuple(p.casefold() for p in raw_parts[: len(root_parts)]) == tuple(
+            p.casefold() for p in root_parts
+        )
+    return raw_parts[: len(root_parts)] == root_parts
+
+
+def _candidate_has_symlink(
+    raw_candidate: Path,
+    workspace_root: Path | None,
+    *,
+    trusted_roots: tuple[Path, ...] = (),
+) -> bool:
+    """Detect symlinks on the raw unresolved candidate or relative parents beneath a trusted root.
+
+    Never walks upward into OS root directories (e.g. macOS ``/var -> /private/var``
+    or ``/tmp -> /private/tmp``) when ``raw_candidate`` lies outside ``workspace_root``.
+    """
     try:
         if raw_candidate.is_symlink():
             return True
     except OSError:
         pass
-    if workspace_root is None:
-        return False
-    try:
-        resolved_root = workspace_root.resolve()
-    except OSError:
-        return False
-    cur = raw_candidate.parent
-    visited: set[str] = set()
-    while True:
-        key = str(cur)
-        if key in visited:
-            break
-        visited.add(key)
+    candidate_roots: list[Path] = []
+    for base in (workspace_root, *trusted_roots):
+        if base is None:
+            continue
+        candidate_roots.append(base)
         try:
-            if cur.resolve() == resolved_root:
-                break
+            resolved_base = base.resolve()
+            if resolved_base != base:
+                candidate_roots.append(resolved_base)
         except OSError:
             pass
+    if not candidate_roots:
+        return False
+    raw_parts = raw_candidate.parts
+    best_root: Path | None = None
+    best_len = -1
+    for root in candidate_roots:
+        root_parts = root.parts
+        if _parts_prefix_matches(raw_parts, root_parts) and len(root_parts) > best_len:
+            best_root = root
+            best_len = len(root_parts)
+    if best_root is None:
+        return False
+    cur = best_root
+    for part in raw_parts[best_len:]:
+        cur = cur / part
         try:
             if cur.is_symlink():
                 return True
         except OSError:
             pass
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
     return False
 
 
@@ -647,7 +685,8 @@ class EditFileTool(BaseTool):
             if context is not None and getattr(context, "workspace_root", None)
             else None
         )
-        raw_is_symlink = _candidate_has_symlink(raw_candidate, ws_root_path)
+        trusted_roots = _plan_trusted_roots(context, ws_root_path)
+        raw_is_symlink = _candidate_has_symlink(raw_candidate, ws_root_path, trusted_roots=trusted_roots)
         try:
             path = _resolve_path(
                 file_path,
@@ -676,7 +715,7 @@ class EditFileTool(BaseTool):
             return self._error_result(f"File does not exist: {file_path}")
 
         def _reverify_locked_target() -> None:
-            locked_symlink = _candidate_has_symlink(raw_candidate, ws_root_path)
+            locked_symlink = _candidate_has_symlink(raw_candidate, ws_root_path, trusted_roots=trusted_roots)
             locked_plan = is_current_plan_file(path, context) or is_current_plan_file(raw_candidate, context)
             if locked_symlink and locked_plan:
                 raise ValueError(f"Refusing to edit a plan-file symlink: {file_path}")
