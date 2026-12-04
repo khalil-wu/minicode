@@ -9,7 +9,7 @@ import {
   SquarePen,
 } from "../lib/icons";
 import { useAppStore } from "../stores";
-import type { ConversationMeta } from "../stores/types";
+import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta } from "../stores/types";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { copyText } from "../lib/clipboard";
@@ -103,10 +103,54 @@ const readConversationUiState = () => {
   }
 };
 
+const WAITING_EXPIRY_WINDOW_MS = 300_000;
+
+const conversationHasTerminalError = (
+  messages: readonly ChatMessage[] | undefined,
+  progress: readonly AgentProgressEntry[] | undefined,
+): boolean => {
+  if (messages && messages.length > 0) {
+    const last = messages[messages.length - 1];
+    if (last.terminalStatus === "failed" || last.deliveryStatus === "failed" || Boolean(last.failureMessage)) {
+      return true;
+    }
+  }
+  if (progress && progress.length > 0) {
+    const lastProgress = progress[progress.length - 1];
+    if (lastProgress.status === "failed") return true;
+  }
+  return false;
+};
+
+const failedConversationKeySelector = (s: AppStore): string => {
+  const ids: string[] = [];
+  for (const conv of s.conversations) {
+    if (conv.archived) continue;
+    const explicitError = (conv.sessionStatus as string | undefined) === "error";
+    const msgs = conv.id === s.conversationId ? s.messages : s.conversationMessages[conv.id];
+    const prog = conv.id === s.conversationId ? s.agentProgress : s.conversationAgentStates[conv.id]?.agentProgress;
+    if (explicitError || conversationHasTerminalError(msgs, prog)) {
+      ids.push(conv.id);
+    }
+  }
+  return ids.join("\n");
+};
+
+const computeWaitingExpiryProgress = (expiresAt: number | undefined, nowMs: number): number | null => {
+  if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= 0) return null;
+  const expiresMs = expiresAt < 1e12 ? expiresAt * 1000 : expiresAt;
+  const remaining = expiresMs - nowMs;
+  if (remaining <= 0) return 0;
+  return Math.max(0.05, Math.min(1, remaining / WAITING_EXPIRY_WINDOW_MS));
+};
+
 export type EnrichedConversation = ConversationMeta & {
   sessionStatus: "running" | "waiting" | "idle";
+  rowSessionStatus: "running" | "waiting" | "idle" | "error";
   waitingLabel: string | null;
   waitingKind: SessionRowWaitingKind | null;
+  waitingProgress: number | null;
+  hasError: boolean;
 };
 
 export interface WorkspaceConversationGroup {
@@ -267,6 +311,11 @@ export const ConversationsTab = memo(function ConversationsTab({
   const pendingAskUser = useAppStore((s) => s.pendingAskUser);
   const askUserQueue = useAppStore((s) => s.askUserQueue);
   const runtimeWaitingLabels = useAppStore(useShallow((s) => runtimePendingUserActionLabels(s.runtimeSession)));
+  const failedConversationKey = useAppStore(failedConversationKeySelector);
+  const failedConversationIds = useMemo(
+    () => new Set(failedConversationKey ? failedConversationKey.split("\n") : []),
+    [failedConversationKey],
+  );
   const startConversationDraft = useAppStore((s) => s.startConversationDraft);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renamingRow, setRenamingRow] = useState<string | null>(null);
@@ -354,23 +403,40 @@ export const ConversationsTab = memo(function ConversationsTab({
   }, [scheduleConversationUiStatePersist]);
 
   const waitingInfoByConversation = useMemo(() => {
-    const info = new Map<string, { label: string; kind: SessionRowWaitingKind }>();
+    const info = new Map<string, { label: string; kind: SessionRowWaitingKind; progress: number | null; hasError: boolean }>();
+    const nowMs = Date.now();
     for (const prompt of [pendingApproval, ...approvalQueue]) {
       const id = prompt?.conversationId?.trim();
       if (id && !info.has(id)) {
         info.set(id, {
           label: tr("等待批准 {tool}", { tool: readableToolLabel(prompt?.toolName || "") }),
           kind: "approval",
+          progress: computeWaitingExpiryProgress(prompt?.expiresAt, nowMs),
+          hasError: prompt?.status === "error" || Boolean(prompt?.error),
         });
       }
     }
     for (const prompt of [pendingAskUser, ...askUserQueue]) {
       const id = prompt?.conversationId?.trim();
-      if (id && !info.has(id)) info.set(id, { label: tr("等待回复"), kind: "input" });
+      if (id && !info.has(id)) {
+        info.set(id, {
+          label: tr("等待回复"),
+          kind: "input",
+          progress: computeWaitingExpiryProgress(prompt?.expiresAt, nowMs),
+          hasError: prompt?.status === "error" || Boolean(prompt?.error),
+        });
+      }
     }
     for (const prompt of [pendingDiffReview, ...diffReviewQueue]) {
       const id = prompt?.conversationId?.trim();
-      if (id && !info.has(id)) info.set(id, { label: tr("等待审阅"), kind: "review" });
+      if (id && !info.has(id)) {
+        info.set(id, {
+          label: tr("等待审阅"),
+          kind: "review",
+          progress: computeWaitingExpiryProgress(prompt?.expiresAt, nowMs),
+          hasError: prompt?.reviewState?.status === "error" || Boolean(prompt?.reviewState?.error),
+        });
+      }
     }
     return info;
   }, [pendingAskUser, askUserQueue, pendingDiffReview, diffReviewQueue, pendingApproval, approvalQueue, tr]);
@@ -386,29 +452,38 @@ export const ConversationsTab = memo(function ConversationsTab({
             ? "approval"
             : /审阅|review/i.test(waitingLabel) ? "review" : "input")
           : null);
-      let sessionStatus: EnrichedConversation["sessionStatus"] = "idle";
-      if (waitingLabel) {
-        sessionStatus = "waiting";
-      } else if (isConversationRunning({
+      const waitingProgress = directWaiting?.progress ?? null;
+      const isRunning = isConversationRunning({
         conversationId: conversation.id,
         activeConversationId: conversationId,
         activeIsStreaming: isStreaming,
         conversationStreaming,
-      })) {
+      });
+      const hasTerminalError = failedConversationIds.has(conversation.id);
+      let sessionStatus: EnrichedConversation["sessionStatus"] = "idle";
+      if (waitingLabel) {
+        sessionStatus = "waiting";
+      } else if (isRunning) {
         sessionStatus = "running";
       }
+      const rowSessionStatus: EnrichedConversation["rowSessionStatus"] =
+        sessionStatus === "idle" && hasTerminalError ? "error" : sessionStatus;
+      const hasError = Boolean(directWaiting?.hasError) || (!isRunning && hasTerminalError);
       return {
         ...conversation,
         waitingLabel,
         waitingKind,
+        waitingProgress,
+        hasError,
         sessionStatus,
+        rowSessionStatus,
       };
     });
-  }, [conversations, conversationId, isStreaming, conversationStreaming, waitingInfoByConversation, runtimeWaitingLabels]);
+  }, [conversations, conversationId, isStreaming, conversationStreaming, waitingInfoByConversation, runtimeWaitingLabels, failedConversationIds]);
 
-  // Codex marks the activity toggle when another chat is unread or waiting for a reply.
+  // Codex marks the activity toggle when another chat is unread, waiting for a reply, or errored.
   const needsAttention = enrichedConversations.some(conversation => !conversation.archived && conversation.id !== conversationId
-    && (conversation.hasUnreadTurn || conversation.sessionStatus === "waiting"));
+    && (conversation.hasUnreadTurn || conversation.sessionStatus === "waiting" || conversation.rowSessionStatus === "error"));
   useEffect(() => { onAttentionChange?.(needsAttention); }, [needsAttention, onAttentionChange]);
   const filtered = useMemo(() => enrichedConversations.filter((conversation) => !conversation.archived && !conversation.attachedToThreadId), [enrichedConversations]);
   const sidebarProjects = useMemo(() => recentWorkspaces.filter(project => project.pinned !== false
@@ -476,8 +551,8 @@ export const ConversationsTab = memo(function ConversationsTab({
   const [activityOptions, setActivityOptions] = useState(readActivityViewOptions);
   // Codex keeps an activity snapshot: chats that were priority stay there after being read
   // until "清除已读聊天" (or reopening the view) drops the ones that no longer need attention.
-  const needsPriority = (conversation: { sessionStatus?: string; hasUnreadTurn?: boolean }) =>
-    conversation.sessionStatus !== "idle" || Boolean(conversation.hasUnreadTurn);
+  const needsPriority = (conversation: { sessionStatus?: string; rowSessionStatus?: string; hasUnreadTurn?: boolean }) =>
+    conversation.sessionStatus !== "idle" || conversation.rowSessionStatus === "error" || Boolean(conversation.hasUnreadTurn);
   const livePriorityKey = activityView ? filtered.filter(needsPriority).map(conversation => conversation.id).join("\n") : "";
   const [retainedPriority, setRetainedPriority] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
@@ -876,13 +951,15 @@ export const ConversationsTab = memo(function ConversationsTab({
       key={`${scene}:${conversation.id}`}
       rowId={`${scene}:${conversation.id}`}
       conversation={conversationsById.get(conversation.id) ?? conversation}
-      sessionStatus={conversation.sessionStatus}
+      sessionStatus={conversation.rowSessionStatus}
       active={`${scene}:${conversation.id}` === selectedRowIdRef.current}
       menuOpen={menuFor === `${scene}:${conversation.id}`}
       renaming={renaming === conversation.id && renamingRow === `${scene}:${conversation.id}`}
       renameValue={renaming === conversation.id ? renameValue : ""}
       waitingLabel={conversation.waitingLabel}
       waitingKind={conversation.waitingKind}
+      waitingProgress={conversation.waitingProgress}
+      hasError={conversation.hasError}
       onSwitch={handleSwitch}
       onSetMenuFor={setMenuFor}
       onStartRename={startRename}

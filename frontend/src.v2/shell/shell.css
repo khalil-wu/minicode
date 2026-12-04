@@ -196,7 +196,7 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-desktop-body { display: flex; flex: 1; min-height: 0; min-width: 0; padding: 0; }
 .mc-desktop-workspace { margin: var(--shell-page-inset-top) var(--shell-page-inset-end) var(--shell-page-inset-bottom) 0; border: 0; border-radius: var(--shell-page-radius); background: var(--native-workspace-background, var(--surface-base)); }
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-header { position: absolute; inset: 0 0 auto 0; z-index: var(--z-header); }
-.mc-desktop-shell[data-native-titlebar="true"] > .mc-header[data-settings-open="true"] { pointer-events: none; }
+.mc-desktop-shell[data-native-titlebar="true"] > .mc-header[data-settings-open="true"] { -webkit-app-region: drag; }
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-connection-banner { margin-top: var(--header-height); }
 .mc-desktop-shell[data-native-titlebar="true"] .mc-navigation-rail { padding-top: calc(var(--header-height) + 4px); }
 .mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left:not([data-embedded="true"]) { padding-top: var(--header-height); }

@@ -87,7 +87,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
   inset: 0 0 auto 0;
   height: var(--header-height);
   -webkit-app-region: drag;
-  pointer-events: none;
 }
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sidebar-content {
   padding-top: var(--header-height);
@@ -256,6 +255,14 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 .settings-page-header {
   padding-top: 28px;
   border-bottom: 1px solid transparent;
+}
+
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header {
+  -webkit-app-region: drag;
+}
+
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header :is(a, button, input, select, textarea, [role="button"]) {
+  -webkit-app-region: no-drag;
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-workspace > .settings-center-main > .settings-page-header {

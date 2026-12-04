@@ -290,21 +290,100 @@ describe("GitPanel workspace workflows", () => {
     // Compact 24px worktree row rendered without legacy 80px card
     expect(container.querySelectorAll(".mc-git-worktree-row").length).toBe(2);
 
-    // Inline stage button sends diff.git_stage_file command
+    // Inline stage button sends diff.git_stage_file command with strict backend source="unstaged"
     fireEvent.click(screen.getByRole("button", { name: "暂存更改 src/changed.ts" }));
     await waitFor(() => {
       expect(mocks.command).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "diff.git_stage_file", path: "src/changed.ts", workspace_root: root }),
+        expect.objectContaining({
+          type: "diff.git_stage_file",
+          path: "src/changed.ts",
+          source: "unstaged",
+          snapshot_generation: "standalone",
+          workspace_root: root,
+        }),
         "diff.git_stage_file",
         { silent: true },
       );
     });
 
-    // Selecting file + clicking inline diff renders real unified diff lines in <main>
+    // Inline unstage button sends diff.git_unstage_file with source="staged"
+    fireEvent.click(screen.getByRole("button", { name: "取消暂存 src/staged.ts" }));
+    await waitFor(() => {
+      expect(mocks.command).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "diff.git_unstage_file",
+          path: "src/staged.ts",
+          source: "staged",
+          snapshot_generation: "standalone",
+          workspace_root: root,
+        }),
+        "diff.git_unstage_file",
+        { silent: true },
+      );
+    });
+
+    // Selecting staged file + clicking inline diff passes source="staged" and extracts file patch from response.files
+    mocks.diff.mockResolvedValueOnce({
+      diff: "@@ ignored @@",
+      files: [{ path: "src/staged.ts", patch: "@@ -1,1 +1,1 @@\n-before\n+staged-new\n" }],
+    });
+    fireEvent.click(stagedBtn);
+    fireEvent.click(screen.getByRole("button", { name: "预览行内 Diff" }));
+    expect(mocks.diff).toHaveBeenCalledWith(root, "src/staged.ts", "", "staged");
+    const stagedDiffPreview = await screen.findByTestId("git-inline-diff-preview");
+    expect(stagedDiffPreview.textContent).toContain("+staged-new");
+    expect(stagedDiffPreview.querySelector('.mc-git-diff-line[data-kind="add"]')).toBeTruthy();
+
+    // Selecting unstaged file + clicking inline diff passes source="unstaged"
     fireEvent.click(changedBtn);
     fireEvent.click(screen.getByRole("button", { name: "预览行内 Diff" }));
+    expect(mocks.diff).toHaveBeenCalledWith(root, "src/changed.ts", "", "unstaged");
     const diffPreview = await screen.findByTestId("git-inline-diff-preview");
     expect(diffPreview.textContent).toContain("+new");
     expect(diffPreview.querySelector('.mc-git-diff-line[data-kind="add"]')).toBeTruthy();
+  });
+
+  it("W10FW6-01: binds conversation_id and live snapshot_generation for remote file: executor URIs", async () => {
+    const remoteUri = "file:///executor/remote-repo";
+    useAppStore.setState({
+      workingDirectory: remoteUri,
+      conversationId: "remote-conv-1",
+      conversations: [{ id: "remote-conv-1", title: "Remote", updatedAt: "2026-10-16T00:00:00Z", workspaceRoot: remoteUri }],
+      gitChanges: {
+        ...useAppStore.getState().gitChanges,
+        workingTreeSnapshot: {
+          conversationId: "remote-conv-1",
+          workspaceRoot: remoteUri,
+          environmentId: "env-ssh-1",
+          cwdUri: remoteUri,
+          source: "unstaged",
+          generation: "gen-remote-42",
+          hideWhitespace: false,
+        },
+      },
+    });
+    mocks.status.mockResolvedValue({ branch: "main", staged: [], modified: ["src/remote.ts"], untracked: [] });
+    mocks.worktree.mockResolvedValue({ current_path: remoteUri, worktrees: [] });
+    mocks.command.mockResolvedValue({ level: "success", message: "ok" });
+
+    render(<GitPanel />);
+    await screen.findByRole("button", { name: "已修改 src/remote.ts" });
+    fireEvent.click(screen.getByRole("button", { name: "暂存更改 src/remote.ts" }));
+    await waitFor(() => {
+      expect(mocks.command).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "diff.git_stage_file",
+          path: "src/remote.ts",
+          source: "unstaged",
+          conversation_id: "remote-conv-1",
+          snapshot_generation: "gen-remote-42",
+          environment_id: "env-ssh-1",
+          cwd_uri: remoteUri,
+          workspace_root: remoteUri,
+        }),
+        "diff.git_stage_file",
+        { silent: true },
+      );
+    });
   });
 });

@@ -127,15 +127,22 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   };
 
   const loadInlineDiff = async (file: GitFileRow) => {
+    const source: "staged" | "unstaged" = file.section === "staged" ? "staged" : "unstaged";
     setInlineDiff({ path: file.path, section: file.section, text: "", loading: true, error: "" });
     try {
-      const response = await fetchWorkspaceGitDiff(workingDirectory, file.path);
+      const response = await fetchWorkspaceGitDiff(workingDirectory, file.path, "", source);
       if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
       if (response?.error) {
         setInlineDiff({ path: file.path, section: file.section, text: "", loading: false, error: response.error });
         return;
       }
-      setInlineDiff({ path: file.path, section: file.section, text: response?.diff ?? "", loading: false, error: "" });
+      const matchedFile = Array.isArray(response?.files)
+        ? response.files.find((entry) => workspaceFilePathsEqual(entry.path, file.path, workingDirectory))
+        : undefined;
+      const diffText = Array.isArray(response?.files)
+        ? (matchedFile?.patch ?? "")
+        : (response?.diff ?? "");
+      setInlineDiff({ path: file.path, section: file.section, text: diffText, loading: false, error: "" });
     } catch (reason) {
       if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
       setInlineDiff({
@@ -146,6 +153,47 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
         error: reason instanceof Error ? reason.message : (isEn ? "Failed to read Git diff." : "无法读取 Git 差异。"),
       });
     }
+  };
+
+  const resolveRemoteGitSnapshot = async (
+    source: "staged" | "unstaged",
+    conversationId: string,
+  ) => {
+    const pick = () => {
+      const current = useAppStore.getState();
+      if (String(current.conversationId || "").trim() !== conversationId) return undefined;
+      if (!workspaceRootsEqual(current.workingDirectory, workingDirectory)) return undefined;
+      const candidate = source === "staged" ? current.gitChanges.stagedSnapshot : current.gitChanges.workingTreeSnapshot;
+      if (
+        candidate
+        && candidate.conversationId === conversationId
+        && candidate.source === source
+        && workspaceRootsEqual(candidate.workspaceRoot, workingDirectory)
+      ) {
+        return candidate;
+      }
+      return undefined;
+    };
+    const existing = pick();
+    if (existing) return existing;
+    useAppStore.getState().requestGitChanges();
+    return new Promise<ReturnType<typeof pick>>((resolve) => {
+      let settled = false;
+      const finish = (snapshot: ReturnType<typeof pick>) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        unsubscribe();
+        resolve(snapshot);
+      };
+      const unsubscribe = useAppStore.subscribe(() => {
+        const snapshot = pick();
+        if (snapshot) finish(snapshot);
+      });
+      const timer = window.setTimeout(() => finish(pick()), 2500);
+      const immediate = pick();
+      if (immediate) finish(immediate);
+    });
   };
 
   const runGitFileAction = async (
@@ -165,17 +213,42 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
       if (!ok) return;
       if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
     }
+    const source: "staged" | "unstaged" = file.section === "staged" ? "staged" : "unstaged";
+    const isRemoteExecutorUri = workingDirectory.startsWith("file:");
     setRowActionPath(`${file.section}:${file.path}`);
     try {
-      const result = await sendClientCommandAwaitResult({
-        type,
-        path: file.path,
-        source: file.section === "staged" ? "staged" : "working",
-        snapshot_generation: "standalone",
-        confirmed: type === "diff.git_revert_file" ? true : undefined,
-        workspace: workingDirectory,
-        workspace_root: workingDirectory,
-      }, type, { silent: true });
+      const activeConversationId = String(useAppStore.getState().conversationId || "").trim();
+      let payload: Record<string, unknown>;
+      if (isRemoteExecutorUri) {
+        if (!activeConversationId) {
+          throw new Error(isEn ? "Select a conversation bound to this remote workspace first." : "请先选择绑定此远端工作区的会话。");
+        }
+        const liveSnapshot = await resolveRemoteGitSnapshot(source, activeConversationId);
+        if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
+        payload = {
+          type,
+          path: file.path,
+          source,
+          snapshot_generation: liveSnapshot?.generation || "standalone",
+          conversation_id: activeConversationId,
+          ...(liveSnapshot?.environmentId ? { environment_id: liveSnapshot.environmentId } : {}),
+          ...(liveSnapshot?.cwdUri ? { cwd_uri: liveSnapshot.cwdUri } : {}),
+          confirmed: type === "diff.git_revert_file" ? true : undefined,
+          workspace: workingDirectory,
+          workspace_root: workingDirectory,
+        };
+      } else {
+        payload = {
+          type,
+          path: file.path,
+          source,
+          snapshot_generation: "standalone",
+          confirmed: type === "diff.git_revert_file" ? true : undefined,
+          workspace: workingDirectory,
+          workspace_root: workingDirectory,
+        };
+      }
+      const result = await sendClientCommandAwaitResult(payload as never, type, { silent: true });
       if (!commandResultSucceeded(result)) {
         throw new Error(result.message || tr("Git 操作失败"));
       }
