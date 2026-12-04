@@ -928,7 +928,7 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
     return isBoundedString(request.workspace_root, 32_768, { allowEmpty: true })
       && (!("operation" in request) || request.operation === "archive" || request.operation === "delete");
   }
-  if (["can_use_tool", "request_permissions", "write_stdin"].includes(String(request.subtype))) {
+  if (["can_use_tool", "diff_review", "request_permissions", "write_stdin"].includes(String(request.subtype))) {
     return isNonEmptyString(request.tool_name)
       && isRecord(request.input)
       // Tool arguments and diffs are attacker-influenced and unbounded at the
@@ -939,6 +939,7 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
       && (request.subtype !== "request_permissions" || (isRecord(request.permissions) && hasBoundedJsonShape(request.permissions)))
       && (request.subtype !== "write_stdin" || (isRecord(request.stdin_action) && hasBoundedJsonShape(request.stdin_action)))
       && (!("network_unisolated" in request) || typeof request.network_unisolated === "boolean")
+      && (!("strict_auto_review" in request) || typeof request.strict_auto_review === "boolean")
       && (!(request.tool_name === "network_access" || "network_approval_context" in request || "proposed_network_policy_amendments" in request)
         || isNetworkApprovalRequest(request))
       && (!("mcp_approval" in request) || (isRecord(request.mcp_approval)
@@ -1134,6 +1135,7 @@ const isConversationSummaryPayload = (
     ["workspace_root", 32_768],
     ["git_branch", 4_096],
     ["worktree_path", 32_768],
+    ["worktree_repo_root", 32_768],
     ["execution_cwd", 32_768],
     ["projectless_output_dir", 32_768],
     ["projectless_browser_root", 32_768],
@@ -1384,6 +1386,10 @@ const hasValidSemanticPayload = (
       && (!("provider_raw" in value) || (
         isRecord(value.provider_raw)
         && hasBoundedJsonShape(value.provider_raw)
+      ))
+      && (!("memory_citation" in value) || (
+        isRecord(value.memory_citation)
+        && hasBoundedJsonShape(value.memory_citation)
       ))
       && (!("attachments" in value) || (
         Array.isArray(value.attachments)
@@ -1679,6 +1685,9 @@ const hasValidSemanticPayload = (
       ))
       && (!("provider_raw" in value) || (
         isRecord(value.provider_raw) && hasBoundedJsonShape(value.provider_raw)
+      ))
+      && (!("memory_citation" in value) || (
+        isRecord(value.memory_citation) && hasBoundedJsonShape(value.memory_citation)
       ))
       && (!("lifecycle_cleanup_pending_count" in value)
         || isNonNegativeSafeInteger(value.lifecycle_cleanup_pending_count))

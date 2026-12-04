@@ -192,7 +192,7 @@ it("retains recording controls when a focus refresh reports unavailable capabili
   fireEvent.click(screen.getByRole("button", { name: "放弃录音" }));
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
   await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
-  expect((recordingCalls()[0][1]!.body as FormData).get("status")).toBe("cancelled");
+  expect(recordingCalls()).toHaveLength(0);
   expect(transcriptionCalls()).toHaveLength(0); expect(stopTrack).toHaveBeenCalled();
 });
 
@@ -204,7 +204,7 @@ it("retains a failed-save retry and its original audio when capability becomes u
     return nativeFetch(url);
   });
   render(<VoiceInput />); await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "放弃录音" }));
+  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
   await screen.findByRole("button", { name: "重试保存录音" });
   canAttempt = false;
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -218,8 +218,8 @@ it("retains a failed-save retry and its original audio when capability becomes u
   expect((first.get("audio") as Blob).size).toBe("original-audio".length);
   expect((second.get("audio") as Blob).size).toBe("original-audio".length);
   expect(second.get("duration_ms")).toBe(first.get("duration_ms"));
-  expect(second.get("status")).toBe("cancelled");
-  expect(transcriptionCalls()).toHaveLength(0); expect(useAppStore.getState().draft).toBe("原有内容");
+  expect(second.get("status")).toBe("saved");
+  expect(transcriptionCalls()).toHaveLength(1); expect(useAppStore.getState().draft).toBe("原有内容\n语音草稿");
 });
 
 it.each([
@@ -248,13 +248,62 @@ it.each([{ speechProvider: "custom" }, { speechModel: "another-asr" }, { microph
   expect((recordingCalls()[0][1]!.body as FormData).get("status")).toBe("interrupted");
 });
 
-it("retains cancelled recordings without transcription or draft insertion", async () => {
+it("discards cancelled recordings immediately without entering transcribing or posting to the backend", async () => {
+  const seenPhases: string[] = [];
+  const unsubscribe = dictationController.subscribe(() => seenPhases.push(dictationController.getSnapshot().phase));
+  try {
+    render(<VoiceInput />); await startFromButton();
+    fireEvent.click(await screen.findByRole("button", { name: "放弃录音" }));
+    await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
+    expect(seenPhases).not.toContain("transcribing");
+    expect(statusCalls()).toHaveLength(2); expect(recordingCalls()).toHaveLength(0); expect(transcriptionCalls()).toHaveLength(0);
+    expect(useAppStore.getState().draft).toBe("原有内容");
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("prioritizes Escape to cancel active dictation without interrupting a streaming turn or posting cancelled audio", async () => {
+  useAppStore.setState({ isStreaming: true });
+  const bubbleEscape = vi.fn();
+  window.addEventListener("keydown", bubbleEscape);
+  try {
+    render(<VoiceInput />); await startFromButton();
+    await screen.findByRole("button", { name: "结束听写并转为草稿" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
+    expect(bubbleEscape).not.toHaveBeenCalled();
+    expect(recordingCalls()).toHaveLength(0);
+    expect(transcriptionCalls()).toHaveLength(0);
+    expect(stopTrack).toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", bubbleEscape);
+  }
+});
+
+it("retains the saved recording for in-place retry when transcription fails and inserts into the initiating draft on retry", async () => {
+  let failTranscribe = true;
+  vi.mocked(fetch).mockImplementation(async url => {
+    if (String(url).includes("/transcribe") && failTranscribe) {
+      failTranscribe = false;
+      return new Response(JSON.stringify({ detail: "upstream 503" }), { status: 503 });
+    }
+    return nativeFetch(url);
+  });
   render(<VoiceInput />); await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "放弃录音" }));
-  await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
-  expect((recordingCalls()[0][1]!.body as FormData).get("status")).toBe("cancelled");
-  expect(statusCalls()).toHaveLength(2); expect(recordingCalls()).toHaveLength(1); expect(transcriptionCalls()).toHaveLength(0);
+  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
+  const retryBtn = await screen.findByRole("button", { name: "重试转写" });
+  expect(dictationController.getSnapshot().phase).toBe("transcribe-error");
+  expect(screen.getByRole("button", { name: "关闭转写失败提示" })).toBeTruthy();
+  expect(recordingCalls()).toHaveLength(1);
+  expect(transcriptionCalls()).toHaveLength(1);
   expect(useAppStore.getState().draft).toBe("原有内容");
+
+  fireEvent.click(retryBtn);
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("原有内容\n语音草稿"));
+  await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
+  expect(recordingCalls()).toHaveLength(1);
+  expect(transcriptionCalls()).toHaveLength(2);
 });
 
 it("does not inject a late transcript into a newly selected conversation", async () => {

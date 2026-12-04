@@ -231,6 +231,25 @@ describe("MenuOverlay mentions", () => {
     expect(select).toHaveBeenCalledWith("/help");
   });
 
+  it("scopes inline user-message editor menus to .user-cell-editor-shell so external inputs are never hijacked", () => {
+    const select = vi.fn();
+    useAppStore.setState({ slashCommands: [{ name: "help", command: "help", label: "/help", type: "local", description: "Help" }] });
+    render(
+      <>
+        <div className="user-cell-editor-shell">
+          <textarea aria-label="Inline Edit" />
+          <MenuOverlay open kind="slash" filter="/help" onSelect={select} />
+        </div>
+        <input aria-label="External Search" />
+      </>,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "External Search" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "External Search" }), { key: "ArrowDown" });
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Inline Edit" }), { key: "Enter" });
+    expect(select).toHaveBeenCalledWith("/help");
+  });
+
   it.each([
     { key: "Enter", shiftKey: true },
     { key: "Enter", ctrlKey: true },

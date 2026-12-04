@@ -13,13 +13,13 @@ import type { CommandResultEvent } from "../protocol/events";
 import { attachmentRefFromPayload, sendChatMessage } from "../chat/sendChatMessage";
 import type { LocalUserMessageFormat } from "../chat/localUserMessageFormats";
 import { captureSteerTurnId } from "../lib/steer-command";
-import type { CodeSelectionContext, FollowUpBehavior, MessageContextRef, PermissionMode } from "../stores/types";
+import type { CodeSelectionContext, EffortLevel, FollowUpBehavior, MessageContextRef, PermissionMode } from "../stores/types";
 import { contextReferenceLabel, openContextReference } from "../chat/contextReferenceActions";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 import { hasRichComposerContent, inlineComposerReferences } from "../composer/rich-composer-document";
 import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "../composer/inputSelection";
-import type { ComposerReferenceInsertion, InlineComposerReference } from "../composer/composer-references";
+import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../composer/composer-references";
 import { MenuOverlay } from "../composer/MenuOverlay";
 import { QueuedMessageList } from "../composer/QueuedMessageList";
 import { cancelComposerUpload, uploadComposerFiles } from "../composer/uploads";
@@ -27,6 +27,14 @@ import { buildContextNativeAttachments, buildContextPayload } from "../composer/
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
 import { formatModelLabel } from "../lib/model-label";
+import { reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import {
+  buildRuntimeSlashArgMenuItems,
+  getRuntimeSlashCommandLine,
+  isRuntimeSlashSkillPicker,
+  resolveRuntimeSlashMenuSelection,
+} from "../lib/runtime-commands";
+import { SelectMenu } from "../components/SelectMenu";
 import { ChatTurn } from "../chat/components/ChatTurn";
 import { OrdinaryVisualizationSurface } from "../chat/visualizations/OrdinaryVisualizationSurface";
 import { projectMessagesToTurns } from "../chat/chatSurfaceState";
@@ -43,17 +51,21 @@ import {
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { releasePreviewScope } from "../chat/previewRequestScope";
 import { hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
-import { workspaceRootsEqual } from "../lib/workspace-path";
+import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { useReplyViewport } from "../chat/useReplyViewport";
 import {
   clearSideChatCreatedOnServer,
   clearSideChatCreatePromise,
+  consumeSideChatAutoSubmitPrompt,
   consumeSideChatComposerFocus,
+  getSideChatEffort,
+  isAnySideChatClosing,
   isSideChatClosing,
   isSideChatCreatedOnServer,
   markSideChatCreatedOnServer,
   newSideChatId,
   registerSideChatCreatePromise,
+  setSideChatEffort,
   sideChatHasRetainableState,
 } from "../chat/openSideChat";
 import { hydrateMessages } from "../chat/transcriptHydration";
@@ -77,7 +89,7 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
     });
   }), []);
   useLayoutEffect(() => {
-    if (!draftsReady || !active) return;
+    if (!draftsReady || !active || isAnySideChatClosing()) return;
     const state = useAppStore.getState();
     const selected = activeSideChatId ? state.sideChats[activeSideChatId] : undefined;
     const owned = selected && workspaceRootsEqual(selected.workspaceRoot, workspaceRoot)
@@ -103,8 +115,11 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
   </div>;
 };
 
+const DEFAULT_SIDE_CHAT_EFFORT_LEVELS: readonly EffortLevel[] = ["off", "low", "medium", "high", "xhigh"];
+
 const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideChatOwner }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const ensureSideChat = useAppStore((s) => s.ensureSideChat);
   const removeSideChat = useAppStore((s) => s.removeSideChat);
   const setDraft = useAppStore((s) => s.setSideChatDraft);
@@ -113,6 +128,11 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const workingDirectory = owner.workspaceRoot;
   const permissionMode = owner.permissionMode;
   const sendShortcut = useAppStore((s) => s.sendShortcut);
+  const availableModels = useAppStore((s) => s.availableModels);
+  const availableModelOptions = useAppStore((s) => s.availableModelOptions);
+  const availableModelLabels = useAppStore((s) => s.availableModelLabels);
+  const currentModel = useAppStore((s) => s.currentModel);
+  const globalEffortLevel = useAppStore((s) => s.effortLevel);
 
   const id = owner.id;
   // Each mounted side-chat thread should observe only its own projection;
@@ -132,7 +152,9 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const hasPendingContext = Boolean(thread?.selectedContext && thread.selectedContext !== submittedContextRef.current);
   const [submitting, setSubmitting] = useState(false);
   const submittingOperationRef = useRef<object | null>(null);
-  const [mentionFilter, setMentionFilter] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{ kind: "mention" | "slash"; filter: string } | null>(null);
+  const [sideEffort, setSideEffort] = useState<EffortLevel | undefined>(() => getSideChatEffort(id));
+  const [settingsBusy, setSettingsBusy] = useState<"model" | "effort" | "permission" | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const inputSelectionRef = useRef<ComposerSelection>({ start: 0, end: 0 });
@@ -388,6 +410,16 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     sendClientCommand(buildInterruptCommand(useAppStore.getState(), id));
   };
 
+  useEffect(() => {
+    if (!thread || !active || !isConnected || !serverReady || submitting || waitingForInput) return;
+    const autoPrompt = consumeSideChatAutoSubmitPrompt(id);
+    if (!autoPrompt) return;
+    const latestDraft = useAppStore.getState().sideChats[id]?.draft?.trim() ?? "";
+    if (latestDraft === autoPrompt) {
+      void submit();
+    }
+  }, [active, id, isConnected, serverReady, submitting, waitingForInput, thread]);
+
   const sendDisabled = useMemo(
     () => !thread || submitting || waitingForInput || !isConnected || !serverReady
       || (!hasRichComposerContent(thread.richDraft, thread.draft) && !thread.attachments?.length && !thread.contextRefs?.length && !hasPendingContext),
@@ -401,9 +433,90 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     if (!serverReady) { pushToast(tr("侧边对话正在准备，完成后即可添加附件。"), "info"); return; }
     uploadComposerFiles(files, id);
   };
-  const onMentionSelect = (value: string, reference?: InlineComposerReference) => {
-    setMentionFilter(null);
+  const submitSlashCommandLine = async (commandLine: string) => {
+    const trimmed = commandLine.trim();
+    if (!trimmed || isSideChatClosing(id) || !isConnected || !serverReady || submitting || waitingForInput) {
+      setDraft(id, trimmed);
+      setSelectionRequest({ start: trimmed.length, end: trimmed.length });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await sendChatMessage({
+        displayContent: trimmed,
+        backendContent: trimmed,
+        conversationId: id,
+        allowWhileStreaming: Boolean(thread?.isStreaming),
+        busyBehavior: useAppStore.getState().followUpBehavior,
+        awaitAdmission: true,
+        onModelAccepted: () => {
+          useAppStore.setState((state) => {
+            const current = state.sideChats[id];
+            if (!current) return state;
+            return { sideChats: { ...state.sideChats, [id]: { ...current, draft: "", richDraft: undefined } } };
+          });
+        },
+        onAdmission: (event) => {
+          if (event.data?.native_completion !== "completed") return;
+          useAppStore.setState((state) => {
+            const current = state.sideChats[id];
+            if (!current) return state;
+            return { sideChats: { ...state.sideChats, [id]: { ...current, draft: "", richDraft: undefined } } };
+          });
+        },
+      });
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : tr("侧边消息发送失败，请重试。"), "error");
+    } finally {
+      if (mountedRef.current) setSubmitting(false);
+    }
+  };
+  const onMenuSelect = (value: string, reference?: InlineComposerReference) => {
+    const activeKind = menuState?.kind;
+    setMenuState(null);
     if (!value) return;
+    if (activeKind === "slash") {
+      const storeState = useAppStore.getState();
+      const selection = resolveRuntimeSlashMenuSelection(value, {
+        availableSkills: storeState.availableSkills,
+        workingDirectory,
+        slashCommands: storeState.slashCommands,
+      });
+      if (selection.kind === "close") return;
+      if (selection.kind === "skill_picker") {
+        setDraft(id, "/skill ");
+        setMenuState({ kind: "slash", filter: "/skill " });
+        setSelectionRequest({ start: 7, end: 7 });
+        sendClientCommand({ type: "skills.list" });
+        return;
+      }
+      if (selection.kind === "skill") {
+        const matched = storeState.availableSkills.find((item) => (
+          selection.skill.path
+            ? workspaceFilePathsEqual(item.path, selection.skill.path, workingDirectory)
+            : item.name === selection.skill.name
+        ));
+        const draftLength = thread?.draft?.length ?? 0;
+        setReferenceInsertion({
+          owner: id,
+          request: {
+            reference: matched ? composerSkillReference(matched) : { ...selection.skill, kind: "skill" },
+            selection: { start: 0, end: draftLength },
+          },
+        });
+        return;
+      }
+      if (selection.kind === "tokenize") {
+        const next = `${selection.command} `;
+        setDraft(id, next);
+        setSelectionRequest({ start: next.length, end: next.length });
+        return;
+      }
+      if (selection.kind === "execute") {
+        void submitSlashCommandLine(selection.commandLine);
+      }
+      return;
+    }
     const token = composerTokenAtSelection(thread?.draft ?? "", inputSelectionRef.current);
     const plugin = value.match(/^plugin:(.+)$/)?.[1];
     const typed = value.match(/^(file|folder):(.*)$/);
@@ -413,14 +526,136 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       : { kind: typed?.[1] === "folder" ? "folder" : "file", name: path.split(/[/\\]/).filter(Boolean).pop() || path, path, workspaceRoot: workingDirectory });
     setReferenceInsertion({ owner: id, request: { reference: ref, selection: token ? { start: token.start, end: token.end } : inputSelectionRef.current } });
   };
-  const refreshMentionMenu = (value: string, selection: ComposerSelection) => {
+  const refreshComposerMenu = (value: string, selection: ComposerSelection) => {
     inputSelectionRef.current = selection;
     const document = useAppStore.getState().sideChats[id]?.richDraft;
     if (document && (document.selection?.start !== selection.start || document.selection?.end !== selection.end)) {
       useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], richDraft: { ...document, selection } } } }));
     }
     const token = composerTokenAtSelection(value, selection);
-    setMentionFilter(token?.kind === "mention" ? token.value : null);
+    if (token?.kind === "mention") {
+      setMenuState({ kind: "mention", filter: token.value });
+      return;
+    }
+    const slashCommands = useAppStore.getState().slashCommands;
+    const slashLine = getRuntimeSlashCommandLine(value);
+    const slashMenuLine = slashLine && (
+      !/\s/.test(slashLine)
+      || isRuntimeSlashSkillPicker(slashLine, slashCommands)
+      || buildRuntimeSlashArgMenuItems(slashLine, slashCommands) !== null
+    ) ? slashLine : null;
+    if (slashMenuLine) {
+      setMenuState({ kind: "slash", filter: slashMenuLine });
+      if (/^\/skills?(?:\s|$)/i.test(slashMenuLine)) {
+        sendClientCommand({ type: "skills.list" });
+      }
+      return;
+    }
+    setMenuState(null);
+  };
+
+  const modelChoices = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const option of availableModelOptions) {
+      if (option.model && !seen.has(option.model)) {
+        seen.add(option.model);
+        list.push(option.model);
+      }
+    }
+    for (const model of availableModels) {
+      if (model && !seen.has(model)) {
+        seen.add(model);
+        list.push(model);
+      }
+    }
+    if (thread?.model && !seen.has(thread.model)) {
+      seen.add(thread.model);
+      list.push(thread.model);
+    }
+    return list;
+  }, [availableModelOptions, availableModels, thread?.model]);
+
+  const effectiveModel = thread?.model || currentModel || "";
+  const effortChoices = useMemo<readonly EffortLevel[]>(() => {
+    const matched = availableModelOptions.find((option) => option.model === effectiveModel);
+    if (matched && matched.reasoningEffortLevels.length > 0) {
+      return matched.reasoningEffortLevels;
+    }
+    return DEFAULT_SIDE_CHAT_EFFORT_LEVELS;
+  }, [availableModelOptions, effectiveModel]);
+  const selectedEffort: EffortLevel = sideEffort ?? globalEffortLevel;
+  const effectivePermissionMode: PermissionMode = thread?.permissionMode ?? permissionMode;
+
+  const updateSideModel = async (nextModel: string) => {
+    if (!isConnected || !serverReady || settingsBusy !== null) return;
+    setSettingsBusy("model");
+    try {
+      const result = await sendClientCommandAwaitResult(
+        nextModel
+          ? { type: "llm.model.set", conversation_id: id, model: nextModel, selection_mode: "model" }
+          : { type: "llm.model.set", conversation_id: id, selection_mode: "default" },
+        "model.set",
+      );
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || (isEn ? "Failed to switch side chat model." : "切换侧边对话模型失败。"), "error");
+        return;
+      }
+      useAppStore.setState((state) => {
+        const current = state.sideChats[id];
+        if (!current) return state;
+        return { sideChats: { ...state.sideChats, [id]: { ...current, model: nextModel || undefined } } };
+      });
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to switch side chat model." : "切换侧边对话模型失败。"), "error");
+    } finally {
+      if (mountedRef.current) setSettingsBusy(null);
+    }
+  };
+
+  const updateSideEffort = async (nextEffort: EffortLevel) => {
+    if (!isConnected || !serverReady || settingsBusy !== null) return;
+    setSettingsBusy("effort");
+    try {
+      const result = await sendClientCommandAwaitResult(
+        { type: "llm.config.set", conversation_id: id, reasoning_effort: nextEffort, source: "frontend.footer" },
+        "effort",
+      );
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || (isEn ? "Failed to update side chat reasoning effort." : "更新侧边对话推理强度失败。"), "error");
+        return;
+      }
+      setSideChatEffort(id, nextEffort);
+      if (mountedRef.current) setSideEffort(nextEffort);
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to update side chat reasoning effort." : "更新侧边对话推理强度失败。"), "error");
+    } finally {
+      if (mountedRef.current) setSettingsBusy(null);
+    }
+  };
+
+  const updateSidePermissionMode = async (nextMode: PermissionMode) => {
+    if (!isConnected || !serverReady || settingsBusy !== null) return;
+    setSettingsBusy("permission");
+    try {
+      const result = await sendClientCommandAwaitResult(
+        { type: "conversation.permission_mode.set", conversation_id: id, mode: toBackendPermissionMode(nextMode), source: "frontend.ui" },
+        "conversation.permission_mode.set",
+      );
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || (isEn ? "Failed to update side chat permission mode." : "更新侧边对话权限模式失败。"), "error");
+        return;
+      }
+      useAppStore.setState((state) => {
+        const current = state.sideChats[id];
+        if (!current) return state;
+        return { sideChats: { ...state.sideChats, [id]: { ...current, permissionMode: nextMode } } };
+      });
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to update side chat permission mode." : "更新侧边对话权限模式失败。"), "error");
+    } finally {
+      if (mountedRef.current) setSettingsBusy(null);
+    }
   };
 
   if (!thread) return null;
@@ -429,6 +664,11 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     <div ref={setPanelEl} className="side-chat-panel chat-pane" data-conversation-id={id} onKeyDown={(event) => {
       if (hasPendingApproval || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
+      if (menuState !== null) {
+        event.preventDefault();
+        setMenuState(null);
+        return;
+      }
       if (thread.isStreaming) {
         event.preventDefault();
         stop();
@@ -488,7 +728,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       <div ref={setComposerRegionEl} className="side-chat-composer-region" data-approval-replacement={hasPendingApproval ? "true" : "false"}>
         <QueuedMessageList ownerId={id} minimal />
         <div className="side-chat-prompt-region"><InlineAgentPrompt conversationId={id} /></div>
-        <div ref={composerRef} className="side-chat-composer composer-container" data-dictation-side-chat={id} data-command-mode="false" hidden={hasPendingApproval}>
+        <div ref={composerRef} className="side-chat-composer composer-container" data-dictation-side-chat={id} data-command-mode={menuState?.kind === "slash" ? "true" : "false"} hidden={hasPendingApproval}>
           {creationError && <div role="alert" className="side-chat-creation-error">
             <span>{creationError}</span>
             <button type="button" disabled={!isConnected} onClick={() => setCreationAttempt((attempt) => attempt + 1)}>{tr("重试创建")}</button>
@@ -514,24 +754,85 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
                 richDraft: value ? rich : undefined, contextRefs: [...inlineComposerReferences(rich), ...(state.sideChats[id].contextRefs ?? [])
                   .filter(reference => reference.kind === "browser_annotation" || reference.kind === "diff_comment")] } } }));
               else setDraft(id, value);
-              refreshMentionMenu(value, selection);
+              refreshComposerMenu(value, selection);
             }}
-            onSelectionChange={refreshMentionMenu}
+            onSelectionChange={refreshComposerMenu}
             selectionRequest={selectionRequest}
             onSubmit={submit} onAlternateSubmit={submitAlternateFollowUp} isResponseInProgress={thread.isStreaming}
-            menuOpen={mentionFilter !== null} onDropFiles={attachFiles}
-            onEscape={() => { if (thread.isStreaming) { stop(); return true; } return false; }}
+            menuOpen={menuState !== null} onDropFiles={attachFiles}
+            onEscape={() => {
+              if (menuState !== null) { setMenuState(null); return true; }
+              if (thread.isStreaming) { stop(); return true; }
+              return false;
+            }}
             placeholder={thread.isStreaming ? tr("补充要求，将加入队列…") : tr("描述任务或提出问题…")} />
-          <MenuOverlay open={mentionFilter !== null && !hasPendingApproval} kind="mention" filter={mentionFilter ?? ""} workspaceRoot={workingDirectory} onSelect={onMentionSelect} />
+          <MenuOverlay
+            open={menuState !== null && !hasPendingApproval}
+            kind={menuState?.kind ?? "mention"}
+            filter={menuState?.filter ?? ""}
+            workspaceRoot={workingDirectory}
+            onSelect={onMenuSelect}
+          />
           <div className="side-chat-composer-footer composer-footer">
             <input type="file" ref={fileInputRef} multiple hidden onChange={(event) => { attachFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
             <button type="button" className="composer-attach-btn" aria-label={tr("添加附件")} disabled={!serverReady} onClick={() => fileInputRef.current?.click()}><Plus size={17} /></button>
             <button type="button" className="composer-attach-btn" aria-label={tr("添加上下文")} onClick={() => {
               const next = `${thread.draft}${thread.draft && !/\s$/.test(thread.draft) ? " " : ""}@`;
-              setDraft(id, next); refreshMentionMenu(next, { start: next.length, end: next.length });
+              setDraft(id, next); refreshComposerMenu(next, { start: next.length, end: next.length });
               setSelectionRequest({ start: next.length, end: next.length });
             }}><AtSign size={15} /></button>
-            <span className="side-chat-send-hint" title={sendShortcut === "enter" ? tr("Enter 发送 · Shift Enter 换行") : sendShortcut === "cmdIfMultiline" ? tr("单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送") : tr("Ctrl Enter 发送")}>{!isConnected ? tr("正在连接…") : !serverReady ? tr("正在准备对话…") : thread.model ? formatModelLabel(thread.model) : tr("会话默认模型")}</span>
+            {!isConnected || !serverReady ? (
+              <span className="side-chat-send-hint" title={sendShortcut === "enter" ? tr("Enter 发送 · Shift Enter 换行") : sendShortcut === "cmdIfMultiline" ? tr("单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送") : tr("Ctrl Enter 发送")}>
+                {!isConnected ? tr("正在连接…") : tr("正在准备对话…")}
+              </span>
+            ) : (
+              <div className="side-chat-controls" title={sendShortcut === "enter" ? tr("Enter 发送 · Shift Enter 换行") : sendShortcut === "cmdIfMultiline" ? tr("单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送") : tr("Ctrl Enter 发送")}>
+                <SelectMenu
+                  value={thread.model ?? ""}
+                  selectedLabel={thread.model ? formatModelLabel(availableModelLabels[thread.model] ?? thread.model) : tr("会话默认模型")}
+                  ariaLabel={isEn ? "Side chat model" : "侧边对话模型"}
+                  disabled={settingsBusy !== null || submitting}
+                  loading={settingsBusy === "model"}
+                  className="side-chat-select"
+                  onValueChange={(value) => { void updateSideModel(value); }}
+                >
+                  <option value="">{tr("会话默认模型")}</option>
+                  {modelChoices.map((model) => (
+                    <option key={model} value={model}>
+                      {formatModelLabel(availableModelLabels[model] ?? model)}
+                    </option>
+                  ))}
+                </SelectMenu>
+                <SelectMenu
+                  value={selectedEffort}
+                  selectedLabel={reasoningEffortLabel(selectedEffort, tr)}
+                  ariaLabel={isEn ? "Side chat reasoning effort" : "侧边对话推理强度"}
+                  disabled={settingsBusy !== null || submitting}
+                  loading={settingsBusy === "effort"}
+                  className="side-chat-select"
+                  onValueChange={(value) => { void updateSideEffort(value as EffortLevel); }}
+                >
+                  {effortChoices.map((level) => (
+                    <option key={level} value={level}>
+                      {reasoningEffortLabel(level, tr)}
+                    </option>
+                  ))}
+                </SelectMenu>
+                <SelectMenu
+                  value={effectivePermissionMode}
+                  ariaLabel={isEn ? "Side chat permission mode" : "侧边对话权限模式"}
+                  disabled={settingsBusy !== null || submitting}
+                  loading={settingsBusy === "permission"}
+                  className="side-chat-select"
+                  onValueChange={(value) => { void updateSidePermissionMode(value as PermissionMode); }}
+                >
+                  <option value="confirm">{tr("请求批准")}</option>
+                  <option value="auto">{isEn ? "Auto-edit" : "自动编辑"}</option>
+                  <option value="bypass">{tr("完全访问")}</option>
+                  <option value="plan">{isEn ? "Plan mode" : "计划模式"}</option>
+                </SelectMenu>
+              </div>
+            )}
             {thread.isStreaming && <button type="button" className="composer-stop-current-btn" aria-label={tr("停止")} onClick={stop}><Square size={11} fill="currentColor" /></button>}
             <button
               type="button"

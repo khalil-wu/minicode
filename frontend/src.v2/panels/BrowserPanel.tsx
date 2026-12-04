@@ -79,13 +79,19 @@ import { liveConversationWorkbenchState } from "../stores/ui-slice";
 import { formatShortcut, matchesShortcut } from "../lib/keyboard-shortcuts";
 import { browserOwnerId, browserWorkbenchLayout, currentBrowserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import {
+  BROWSER_BOOKMARKS_UPDATED_EVENT,
+  addDesktopBrowserBookmark,
   computeBrowserAutocompleteSuggestions,
+  hasDesktopBookmarkStore,
   isUrlBookmarked,
   loadBookmarksBarMode,
   loadBrowserBookmarks,
+  normalizeBookmarkUrl,
   removeBrowserBookmark,
+  removeDesktopBrowserBookmarks,
   saveBookmarksBarMode,
   saveBrowserBookmarks,
+  syncDesktopBrowserBookmarks,
   toggleBrowserBookmark,
   type BookmarksBarMode,
   type BrowserAutocompleteItem,
@@ -488,13 +494,52 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
     void navigate(activeTab.id, item.url);
   };
+  useEffect(() => {
+    if (!hasDesktopBookmarkStore()) return;
+    let cancelled = false;
+    const refreshBookmarks = () => {
+      void syncDesktopBrowserBookmarks().then((synced) => {
+        if (!cancelled) setBookmarks(synced);
+      });
+    };
+    refreshBookmarks();
+    window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
+    };
+  }, [browserVisible]);
+
   const handleToggleBookmark = () => {
     if (!activeTab.url) return;
+    const normalizedTarget = normalizeBookmarkUrl(activeTab.url);
+    const existingMatches = normalizedTarget
+      ? bookmarks.filter((bookmark) => normalizeBookmarkUrl(bookmark.url) === normalizedTarget)
+      : [];
+    const removing = existingMatches.length > 0;
     setBookmarks((current) => {
       const next = toggleBrowserBookmark(current, { url: activeTab.url, title: activeTab.title });
       saveBrowserBookmarks(next);
       return next;
     });
+    if (hasDesktopBookmarkStore()) {
+      if (removing) {
+        void removeDesktopBrowserBookmarks(existingMatches.map((item) => item.id));
+      } else {
+        void addDesktopBrowserBookmark({ url: activeTab.url, title: activeTab.title }).then((persisted) => {
+          if (!persisted) return;
+          setBookmarks((current) => {
+            const targetKey = normalizeBookmarkUrl(persisted.url);
+            const replaced = current.map((item) =>
+              normalizeBookmarkUrl(item.url) === targetKey ? persisted : item,
+            );
+            const next = replaced.some((item) => item.id === persisted.id) ? replaced : [persisted, ...replaced];
+            saveBrowserBookmarks(next);
+            return next;
+          });
+        });
+      }
+    }
   };
   const handleRemoveBookmark = (id: string) => {
     setBookmarks((current) => {
@@ -502,6 +547,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       saveBrowserBookmarks(next);
       return next;
     });
+    if (hasDesktopBookmarkStore()) {
+      void removeDesktopBrowserBookmarks([id]);
+    }
   };
   const cycleBookmarksBarMode = () => {
     setBookmarksBarMode((current) => {

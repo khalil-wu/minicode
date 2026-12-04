@@ -348,15 +348,7 @@ function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoop
         </span>
       </button>
       {expanded && (
-        <div
-          className="agent-loop-timeline-group-items"
-          style={{
-            maxHeight: "8.75rem",
-            overflowY: "auto",
-            maskImage: "linear-gradient(to bottom, #000 84%, transparent 100%)",
-            WebkitMaskImage: "linear-gradient(to bottom, #000 84%, transparent 100%)",
-          }}
-        >
+        <div className="agent-loop-timeline-group-items">
           {renderCell({ cell, key: cell.id, className: "chat-turn-process-cell agent-loop-process-cell" })}
         </div>
       )}

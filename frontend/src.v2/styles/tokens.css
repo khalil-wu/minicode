@@ -396,7 +396,7 @@
      Shell layout density (sidebar widths, chat axis, conversation rhythm
      --space-turn-gap / --space-cell-internal) is owned by shell/ shell.css —
      do not re-declare it here. ──────────────────────────────── */
-  --header-height:       44px;
+  --header-height:       46px;
   --dock-height:         280px;
 
   /* ── Conversation spacing (Phase 1 optimization) ─────── */

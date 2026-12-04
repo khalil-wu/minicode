@@ -157,6 +157,21 @@ const updatePendingReviewFile = (
   };
 };
 
+export interface DiffReviewApprovalPolicy {
+  strictAutoReview?: boolean;
+  availableDecisions?: PendingApproval["availableDecisions"];
+  allowSessionRemember?: boolean;
+}
+
+const diffReviewPolicyByRequestId = new Map<string, DiffReviewApprovalPolicy>();
+
+export const getDiffReviewApprovalPolicy = (requestId: string): DiffReviewApprovalPolicy | undefined =>
+  diffReviewPolicyByRequestId.get(requestId);
+
+export const clearDiffReviewApprovalPolicy = (requestId: string): void => {
+  diffReviewPolicyByRequestId.delete(requestId);
+};
+
 const applyApprovalRequest = (
   request: {
     requestId: string;
@@ -179,6 +194,7 @@ const applyApprovalRequest = (
     sourceThread?: string;
     sourceTool?: string;
     networkUnisolated?: boolean;
+    strictAutoReview?: boolean;
     diff?: unknown;
     expiresAt?: number;
     permissionRequest?: PendingApproval["permissionRequest"];
@@ -276,6 +292,19 @@ const applyApprovalRequest = (
     fileDecisions: {},
     lineComments: [],
   };
+  if (
+    request.strictAutoReview !== undefined
+    || request.availableDecisions !== undefined
+    || request.mcpApproval !== undefined
+  ) {
+    diffReviewPolicyByRequestId.set(request.requestId, {
+      strictAutoReview: request.strictAutoReview,
+      availableDecisions: request.availableDecisions,
+      allowSessionRemember: request.mcpApproval?.allow_session_remember,
+    });
+  } else {
+    diffReviewPolicyByRequestId.delete(request.requestId);
+  }
   s.setDiffReview({
     requestId: request.requestId,
     conversationId: request.conversationId,
@@ -289,7 +318,9 @@ const applyApprovalRequest = (
     diff: patch || (typeof request.diff === "string" ? request.diff : JSON.stringify(request.diff, null, 2)),
     filePath: files.length === 1 ? files[0]?.path : files.length > 1 ? `${files.length} files` : undefined,
     reviewState,
-  });
+    ...(request.strictAutoReview ? { strictAutoReview: true } : {}),
+    ...(request.availableDecisions !== undefined ? { availableDecisions: request.availableDecisions } : {}),
+  } as PendingDiffReview);
 };
 
 export const handleControlEvent = (e: ServerEvent): boolean => {
@@ -307,34 +338,49 @@ export const handleControlEvent = (e: ServerEvent): boolean => {
         });
         return true;
       }
-      if (request.subtype === "can_use_tool" || request.subtype === "request_permissions" || request.subtype === "write_stdin") {
+      if (
+        request.subtype === "can_use_tool"
+        || (request.subtype as string) === "diff_review"
+        || request.subtype === "request_permissions"
+        || request.subtype === "write_stdin"
+      ) {
+        const rawReq = request as unknown as Record<string, unknown>;
+        const isCanUseOrDiff = request.subtype === "can_use_tool" || (request.subtype as string) === "diff_review";
         applyApprovalRequest({
           requestId,
           conversationId,
           turnId: ev.turn_id,
           messageId: ev.message_id,
           taskId: ev.task_id,
-          toolName: request.tool_name,
-          args: request.input,
-          sourceAgent: request.source_agent,
-          sourceThread: request.source_thread,
-          sourceTool: request.source_tool,
-          networkUnisolated: request.network_unisolated,
+          toolName: String(rawReq.tool_name || ""),
+          args: (rawReq.input as Record<string, unknown>) ?? {},
+          sourceAgent: rawReq.source_agent as string | undefined,
+          sourceThread: rawReq.source_thread as string | undefined,
+          sourceTool: rawReq.source_tool as string | undefined,
+          networkUnisolated: rawReq.network_unisolated as boolean | undefined,
+          strictAutoReview: rawReq.strict_auto_review === true,
           expiresAt: ev.expires_at,
-          diff: request.diff,
+          diff: rawReq.diff,
           ...(request.subtype === "request_permissions" ? { permissionRequest: {
             permissions: request.permissions, reason: request.reason, cwd: request.cwd, environmentId: request.environment_id,
           } } : {}),
           ...(request.subtype === "write_stdin" ? { stdinAction: request.stdin_action } : {}),
-          ...(request.subtype === "can_use_tool" ? { mcpApproval: request.mcp_approval,
-            command: request.command, displayCommand: request.display_command, cwd: request.cwd, approvalReason: request.reason,
-            requestDigest: request.request_digest, proposedExecpolicyAmendment: request.proposed_execpolicy_amendment,
-            availableDecisions: request.available_decisions, networkApprovalContext: request.network_approval_context,
-            proposedNetworkPolicyAmendments: request.proposed_network_policy_amendments } : {}),
+          ...(isCanUseOrDiff ? {
+            mcpApproval: rawReq.mcp_approval as PendingApproval["mcpApproval"],
+            command: rawReq.command as string[] | undefined,
+            displayCommand: rawReq.display_command as string | undefined,
+            cwd: rawReq.cwd as string | undefined,
+            approvalReason: rawReq.reason as string | null | undefined,
+            requestDigest: rawReq.request_digest as string | undefined,
+            proposedExecpolicyAmendment: rawReq.proposed_execpolicy_amendment as string[] | null | undefined,
+            availableDecisions: rawReq.available_decisions as PendingApproval["availableDecisions"],
+            networkApprovalContext: rawReq.network_approval_context as PendingApproval["networkApprovalContext"],
+            proposedNetworkPolicyAmendments: rawReq.proposed_network_policy_amendments as PendingApproval["proposedNetworkPolicyAmendments"],
+          } : {}),
         });
         if (!isReplayedEvent(e) && isDesktop()) {
           notifyControlRequest(ev, conversationId, "permission", "MiniCode 请求权限",
-            s.conversations.find(conversation => conversation.id === conversationId)?.title || request.tool_name);
+            s.conversations.find(conversation => conversation.id === conversationId)?.title || String(rawReq.tool_name || ""));
         }
         return true;
       }
@@ -431,7 +477,10 @@ export const handleControlEvent = (e: ServerEvent): boolean => {
         .filter(owns)
         .map((prompt) => prompt!.requestId);
       if (approvalIds.length > 0) s.clearApprovals(approvalIds, owner);
-      if (diffIds.length > 0) s.clearDiffReviews(diffIds, owner);
+      if (diffIds.length > 0) {
+        for (const id of diffIds) diffReviewPolicyByRequestId.delete(id);
+        s.clearDiffReviews(diffIds, owner);
+      }
       if (askIds.length > 0) s.clearAskUsers(askIds, conversationId, ev.turn_id || ev.message_id || ev.task_id ? owner : undefined);
       useAppStore.setState((current) => ({
         diffReview: owns(current.diffReview) && pendingPromptMatchesOwner(current.diffReview, owner) ? null : current.diffReview,

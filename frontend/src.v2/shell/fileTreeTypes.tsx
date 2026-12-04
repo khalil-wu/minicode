@@ -56,6 +56,14 @@ export const GIT_STATUS_LABEL: Record<GitStatus, string> = {
   staged: "S",
 };
 
+export const GIT_STATUS_PRIORITY: Record<GitStatus, number> = {
+  deleted: 5,
+  modified: 4,
+  staged: 3,
+  added: 2,
+  untracked: 1,
+};
+
 // ── Styles ─────────────────────────────────────────────────────────────
 
 export const refreshBtn: React.CSSProperties = {
@@ -74,17 +82,8 @@ export const fileTreeRootStyle: React.CSSProperties = {
   display: "flex",
   flexDirection: "column",
   fontSize: "var(--text-sm)",
-  background: "var(--surface-sidebar)",
-};
-
-export const fileTreeHeaderStyle: React.CSSProperties = {
-  minHeight: 42,
-  display: "flex",
-  alignItems: "center",
-  gap: 6,
-  padding: "7px 14px",
-  borderBottom: "1px solid var(--border-subtle)",
-  background: "var(--surface-sidebar)",
+  background: "var(--mc-code-sidebar-bg, var(--surface-sidebar))",
+  position: "relative",
 };
 
 export const fileTreeRootLabelStyle: React.CSSProperties = {
@@ -94,15 +93,6 @@ export const fileTreeRootLabelStyle: React.CSSProperties = {
   color: "var(--text-primary)",
   fontSize: "var(--text-sm)",
   fontWeight: "var(--fw-semibold)",
-};
-
-export const fileTreeToolbarStyle: React.CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 6,
-  padding: "6px 10px 8px",
-  borderBottom: "1px solid var(--border-subtle)",
-  background: "var(--surface-sidebar)",
 };
 
 export const fileTreeListStyle: React.CSSProperties = {
@@ -141,35 +131,6 @@ export const toolbarMenuWrapStyle: React.CSSProperties = {
   flexShrink: 0,
 };
 
-export const toolbarMenuStyle: React.CSSProperties = {
-  position: "absolute",
-  top: 26,
-  right: 0,
-  zIndex: "var(--z-dropdown)",
-  minWidth: 160,
-  padding: 4,
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 8,
-  background: "var(--surface-raised)",
-  boxShadow: "var(--shadow-md)",
-};
-
-export const toolbarMenuItemStyle: React.CSSProperties = {
-  width: "100%",
-  height: 24,
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  padding: "0 8px",
-  border: 0,
-  borderRadius: 6,
-  background: "transparent",
-  color: "var(--text-secondary)",
-  cursor: "pointer",
-  fontSize: "var(--text-xs)",
-  textAlign: "left",
-};
-
 export const treeChevronStyle: React.CSSProperties = {
   width: 14,
   display: "inline-flex",
@@ -192,11 +153,9 @@ export const gitBadgeStyle: React.CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  fontSize: "var(--text-3xs)",
-  fontWeight: "var(--fw-bold)",
-  borderRadius: 3,
-  background: "var(--surface-page)",
-  border: "1px solid var(--border-subtle)",
+  fontSize: "11px",
+  fontWeight: 600,
+  letterSpacing: "0.01em",
   flexShrink: 0,
 };
 

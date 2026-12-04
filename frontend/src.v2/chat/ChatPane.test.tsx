@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { useRef, useState } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPane } from "./ChatPane";
 import { useAppStore } from "../stores";
@@ -397,5 +397,214 @@ describe("ChatPane search shortcuts", () => {
     // Second Escape from the search layer closes the search bar.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByLabelText("搜索对话内容")).toBeNull();
+  });
+
+  it("detects modern ~/.minicode/worktrees/<hash>/<repo> missing worktrees, blocks sending until restored, and emits restore event + terminal resync", async () => {
+    const workspaceApi = await import("../protocol/workspace");
+    const {
+      WorktreeRestoreBanner,
+      WORKTREE_RESTORED_EVENT,
+      getLostWorktreeBlockReason,
+      resetWorktreeRestoreStateForTests,
+    } = await import("./WorktreeRestoreBanner");
+    resetWorktreeRestoreStateForTests();
+
+    const repoRoot = "/Users/dev/projects/my-app";
+    const modernWorktreePath = "/Users/dev/.minicode/worktrees/a1b2c3/my-app";
+    const convId = "conv_modern_wt";
+
+    const worktreeSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktree").mockResolvedValue({
+      is_git_repo: true,
+      current_path: repoRoot,
+      branch: "main",
+      worktrees: [{ path: repoRoot, branch: "main", is_current: true, is_main: true }],
+    });
+    const snapshotsSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktreeSnapshots").mockResolvedValue({
+      snapshots: [
+        {
+          id: "snap-unrelated",
+          conversation_id: "conv_other",
+          branch: "other",
+          original_path: "/Users/dev/.minicode/worktrees/zzzzzz/my-app",
+          snapshot_sha: "111",
+          snapshot_ref: "refs/snapshots/1",
+          label: "other",
+          created_at: "2026-12-04T00:00:00Z",
+        },
+        {
+          id: "snap-modern",
+          conversation_id: convId,
+          branch: "minicode/conv_modern_wt",
+          original_path: modernWorktreePath,
+          snapshot_sha: "222",
+          snapshot_ref: "refs/snapshots/2",
+          label: "modern",
+          created_at: "2026-12-04T00:01:00Z",
+        },
+      ],
+    });
+    const restoreSpy = vi.spyOn(workspaceApi, "restoreWorkspaceGitWorktree").mockResolvedValue({
+      restored: true,
+      snapshot_id: "snap-modern",
+      path: modernWorktreePath,
+      branch: "minicode/conv_modern_wt",
+    });
+
+    const restoredEvents: CustomEvent[] = [];
+    const onRestored = (event: Event) => restoredEvents.push(event as CustomEvent);
+    window.addEventListener(WORKTREE_RESTORED_EVENT, onRestored);
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: convId,
+        workingDirectory: modernWorktreePath,
+        recentWorkspaces: [{ path: repoRoot, name: "my-app", lastOpened: "2026-12-04T00:00:00Z" }],
+        conversations: [{
+          id: convId,
+          title: "Modern worktree chat",
+          workspaceRoot: modernWorktreePath,
+          worktreePath: modernWorktreePath,
+          gitIsolated: true,
+        }],
+      });
+
+      render(<WorktreeRestoreBanner />);
+      await waitFor(() => expect(worktreeSpy).toHaveBeenCalledWith(repoRoot));
+      await waitFor(() => expect(snapshotsSpy).toHaveBeenCalledWith(repoRoot, convId, { worktreePath: modernWorktreePath, repoRoot }));
+      const restoreButton = await screen.findByRole("button", { name: "恢复工作树" });
+      expect(getLostWorktreeBlockReason(convId)).toContain("工作树");
+
+      fireEvent.click(restoreButton);
+      await waitFor(() => expect(restoreSpy).toHaveBeenCalledWith(repoRoot, "snap-modern", modernWorktreePath, { worktreePath: modernWorktreePath, repoRoot }));
+      await waitFor(() => expect(getLostWorktreeBlockReason(convId)).toBeNull());
+      expect(restoredEvents).toHaveLength(1);
+      expect(restoredEvents[0].detail).toMatchObject({
+        conversationId: convId,
+        path: modernWorktreePath,
+        repoRoot,
+      });
+    } finally {
+      window.removeEventListener(WORKTREE_RESTORED_EVENT, onRestored);
+      resetWorktreeRestoreStateForTests();
+      worktreeSpy.mockRestore();
+      snapshotsSpy.mockRestore();
+      restoreSpy.mockRestore();
+    }
+  });
+
+  it("uses backend worktree_repo_root directly even when recentWorkspaces is empty", async () => {
+    const workspaceApi = await import("../protocol/workspace");
+    const { WorktreeRestoreBanner, resetWorktreeRestoreStateForTests } = await import("./WorktreeRestoreBanner");
+    resetWorktreeRestoreStateForTests();
+    const repoRoot = "/Users/dev/repos/backend-provided";
+    const modernWorktreePath = "/Users/dev/.minicode/worktrees/deadbeef/backend-provided";
+    const convId = "conv_backend_repo_root";
+    const worktreeSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktree").mockResolvedValue({
+      is_git_repo: true,
+      current_path: repoRoot,
+      branch: "main",
+      worktrees: [{ path: repoRoot, branch: "main", is_current: true, is_main: true }],
+    });
+    const snapshotsSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktreeSnapshots").mockResolvedValue({
+      snapshots: [{
+        id: "snap-b2a",
+        conversation_id: convId,
+        branch: "minicode/conv_backend_repo_root",
+        original_path: modernWorktreePath,
+        snapshot_sha: "abc123",
+        snapshot_ref: "refs/snapshots/b2a",
+        label: "b2a",
+        created_at: "2026-12-04T00:05:00Z",
+      }],
+    });
+    const restoreSpy = vi.spyOn(workspaceApi, "restoreWorkspaceGitWorktree").mockResolvedValue({
+      restored: true,
+      snapshot_id: "snap-b2a",
+      path: modernWorktreePath,
+      branch: "minicode/conv_backend_repo_root",
+    });
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: convId,
+        workingDirectory: modernWorktreePath,
+        recentWorkspaces: [],
+        conversations: [{
+          id: convId,
+          title: "Backend repo root worktree",
+          workspaceRoot: modernWorktreePath,
+          worktreePath: modernWorktreePath,
+          worktreeRepoRoot: repoRoot,
+          gitIsolated: true,
+        } as unknown as import("../stores/types").ConversationMeta],
+      });
+
+      render(<WorktreeRestoreBanner />);
+      await waitFor(() => expect(snapshotsSpy).toHaveBeenCalledWith(repoRoot, convId, { worktreePath: modernWorktreePath, repoRoot }));
+      const restoreButton = await screen.findByRole("button", { name: "恢复工作树" });
+      fireEvent.click(restoreButton);
+      await waitFor(() => expect(restoreSpy).toHaveBeenCalledWith(repoRoot, "snap-b2a", modernWorktreePath, { worktreePath: modernWorktreePath, repoRoot }));
+    } finally {
+      resetWorktreeRestoreStateForTests();
+      worktreeSpy.mockRestore();
+      snapshotsSpy.mockRestore();
+      restoreSpy.mockRestore();
+    }
+  });
+
+  it("W10SELF-02: still discovers restorable snapshots when fetchWorkspaceGitWorktree throws 409 on a deleted worktree", async () => {
+    const workspaceApi = await import("../protocol/workspace");
+    const {
+      WorktreeRestoreBanner,
+      resetWorktreeRestoreStateForTests,
+    } = await import("./WorktreeRestoreBanner");
+    resetWorktreeRestoreStateForTests();
+
+    const repoRoot = "/Users/dev/projects/isolated-repo";
+    const deletedWorktreePath = "/Users/dev/.minicode/worktrees/deadbeef/isolated-repo";
+    const convId = "conv_deleted_409";
+
+    const worktreeSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktree").mockRejectedValue(
+      new Error("409 Conflict: workspace owner no longer exists"),
+    );
+    const snapshotsSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktreeSnapshots").mockResolvedValue({
+      snapshots: [{
+        id: "snap-409",
+        conversation_id: convId,
+        branch: "minicode/conv_deleted_409",
+        original_path: deletedWorktreePath,
+        snapshot_sha: "409sha",
+        snapshot_ref: "refs/snapshots/409",
+        label: "409",
+        created_at: "2026-12-04T00:10:00Z",
+      }],
+    });
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: convId,
+        workingDirectory: deletedWorktreePath,
+        recentWorkspaces: [],
+        conversations: [{
+          id: convId,
+          title: "Deleted 409 worktree",
+          workspaceRoot: deletedWorktreePath,
+          worktreePath: deletedWorktreePath,
+          worktreeRepoRoot: repoRoot,
+          gitIsolated: true,
+        } as unknown as import("../stores/types").ConversationMeta],
+      });
+
+      render(<WorktreeRestoreBanner />);
+      await waitFor(() => expect(snapshotsSpy).toHaveBeenCalledWith(repoRoot, convId, { worktreePath: deletedWorktreePath, repoRoot }));
+      expect(await screen.findByRole("button", { name: "恢复工作树" })).toBeTruthy();
+    } finally {
+      resetWorktreeRestoreStateForTests();
+      worktreeSpy.mockRestore();
+      snapshotsSpy.mockRestore();
+    }
   });
 });

@@ -133,4 +133,31 @@ describe("workspace request errors", () => {
     expect(url.searchParams.get("workspace_root")).toBe("C:\\项目 A");
     expect(url.searchParams.get("file")).toBe("报告[1].txt");
   });
+
+  it("W10SELF-02: sends worktree_path and repo_root as query parameters on worktree restore", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      restored: true,
+      snapshot_id: "snap-1",
+      path: "/home/dev/.minicode/worktrees/ab12/repo",
+      branch: "minicode/c1",
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    const { restoreWorkspaceGitWorktree } = await loadWorkspace();
+
+    await restoreWorkspaceGitWorktree("/repo", "snap-1", "/home/dev/.minicode/worktrees/ab12/repo", {
+      worktreePath: "/home/dev/.minicode/worktrees/ab12/repo",
+      repoRoot: "/repo",
+    });
+
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.pathname).toBe("/api/workspace/git/worktree/restore");
+    expect(url.searchParams.get("workspace_root")).toBe("/repo");
+    expect(url.searchParams.get("worktree_path")).toBe("/home/dev/.minicode/worktrees/ab12/repo");
+    expect(url.searchParams.get("repo_root")).toBe("/repo");
+    const parsedBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? "{}"));
+    expect(parsedBody).toEqual({
+      snapshot_id: "snap-1",
+      dest: "/home/dev/.minicode/worktrees/ab12/repo",
+    });
+  });
 });

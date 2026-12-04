@@ -971,25 +971,82 @@ function buildTurn(
       }
     }
 
-    for (const record of records) {
-      const lowerName = String(record.name || "").toLowerCase();
-      if (lowerName.includes("memory") || lowerName === "recall_memory" || lowerName === "read_memory" || lowerName === "memory_search") {
-        const memId = record.id || `mem-tool-${memoryCitations.length}`;
+    const collectStructuredMemoryCitation = (rawCitation: unknown) => {
+      if (!rawCitation || typeof rawCitation !== "object" || Array.isArray(rawCitation)) return;
+      const obj = rawCitation as {
+        entries?: unknown;
+        rollout_ids?: unknown;
+        rolloutIds?: unknown;
+      };
+      const entries = Array.isArray(obj.entries) ? obj.entries : [];
+      for (const rawEntry of entries) {
+        if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+        const entry = rawEntry as {
+          path?: unknown;
+          line_start?: unknown;
+          lineStart?: unknown;
+          line_end?: unknown;
+          lineEnd?: unknown;
+          note?: unknown;
+        };
+        const path = typeof entry.path === "string" ? entry.path.trim() : "";
+        if (!path) continue;
+        const lineStart = typeof entry.line_start === "number" ? entry.line_start
+          : typeof entry.lineStart === "number" ? entry.lineStart : undefined;
+        const lineEnd = typeof entry.line_end === "number" ? entry.line_end
+          : typeof entry.lineEnd === "number" ? entry.lineEnd : undefined;
+        const rangeSuffix = lineStart && lineStart > 0
+          ? `:${lineStart}${lineEnd && lineEnd > lineStart ? `-${lineEnd}` : ""}`
+          : "";
+        const title = `${path}${rangeSuffix}`;
+        const memId = `mem-entry:${title}`;
         if (!seenMemoryIds.has(memId)) {
           seenMemoryIds.add(memId);
           memoryCitations.push({
             id: memId,
-            title: record.displaySummary || record.inputSummary || record.name,
-            detail: record.summary || record.outputPreview?.slice(0, 160),
+            title,
+            detail: typeof entry.note === "string" && entry.note.trim() ? entry.note.trim() : undefined,
           });
         }
       }
+      if (entries.length === 0) {
+        const rawRolloutIds = Array.isArray(obj.rollout_ids)
+          ? obj.rollout_ids
+          : Array.isArray(obj.rolloutIds)
+            ? obj.rolloutIds
+            : [];
+        for (const rawRolloutId of rawRolloutIds) {
+          const rolloutId = typeof rawRolloutId === "string" ? rawRolloutId.trim() : "";
+          if (!rolloutId) continue;
+          const memId = `mem-rollout:${rolloutId}`;
+          if (!seenMemoryIds.has(memId)) {
+            seenMemoryIds.add(memId);
+            memoryCitations.push({
+              id: memId,
+              title: rolloutId,
+            });
+          }
+        }
+      }
+    };
+
+    const msgExt = assistantMessage as unknown as { memory_citation?: unknown; memoryCitation?: unknown };
+    collectStructuredMemoryCitation(msgExt.memory_citation ?? msgExt.memoryCitation);
+    for (const block of blocks) {
+      if (block.type === "text" && block.providerRaw && typeof block.providerRaw === "object") {
+        const providerRaw = block.providerRaw as Record<string, unknown>;
+        collectStructuredMemoryCitation(providerRaw.memory_citation ?? providerRaw.memoryCitation);
+      }
     }
-    for (const citation of citations ?? []) {
-      const isMemoryCitation = String(citation.source || "").toLowerCase().includes("memory")
-        || String(citation.url || "").toLowerCase().startsWith("memory://")
-        || String(citation.title || "").toLowerCase().includes("memory");
-      if (isMemoryCitation) {
+    const rawCitations = [
+      ...(citations ?? []),
+      ...(assistantMessage.citations ?? []),
+    ];
+    for (const citation of rawCitations) {
+      const source = String(citation.source || "").trim().toLowerCase();
+      const url = String(citation.url || "").trim().toLowerCase();
+      const isExplicitMemoryCitation = url.startsWith("memory://") || source === "memory" || source === "memory_citation";
+      if (isExplicitMemoryCitation) {
         const memId = String(citation.url || citation.title || `mem-cit-${memoryCitations.length}`);
         if (!seenMemoryIds.has(memId)) {
           seenMemoryIds.add(memId);
@@ -1070,12 +1127,7 @@ function buildTurn(
           ? "interrupted"
           : "completed";
   const interruptedByThisClient = turnStatus === "interrupted"
-    ? (
-        isTurnLocallyInterrupted(assistantMessage.turnId, assistantMessage.id)
-        || assistantMessage.terminationReason === "user_cancelled"
-        || assistantMessage.terminationReason === "user_interrupted"
-        || assistantMessage.terminationReason === "cancelled"
-      )
+    ? isTurnLocallyInterrupted(assistantMessage.turnId, assistantMessage.id)
     : undefined;
 
   const turn: ChatTurnState = {

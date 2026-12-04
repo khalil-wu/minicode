@@ -3,9 +3,111 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { safeJsonParse, safeURL } from "../lib/safe-parse";
 import { workspaceRequestPath } from "./workspace-request-path";
 
-const RUNTIME = (globalThis as unknown as {
-  __MINICODE_RUNTIME__?: { apiBaseUrl?: string; wsBaseUrl?: string; runtimeToken?: string; windowBindingToken?: string };
-}).__MINICODE_RUNTIME__;
+interface RuntimeEndpointSnapshot {
+  revision?: number;
+  reattach?: boolean;
+  apiBaseUrl?: string;
+  wsBaseUrl?: string;
+  runtimeToken?: string;
+  windowBindingToken?: string;
+}
+
+type GlobalRuntimeObject = RuntimeEndpointSnapshot & {
+  desktop?: {
+    getRuntimeConfig?: () => RuntimeEndpointSnapshot | null;
+  };
+};
+
+let runtimeOverride: RuntimeEndpointSnapshot | null = null;
+let runtimeOverrideAnchor: GlobalRuntimeObject | undefined = undefined;
+let runtimeOverrideRevision = -1;
+
+const readGlobalRuntime = (): GlobalRuntimeObject | undefined =>
+  (globalThis as unknown as { __MINICODE_RUNTIME__?: GlobalRuntimeObject }).__MINICODE_RUNTIME__;
+
+const syncOverrideAnchor = (globalRuntime: GlobalRuntimeObject | undefined): void => {
+  if (runtimeOverride !== null && globalRuntime !== runtimeOverrideAnchor) {
+    runtimeOverride = null;
+    runtimeOverrideRevision = -1;
+    runtimeOverrideAnchor = undefined;
+  }
+};
+
+const currentRuntime = (): RuntimeEndpointSnapshot | undefined => {
+  const base = readGlobalRuntime();
+  syncOverrideAnchor(base);
+  const desktopLive = base?.desktop?.getRuntimeConfig?.() ?? undefined;
+  const desktopRev = typeof desktopLive?.revision === "number" && Number.isFinite(desktopLive.revision)
+    ? desktopLive.revision
+    : -1;
+  if (!base && !desktopLive && !runtimeOverride) return undefined;
+  if (desktopLive && desktopRev >= runtimeOverrideRevision) {
+    return {
+      ...base,
+      ...runtimeOverride,
+      ...desktopLive,
+    };
+  }
+  return {
+    ...base,
+    ...desktopLive,
+    ...runtimeOverride,
+  };
+};
+
+export const applyRuntimeConfigUpdate = (snapshot?: RuntimeEndpointSnapshot | null): boolean => {
+  if (!snapshot || typeof snapshot !== "object") return false;
+  const base = readGlobalRuntime();
+  syncOverrideAnchor(base);
+  const previous = currentRuntime();
+  const prevKey = [
+    trimBase(previous?.apiBaseUrl) ?? "",
+    trimBase(previous?.wsBaseUrl) ?? "",
+    previous?.runtimeToken?.trim() ?? "",
+    previous?.windowBindingToken?.trim() ?? "",
+  ].join("\0");
+
+  const nextRev = typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision)
+    ? snapshot.revision
+    : runtimeOverrideRevision;
+  if (typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision) && snapshot.revision < runtimeOverrideRevision) {
+    return false;
+  }
+
+  const nextOverride: RuntimeEndpointSnapshot = {
+    ...(runtimeOverride ?? {}),
+    ...(typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision) ? { revision: snapshot.revision } : {}),
+    ...(typeof snapshot.apiBaseUrl === "string" ? { apiBaseUrl: snapshot.apiBaseUrl } : {}),
+    ...(typeof snapshot.wsBaseUrl === "string" ? { wsBaseUrl: snapshot.wsBaseUrl } : {}),
+    ...(typeof snapshot.runtimeToken === "string" ? { runtimeToken: snapshot.runtimeToken } : {}),
+    ...(typeof snapshot.windowBindingToken === "string" ? { windowBindingToken: snapshot.windowBindingToken } : {}),
+  };
+  runtimeOverride = nextOverride;
+  runtimeOverrideRevision = nextRev;
+  runtimeOverrideAnchor = base;
+
+  const next = currentRuntime();
+  const nextKey = [
+    trimBase(next?.apiBaseUrl) ?? "",
+    trimBase(next?.wsBaseUrl) ?? "",
+    next?.runtimeToken?.trim() ?? "",
+    next?.windowBindingToken?.trim() ?? "",
+  ].join("\0");
+  return nextKey !== prevKey;
+};
+
+export const resetRuntimeConfigOverrideForTests = (): void => {
+  runtimeOverride = null;
+  runtimeOverrideRevision = -1;
+  runtimeOverrideAnchor = undefined;
+};
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("minicode:runtime-updated", (event: Event) => {
+    const detail = (event as CustomEvent<RuntimeEndpointSnapshot | undefined>).detail;
+    if (detail) applyRuntimeConfigUpdate(detail);
+  });
+}
 
 const ENV = (import.meta as unknown as {
   env?: {
@@ -78,14 +180,14 @@ const currentWsOrigin = (): string => {
  */
 export const apiBase = (): string =>
   (() => {
-    const runtimeApi = trimBase(RUNTIME?.apiBaseUrl);
+    const runtimeApi = trimBase(currentRuntime()?.apiBaseUrl);
     if (runtimeApi && !shouldUseDevProxyForRuntimeApi(runtimeApi)) return runtimeApi;
     if (isViteDevServer()) return currentHttpOrigin();
     return runtimeApi ?? trimBase(envValue("VITE_API_BASE_URL")) ?? currentHttpOrigin();
   })();
 
 export const wsBase = (): string => {
-  const runtimeWs = trimBase(RUNTIME?.wsBaseUrl);
+  const runtimeWs = trimBase(currentRuntime()?.wsBaseUrl);
   if (runtimeWs && !shouldUseDevProxyForRuntimeWs(runtimeWs)) return runtimeWs;
   if (isViteDevServer()) return currentWsOrigin();
   const explicit = trimBase(envValue("VITE_WS_BASE_URL"));
@@ -95,7 +197,7 @@ export const wsBase = (): string => {
   return currentWsOrigin();
 };
 
-export const runtimeToken = (): string => RUNTIME?.runtimeToken?.trim() ?? "";
+export const runtimeToken = (): string => currentRuntime()?.runtimeToken?.trim() ?? "";
 
 const base64UrlEncode = (value: string): string => {
   if (typeof TextEncoder !== "undefined" && typeof btoa !== "undefined") {
@@ -115,8 +217,9 @@ const base64UrlEncode = (value: string): string => {
 export const wsProtocols = (): string[] | undefined => {
   const token = runtimeToken();
   if (!token) return undefined;
+  const windowBindingToken = currentRuntime()?.windowBindingToken?.trim();
   return ["minicode", `minicode-token.${base64UrlEncode(token)}`,
-    ...(RUNTIME?.windowBindingToken ? [`minicode-window.${RUNTIME.windowBindingToken}`] : []),
+    ...(windowBindingToken ? [`minicode-window.${windowBindingToken}`] : []),
   ];
 };
 

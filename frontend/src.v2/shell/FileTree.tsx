@@ -1,13 +1,15 @@
 import { useI18n } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
-  Check,
+  Bug,
   ChevronRight,
   Crosshair,
   FilePlus2,
+  Files,
   FoldVertical,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   ListFilter,
   MoreHorizontal,
   RefreshCw,
@@ -33,14 +35,14 @@ import { desktop, isDesktop, fsListTree, fsSearchFiles, trustWorkspace } from ".
 import { workspaceHasConversation, workspaceRequestOwner } from "../protocol/workspace-owner";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { requestCloseEditorTab } from "../lib/editor-tab-close";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import {
   type GitStatus,
   type ContextMenuState,
+  GIT_STATUS_PRIORITY,
   fileTreeRootStyle,
   fileTreeListStyle,
   toolbarMenuWrapStyle,
-  toolbarMenuStyle,
-  toolbarMenuItemStyle,
   fileTreeEmptyStyle,
   openWorkspaceButtonStyle,
   refreshBtn,
@@ -73,6 +75,8 @@ import {
   resolveInlineCreateTargetPath,
   countVisibleNodes,
   shouldOpenCreatedFileInEditor,
+  iconColor,
+  fileIcon,
 } from "./fileTreeHelpers";
 import { TreeNode } from "./FileTreeNode";
 import { FileContextMenu } from "./FileTreeContextMenu";
@@ -93,6 +97,37 @@ import {
   workspaceRootsEqual,
 } from "../lib/workspace-path";
 
+const CODE_EXPLORER_WIDTH_KEY = "minicode.code.explorerWidth";
+const CODE_EXPLORER_WIDTH_DEFAULT = 240;
+const CODE_EXPLORER_WIDTH_MIN = 170;
+const CODE_EXPLORER_WIDTH_MAX = 480;
+
+function clampExplorerWidth(width: number): number {
+  if (!Number.isFinite(width)) return CODE_EXPLORER_WIDTH_DEFAULT;
+  return Math.max(CODE_EXPLORER_WIDTH_MIN, Math.min(CODE_EXPLORER_WIDTH_MAX, Math.round(width)));
+}
+
+function readExplorerWidth(): number {
+  try {
+    if (typeof localStorage === "undefined") return CODE_EXPLORER_WIDTH_DEFAULT;
+    const raw = localStorage.getItem(CODE_EXPLORER_WIDTH_KEY);
+    if (!raw) return CODE_EXPLORER_WIDTH_DEFAULT;
+    return clampExplorerWidth(Number(raw));
+  } catch {
+    return CODE_EXPLORER_WIDTH_DEFAULT;
+  }
+}
+
+function writeExplorerWidth(width: number): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(CODE_EXPLORER_WIDTH_KEY, String(clampExplorerWidth(width)));
+    }
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
 function readTreeBoolPreference(key: string): boolean {
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem(key) === "true";
@@ -112,11 +147,18 @@ function writeTreeBoolPreference(key: string, value: boolean): void {
 }
 
 export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const appMode = useAppStore((s) => s.appMode);
+  const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
+  const rightStackTab = useAppStore((s) => s.rightStackTab);
+  const dockCollapsed = useAppStore((s) => s.dockCollapsed);
+  const activeBottomTab = useAppStore((s) => s.activeBottomTab);
   const globalSearchEnabled = useAppStore(s => capabilityFeatureEnabled(s.runtimeCapabilities, "global_search", true));
   const workspaceSearchBindings = useAppStore(s => s.shortcutBindings.workspaceSearch);
   const workspaceSearchShortcut = formatShortcutForDisplay(workspaceSearchBindings.filter(Boolean));
   const workspaceSearchOpen = useAppStore((state) => state.workspaceSearchOpen);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [resizingExplorer, setResizingExplorer] = useState(false);
   const [tree, setTree] = useState<WorkspaceTreeNode | null>(null);
   const [isListScrolling, setIsListScrolling] = useState(false);
   const scrollFadeTimerRef = useRef<number | null>(null);
@@ -140,7 +182,6 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const [workspaceMenu, setWorkspaceMenu] = useState<{ x: number; y: number; path: string } | null>(null);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
   const toolbarTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const toolbarMenuRef = useRef<HTMLDivElement | null>(null);
   const density = "compact" as const;
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const conversationId = useAppStore((s) => s.conversationId);
@@ -239,6 +280,80 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     for (const file of gitChanges.staged) next.set(treePath(file.path), "staged");
     return next;
   }, [gitChanges, workingDirectory]);
+
+  const folderGitMap = useMemo(() => {
+    const next = new Map<string, GitStatus>();
+    const rootKey = workingDirectory ? workspaceFilePathComparisonKey(workingDirectory, workingDirectory) : "";
+    for (const [key, status] of gitMap.entries()) {
+      const normalized = key.replace(/\\/g, "/");
+      let slash = normalized.lastIndexOf("/");
+      while (slash > 0) {
+        const parent = normalized.slice(0, slash);
+        if (!parent || parent === "." || parent === rootKey) break;
+        const current = next.get(parent);
+        if (!current || GIT_STATUS_PRIORITY[status] > GIT_STATUS_PRIORITY[current]) {
+          next.set(parent, status);
+        }
+        slash = parent.lastIndexOf("/");
+      }
+    }
+    return next;
+  }, [gitMap, workingDirectory]);
+
+  const activeAncestors = useMemo(() => {
+    const next = new Set<string>();
+    if (!activeEditorPath) return next;
+    const rootKey = workingDirectory ? workspaceFilePathComparisonKey(workingDirectory, workingDirectory) : "";
+    const activeKey = workspaceFilePathComparisonKey(activeEditorPath, workingDirectory).replace(/\\/g, "/");
+    let slash = activeKey.lastIndexOf("/");
+    while (slash > 0) {
+      const parent = activeKey.slice(0, slash);
+      if (!parent || parent === "." || parent === rootKey) break;
+      next.add(parent);
+      slash = parent.lastIndexOf("/");
+    }
+    return next;
+  }, [activeEditorPath, workingDirectory]);
+
+  const gitChangeCount = gitChanges.workingTree.length + gitChanges.staged.length + gitChanges.untracked.length;
+
+  useLayoutEffect(() => {
+    if (appMode !== "code") return;
+    const explorer = rootRef.current?.closest<HTMLElement>(".mc-editor-explorer");
+    if (!explorer) return;
+    explorer.style.setProperty("--mc-code-explorer-width", `${readExplorerWidth()}px`);
+  }, [appMode, workspaceSearchOpen, Boolean(tree)]);
+
+  const startResizeExplorer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const explorer = rootRef.current?.closest<HTMLElement>(".mc-editor-explorer");
+    if (!explorer) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = explorer.getBoundingClientRect().width || readExplorerWidth();
+    let latestWidth = clampExplorerWidth(startWidth);
+    setResizingExplorer(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = clampExplorerWidth(startWidth + (moveEvent.clientX - startX));
+      explorer.style.setProperty("--mc-code-explorer-width", `${latestWidth}px`);
+    };
+    const onEnd = () => {
+      setResizingExplorer(false);
+      writeExplorerWidth(latestWidth);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  }, []);
+
+  const resetExplorerWidth = useCallback(() => {
+    const explorer = rootRef.current?.closest<HTMLElement>(".mc-editor-explorer");
+    writeExplorerWidth(CODE_EXPLORER_WIDTH_DEFAULT);
+    explorer?.style.setProperty("--mc-code-explorer-width", `${CODE_EXPLORER_WIDTH_DEFAULT}px`);
+  }, []);
 
   const refresh = useCallback(async () => {
     const directory = workingDirectory;
@@ -569,38 +684,6 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   }, [requestGitChanges, workingDirectory, conversationId, pendingConversationSwitchId, pendingConversationCreateId]);
 
   useEffect(() => {
-    if (!toolbarMenuOpen) return;
-    const toolbarMenu = toolbarMenuRef.current;
-    const close = () => {
-      setToolbarMenuOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { close(); toolbarTriggerRef.current?.focus(); }
-    };
-    const focusFirst = () => {
-      window.setTimeout(() => toolbarMenu?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(), 0);
-    };
-    focusFirst();
-    const onMenuKeyDown = (event: KeyboardEvent) => {
-      const items = Array.from(toolbarMenu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-      if (!items.length) return;
-      const current = items.indexOf(document.activeElement as HTMLButtonElement);
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const next = event.key === "ArrowDown" ? (current + 1 + items.length) % items.length : (current - 1 + items.length) % items.length;
-        items[next].focus();
-      } else if (event.key === "Home" || event.key === "End") {
-        event.preventDefault();
-        items[event.key === "Home" ? 0 : items.length - 1].focus();
-      }
-    };
-    window.addEventListener("click", close);
-    window.addEventListener("keydown", closeOnEscape);
-    toolbarMenu?.addEventListener("keydown", onMenuKeyDown);
-    return () => { window.removeEventListener("click", close); window.removeEventListener("keydown", closeOnEscape); toolbarMenu?.removeEventListener("keydown", onMenuKeyDown); };
-  }, [toolbarMenuOpen]);
-
-  useEffect(() => {
     const trimmed = query.trim();
     const epoch = ++searchEpochRef.current;
     const directory = workingDirectory;
@@ -766,7 +849,110 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     }
   };
 
-  if (workspaceSearchOpen) return <WorkspaceSearchPanel onNavigate={onNavigate} />;
+  const renderCodeActivityBar = () => {
+    if (appMode !== "code") return null;
+    const gitActive = rightPanelOpen && rightStackTab === "diff";
+    const debugActive = !dockCollapsed && activeBottomTab === "debug";
+    return (
+      <div
+        className="file-tree-activity-bar"
+        role="toolbar"
+        aria-label={locale === "en-US" ? "Workbench views" : "工作台视图"}
+      >
+        <button
+          type="button"
+          className="file-tree-activity-btn"
+          aria-label={locale === "en-US" ? "Explorer view" : "资源管理器视图"}
+          title={locale === "en-US" ? "Explorer" : "资源管理器"}
+          aria-pressed={!workspaceSearchOpen}
+          onClick={() => {
+            if (workspaceSearchOpen) useAppStore.getState().closeWorkspaceSearch();
+          }}
+        >
+          <Files size={14} />
+        </button>
+        <button
+          type="button"
+          className="file-tree-activity-btn"
+          aria-label={locale === "en-US" ? "Global search view" : "全局搜索视图"}
+          title={workspaceSearchShortcut ? `${tr("搜索项目内容")} · ${workspaceSearchShortcut}` : tr("搜索项目内容")}
+          aria-pressed={workspaceSearchOpen}
+          disabled={!globalSearchEnabled}
+          onClick={() => {
+            const store = useAppStore.getState();
+            if (store.workspaceSearchOpen) store.closeWorkspaceSearch();
+            else store.openWorkspaceSearch();
+          }}
+        >
+          <Search size={14} />
+        </button>
+        <button
+          type="button"
+          className="file-tree-activity-btn"
+          aria-label={locale === "en-US" ? "Source control view" : "源代码管理视图"}
+          title={locale === "en-US" ? "Source Control" : "源代码管理"}
+          aria-pressed={gitActive}
+          onClick={() => {
+            const store = useAppStore.getState();
+            if (store.rightPanelOpen && store.rightStackTab === "diff") {
+              store.setRightPanelOpen(false);
+            } else {
+              store.setRightStackTab("diff");
+              store.setRightPanelOpen(true);
+            }
+          }}
+        >
+          <GitBranch size={14} />
+          {gitChangeCount > 0 && (
+            <span className="file-tree-activity-badge" aria-hidden="true">
+              {gitChangeCount > 99 ? "99+" : gitChangeCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="file-tree-activity-btn"
+          aria-label={locale === "en-US" ? "Debug view" : "运行与调试视图"}
+          title={locale === "en-US" ? "Run and Debug" : "运行与调试"}
+          aria-pressed={debugActive}
+          onClick={() => {
+            const store = useAppStore.getState();
+            if (!store.dockCollapsed && store.activeBottomTab === "debug") {
+              store.closeBottomDock();
+            } else {
+              store.openBottomTab("debug");
+            }
+          }}
+        >
+          <Bug size={14} />
+        </button>
+      </div>
+    );
+  };
+
+  const renderCodeResizeSash = () => (
+    appMode === "code" ? (
+      <div
+        className="file-tree-resize-sash"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={locale === "en-US" ? "Resize explorer sidebar" : "调整资源管理器宽度"}
+        data-resizing={resizingExplorer || undefined}
+        onPointerDown={startResizeExplorer}
+        onDoubleClick={resetExplorerWidth}
+      />
+    ) : null
+  );
+
+  if (workspaceSearchOpen) {
+    return (
+      <div ref={rootRef} style={fileTreeRootStyle}>
+        {renderCodeActivityBar()}
+        <WorkspaceSearchPanel onNavigate={onNavigate} />
+        {renderCodeResizeSash()}
+      </div>
+    );
+  }
 
   if (loading && !tree) {
     return (
@@ -1060,6 +1246,57 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     );
   };
 
+  const toolbarMenuItems: ContextMenuItem[] = [
+    ...(isDesktop() ? [{
+      id: "open-folder",
+      label: tr("打开文件夹"),
+      icon: <FolderOpen size={14} />,
+      onClick: () => { void openWorkspaceFolder(); },
+    }] : []),
+    {
+      id: "new-file",
+      label: tr("新建文件"),
+      icon: <FilePlus2 size={14} />,
+      onClick: () => { void createFile(); },
+    },
+    {
+      id: "new-folder",
+      label: tr("新建文件夹"),
+      icon: <FolderPlus size={14} />,
+      onClick: () => { void createFolder(); },
+    },
+    { id: "sep-nav", label: "", separator: true },
+    {
+      id: "reveal-active",
+      label: tr("定位当前文件"),
+      icon: <Crosshair size={14} />,
+      disabled: !activeEditorPath,
+      onClick: () => { void revealActiveFileInTree(); },
+    },
+    {
+      id: "collapse-all",
+      label: tr("全部折叠"),
+      icon: <FoldVertical size={14} />,
+      disabled: expandedPaths.size === 0,
+      onClick: collapseAllFolders,
+    },
+    { id: "sep-view", label: "", separator: true },
+    {
+      id: "compact-folders",
+      label: tr("折叠单子目录"),
+      checkType: "checkbox",
+      checked: compactFolders,
+      onClick: toggleCompactFolders,
+    },
+    {
+      id: "file-nesting",
+      label: tr("文件嵌套"),
+      checkType: "checkbox",
+      checked: fileNesting,
+      onClick: toggleFileNesting,
+    },
+  ];
+
   const renderToolbarMenu = () => (
     <div style={toolbarMenuWrapStyle}>
       <button type="button" title={tr("更多文件操作")} aria-label={tr("更多文件操作")}
@@ -1069,74 +1306,20 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         className="mc-icon-button mc-icon-button-compact file-tree-action">
         <MoreHorizontal size={14} />
       </button>
-      {toolbarMenuOpen && (
-        <div id="file-tree-actions-menu" ref={toolbarMenuRef} className="mc-dropdown-menu mc-editor-menu-surface" role="menu" style={toolbarMenuStyle} onClick={(event) => event.stopPropagation()}>
-          {isDesktop() && (
-            <button type="button" role="menuitem" className="btn-ghost" onClick={() => { setToolbarMenuOpen(false); void openWorkspaceFolder(); }} style={toolbarMenuItemStyle}>
-              <FolderOpen size={14} /><span>{tr("打开文件夹")}</span>
-            </button>
-          )}
-          <button type="button" role="menuitem" className="btn-ghost" onClick={() => { setToolbarMenuOpen(false); void createFile(); }} style={toolbarMenuItemStyle}>
-            <FilePlus2 size={14} /><span>{tr("新建文件")}</span>
-          </button>
-          <button type="button" role="menuitem" className="btn-ghost" onClick={() => { setToolbarMenuOpen(false); void createFolder(); }} style={toolbarMenuItemStyle}>
-            <FolderPlus size={14} /><span>{tr("新建文件夹")}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="btn-ghost"
-            aria-disabled={!activeEditorPath || undefined}
-            onClick={() => {
-              if (!activeEditorPath) return;
-              setToolbarMenuOpen(false);
-              void revealActiveFileInTree();
-            }}
-            style={!activeEditorPath ? { ...toolbarMenuItemStyle, opacity: 0.45, cursor: "default" } : toolbarMenuItemStyle}
-          >
-            <Crosshair size={14} /><span>{tr("定位当前文件")}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="btn-ghost"
-            aria-disabled={expandedPaths.size === 0 || undefined}
-            onClick={() => {
-              if (expandedPaths.size === 0) return;
-              setToolbarMenuOpen(false);
-              collapseAllFolders();
-            }}
-            style={expandedPaths.size === 0 ? { ...toolbarMenuItemStyle, opacity: 0.45, cursor: "default" } : toolbarMenuItemStyle}
-          >
-            <FoldVertical size={14} /><span>{tr("全部折叠")}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={compactFolders}
-            className="btn-ghost"
-            onClick={() => {
-              setToolbarMenuOpen(false);
-              toggleCompactFolders();
-            }}
-            style={toolbarMenuItemStyle}
-          >
-            <Check size={14} style={{ opacity: compactFolders ? 1 : 0 }} /><span>{tr("折叠单子目录")}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={fileNesting}
-            className="btn-ghost"
-            onClick={() => {
-              setToolbarMenuOpen(false);
-              toggleFileNesting();
-            }}
-            style={toolbarMenuItemStyle}
-          >
-            <Check size={14} style={{ opacity: fileNesting ? 1 : 0 }} /><span>{tr("文件嵌套")}</span>
-          </button>
-        </div>
+      {toolbarMenuOpen && toolbarTriggerRef.current && (
+        <ContextMenu
+          id="file-tree-actions-menu"
+          ariaLabel={tr("更多文件操作")}
+          className="mc-dropdown-menu mc-editor-menu-surface"
+          anchor={toolbarTriggerRef.current}
+          returnFocusTo={toolbarTriggerRef.current}
+          position={{ x: 0, y: 0 }}
+          side="bottom"
+          align="end"
+          focusFirst
+          onClose={() => setToolbarMenuOpen(false)}
+          items={toolbarMenuItems}
+        />
       )}
     </div>
   );
@@ -1163,8 +1346,15 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
 
   const treeFindVisible = findOpen || hasQuery;
 
+  const openEditorLabelCounts = new Map<string, number>();
+  for (const tab of editorTabs) {
+    const label = tab.path.split(/[/\\]/).filter(Boolean).pop() || tab.path;
+    openEditorLabelCounts.set(label, (openEditorLabelCounts.get(label) ?? 0) + 1);
+  }
+
   return (
-    <div style={fileTreeRootStyle}>
+    <div ref={rootRef} style={fileTreeRootStyle}>
+      {renderCodeActivityBar()}
       <div className="file-tree-part-header">
         <span className="file-tree-part-title">{tr("资源管理器")}</span>
         <div className="file-tree-part-actions">
@@ -1258,7 +1448,10 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
               {editorTabs.map((tab) => {
                 const isDirty = !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && tab.content !== tab.original;
                 const isActive = Boolean(activeEditorPath && isSameTreePath(tab.path, activeEditorPath, workingDirectory));
-                const label = tab.path.split(/[/\\]/).filter(Boolean).pop() || tab.path;
+                const normalizedParts = tab.path.split(/[/\\]/).filter(Boolean);
+                const label = normalizedParts.pop() || tab.path;
+                const showParentDir = (openEditorLabelCounts.get(label) ?? 0) > 1 && normalizedParts.length > 0;
+                const parentDir = showParentDir ? normalizedParts.slice(-2).join("/") : "";
                 return (
                   <div
                     key={tab.path}
@@ -1276,7 +1469,15 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
                       }}
                       title={tab.path}
                     >
-                      {label}
+                      <span
+                        className="file-tree-open-editor-icon"
+                        style={{ color: iconColor({ name: label, path: tab.path, is_dir: false }) }}
+                        aria-hidden="true"
+                      >
+                        {fileIcon(label)}
+                      </span>
+                      <span className="file-tree-open-editor-name">{label}</span>
+                      {parentDir && <span className="file-tree-open-editor-dir">{parentDir}</span>}
                     </button>
                     <span className="file-tree-open-editor-slot">
                       {isDirty && <span className="file-tree-open-editor-dirty" aria-hidden="true" />}
@@ -1304,24 +1505,91 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           )}
         </details>
       )}
-      <button
-        type="button"
-        className="file-tree-section-header"
-        aria-expanded={rootSectionExpanded}
-        onClick={() => setRootSectionExpanded((open) => !open)}
-        onContextMenu={(event) => {
-          if (!workingDirectory) return;
-          event.preventDefault();
-          setWorkspaceMenu({ x: event.clientX, y: event.clientY, path: workingDirectory });
-        }}
-      >
-        <span className="file-tree-section-chevron" data-expanded={rootSectionExpanded || undefined} aria-hidden="true">
-          <ChevronRight size={12} />
-        </span>
-        <span className="file-tree-section-label" title={workingDirectory || tree.path}>
-          {workspaceLabel(workingDirectory || tree.path)}
-        </span>
-      </button>
+      <div className="file-tree-section-row">
+        <button
+          type="button"
+          className="file-tree-section-header"
+          aria-expanded={rootSectionExpanded}
+          onClick={() => setRootSectionExpanded((open) => !open)}
+          onContextMenu={(event) => {
+            if (!workingDirectory) return;
+            event.preventDefault();
+            setWorkspaceMenu({ x: event.clientX, y: event.clientY, path: workingDirectory });
+          }}
+        >
+          <span className="file-tree-section-chevron" data-expanded={rootSectionExpanded || undefined} aria-hidden="true">
+            <ChevronRight size={12} />
+          </span>
+          <span className="file-tree-section-label" title={workingDirectory || tree.path}>
+            {workspaceLabel(workingDirectory || tree.path)}
+          </span>
+        </button>
+        <div className="file-tree-section-actions">
+          <button
+            type="button"
+            className="file-tree-section-action"
+            aria-label={locale === "en-US" ? "New file in workspace" : "在根目录新建文件"}
+            title={tr("新建文件")}
+            onClick={(event) => {
+              event.stopPropagation();
+              setRootSectionExpanded(true);
+              if (hasQuery) {
+                void createFile();
+              } else {
+                setRenamingPath(null);
+                setInlineCreate({ kind: "file", parentDir: "." });
+              }
+            }}
+          >
+            <FilePlus2 size={13} />
+          </button>
+          <button
+            type="button"
+            className="file-tree-section-action"
+            aria-label={locale === "en-US" ? "New folder in workspace" : "在根目录新建文件夹"}
+            title={tr("新建文件夹")}
+            onClick={(event) => {
+              event.stopPropagation();
+              setRootSectionExpanded(true);
+              if (hasQuery) {
+                void createFolder();
+              } else {
+                setRenamingPath(null);
+                setInlineCreate({ kind: "folder", parentDir: "." });
+              }
+            }}
+          >
+            <FolderPlus size={13} />
+          </button>
+          <button
+            type="button"
+            className="file-tree-section-action"
+            aria-label={locale === "en-US" ? "Refresh workspace tree" : "刷新工作区树"}
+            title={tr("刷新文件")}
+            disabled={loading}
+            onClick={(event) => {
+              event.stopPropagation();
+              void refresh();
+              setSearchVersion((version) => version + 1);
+            }}
+          >
+            <RefreshCw size={12} className={loading ? "animate-spin" : undefined} />
+          </button>
+          <button
+            type="button"
+            className="file-tree-section-action"
+            aria-label={locale === "en-US" ? "Collapse all folders" : "折叠全部目录"}
+            title={tr("全部折叠")}
+            disabled={expandedPaths.size === 0}
+            onClick={(event) => {
+              event.stopPropagation();
+              collapseAllFolders();
+            }}
+          >
+            <FoldVertical size={13} />
+          </button>
+        </div>
+      </div>
       {!hasQuery && selectedPaths.size > 1 && (
         <div
           className="file-tree-batch-bar"
@@ -1491,6 +1759,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
             node={node}
             depth={0}
             gitMap={gitMap}
+            folderGitMap={folderGitMap}
+            activeAncestors={activeAncestors}
             loadingPaths={loadingPaths}
             expandedPaths={expandedPaths}
             query={query}
@@ -1533,6 +1803,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         />
       )}
       </div>
+      {renderCodeResizeSash()}
     </div>
   );
 };

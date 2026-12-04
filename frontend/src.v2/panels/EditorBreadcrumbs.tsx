@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, LoaderCircle } from "../lib/icons";
+import { Box, Braces, ChevronRight, Code2, FolderTree, FunctionSquare, Layers, LoaderCircle, Pin } from "../lib/icons";
 import { fileGlyphColor, fileIcon, folderIcon } from "../lib/file-icons";
 import { normalizeWorkspacePath, workspaceFilePathsEqual, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { useI18n } from "../i18n";
@@ -11,7 +11,55 @@ import { workspaceHasConversation, workspaceRequestOwner, type WorkspaceRequestO
 import { joinWorkspacePath, nodesFromEntries, sortNodes } from "../shell/fileTreeHelpers";
 import { usePanelVisible } from "../shell/panelVisibility";
 
-export type BreadcrumbSymbol = { name: string; line: number; column: number };
+export type BreadcrumbSymbol = { name: string; line: number; column: number; kind?: number };
+
+export type SymbolKindGroup = "function" | "type" | "interface" | "variable" | "constant" | "module" | "other";
+
+export function symbolKindGroup(kind?: number): SymbolKindGroup {
+  switch (kind) {
+    case 5: // Method
+    case 8: // Constructor
+    case 11: // Function
+      return "function";
+    case 4: // Class
+    case 9: // Enum
+    case 22: // Struct
+      return "type";
+    case 10: // Interface
+    case 25: // TypeParameter
+      return "interface";
+    case 6: // Property
+    case 7: // Field
+    case 12: // Variable
+    case 21: // EnumMember
+      return "variable";
+    case 13: // Constant
+      return "constant";
+    case 0: // File
+    case 1: // Module
+    case 2: // Namespace
+    case 3: // Package
+      return "module";
+    default:
+      return "other";
+  }
+}
+
+export function SymbolKindIcon({ kind, size = 14 }: { kind?: number; size?: number }) {
+  const group = symbolKindGroup(kind);
+  const icon = group === "function" ? <FunctionSquare size={size} />
+    : group === "type" ? <Box size={size} />
+    : group === "interface" ? <Layers size={size} />
+    : group === "variable" ? <Code2 size={size} />
+    : group === "constant" ? <Pin size={size} />
+    : group === "module" ? <FolderTree size={size} />
+    : <Braces size={size} />;
+  return (
+    <span className="mc-symbol-kind-icon" data-kind-group={group} aria-hidden="true">
+      {icon}
+    </span>
+  );
+}
 type Breadcrumb = { name: string; path: string };
 type Picker = { anchor: HTMLButtonElement; path: string; identity: object; returnFocus: HTMLElement | null };
 type TreeRow = { node: WorkspaceTreeNode; depth: number; parent?: string };
@@ -235,13 +283,14 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
               tabIndex={-1}
               onClick={() => onSelectSymbol?.(sym)}
             >
+              <SymbolKindIcon kind={sym.kind} size={13} />
               <span>{sym.name}</span>
             </button>
           </li>
         ))}
       </ol>
     </div></div>
-    {currentPicker && createPortal(<div ref={popupRef} tabIndex={-1} className="mc-editor-breadcrumb-picker" id={popupId}
+    {currentPicker && createPortal(<div ref={popupRef} tabIndex={-1} className="mc-editor-breadcrumb-picker mc-editor-portal-scope" id={popupId}
       style={{ left: placement.left, top: placement.top, width: placement.width }}
       onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }

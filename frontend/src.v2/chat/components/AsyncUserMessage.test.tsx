@@ -5,6 +5,7 @@ import { useAppStore } from "../../stores";
 import { loadPromptDrafts, promptDraftKey } from "../../stores/prompt-drafts";
 import type { TextContentBlock } from "../../stores/types";
 import { AsyncUserMessage, formatAsyncQuestionReply } from "./AsyncUserMessage";
+import { parseAsyncQuestionReplyFrames } from "../asyncQuestionReplies";
 import { sendChatMessage } from "../sendChatMessage";
 
 vi.mock("../sendChatMessage", () => ({ sendChatMessage: vi.fn(async () => false) }));
@@ -454,4 +455,81 @@ it("BE-ASYNC-ANSWER-QUESTION-IDENTITY-LOST: preserves per-question identity in b
     answer: "Fallback answer",
   }]);
   expect(fallback).toBe("> Line1 Line2\n\nFallback answer");
+});
+
+it("parses Codex single-object and array reply frames strictly without hijacking ordinary prose mentioning the tag", () => {
+  const singleObjFrame = `<send_user_message_question_reply>${JSON.stringify({
+    questionItemId: JSON.stringify(["request_user_input_async", "async:single", 0]),
+    question: "Deploy today?",
+    answer: "Yes",
+  })}</send_user_message_question_reply>`;
+  expect(parseAsyncQuestionReplyFrames(singleObjFrame)).toEqual([{
+    questionItemId: JSON.stringify(["request_user_input_async", "async:single", 0]),
+    question: "Deploy today?",
+    answer: "Yes",
+  }]);
+
+  const arrayFrame = `<send_user_message_question_reply>${JSON.stringify([{
+    questionItemId: JSON.stringify(["request_user_input_async", "async:arr", 0]),
+    question: "Q1",
+    answer: "A1",
+  }])}</send_user_message_question_reply>`;
+  expect(parseAsyncQuestionReplyFrames(arrayFrame)).toHaveLength(1);
+
+  const proseMention = `Please explain how ${singleObjFrame} works in the parser.`;
+  expect(parseAsyncQuestionReplyFrames(proseMention)).toEqual([]);
+});
+
+it("shows submit when revisiting an earlier question after later questions are already resolved and disables skip on skipped questions", async () => {
+  vi.useFakeTimers();
+  vi.mocked(sendChatMessage).mockResolvedValue(true);
+  const twoQuestionBlock: TextContentBlock = {
+    type: "text",
+    itemId: "async:two-step",
+    content: "Please answer both",
+    delivery: "async",
+    questions: [
+      { title: "First question", options: ["Alpha", "Beta"] },
+      { title: "Second question", options: ["One", "Two"] },
+    ],
+  };
+
+  useAppStore.setState({
+    conversationId: "question-owner",
+    messages: [
+      { id: "streaming-async", turnId: "async-turn", role: "assistant", content: "", artifacts: [], timestamp: 1, isStreaming: true },
+      {
+        id: "reply-q2",
+        role: "user",
+        asyncRequestId: "async:two-step",
+        content: "Second question\nOne",
+        backendContent: formatAsyncQuestionReply([{
+          questionItemId: JSON.stringify(["request_user_input_async", "async:two-step", 1]),
+          question: "Second question",
+          answer: "One",
+        }]),
+        artifacts: [],
+        timestamp: 2,
+        deliveryStatus: "sent",
+      },
+    ],
+  });
+
+  render(<AsyncUserMessage message={twoQuestionBlock} conversationId="question-owner" turnId="async-turn" turnActive readOnly={false} />);
+
+  // Q2 is already resolved, so Q1 (index 0) has no later unresolved question -> button must read "发送回答" (not "下一步").
+  expect(screen.getByRole("button", { name: "发送回答" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "下一步" })).toBeNull();
+
+  // Skipping Q1 when Q2 is already resolved disables the Skip button on that skipped question.
+  fireEvent.click(screen.getByRole("button", { name: "跳过" }));
+  const skipButton = screen.getByRole("button", { name: "跳过" }) as HTMLButtonElement;
+  expect(skipButton.disabled).toBe(true);
+
+  // Selecting an option on Q1 submits immediately (instead of trying to advance to Q2).
+  fireEvent.click(screen.getByRole("radio", { name: "Alpha" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(sendChatMessage).toHaveBeenCalledTimes(1);
 });

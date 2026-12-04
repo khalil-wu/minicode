@@ -121,12 +121,26 @@ export function UserMessageCell({
     if (editDraftRef.current === null) changeEditDraft({ message: cell.content.trim(), format: messageFormat! });
   }, [cell.content, cell.id, ownerConversationId, turnId, messageFormat, changeEditDraft]);
   const submitEdit = useCallback(async (draft: UserMessageEditDraft) => {
-    await submitEditedUserMessage({ conversationId: ownerConversationId, messageId: cell.id, turnId: turnId!,
-      message: draft.message.trim(), userMessageFormat: draft.format, onAccepted: () => {
+    await submitEditedUserMessage({
+      conversationId: ownerConversationId,
+      messageId: cell.id,
+      turnId: turnId!,
+      message: draft.message.trim(),
+      userMessageFormat: draft.format,
+      document: draft.document,
+      newAttachments: draft.attachments,
+      workspaceRoot,
+      onAccepted: () => {
         const current = (editPreferences ? editPreferences.get(editDraftKey) : editDraftRef.current) as UserMessageEditDraft | null | undefined;
-        if (current?.message === draft.message && current.document === draft.document && current.format === draft.format) clearEditDraft(null);
-      } });
-  }, [cell.id, ownerConversationId, turnId, editPreferences, editDraftKey, clearEditDraft]);
+        if (
+          current?.message === draft.message
+          && current.document === draft.document
+          && current.format === draft.format
+          && current.attachments === draft.attachments
+        ) clearEditDraft(null);
+      },
+    });
+  }, [cell.id, ownerConversationId, turnId, workspaceRoot, editPreferences, editDraftKey, clearEditDraft]);
 
   const openFilePreview = useCallback((
     attachment: NonNullable<UserMessageCellState["attachments"]>[number],

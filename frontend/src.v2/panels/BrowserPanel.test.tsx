@@ -79,6 +79,15 @@ const runtimeMocks = vi.hoisted(() => ({
   onEvent: vi.fn((_callback: (event: EmbeddedBrowserState) => void) => () => {}),
   onSettingsChanged: vi.fn((_callback: (settings: EmbeddedBrowserSettingsSnapshot) => void) => () => {}),
   history: vi.fn(async () => [] as Array<{ id: string; url: string; title: string; visitTime: number; source: "agent" | "other" }>),
+  bookmarks: vi.fn(async () => [] as Array<{ id: string; url: string; title: string; folder?: string; addedAt?: number }>),
+  addBookmark: vi.fn(async (item: { title: string; url: string; folder?: string }) => ({
+    id: `desk-bm-${item.url}`,
+    title: item.title,
+    url: item.url,
+    folder: item.folder ?? "",
+    addedAt: Date.now(),
+  })),
+  removeBookmarks: vi.fn(async () => true),
   openExternal: vi.fn(async () => true),
 }));
 const nativeListeners = new Set<(event: EmbeddedBrowserState) => void>();
@@ -90,9 +99,12 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../desktop/runtime")>();
   return {
     ...actual,
-    desktop: () => ({ embeddedBrowser: { pageCommand: runtimeMocks.pageCommand, getSitePolicy: vi.fn(async () => null) }, browser: { history: runtimeMocks.history }, preferences: { ...sidebarWidthHost, get: async () => ({
+    desktop: () => ({ embeddedBrowser: { pageCommand: runtimeMocks.pageCommand, getSitePolicy: vi.fn(async () => null) }, browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
       defaultTaskDirectory: "C:/browser-tasks", defaultPermissionMode: "bypass", defaultWorkspaceFullView: false,
     }) } }),
+    browserBookmarksList: runtimeMocks.bookmarks,
+    browserBookmarkAdd: runtimeMocks.addBookmark,
+    browserBookmarksRemove: runtimeMocks.removeBookmarks,
     browserHistorySearch: runtimeMocks.history,
     isDesktop: () => true,
     embeddedBrowserCreate: runtimeMocks.create,
@@ -2692,5 +2704,27 @@ describe("BrowserPanel", () => {
       if (prevSetBounds) runtimeMocks.setBounds.mockImplementation(prevSetBounds);
       if (prevCapture) runtimeMocks.capture.mockImplementation(prevCapture);
     }
+  });
+
+  it("W10SF2-03: syncs imported Desktop browser-bookmarks.json into the bookmarks bar and persists add/remove via Desktop IPC", async () => {
+    const { notifyBrowserBookmarksUpdated } = await import("./browserBookmarks");
+    runtimeMocks.bookmarks.mockResolvedValue([
+      { id: "bm-imported-1", title: "Imported Docs", url: "https://docs.example.com/", folder: "Imported", addedAt: 1700000000000 },
+    ]);
+    runtimeMocks.list.mockResolvedValueOnce([
+      { id: "tab-bm", conversationId: "conv-1", type: "updated", url: "https://new-site.example/", title: "New Site", loading: false, canGoBack: false, canGoForward: false, active: true },
+    ]);
+    useAppStore.setState({ conversationId: "conv-1", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    expect(await screen.findByText("Imported Docs")).toBeTruthy();
+
+    // Importing more bookmarks from settings notifies BrowserPanel to immediately refresh.
+    runtimeMocks.bookmarks.mockResolvedValue([
+      { id: "bm-imported-1", title: "Imported Docs", url: "https://docs.example.com/", folder: "Imported", addedAt: 1700000000000 },
+      { id: "bm-imported-2", title: "Chrome Favorite", url: "https://favorite.example.com/", folder: "Chrome", addedAt: 1700000001000 },
+    ]);
+    act(() => notifyBrowserBookmarksUpdated());
+    expect(await screen.findByText("Chrome Favorite")).toBeTruthy();
   });
 });

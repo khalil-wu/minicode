@@ -737,4 +737,105 @@ describe("SideChatPanel server lifecycle", () => {
     expect(await screen.findByText("Completed cold answer")).toBeTruthy();
     expect(useAppStore.getState().sideChats[id]?.hasHistory).toBe(true);
   });
+
+  it("auto-submits initialPrompt passed via openNewSideChat (/side <prompt>)", async () => {
+    const { openNewSideChat: openSide } = await import("../chat/openSideChat");
+    useAppStore.setState({ isConnected: true, conversationId: "main-conv", workingDirectory: "/repo" });
+    const id = openSide({
+      conversationId: "main-conv",
+      workspaceRoot: "/repo",
+      permissionMode: "confirm",
+      initialPrompt: "Explain why this test failed",
+    });
+
+    render(<SideChatPanel active />);
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: id,
+      displayContent: "Explain why this test failed",
+    })));
+  });
+
+  it("FE8-02: supports slash command menu and isolated model, reasoning effort, and permission controls per side chat", async () => {
+    useAppStore.setState({
+      isConnected: true,
+      currentModel: "gpt-5",
+      effortLevel: "medium",
+      permissionMode: "confirm",
+      availableModels: ["gpt-5", "gpt-5-mini"],
+      availableModelOptions: [
+        { model: "gpt-5", reasoningEffortLevels: ["low", "medium", "high"], defaultReasoningEffort: "medium" },
+        { model: "gpt-5-mini", reasoningEffortLevels: ["off", "low", "high"], defaultReasoningEffort: "low" },
+      ],
+      slashCommands: [
+        { command: "compact", name: "compact", label: "/compact", description: "压缩上下文", type: "local", source: "builtin" },
+      ],
+    });
+    const id = openNewSideChat({
+      conversationId: "main-conversation",
+      workspaceRoot: "C:/workspace/primary",
+      permissionMode: "confirm",
+    });
+    render(<SideChatPanel active />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "conversation.create", conversation_id: id }),
+      "conversation.create",
+    ));
+
+    // Slash command menu opens when typing "/" and dispatches to the side conversation.
+    const input = screen.getByRole("textbox", { name: "侧边对话消息" });
+    fireEvent.change(input, { target: { value: "/com" } });
+    fireEvent.click(await screen.findByText("/compact"));
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: id, displayContent: "/compact", backendContent: "/compact" }),
+    ));
+
+    // Independent model switch targets only the side chat conversation_id.
+    fireEvent.click(screen.getByRole("button", { name: /^侧边对话模型/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /5 Mini/i }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
+      { type: "llm.model.set", conversation_id: id, model: "gpt-5-mini", selection_mode: "model" },
+      "model.set",
+    ));
+    expect(useAppStore.getState().sideChats[id]?.model).toBe("gpt-5-mini");
+    expect(useAppStore.getState().currentModel).toBe("gpt-5");
+
+    // Independent reasoning effort uses conversation-scoped source: "frontend.footer".
+    fireEvent.click(screen.getByRole("button", { name: /^侧边对话推理强度/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "高" }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
+      { type: "llm.config.set", conversation_id: id, reasoning_effort: "high", source: "frontend.footer" },
+      "effort",
+    ));
+    expect(useAppStore.getState().effortLevel).toBe("medium");
+
+    // Independent permission mode targets only the side chat conversation_id.
+    fireEvent.click(screen.getByRole("button", { name: /^侧边对话权限模式/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "完全访问" }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(
+      { type: "conversation.permission_mode.set", conversation_id: id, mode: "bypass", source: "frontend.ui" },
+      "conversation.permission_mode.set",
+    ));
+    expect(useAppStore.getState().sideChats[id]?.permissionMode).toBe("bypass");
+    expect(useAppStore.getState().permissionMode).toBe("confirm");
+  });
+
+  it("preserves Track F1 initialPrompt prefill and auto-submit compatibility on openNewSideChat", async () => {
+    useAppStore.setState({ isConnected: true });
+    const id = openNewSideChat({
+      conversationId: "main-conversation",
+      workspaceRoot: "C:/workspace/primary",
+      permissionMode: "confirm",
+      initialPrompt: "Explain why tests failed",
+    });
+    expect(useAppStore.getState().sideChats[id]?.draft).toBe("Explain why tests failed");
+
+    render(<SideChatPanel active />);
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: id,
+        displayContent: "Explain why tests failed",
+        backendContent: "Explain why tests failed",
+      }),
+    ));
+  });
 });

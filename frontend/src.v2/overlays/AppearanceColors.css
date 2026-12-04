@@ -26,9 +26,10 @@
   flex: 0 0 auto;
   gap: 8px;
   box-sizing: border-box;
-  width: 96px;
+  min-width: 112px;
+  width: auto;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 10px 0 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   color: var(--text-primary);
@@ -45,8 +46,8 @@
   cursor: pointer;
 }
 .appearance-color-control > input {
-  min-width: 0;
-  width: 100%;
+  min-width: 64px;
+  width: 7.5ch;
   border: 0;
   outline: 0;
   padding: 0;

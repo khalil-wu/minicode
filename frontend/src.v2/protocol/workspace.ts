@@ -475,9 +475,14 @@ export interface WorkspaceGitWorktreeRestoreResponse {
 export const fetchWorkspaceGitWorktreeSnapshots = async (
   workspaceRoot: string,
   conversationId?: string,
+  options?: { worktreePath?: string; repoRoot?: string },
 ): Promise<WorkspaceGitWorktreeSnapshotsResponse> => {
+  const params: Record<string, string> = {};
+  if (conversationId) params.conversation_id = conversationId;
+  if (options?.worktreePath) params.worktree_path = options.worktreePath;
+  if (options?.repoRoot) params.repo_root = options.repoRoot;
   const r = await fetchWithTimeout(
-    ws("/git/worktree/snapshots", workspaceRoot, conversationId ? { conversation_id: conversationId } : {}),
+    ws("/git/worktree/snapshots", workspaceRoot, params),
     { headers: authHeaders() },
   );
   return readWorkspaceGitResponse<WorkspaceGitWorktreeSnapshotsResponse>(r);
@@ -487,13 +492,20 @@ export const restoreWorkspaceGitWorktree = async (
   workspaceRoot: string,
   snapshotId: string,
   dest?: string,
+  options?: { worktreePath?: string; repoRoot?: string },
 ): Promise<WorkspaceGitWorktreeRestoreResponse> => {
+  const params: Record<string, string> = {};
+  if (options?.worktreePath) params.worktree_path = options.worktreePath;
+  if (options?.repoRoot) params.repo_root = options.repoRoot;
   const r = await fetchWithTimeout(
-    ws("/git/worktree/restore", workspaceRoot),
+    ws("/git/worktree/restore", workspaceRoot, params),
     {
       method: "POST",
       headers: authHeaders({ "content-type": "application/json" }),
-      body: JSON.stringify({ snapshot_id: snapshotId, ...(dest ? { dest } : {}) }),
+      body: JSON.stringify({
+        snapshot_id: snapshotId,
+        ...(dest ? { dest } : {}),
+      }),
     },
   );
   return readWorkspaceGitResponse<WorkspaceGitWorktreeRestoreResponse>(r);

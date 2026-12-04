@@ -10,13 +10,19 @@ export type DictationTarget = { kind: "composer"; conversationId: string | null;
   | { kind: "side"; id: string; workspaceRoot: string; windowOwnerId: string }
   | { kind: "external"; token: string; insert: (text: string) => Promise<boolean> }
   | { kind: "trial"; token: string; insert: (text: string) => Promise<boolean>; onError: (message: string, retry?: () => Promise<void>) => void };
-export type DictationState = { phase: "idle" | "checking" | "recording" | "transcribing" | "save-error"; seconds: number; level: number };
+export type DictationState = {
+  phase: "idle" | "checking" | "recording" | "transcribing" | "save-error" | "transcribe-error";
+  seconds: number;
+  level: number;
+  errorMessage?: string;
+};
 export type DictationConfirmation = { confirmed: boolean; result: Promise<boolean> };
 type StopReason = "saved" | "cancelled" | "interrupted";
 type Capture = {
   target: DictationTarget; preferences: DictationPreferences; preferencesReady: boolean; request: AbortController; chunks: Blob[];
   service?: VoiceServiceStatus; recorder?: MediaRecorder; stream?: MediaStream; meter?: AudioContext;
   timer?: ReturnType<typeof setInterval>; startedAt: number; durationMs?: number; reason?: StopReason; confirmation?: DictationConfirmation; minimumDurationMs: number; waveform?: Uint8Array;
+  savedRecord?: DictationRecording;
 };
 const listeners = new Set<() => void>();
 let state: DictationState = { phase: "idle", seconds: 0, level: 0 };
@@ -67,56 +73,120 @@ async function retryTrialTranscription(current: Capture, target: Extract<Dictati
   }
 }
 
+async function deliverTranscriptToTarget(target: DictationTarget, text: string): Promise<void> {
+  if (target.kind === "external" || target.kind === "trial") {
+    if (!await target.insert(text)) throw new Error("原输入目标已变化，转写结果已保存在最近的听写中。");
+    return;
+  }
+  if (target.kind === "side") {
+    const owner = useAppStore.getState();
+    const side = owner.sideChats[target.id];
+    if (side && workspaceRootsEqual(side.workspaceRoot, target.workspaceRoot) && composerWindowOwnerId() === target.windowOwnerId) {
+      owner.setSideChatDraft(target.id, side.draft + (side.draft && !side.draft.endsWith("\n") ? "\n" : "") + text);
+      window.dispatchEvent(new Event("composer:focus:" + target.id));
+    }
+    return;
+  }
+  if (ownsComposer(target)) {
+    const owner = useAppStore.getState();
+    owner.setDraft(owner.draft + (owner.draft && !owner.draft.endsWith("\n") ? "\n" : "") + text);
+    window.dispatchEvent(new Event("composer:focus"));
+  }
+}
+
+async function retrySavedTranscription(current: Capture) {
+  const record = current.savedRecord;
+  if (!record || !current.service) {
+    if (capture === current) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); }
+    return;
+  }
+  current.request = new AbortController();
+  current.reason = "saved";
+  publish({ phase: "transcribing", level: 0, errorMessage: undefined });
+  let succeeded = false;
+  let lastErrorMessage = "";
+  try {
+    const text = await transcribeDictationRecording(record.id, current.service, current.preferences.speechModel,
+      current.preferences.dictationDictionary, current.request.signal);
+    historyChanged();
+    if (current.request.signal.aborted) return;
+    await deliverTranscriptToTarget(current.target, text);
+    succeeded = true;
+  } catch (error) {
+    historyChanged();
+    lastErrorMessage = error instanceof Error ? error.message : String(error);
+    if (!current.request.signal.aborted) pushToast(lastErrorMessage, "error");
+  } finally {
+    if (capture === current) {
+      if (succeeded || current.request.signal.aborted || current.reason !== "saved") {
+        capture = null;
+        publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined });
+      } else {
+        publish({ phase: "transcribe-error", seconds: 0, level: 0, errorMessage: lastErrorMessage });
+      }
+    }
+  }
+}
+
 async function saveAndTranscribe(current: Capture) {
   releaseAudio(current);
-  publish({ phase: "transcribing", level: 0 });
+  // Explicit user cancellation immediately discards audio without entering transcribing or persisting to disk.
+  if (current.reason === "cancelled" || current.request.signal.aborted) {
+    current.chunks.length = 0;
+    if (capture === current) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); }
+    return;
+  }
+  publish({ phase: "transcribing", level: 0, errorMessage: undefined });
   const audio = new Blob(current.chunks, { type: current.recorder!.mimeType });
-  if (!audio.size) { capture = null; publish({ phase: "idle" }); return; }
-  let saved = false;
-  let record: DictationRecording | undefined;
+  if (!audio.size) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); return; }
+  let saved = Boolean(current.savedRecord);
+  let record: DictationRecording | undefined = current.savedRecord;
+  let retainForRetry = false;
+  let lastErrorMessage = "";
   persistenceError = undefined;
   try {
     const target = current.target;
-    const normalizedLanguage = current.preferences.speechLanguage === "auto" ? "" : current.preferences.speechLanguage;
-    record = await saveDictationRecording(audio, { language: normalizedLanguage,
-      duration_ms: current.durationMs!, status: current.reason ?? "interrupted",
-      conversation_id: target.kind === "composer" ? target.conversationId ?? "" : target.kind === "side" ? target.id : "",
-      workspace_root: target.kind === "composer" || target.kind === "side" ? target.workspaceRoot : "" });
-    saved = true;
-    historyChanged();
+    if (!record) {
+      const normalizedLanguage = current.preferences.speechLanguage === "auto" ? "" : current.preferences.speechLanguage;
+      record = await saveDictationRecording(audio, { language: normalizedLanguage,
+        duration_ms: current.durationMs!, status: current.reason ?? "interrupted",
+        conversation_id: target.kind === "composer" ? target.conversationId ?? "" : target.kind === "side" ? target.id : "",
+        workspace_root: target.kind === "composer" || target.kind === "side" ? target.workspaceRoot : "" });
+      current.savedRecord = record;
+      saved = true;
+      historyChanged();
+    }
     if (current.reason !== "saved" || current.request.signal.aborted) return;
     const text = await transcribeDictationRecording(record.id, current.service!, current.preferences.speechModel,
       current.preferences.dictationDictionary, current.request.signal);
     historyChanged();
     if (current.request.signal.aborted) return;
-    if (target.kind === "external" || target.kind === "trial") {
-      if (!await target.insert(text)) throw new Error("原输入目标已变化，转写结果已保存在最近的听写中。");
-    }
-    else if (target.kind === "side") {
-      const owner = useAppStore.getState();
-      const side = owner.sideChats[target.id];
-      if (side && workspaceRootsEqual(side.workspaceRoot, target.workspaceRoot) && composerWindowOwnerId() === target.windowOwnerId) {
-        owner.setSideChatDraft(target.id, side.draft + (side.draft && !side.draft.endsWith("\n") ? "\n" : "") + text);
-        window.dispatchEvent(new Event("composer:focus:" + target.id));
-      }
-    }
-    else if (ownsComposer(target)) {
-      const owner = useAppStore.getState();
-      owner.setDraft(owner.draft + (owner.draft && !owner.draft.endsWith("\n") ? "\n" : "") + text);
-      window.dispatchEvent(new Event("composer:focus"));
-    }
+    await deliverTranscriptToTarget(target, text);
   } catch (error) {
     historyChanged();
+    lastErrorMessage = error instanceof Error ? error.message : String(error);
     if (!saved) persistenceError = error;
     if (current.target.kind === "trial" && (!saved || !current.request.signal.aborted)) {
       const target = current.target, retained = record;
-      target.onError(error instanceof Error ? error.message : String(error), retained && current.service
+      target.onError(lastErrorMessage, retained && current.service
         ? () => retryTrialTranscription(current, target, retained) : () => dictationController.retrySave());
-    } else if (!saved || !current.request.signal.aborted) pushToast(error instanceof Error ? error.message : String(error), "error");
+    } else if (!saved || !current.request.signal.aborted) {
+      pushToast(lastErrorMessage, "error");
+      if (saved && record && current.service && current.reason === "saved"
+        && (current.target.kind === "composer" || current.target.kind === "side")) {
+        retainForRetry = true;
+      }
+    }
   } finally {
     if (capture === current) {
-      if (saved) { capture = null; publish({ phase: "idle", seconds: 0, level: 0 }); }
-      else publish({ phase: "save-error", level: 0 });
+      if (retainForRetry) {
+        publish({ phase: "transcribe-error", seconds: 0, level: 0, errorMessage: lastErrorMessage });
+      } else if (saved) {
+        capture = null;
+        publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined });
+      } else {
+        publish({ phase: "save-error", level: 0, errorMessage: lastErrorMessage });
+      }
     }
   }
 }
@@ -127,14 +197,38 @@ export const dictationController = {
   getTarget: () => capture?.target,
   getWaveform: () => capture?.waveform,
   hasPendingAudio: () => capture !== null,
+  isActive: () => state.phase === "checking" || state.phase === "recording",
+  cancelActive(): boolean {
+    if (state.phase !== "checking" && state.phase !== "recording") return false;
+    this.stop("cancelled");
+    return true;
+  },
   retrySave(): Promise<void> { return capture && state.phase === "save-error" ? saveAndTranscribe(capture) : Promise.resolve(); },
+  retryTranscription(): Promise<void> {
+    if (!capture || state.phase !== "transcribe-error") return Promise.resolve();
+    return retrySavedTranscription(capture);
+  },
+  dismissError(): void {
+    if (state.phase !== "transcribe-error" && state.phase !== "save-error") return;
+    if (capture) {
+      releaseAudio(capture);
+      capture.chunks.length = 0;
+    }
+    capture = null;
+    persistenceError = undefined;
+    publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined });
+  },
   async settle() {
     if (!capture) return;
+    if (state.phase === "transcribe-error") {
+      this.dismissError();
+      return;
+    }
     this.stop("interrupted");
     if (state.phase === "save-error") this.retrySave();
     await new Promise<void>((resolve, reject) => {
       const check = () => {
-        if (state.phase !== "idle" && state.phase !== "save-error") return;
+        if (state.phase !== "idle" && state.phase !== "save-error" && state.phase !== "transcribe-error") return;
         listeners.delete(check);
         if (persistenceError) reject(persistenceError); else resolve();
       };
@@ -196,9 +290,14 @@ export const dictationController = {
       recorder.onstop = () => {
         current.durationMs ??= Math.max(0, Date.now() - current.startedAt);
         current.reason ??= "interrupted";
-        if (current.confirmation && !current.confirmation.confirmed || current.reason === "saved" && current.durationMs < current.minimumDurationMs) {
+        if (
+          current.reason === "cancelled"
+          || (current.confirmation && !current.confirmation.confirmed)
+          || (current.reason === "saved" && current.durationMs < current.minimumDurationMs)
+        ) {
           releaseAudio(current);
-          if (capture === current) { capture = null; publish({ phase: "idle", seconds: 0, level: 0 }); }
+          current.chunks.length = 0;
+          if (capture === current) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); }
           return;
         }
         void saveAndTranscribe(current);
@@ -211,7 +310,7 @@ export const dictationController = {
       recorder.start(); publish({ phase: "recording" });
     } catch (error) {
       releaseAudio(current);
-      if (capture === current) { capture = null; publish({ phase: "idle" }); }
+      if (capture === current) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); }
       if (!current.request.signal.aborted && target.kind === "trial") target.onError(error instanceof Error ? error.message : String(error));
       else if (!current.request.signal.aborted) pushToast(error instanceof Error ? error.message : String(error), "error");
     }
@@ -219,13 +318,28 @@ export const dictationController = {
   stop(reason: StopReason = "saved") {
     const current = capture;
     if (!current) return;
+    if (state.phase === "transcribe-error") {
+      this.dismissError();
+      return;
+    }
     current.reason = reason;
+    if (reason === "cancelled") {
+      current.request.abort();
+      current.chunks.length = 0;
+      if (current.recorder?.state === "recording") {
+        current.durationMs = Math.max(0, Date.now() - current.startedAt);
+        current.recorder.stop();
+      }
+      releaseAudio(current);
+      if (capture === current) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); }
+      return;
+    }
     if (current.recorder?.state === "recording") {
       current.durationMs = Math.max(0, Date.now() - current.startedAt);
       current.recorder.stop(); releaseAudio(current);
     } else {
       current.request.abort(); releaseAudio(current);
-      if (!current.recorder) { capture = null; publish({ phase: "idle", level: 0 }); }
+      if (!current.recorder) { capture = null; publish({ phase: "idle", seconds: 0, level: 0, errorMessage: undefined }); }
     }
   },
   ownerChanged() {
@@ -237,6 +351,9 @@ export const dictationController = {
       || (current.target.kind === "side" && (!owner.sideChats[current.target.id] || owner.activeSideChatId !== current.target.id || !workspaceRootsEqual(owner.workingDirectory, current.target.workspaceRoot)))
       || (current.preferencesReady && (!preferences.speechEnabled
       || preferences.speechProvider !== current.preferences.speechProvider || preferences.speechModel !== current.preferences.speechModel
-      || preferences.microphoneId !== current.preferences.microphoneId))) this.stop("interrupted");
+      || preferences.microphoneId !== current.preferences.microphoneId))) {
+      if (state.phase === "transcribe-error") this.dismissError();
+      else this.stop("interrupted");
+    }
   },
 };

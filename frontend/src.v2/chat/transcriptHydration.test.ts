@@ -881,4 +881,20 @@ describe("hydrateMessages", () => {
       content: "$ npm test\n42 tests passed",
     });
   });
+
+  it("W10SELF-08: preserves top-level memory_citation during cold transcript hydration", () => {
+    const citation = {
+      entries: [{ path: "memories/deploy.md", line_start: 1, line_end: 12 }],
+      rollout_ids: ["rollout-abc"],
+    };
+    const messages = hydrateMessages([{
+      id: "assistant-with-mem",
+      role: "assistant",
+      content: "Used memory",
+      memory_citation: citation,
+      timestamp: 100,
+    } as BackendTranscriptMessage & { memory_citation: typeof citation }]);
+
+    expect((messages[0] as unknown as { memory_citation?: unknown }).memory_citation).toEqual(citation);
+  });
 });

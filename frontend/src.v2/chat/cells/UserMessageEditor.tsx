@@ -4,11 +4,14 @@ import { MenuOverlay } from "../../composer/MenuOverlay";
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../../composer/composer-references";
 import { composerTokenAtSelection, type ComposerSelection } from "../../composer/inputSelection";
 import type { RichComposerDocument } from "../../composer/rich-composer-document";
-import { uploadComposerFiles } from "../../composer/uploads";
+import { cancelIsolatedUpload, uploadIsolatedFiles } from "../../composer/uploads";
 import { useI18n } from "../../i18n";
+import { X } from "../../lib/icons";
 import { workspaceFilePathsEqual } from "../../lib/workspace-path";
 import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
+import type { ComposerAttachment } from "../../stores/types";
+import { userAttachmentFileIcon } from "../components/user-attachment-icons";
 import { useUserMessageEditPending } from "../editUserMessage";
 import type { LocalUserMessageFormat } from "../localUserMessageFormats";
 import "./user-message-editor.css";
@@ -18,6 +21,18 @@ export type UserMessageEditDraft = {
   format: LocalUserMessageFormat;
   selection?: ComposerSelection;
   document?: RichComposerDocument;
+  attachments?: ComposerAttachment[];
+};
+
+const revokeBlobUrl = (dataUrl: string | undefined | null): void => {
+  if (
+    typeof dataUrl === "string"
+    && dataUrl.startsWith("blob:")
+    && typeof URL !== "undefined"
+    && typeof URL.revokeObjectURL === "function"
+  ) {
+    URL.revokeObjectURL(dataUrl);
+  }
 };
 
 export function UserMessageEditor({ draft, conversationId, messageId, workspaceRoot, allowEmptyMessage, onDraftChange, onCancel, onSubmit }: {
@@ -30,7 +45,8 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   onCancel(): void;
   onSubmit(draft: UserMessageEditDraft): Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const draftsReady = useAppStore(state => state.composerDraftsReady);
   const sendShortcut = useAppStore(state => state.sendShortcut);
   const workingDirectory = useAppStore(state => workspaceRoot ?? state.workingDirectory);
@@ -38,11 +54,20 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   const [menuKind, setMenuKind] = useState<"mention" | "skill" | null>(null);
   const [menuFilter, setMenuFilter] = useState("");
   const [referenceInsertion, setReferenceInsertion] = useState<ComposerReferenceInsertion | undefined>(undefined);
+  const draftRef = useRef<UserMessageEditDraft>(draft);
+  draftRef.current = draft;
   const selectionRef = useRef<ComposerSelection>(draft.selection ?? { start: draft.message.length, end: draft.message.length });
   const contextSuggestionRef = useRef<ComposerContextSuggestion | null>(null);
   const pendingRemounted = useUserMessageEditPending(conversationId, messageId);
   const isSubmitting = submitting || pendingRemounted;
   const composing = useRef(false);
+  const draftAttachments = draft.attachments ?? [];
+
+  const updateDraft = (updater: (current: UserMessageEditDraft) => UserMessageEditDraft) => {
+    const next = updater(draftRef.current);
+    draftRef.current = next;
+    onDraftChange(next);
+  };
 
   const closeMenu = () => {
     setMenuKind(null);
@@ -86,7 +111,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
       closeMenu();
       return;
     }
-    const token = composerTokenAtSelection(draft.message, selectionRef.current);
+    const token = composerTokenAtSelection(draftRef.current.message, selectionRef.current);
     const suggestion = contextSuggestionRef.current;
     const range = suggestion
       ? { start: suggestion.replacementRange.from, end: suggestion.replacementRange.to }
@@ -95,14 +120,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
         : selectionRef.current;
 
     const insertInlineReference = (inlineRef: InlineComposerReference) => {
-      if (draft.format === "plain") {
-        const prefix = inlineRef.kind === "skill" ? `$${inlineRef.name}` : `@${inlineRef.path || inlineRef.name}`;
-        const nextText = `${draft.message.slice(0, range.start)}${prefix} ${draft.message.slice(range.end)}`;
-        const nextCursor = range.start + prefix.length + 1;
-        onDraftChange({ ...draft, message: nextText, selection: { start: nextCursor, end: nextCursor } });
-      } else {
-        setReferenceInsertion({ reference: inlineRef, selection: range });
-      }
+      setReferenceInsertion({ reference: inlineRef, selection: range });
       closeMenu();
     };
 
@@ -154,11 +172,54 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
     closeMenu();
   };
 
+  const attachInlineFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    uploadIsolatedFiles(files, {
+      conversationId,
+      workspaceRoot: workingDirectory,
+      onAdd: (added) => {
+        updateDraft((current) => ({
+          ...current,
+          attachments: [...(current.attachments ?? []), ...added],
+        }));
+      },
+      onPatch: (id, patch) => {
+        updateDraft((current) => {
+          const existing = current.attachments ?? [];
+          const index = existing.findIndex((item) => item.id === id);
+          if (index < 0) return current;
+          const next = existing.slice();
+          next[index] = { ...next[index], ...patch };
+          return { ...current, attachments: next };
+        });
+      },
+    });
+  };
+
+  const removeDraftAttachment = (id: string) => {
+    cancelIsolatedUpload(id);
+    updateDraft((current) => {
+      const existing = current.attachments ?? [];
+      const removed = existing.find((item) => item.id === id);
+      revokeBlobUrl(removed?.dataUrl);
+      const next = existing.filter((item) => item.id !== id);
+      return { ...current, attachments: next.length > 0 ? next : undefined };
+    });
+  };
+
+  const cancelEdit = () => {
+    for (const attachment of draftRef.current.attachments ?? []) {
+      cancelIsolatedUpload(attachment.id);
+      revokeBlobUrl(attachment.dataUrl);
+    }
+    onCancel();
+  };
+
   const handlePaste = (event: ClipboardEvent) => {
     const files = Array.from(event.clipboardData?.files ?? []);
     if (files.length > 0) {
       event.preventDefault();
-      void uploadComposerFiles(files);
+      attachInlineFiles(files);
     }
   };
 
@@ -166,16 +227,30 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length > 0) {
       event.preventDefault();
-      void uploadComposerFiles(files);
+      attachInlineFiles(files);
     }
   };
 
+  const canSubmitWithDraft = Boolean(draft.message.trim() || allowEmptyMessage || draftAttachments.length > 0);
+
   const submit = async () => {
-    if (isSubmitting || !draftsReady || (!draft.message.trim() && !allowEmptyMessage)) return;
+    const latest = draftRef.current;
+    const latestAttachments = latest.attachments ?? [];
+    if (isSubmitting || !draftsReady || (!latest.message.trim() && !allowEmptyMessage && latestAttachments.length === 0)) return;
+    const blockingAttachment = latestAttachments.find((item) => item.status !== "ready" || !item.attachment);
+    if (blockingAttachment) {
+      const message = blockingAttachment.status === "uploading"
+        ? pick(`“${blockingAttachment.name}”仍在上传，请等待完成后发送。`, `"${blockingAttachment.name}" is still uploading. Wait until it finishes before sending.`)
+        : blockingAttachment.error
+          ? `“${blockingAttachment.name}”${blockingAttachment.error}`
+          : pick(`“${blockingAttachment.name}”上传失败，请移除后重试。`, `"${blockingAttachment.name}" failed to upload. Remove it and try again.`);
+      pushToast(message, "warning", 3500);
+      return;
+    }
     closeMenu();
     setSubmitting(true);
     try {
-      await onSubmit(draft);
+      await onSubmit(latest);
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error");
     } finally {
@@ -196,7 +271,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      if (!event.repeat) onCancel();
+      if (!event.repeat) cancelEdit();
       return;
     }
     const modifier = event.metaKey || event.ctrlKey;
@@ -208,6 +283,42 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   };
   return <div className="user-cell-editor-shell">
     <form className="user-cell-editor" data-user-message-edit onSubmit={event => { event.preventDefault(); void submit(); }}>
+      {draftAttachments.length > 0 && (
+        <div className="user-cell-editor-attachments" data-user-edit-attachments>
+          {draftAttachments.map((attachment) => (
+            <span
+              key={attachment.id}
+              className="user-cell-editor-attachment-chip"
+              data-status={attachment.status}
+              title={attachment.error || attachment.name}
+            >
+              {attachment.type.startsWith("image/") && attachment.dataUrl ? (
+                <img src={attachment.dataUrl} alt={attachment.name} className="user-cell-editor-attachment-thumb" />
+              ) : (
+                userAttachmentFileIcon(attachment.name, { size: 14, className: "user-cell-attachment-file-icon" }, attachment.type)
+              )}
+              <span className="user-cell-editor-attachment-name">{attachment.name}</span>
+              {attachment.status === "uploading" && (
+                <span className="user-cell-editor-attachment-status">
+                  {typeof attachment.progress === "number" ? `${Math.round(attachment.progress)}%` : "…"}
+                </span>
+              )}
+              {attachment.status === "error" && (
+                <span className="user-cell-editor-attachment-error">{pick("失败", "Failed")}</span>
+              )}
+              <button
+                type="button"
+                className="user-cell-editor-attachment-remove"
+                aria-label={pick(`移除附件 ${attachment.name}`, `Remove attachment ${attachment.name}`)}
+                disabled={isSubmitting}
+                onClick={() => removeDraftAttachment(attachment.id)}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <div className="user-cell-editor-input" data-codex-escape-boundary style={{ position: "relative" }}>
         <MenuOverlay
           open={menuKind !== null}
@@ -229,20 +340,20 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
           onChange={(message, selection, document) => {
             setReferenceInsertion(undefined);
             syncCompletionMenu(message, selection);
-            onDraftChange({ ...draft, message, selection, document });
+            updateDraft((current) => ({ ...current, message, selection, document }));
           }}
           onSelectionChange={(message, selection) => {
             syncCompletionMenu(message, selection);
-            onDraftChange({ ...draft, message, selection });
+            updateDraft((current) => ({ ...current, message, selection }));
           }}
           onKeyDown={keyDown} onPaste={handlePaste} onDrop={handleDrop}
           onCompositionChange={value => { composing.current = value; }} />
       </div>
       <div className="user-cell-editor-actions">
         <button type="button" className="user-cell-editor-button user-cell-editor-cancel" disabled={isSubmitting}
-          onClick={() => { if (!isSubmitting) onCancel(); }}>{t("取消")}</button>
+          onClick={() => { if (!isSubmitting) cancelEdit(); }}>{t("取消")}</button>
         <button type="submit" className="user-cell-editor-button user-cell-editor-send" aria-busy={isSubmitting || undefined}
-          disabled={isSubmitting || !draftsReady || (!draft.message.trim() && !allowEmptyMessage)}>
+          disabled={isSubmitting || !draftsReady || !canSubmitWithDraft}>
           {isSubmitting ? <EditorSpinner /> : null}{t("发送")}
         </button>
       </div>

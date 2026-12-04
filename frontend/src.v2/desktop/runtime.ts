@@ -304,15 +304,25 @@ export interface BrowserProfileImportResult {
 export type BrowserUseResource = "origin" | "download" | "upload" | "webMcp" | "fullCdp";
 export type BrowserUsePermissionValue = "ask" | "allow" | "block";
 export type BrowserUseSitePermissionValue = BrowserUsePermissionValue | "default";
+export type BrowserHistoryApprovalMode = "alwaysAsk" | "neverAsk" | "disabled";
+export type BrowserFullCdpApprovalMode = "alwaysAsk" | "neverAsk";
 export interface BrowserUseSettings {
-  iabHistoryApprovalMode: "alwaysAsk" | "neverAsk" | "disabled";
+  iabHistoryApprovalMode: BrowserHistoryApprovalMode;
+  chromeHistoryApprovalMode?: BrowserHistoryApprovalMode;
   fullCdpAccessEnabled: boolean;
+  fullCdpApprovalMode?: BrowserFullCdpApprovalMode;
   webMcpEnabled: boolean;
   defaults: Record<BrowserUseResource, BrowserUsePermissionValue>;
   sites: Array<{ origin: string; values: Record<BrowserUseResource, BrowserUseSitePermissionValue> }>;
 }
 export type BrowserUseSettingsMutation =
-  | { operation: "preferences"; iabHistoryApprovalMode?: BrowserUseSettings["iabHistoryApprovalMode"]; fullCdpAccessEnabled?: boolean; webMcpEnabled?: boolean }
+  | {
+      operation: "preferences";
+      iabHistoryApprovalMode?: BrowserHistoryApprovalMode;
+      chromeHistoryApprovalMode?: BrowserHistoryApprovalMode;
+      fullCdpAccessEnabled?: boolean;
+      webMcpEnabled?: boolean;
+    }
   | { operation: "default"; resource: BrowserUseResource; value: BrowserUsePermissionValue }
   | { operation: "site"; origin: string; values: Partial<Record<BrowserUseResource, BrowserUseSitePermissionValue>> }
   | { operation: "remove"; origin: string };
@@ -432,7 +442,7 @@ export type ManagedSettingsTarget = { kind: "config"; hostId?: string; workspace
   | { kind: "import-item"; importId: string; itemId: string; workspaceRoot?: string; sessionId?: string; conversationId?: string }
   | { kind: "data"; workspaceRoot?: string }
   | { kind: "workspace"; workspaceRoot: string }
-  | { kind: "hook"; hookKey: string; workspaceRoot?: string; editorWorkspaceRoot?: string; sessionId?: string; conversationId?: string };
+  | { kind: "hook"; hostId?: string; hookKey: string; workspaceRoot?: string; editorWorkspaceRoot?: string; sessionId?: string; conversationId?: string };
 export type ManagedSettingsOpenResult = true | { openInEditor: true; path: string; workspaceRoot: string };
 // The backend opener registers the exact file. This map only retains its editor route.
 const registeredSettingsEditorRoutes = new Map<string, WorkspaceRequestOwner>();
@@ -513,7 +523,7 @@ export interface BrowserCaptureRequest { id: string; conversationId: string; exp
 export interface BrowserCaptureImage { data: string; mimeType: "image/png"; width: number; height: number; url: string }
 
 export type RemoteConnectionColor = "black" | "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "pink";
-export type RemoteDesktopConnection = { id: string; displayName: string; kind: "ssh" | "wsl"; color?: RemoteConnectionColor | null; source?: "manual" | "discovered"; alias?: string; sshHost?: string; sshPort?: number | null; identity?: string | null; distribution?: string; appServerVersion?: string; status?: "connecting" | "connected" | "disconnected" };
+export type RemoteDesktopConnection = { id: string; displayName: string; kind: "ssh" | "wsl"; color?: RemoteConnectionColor | null; source?: "manual" | "discovered"; alias?: string; sshHost?: string; sshPort?: number | null; identity?: string | null; distribution?: string; appServerVersion?: string; status?: "connecting" | "connected" | "disconnected" | "ssh_authentication_paused" | "error"; disconnectReason?: string | null; authPaused?: boolean };
 
 export interface RemoteDirectoryEntries {
   directoryPath: string;
@@ -613,7 +623,35 @@ export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;
 };
 
+export interface RuntimeConfigSnapshot {
+  revision?: number;
+  reattach?: boolean;
+  apiBaseUrl?: string;
+  wsBaseUrl?: string;
+  runtimeToken?: string;
+  remoteHost?: { id: string; displayName: string; kind: "ssh" | "wsl"; platform: string; home: string; generation: string } | null;
+  windowOwnerId?: string;
+  windowInstanceId?: string;
+  windowBindingToken?: string;
+}
+
+export interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  folder?: string;
+  source?: string;
+  addedAt?: number;
+  createdAt?: number;
+}
+
+export type InitialSettingsTarget =
+  | { kind?: "config"; scopeId: string; hostId?: string; workspaceRoot?: string | null }
+  | { kind: "hook"; hookKey: string; hostId?: string; workspaceRoot?: string | null };
+
 export interface MiniCodeDesktop {
+  getRuntimeConfig?(): RuntimeConfigSnapshot | null;
+  onRuntimeUpdated?(callback: (snapshot: RuntimeConfigSnapshot) => void): (() => void) | void;
   quickChat?: { open(): Promise<boolean> };
   appshots?: AppshotsComposerApi & {
     setHotkey(hotkey: AppshotHotkey | null): Promise<{ success: true; state: AppshotState } | { success: false; error: string; state: AppshotState }>;
@@ -843,7 +881,7 @@ export interface MiniCodeDesktop {
     write(sessionId: string, data: string, conversationId: string): Promise<boolean>;
     resize(sessionId: string, cols: number, rows: number, conversationId: string): Promise<void>;
     kill(sessionId: string, conversationId: string): Promise<boolean>;
-    restart(sessionId: string, conversationId: string): Promise<Record<string, unknown> | null>;
+    restart(sessionId: string, conversationId: string, options?: { cwd?: string }): Promise<Record<string, unknown> | null>;
     killConversation(conversationId: string, preserveHistory?: boolean): Promise<number>;
     list(conversationId?: string): Promise<Record<string, unknown>[]>;
     snapshot(sessionId: string, maxChars: number | undefined, conversationId: string): Promise<Record<string, unknown> | null>;
@@ -867,10 +905,15 @@ export interface MiniCodeDesktop {
   browserProfileImport: {
     listImportableBrowserProfiles(): Promise<ImportableBrowserProfile[]>;
     importBrowserProfile(request: BrowserProfileImportRequest): Promise<BrowserProfileImportResult>;
+    isImportAllowed?(): Promise<boolean>;
+    listBookmarks?(): Promise<BrowserBookmark[]>;
   };
   browser: {
     history(query: { text?: string; source?: "all" | "agent" | "other" }): Promise<BrowserHistoryVisit[]>;
     removeHistory(ids: string[]): Promise<boolean>;
+    bookmarks?(query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]>;
+    addBookmark?(payload: { title: string; url: string; folder?: string }): Promise<BrowserBookmark | null>;
+    removeBookmarks?(ids: string[]): Promise<boolean>;
     discover(endpoint?: string): Promise<BrowserDiscoveryResult>;
     captureScreenshot(endpoint: string | undefined, targetId: string): Promise<BrowserScreenshotResult>;
     navigate(endpoint: string | undefined, targetId: string, url: string): Promise<BrowserActionResult>;
@@ -941,6 +984,7 @@ export interface MiniQuickChatDesktop {
 declare global {
   interface WindowEventMap {
     "close-tab": CustomEvent<DesktopCloseTabDetail | undefined>;
+    "minicode:runtime-updated": CustomEvent<RuntimeConfigSnapshot>;
   }
   interface Window {
     __MINICODE_RUNTIME__?: {
@@ -949,7 +993,7 @@ declare global {
       windowInstanceId?: string;
       windowBindingToken?: string;
       initialNavigation?: { conversationId: string | null; popout?: boolean; workspaceRoot?: string; restoreLastConversation?: boolean;
-        settingsTarget?: { scopeId: string } } | null;
+        settingsTarget?: InitialSettingsTarget } | null;
       apiBaseUrl?: string;
       wsBaseUrl?: string;
       runtimeToken?: string;
@@ -959,10 +1003,61 @@ declare global {
   }
 }
 
-export const runtime = () =>
-  typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined;
+export const runtime = () => {
+  if (typeof window === "undefined") return undefined;
+  const base = window.__MINICODE_RUNTIME__;
+  if (!base) return undefined;
+  const live = base.desktop?.getRuntimeConfig?.();
+  if (!live || typeof live !== "object") return base;
+  return {
+    ...base,
+    ...(typeof live.apiBaseUrl === "string" ? { apiBaseUrl: live.apiBaseUrl } : {}),
+    ...(typeof live.wsBaseUrl === "string" ? { wsBaseUrl: live.wsBaseUrl } : {}),
+    ...(typeof live.runtimeToken === "string" ? { runtimeToken: live.runtimeToken } : {}),
+    ...(typeof live.windowOwnerId === "string" ? { windowOwnerId: live.windowOwnerId } : {}),
+    ...(typeof live.windowInstanceId === "string" ? { windowInstanceId: live.windowInstanceId } : {}),
+    ...(typeof live.windowBindingToken === "string" ? { windowBindingToken: live.windowBindingToken } : {}),
+    ...(live.remoteHost !== undefined ? { remoteHost: live.remoteHost ?? undefined } : {}),
+  };
+};
 
-export const desktop = (): MiniCodeDesktop | undefined => runtime()?.desktop;
+export const desktop = (): MiniCodeDesktop | undefined =>
+  typeof window !== "undefined" ? window.__MINICODE_RUNTIME__?.desktop : undefined;
+
+export const subscribeRuntimeUpdates = (
+  callback: (snapshot: RuntimeConfigSnapshot) => void,
+): (() => void) => {
+  let lastDedupKey = "";
+  const emit = (raw: unknown) => {
+    if (!raw || typeof raw !== "object") return;
+    const snapshot = raw as RuntimeConfigSnapshot;
+    const dedupKey = typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision)
+      ? `rev:${snapshot.revision}`
+      : [
+          snapshot.apiBaseUrl ?? "",
+          snapshot.wsBaseUrl ?? "",
+          snapshot.runtimeToken ?? "",
+          snapshot.windowBindingToken ?? "",
+          snapshot.remoteHost?.id ?? "",
+        ].join("\0");
+    if (dedupKey && dedupKey === lastDedupKey) return;
+    lastDedupKey = dedupKey;
+    callback(snapshot);
+  };
+  const unsubscribeDesktop = desktop()?.onRuntimeUpdated?.((snapshot) => emit(snapshot));
+  const onWindowEvent = (event: Event) => {
+    emit((event as CustomEvent<RuntimeConfigSnapshot>).detail);
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("minicode:runtime-updated", onWindowEvent);
+  }
+  return () => {
+    unsubscribeDesktop?.();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("minicode:runtime-updated", onWindowEvent);
+    }
+  };
+};
 export const miniQuickChatDesktop = (): MiniQuickChatDesktop | undefined =>
   runtime()?.windowKind === "mini-quick-chat" ? runtime()!.desktop as unknown as MiniQuickChatDesktop : undefined;
 export const getDesktopPreferences = () => desktop()!.preferences.get();
@@ -981,6 +1076,26 @@ export function desktopNotificationConversationVisible(conversationId: string, a
 export const onDesktopPreferencesChanged = (callback: (preferences: DesktopPreferences) => void) => desktop()!.preferences.onChanged(callback);
 export const browserHistorySearch = async (query: { text?: string; source?: "all" | "agent" | "other" }) => desktop()!.browser.history(query);
 export const browserHistoryRemove = async (ids: string[]) => desktop()!.browser.removeHistory(ids);
+export const browserBookmarksList = async (query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]> => {
+  const api = desktop();
+  if (typeof api?.browser?.bookmarks === "function") {
+    return (await api.browser.bookmarks(query)) ?? [];
+  }
+  if (typeof api?.browserProfileImport?.listBookmarks === "function") {
+    return (await api.browserProfileImport.listBookmarks()) ?? [];
+  }
+  return [];
+};
+export const browserBookmarkAdd = async (payload: { title: string; url: string; folder?: string }): Promise<BrowserBookmark | null> => {
+  const api = desktop()?.browser;
+  if (typeof api?.addBookmark !== "function") return null;
+  return (await api.addBookmark(payload)) ?? null;
+};
+export const browserBookmarksRemove = async (ids: string[]): Promise<boolean> => {
+  const api = desktop()?.browser;
+  if (typeof api?.removeBookmarks !== "function") return false;
+  return Boolean(await api.removeBookmarks(ids));
+};
 export const embeddedBrowserGetBrowsingDataSummary = (timeRange?: BrowserDataTimeRange) => desktop()?.embeddedBrowser?.getBrowsingDataSummary?.(timeRange);
 export const embeddedBrowserClearBrowsingData = (request?: BrowserClearDataRequest) => desktop()!.embeddedBrowser.clearBrowsingData(request);
 export const embeddedBrowserCapture = (payload: BrowserCaptureRequest) => desktop()!.embeddedBrowser.capture(payload);
@@ -1246,10 +1361,19 @@ export const ptySpawn = async (cwd: string | undefined, conversationId: string):
 export const ptyWrite = (sessionId: string, data: string, conversationId: string) => desktop()?.pty.write(sessionId, data, conversationId);
 export const ptyResize = (sessionId: string, cols: number, rows: number, conversationId: string) => desktop()?.pty.resize(sessionId, cols, rows, conversationId);
 export const ptyKill = (sessionId: string, conversationId: string) => desktop()?.pty.kill(sessionId, conversationId);
-export const ptyRestart = async (sessionId: string, conversationId: string): Promise<PtySession | null> => {
+export const ptyRestart = async (
+  sessionId: string,
+  conversationId: string,
+  options?: { cwd?: string },
+): Promise<PtySession | null> => {
   const owner = conversationId.trim();
   if (!owner) return null;
-  const session = normalizePtySession(await desktop()?.pty.restart(sessionId, owner));
+  const pty = desktop()?.pty;
+  if (!pty) return null;
+  const raw = options !== undefined
+    ? await pty.restart(sessionId, owner, options)
+    : await pty.restart(sessionId, owner);
+  const session = normalizePtySession(raw, options?.cwd ?? "");
   return session?.conversationId === owner ? session : null;
 };
 export const ptyKillConversation = (conversationId: string, preserveHistory = false) => desktop()?.pty.killConversation(conversationId, preserveHistory);
@@ -1326,7 +1450,8 @@ export const revealRegisteredSkill = (request: { path: string; workspaceRoot: st
 export const openManagedSettingsTarget = (request: ManagedSettingsTarget) => {
   if (!requireDesktopShell("打开配置和应用数据")) return undefined;
   const owner = request.kind === "config" || request.kind === "hook" ? workspaceViewRoot() : request.workspaceRoot ?? workspaceViewRoot();
-  const sameHost = request.kind !== "config" || (request.hostId ?? runtime()?.remoteHost?.id ?? "local") === (runtime()?.remoteHost?.id ?? "local");
+  const sameHost = (request.kind !== "config" && request.kind !== "hook")
+    || (request.hostId ?? runtime()?.remoteHost?.id ?? "local") === (runtime()?.remoteHost?.id ?? "local");
   return (async () => {
     const { useAppStore } = await import("../stores");
     const { getWebSocket } = await import("../hooks/useWebSocket");
@@ -1335,7 +1460,8 @@ export const openManagedSettingsTarget = (request: ManagedSettingsTarget) => {
       ? sameHost ? { ...request, editorWorkspaceRoot: owner, sessionId, conversationId: useAppStore.getState().conversationId ?? "" }
         : { kind: "config" as const, hostId: request.hostId, workspaceRoot: null, scopeId: request.scopeId }
       : request.kind === "hook"
-        ? { ...request, editorWorkspaceRoot: owner, sessionId, conversationId: useAppStore.getState().conversationId ?? "" }
+        ? sameHost ? { ...request, editorWorkspaceRoot: owner, sessionId, conversationId: useAppStore.getState().conversationId ?? "" }
+          : { kind: "hook" as const, hookKey: request.hookKey, hostId: request.hostId }
         : request.kind === "import-item" ? { ...request, sessionId, conversationId: useAppStore.getState().conversationId ?? "" } : request;
     const result = await desktop()!.settings.openTarget(capturedRequest);
     if (result === true) return true as const;

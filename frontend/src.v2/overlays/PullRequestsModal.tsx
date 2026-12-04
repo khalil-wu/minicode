@@ -22,6 +22,7 @@ import {
   type WorkspacePullRequestItem,
 } from "../protocol/workspace-prs";
 import { useAppStore } from "../stores";
+import { consumePendingPullRequestSelection } from "../lib/changes-panel";
 import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 import "./PullRequestsModal.css";
@@ -36,6 +37,16 @@ function PrStatusIcon({ item }: { item: WorkspacePullRequestItem }) {
   }
   return <GitPullRequest size={15} className="mc-pr-icon-open" aria-hidden="true" />;
 }
+
+const parsePullRequestNumber = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const direct = trimmed.match(/^#?(\d+)$/);
+  if (direct) return Number(direct[1]);
+  const urlMatch = trimmed.match(/\/pull\/(\d+)(?:[/?#]|$)/i);
+  if (urlMatch) return Number(urlMatch[1]);
+  return null;
+};
 
 export function PullRequestsModal({
   open,
@@ -94,8 +105,28 @@ export function PullRequestsModal({
 
   useEffect(() => {
     if (!open) return;
+    const applyTarget = (raw: string) => {
+      const prNumber = parsePullRequestNumber(raw);
+      if (prNumber !== null) {
+        setSelectedNumber(prNumber);
+        setQuery(String(prNumber));
+      } else {
+        setQuery(raw);
+      }
+    };
+    const initial = consumePendingPullRequestSelection();
+    if (initial) applyTarget(initial);
+    const onSelect = (event: Event) => {
+      const detail = (event as CustomEvent<{ pullRequest?: string }>).detail;
+      if (detail?.pullRequest) {
+        consumePendingPullRequestSelection();
+        applyTarget(detail.pullRequest);
+      }
+    };
+    window.addEventListener("pull-requests:select", onSelect);
     void loadList();
     window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.removeEventListener("pull-requests:select", onSelect);
   }, [open, loadList]);
 
   useEffect(() => {

@@ -297,6 +297,7 @@ export interface ConversationSummaryPayload {
   projectless_browser_root?: string | null;
   git_branch?: string | null;
   worktree_path?: string | null;
+  worktree_repo_root?: string | null;
   git_isolated?: boolean;
   goal?: GoalInfo | null;
   parent_conversation_id?: string | null;

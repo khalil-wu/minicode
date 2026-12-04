@@ -1552,7 +1552,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
 });
 
 const EmptyState = () => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const workingDirectory = useAppStore((state) => {
     const conversation = state.conversations.find((item) => item.id === state.conversationId);
     return conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : state.workingDirectory;
@@ -1564,7 +1564,13 @@ const EmptyState = () => {
         <div className="workbench-empty-mark" aria-hidden="true">
           <HomeTaskMark />
         </div>
-        <h1 className="workbench-empty-title">{workingDirectory ? <>{tr("你想让我们在")}<ProjectScopePicker variant="hero" /> {tr("中构建什么？")}</> : tr("我们要构建什么？")}</h1>
+        <h1 className="workbench-empty-title">
+          {workingDirectory
+            ? locale === "en-US"
+              ? <>What should we build in <ProjectScopePicker variant="hero" />?</>
+              : <>你想让我们在 <ProjectScopePicker variant="hero" /> 中构建什么？</>
+            : tr("我们要构建什么？")}
+        </h1>
       </div>
     </section>
   </div>

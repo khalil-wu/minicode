@@ -37,6 +37,7 @@ import {
   syncRuntimeSlashPanelForDraft,
 } from "../lib/runtime-commands";
 import { buildInterruptCommand, hasInterruptFence } from "../lib/interrupt-command";
+import { dictationController } from "./dictation-controller";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
@@ -63,6 +64,7 @@ import { hasRichComposerContent, inlineComposerReferences, type RichComposerDocu
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
 import { formatComposerAppshots, useAppshotComposer } from "../desktop/appshots";
 import type { ComposerContextSuggestion, ComposerInputHandle, RichComposerInputHandle } from "./RichComposerEditor";
+import { getLostWorktreeState, restoreTrackedWorktree } from "../chat/WorktreeRestoreBanner";
 
 let initialCatalogRequested = false;
 const CodeReviewMenu = lazy(() => import("./CodeReviewMenu").then(module => ({ default: module.CodeReviewMenu })));
@@ -161,7 +163,7 @@ const buildOutgoingContext = async (requestedConversationId: string, tr: Transla
 export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(installQueuedEditRecovery, []);
   useEffect(installRetainedInputEditRecovery, []);
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const draft = useAppStore((s) => s.draft);
   const richDraft = useAppStore(s => s.richDraft);
   const setDraft = useAppStore((s) => s.setDraft);
@@ -508,6 +510,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   );
 
   const escapeInterrupt = useCallback((): boolean => {
+    if (dictationController.cancelActive()) return true;
     if (useAppStore.getState().retainedInputEdit) { cancelRetainedInputEdit(); return true; }
     if (useAppStore.getState().queuedEdit) { void cancelQueuedMessageEdit(); return true; }
     if (!useAppStore.getState().isStreaming) return false;
@@ -799,9 +802,38 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   };
 
   const submitCurrentDraft = async (busyBehavior: FollowUpBehavior) => {
-    if (useAppStore.getState().pendingConversationSwitchId) return;
+    const liveAtSubmit = useAppStore.getState();
+    if (liveAtSubmit.pendingConversationSwitchId) return;
     if (sendState === "stop" && !draft.trim()) return;
     if (sendState !== "idle" && sendState !== "queue" && sendState !== "offline-queue") return;
+    const activeConvId = String(liveAtSubmit.conversationId || "").trim();
+    const lostWorktree = activeConvId ? getLostWorktreeState(activeConvId) : null;
+    if (lostWorktree?.kind === "restorable") {
+      const isEn = locale === "en-US";
+      pushToast(
+        isEn
+          ? "This chat's worktree was cleaned up. Restore it before sending."
+          : "当前会话的工作树已被清理，请先恢复工作树后再发送消息。",
+        "warning",
+        6000,
+        {
+          id: `restore-worktree:${activeConvId}`,
+          label: isEn ? "Restore worktree" : "恢复工作树",
+          onClick: () => { void restoreTrackedWorktree(activeConvId); },
+        },
+      );
+      return;
+    }
+    if (lostWorktree?.kind === "gone") {
+      pushToast(
+        locale === "en-US"
+          ? "This chat's working directory no longer exists."
+          : "当前会话的工作目录已不存在，无法继续发送。",
+        "warning",
+        5000,
+      );
+      return;
+    }
     if (useAppStore.getState().goalMode && capabilityFeatureEnabled(useAppStore.getState().runtimeCapabilities, "goals")) {
       await submitComposerGoal(tr);
       return;

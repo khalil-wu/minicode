@@ -819,7 +819,7 @@ button.user-cell-attachment-chip:hover {
 
 .assistant-cell-image-lightbox {
   position: fixed;
-  z-index: 10000;
+  z-index: var(--z-modal);
   inset: 0;
   display: grid;
   place-items: center;

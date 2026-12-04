@@ -1,23 +1,31 @@
 import { Cpu } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { Clock, ClockFill, Folder, House, HouseOutline, MoreHorizontal, Plugin, PluginFill } from "../lib/codex-source-icons";
+import { CalendarCheck, CalendarCheckFill, Folder, House, HouseOutline, MoreHorizontal, Plugin, PluginFill } from "../lib/codex-source-icons";
+import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { ContextMenu } from "../components/ContextMenu";
-import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { desktop, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
-import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
+import { ProfileAccountMenu } from "./AccountMenu";
 import "./ShellMenus.css";
 
 export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => void }) {
   const { t: tr } = useI18n();
   const activeRoot = useAppStore(state => state.pageNavigation.activeRoot);
   const appMode = useAppStore(state => state.appMode);
-  const railDestination = activeRoot === "home" && appMode === "code" ? null : activeRoot;
+  const settingsOpen = useAppStore(state => state.settingsOpen);
+  const modelsOpen = useAppStore(state => state.modelsOpen);
+  const railDestination = settingsOpen
+    ? null
+    : modelsOpen
+      ? "models"
+      : activeRoot === "home" && appMode === "code"
+        ? null
+        : activeRoot;
   const HomeIcon = railDestination === "home" ? House : HouseOutline;
-  const AutomationsIcon = railDestination === "automations" ? ClockFill : Clock;
+  const AutomationsIcon = railDestination === "automations" ? CalendarCheckFill : CalendarCheck;
   const PluginsIcon = railDestination === "plugins" ? PluginFill : Plugin;
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null);
@@ -55,10 +63,21 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
         ]} />}
       </div>
     </div>
-    <button ref={profileTrigger} type="button" title={tr("打开个人资料菜单")} aria-label={tr("打开个人资料菜单")} className="mc-navigation-rail-settings" aria-haspopup="menu" aria-expanded={Boolean(settingsMenu)} onClick={event => {
-      const bounds = event.currentTarget.getBoundingClientRect(); setMoreMenu(null);
-      setSettingsMenu(settingsMenu ? null : { x: bounds.right + 4, y: bounds.bottom });
-    }}><AccountRailAvatar size={20} /></button>
+    <button
+      ref={profileTrigger}
+      type="button"
+      title={tr("打开个人资料菜单")}
+      aria-label={tr("打开个人资料菜单")}
+      className="mc-navigation-rail-settings"
+      aria-current={settingsOpen ? "page" : undefined}
+      data-active={settingsOpen ? "true" : undefined}
+      aria-haspopup="menu"
+      aria-expanded={Boolean(settingsMenu)}
+      onClick={event => {
+        const bounds = event.currentTarget.getBoundingClientRect(); setMoreMenu(null);
+        setSettingsMenu(settingsMenu ? null : { x: bounds.right + 4, y: bounds.bottom });
+      }}
+    ><MenuSourceIcon kind="settings" /></button>
     {settingsMenu && <ProfileAccountMenu
       position={settingsMenu}
       anchor={profileTrigger.current!}

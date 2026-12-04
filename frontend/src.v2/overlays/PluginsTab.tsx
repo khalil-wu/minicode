@@ -36,7 +36,8 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settingsLoad";
 import "../styles/shared-controls.css";
 import "./PluginsTab.css";
-import { openSettings } from "../lib/settings-navigation";
+import { consumePendingPluginDeepLink, openSettings, type PluginDeepLinkIntent } from "../lib/settings-navigation";
+import { runtime } from "../desktop/runtime";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { PluginMarketplaceDialog, type MarketplaceAddParams } from "./PluginMarketplaceDialog";
 import { MarketplaceRemoveDialog, MarketplaceSettings, marketplaceName } from "./MarketplaceSettings";
@@ -209,7 +210,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   managedToolbar?: boolean; search?: string; marketplaceRequest?: number; onPluginsChange?: (count: number) => void; loadInventory?: boolean;
   onMarketplacesChange?: (count: number) => void; managedView?: "plugins" | "marketplaces";
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const mcpServers = useAppStore((s) => s.mcpServers);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -262,14 +263,84 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     window.requestAnimationFrame(() => window.dispatchEvent(new Event("composer:focus")));
   };
   const requestedPluginId = useAppStore(state => state.skillsMarketplaceSelectedPluginId);
+  const [pendingDeepLink, setPendingDeepLink] = useState<PluginDeepLinkIntent | null>(() => consumePendingPluginDeepLink());
   const [runtimeWarnings, setRuntimeWarnings] = useState<string[]>([]);
   const detailRef = useRef<HTMLElement>(null);
+  const installButtonRef = useRef<HTMLButtonElement>(null);
   const detailTrigger = useRef<HTMLElement | null>(null);
   const openDetail = (next: NonNullable<typeof detail>) => {
     detailTrigger.current = document.activeElement as HTMLElement;
     setDetail(next);
     if (catalog) useAppStore.setState({ skillsMarketplaceSelectedPluginId: next.id });
   };
+  useEffect(() => {
+    if (!active) return;
+    const initial = consumePendingPluginDeepLink();
+    if (initial) setPendingDeepLink(initial);
+    const onPluginDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<PluginDeepLinkIntent>).detail;
+      consumePendingPluginDeepLink();
+      if (detail) setPendingDeepLink(detail);
+    };
+    window.addEventListener("plugins:deep-link", onPluginDeepLink);
+    return () => window.removeEventListener("plugins:deep-link", onPluginDeepLink);
+  }, [active]);
+  useEffect(() => {
+    if (!active || !pendingDeepLink) return;
+    const intent = pendingDeepLink;
+    if (catalog && (intent.mode === "personal" || intent.marketplacePath)) {
+      setDirectory("personal");
+    }
+    const currentHostId = runtime()?.remoteHost?.id ?? "local";
+    if (intent.hostId && intent.hostId !== currentHostId) {
+      pushToast(
+        locale === "en-US"
+          ? `This window is connected to a different host than ${intent.hostId}. Switch host to continue.`
+          : `当前窗口连接的主机与深链目标主机不一致（${intent.hostId}），请切换主机后继续。`,
+        "warning",
+      );
+      setPendingDeepLink(null);
+      return;
+    }
+    if (intent.marketplacePath && marketplacesLoaded) {
+      const exists = marketplaces.some((source) =>
+        source.name === intent.marketplace
+        || source.materialized_path === intent.marketplacePath
+        || source.source?.path === intent.marketplacePath,
+      );
+      if (!exists) {
+        setMarketplaceDialogOpen(true);
+        setPendingDeepLink(null);
+        return;
+      }
+    }
+    if (intent.pluginId && marketplacesLoaded) {
+      const targetId = intent.pluginId;
+      const installed = plugins.find((plugin) => (plugin.id || plugin.name) === targetId);
+      if (installed) {
+        openDetail({ id: installed.id || installed.name, installed });
+        setPendingDeepLink(null);
+        return;
+      }
+      for (const source of marketplaces) {
+        if (intent.marketplace && source.name !== intent.marketplace) continue;
+        const entry = source.plugins.find((plugin) => plugin.id === targetId || plugin.name === targetId);
+        if (entry) {
+          openDetail({ id: entry.id, catalog: entry, source });
+          if (intent.action === "install") {
+            window.requestAnimationFrame(() => installButtonRef.current?.focus());
+          }
+          setPendingDeepLink(null);
+          return;
+        }
+      }
+      setPendingDeepLink(null);
+      return;
+    }
+    if (!intent.pluginId && !intent.marketplacePath) {
+      setPendingDeepLink(null);
+    }
+  }, [active, catalog, pendingDeepLink, marketplacesLoaded, marketplaces, plugins]);
   useEffect(() => {
     if (!catalog || !active) return;
     if (!requestedPluginId) { setDetail(null); return; }
@@ -778,7 +849,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
             {catalog && categoryTitle && <button type="button" className="plugin-detail-back" onClick={closeDetail}>{categoryTitle}<ChevronRight size={14} /></button>}<span>{name}</span></nav>
           <div className="plugin-detail-heading"><div className="plugin-detail-identity">{installed ? pluginLogo(installed, 48) : entry ? catalogLogo(entry, 48) : null}<div><h2>{name}</h2>{shortDescription && <span>{shortDescription}</span>}{installed && <span>{status}{installed.version ? ` · ${installed.version}` : ""}</span>}</div></div>
             {installed ? <button type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || installed.feature_disabled || Boolean((installed.policy_managed || installed.user_config_writable === false) && !installed.enabled)} onClick={() => installed.enabled ? tryPlugin(installed, name) : void setPluginEnabled(installed, true)}>{installed.enabled ? t("立即试用") : t("启用插件")}</button>
-              : entry && detail.source && <button type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || Boolean(entry.load_error) || entry.installation?.available === false}
+              : entry && detail.source && <button ref={installButtonRef} type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || Boolean(entry.load_error) || entry.installation?.available === false}
                 title={entry.installation?.reason || entry.load_error} onClick={() => void installPlugin(entry, detail.source!.name)}>{savingName === entry.id ? <LoaderCircle size={16} className="settings-spin" /> : <Plus size={16} />}{savingName === entry.id ? t("安装中…") : t("安装插件")}</button>}</div>
           {starterPrompts.length ? <div className="plugin-starter-prompts" aria-label={t("插件起始提示")}>
             <div className="plugin-starter-prompt-list">

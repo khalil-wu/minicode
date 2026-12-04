@@ -65,7 +65,7 @@ describe("shared panel tab presentation", () => {
 
   it("keeps a pending or rejected tab live and commits geometry only after that key disappears", async () => {
     const view = render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
     pressClose("B");
     view.rerender(strip(["A", "B", "C"], { active: "B" }));
     expect(locked()).toBe(true);
@@ -73,27 +73,29 @@ describe("shared panel tab presentation", () => {
     expect(slot("B").dataset.panelTabPresent).toBe("true");
     view.rerender(strip(["A", "C"]));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "B" })).toBeNull());
-    expect(slot("A").style.width).toBe("120px");
-    expect(row().style.minWidth).toBe("360px");
+    expect(slot("A").style.width).toBe("124px");
+    expect(row().style.minWidth).toBe("372px");
     pressClose("C");
     view.rerender(strip(["A"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("168px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("248px"));
     expect(locked()).toBe(true);
+    fireEvent.wheel(track());
+    await waitFor(() => expect(slot("A").style.width).toBe("320px"));
   });
 
   it("retains scroll space while repeatedly closing the overflow tail", async () => {
-    scrollWidth = 540;
+    scrollWidth = 744;
     const view = render(strip(["A", "B", "C", "D", "E", "F"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("90px"));
-    track().scrollLeft = 180;
+    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
+    track().scrollLeft = 248;
     pressClose("F");
     view.rerender(strip(["A", "B", "C", "D", "E"]));
-    expect(row().style.paddingInlineStart).toBe("90px");
-    expect(row().style.minWidth).toBe("540px");
+    expect(row().style.paddingInlineStart).toBe("124px");
+    expect(row().style.minWidth).toBe("744px");
     pressClose("E");
     view.rerender(strip(["A", "B", "C", "D"]));
-    expect(row().style.paddingInlineStart).toBe("180px");
-    expect(slot("D").style.width).toBe("90px");
+    expect(row().style.paddingInlineStart).toBe("248px");
+    expect(slot("D").style.width).toBe("124px");
     fireEvent.wheel(track());
     expect(locked()).toBe(false);
     expect(row().style.paddingInlineStart).toBe("0px");
@@ -101,7 +103,7 @@ describe("shared panel tab presentation", () => {
 
   it("cancels delayed pointer leave on reentry, then unlocks after a complete 300ms leave", async () => {
     render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
     vi.useFakeTimers();
     try {
       pressClose("B");
@@ -119,7 +121,7 @@ describe("shared panel tab presentation", () => {
 
   it.each(["key", "wheel", "outside", "cancel", "native-blur", "resize", "drag", "opening", "scope"])("releases the pointer lock on %s", async kind => {
     const view = render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
     pressClose("B");
     expect(locked()).toBe(true);
     if (kind === "key") fireEvent.keyDown(document.body, { key: "ArrowLeft" });
@@ -150,7 +152,7 @@ describe("shared panel tab presentation", () => {
   it("preserves a close lock on ordinary tab presses but releases it for macOS Control-click", async () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     render(strip(["A", "B", "C"]));
-    await waitFor(() => expect(slot("A").style.width).toBe("120px"));
+    await waitFor(() => expect(slot("A").style.width).toBe("124px"));
     pressClose("B");
     fireEvent.pointerDown(screen.getByRole("tab", { name: "A" }), { button: 0 });
     expect(locked()).toBe(true);

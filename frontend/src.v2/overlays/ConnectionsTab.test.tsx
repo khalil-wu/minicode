@@ -853,4 +853,25 @@ describe("desktop remote connection controls", () => {
       errSpy.mockRestore();
     }
   });
+
+  it("shows SSH authentication paused status and allows removing auth-paused connections across status/disconnectReason/authPaused", async () => {
+    api.list.mockResolvedValue([
+      { id: "paused-status", displayName: "Paused Status Box", kind: "ssh", source: "manual", sshHost: "a.example.com", status: "ssh_authentication_paused" },
+      { id: "paused-reason", displayName: "Paused Reason Box", kind: "ssh", source: "manual", sshHost: "b.example.com", status: "disconnected", disconnectReason: "ssh_authentication_paused" },
+      { id: "paused-flag", displayName: "Paused Flag Box", kind: "ssh", source: "manual", sshHost: "c.example.com", status: "disconnected", authPaused: true },
+    ]);
+    api.remove.mockResolvedValue(undefined);
+
+    render(<ConnectionsTab active />);
+    await screen.findByText("Paused Status Box");
+
+    const pausedBadges = screen.getAllByText("SSH 鉴权已暂停");
+    expect(pausedBadges).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole("button", { name: "Paused Status Box的连接操作" }));
+    const removeItem = await screen.findByRole("menuitem", { name: "移除连接" }) as HTMLButtonElement;
+    expect(removeItem.disabled).toBe(false);
+    fireEvent.click(removeItem);
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith("paused-status"));
+  });
 });

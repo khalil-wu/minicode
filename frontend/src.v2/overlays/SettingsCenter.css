@@ -76,11 +76,22 @@
   position: relative;
   overflow: visible;
   box-sizing: border-box;
-  border-right: 1px solid var(--border-subtle);
+  border-right: 0;
   -webkit-app-region: no-drag;
 }
 .settings-workspace-sidebar[hidden] { display: none; }
 .settings-workspace-sidebar-content { display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; padding: 0 8px 8px; overflow: hidden; box-sizing: border-box; }
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: var(--header-height);
+  -webkit-app-region: drag;
+  pointer-events: none;
+}
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sidebar-content {
+  padding-top: var(--header-height);
+}
 
 .settings-navigation-heading { display: flex; flex: 0 0 var(--sidebar-navigation-header-height); align-items: center; gap: 8px; min-height: var(--sidebar-navigation-header-height); margin-left: 8px; }
 .settings-integration-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 40px; }
@@ -108,12 +119,17 @@
   padding: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  border-inline-start: 0.5px solid var(--border-subtle);
+}
+
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
+  border-top-left-radius: 10px;
 }
 
 .settings-center-content {
-  width: min(48rem, 100%);
+  width: min(42rem, 100%);
   margin: 0 auto;
-  padding: var(--padding-panel);
+  padding: 0 clamp(24px, 4vw, 48px) 48px;
   box-sizing: border-box;
 }
 
@@ -121,17 +137,23 @@
 
 .settings-workspace .settings-search {
   width: 100%;
-  height: 36px;
-  flex: 0 0 36px;
+  height: 32px;
+  flex: 0 0 32px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
+  margin-bottom: 12px;
+  padding: 0 11px;
   box-sizing: border-box;
-  border: 0;
+  border: 1px solid var(--codex-border-default, var(--border-subtle));
   border-radius: var(--radius-full);
-  background: var(--codex-background-secondary-soft-alpha);
+  background: var(--codex-surface-elevated-secondary, var(--surface-base));
   color: var(--text-secondary);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.settings-workspace .settings-search:focus-within {
+  border-color: var(--border-focus);
 }
 
 .settings-search input {
@@ -232,8 +254,12 @@
 /* ── 内容区：标题 / 分组 / 卡片 / 设置行 ──────────────────────────────── */
 
 .settings-page-header {
-  padding-top: 16px;
+  padding-top: 28px;
   border-bottom: 1px solid transparent;
+}
+
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-workspace > .settings-center-main > .settings-page-header {
+  padding-top: max(28px, var(--header-height));
 }
 
 .settings-page-heading {
@@ -243,7 +269,7 @@
   gap: 16px;
   margin: 0;
 }
-.settings-page-header > .settings-page-heading { width: min(48rem, 100%); margin-inline: auto; padding-inline: 20px; box-sizing: border-box; align-items: stretch; }
+.settings-page-header > .settings-page-heading { width: min(42rem, 100%); margin-inline: auto; padding-inline: clamp(24px, 4vw, 48px); box-sizing: border-box; align-items: stretch; }
 .settings-page-heading-copy { display: grid; gap: 4px; min-width: 0; }
 .settings-page-header .settings-page-heading-copy { min-height: 60px; padding-block: 12px; align-content: center; box-sizing: border-box; }
 .settings-learn-more { display: inline-flex; color: var(--text-info); text-decoration: none; }
@@ -276,10 +302,10 @@
 .settings-page-heading :is(h1, h2) {
   margin: 0;
   color: var(--text-primary);
-  font-size: calc(28px * var(--app-text-scale));
-  font-weight: var(--fw-medium);
-  line-height: 1.2;
-  letter-spacing: 0;
+  font-size: calc(24px * var(--app-text-scale));
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  letter-spacing: -0.01em;
 }
 
 .settings-page-heading p {
@@ -374,7 +400,7 @@
   position: absolute;
   inset: auto 16px 0;
   height: 1px;
-  background: var(--border-subtle);
+  background: color-mix(in oklab, var(--border-subtle) 65%, transparent);
   pointer-events: none;
 }
 

@@ -1,9 +1,10 @@
 import { useAppStore } from "../stores";
+import { getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { setProjectedServiceTier } from "../composer/serviceTierState";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
-import type { PendingApproval, PendingDiffReview } from "../stores/types";
+import type { PendingApproval, PendingAskUser, PendingDiffReview } from "../stores/types";
 import { composerDraftOf, composerWorkspaceKey, emptyComposerDraft, isComposerConversationDeleted } from "../stores/composer-drafts";
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { captureCommittedUserMessage, capturePendingUserMessageQueueUpdate } from "./sendChatMessage";
@@ -320,6 +321,9 @@ export const toConversationMeta = (conversation: ConversationSummary) => ({
   projectlessBrowserRoot: maybeString(conversation.projectless_browser_root),
   gitBranch: maybeString(conversation.git_branch),
   worktreePath: maybeString(conversation.worktree_path),
+  ...(maybeString(conversation.worktree_repo_root)
+    ? { worktreeRepoRoot: maybeString(conversation.worktree_repo_root) }
+    : {}),
   gitIsolated: conversation.git_isolated,
   agentMode: conversation.agent_mode,
   goal: toConversationGoal(conversation.goal),
@@ -1395,8 +1399,16 @@ export const handleSessionEvent = (
         setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
       }
       useAppStore.setState(modelSelectionPatch(ev));
+      const explicitCommandType = String((e as { client_command_type?: unknown }).client_command_type || "").trim();
+      const isExplicitInConversationModelSwitch = Boolean(
+        ev.conversation_id
+        && ev.conversation_id === s.conversationId
+        && !s.settingsOpen
+        && (explicitCommandType === "llm.model.set" || explicitCommandType === "turn.settings.update"),
+      );
       if (
         !isReplayedEvent(e)
+        && isExplicitInConversationModelSwitch
         && s.conversationId
         && !s.pendingConversationSwitchId
         && previousModel
@@ -1406,13 +1418,16 @@ export const handleSessionEvent = (
       ) {
         const noticeId = uniqueMessageId("model-changed");
         const targetConversationId = s.conversationId;
+        const noticeTitle = getAppLocale() === "en-US"
+          ? `Model switched to ${model}`
+          : `模型已切换为 ${model}`;
         useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
           ...messages,
           {
             id: noticeId,
             role: "system",
             content: `${previousModel} → ${model}`,
-            systemNoticeTitle: `模型已切换为 ${model}`,
+            systemNoticeTitle: noticeTitle,
             artifacts: [],
             timestamp: Date.now(),
           },
@@ -1533,6 +1548,9 @@ export const handleSessionEvent = (
           const reviews = [s.pendingDiffReview, ...s.diffReviewQueue]
             .filter((item): item is PendingDiffReview => Boolean(item) && pendingPromptMatchesOwner(item, staleOwner));
           if (reviews.length) s.clearDiffReviews(reviews.map(item => item.requestId), staleOwner);
+          const askUsers = [s.pendingAskUser, ...s.askUserQueue]
+            .filter((item): item is PendingAskUser => item !== null && !item.planReview && pendingPromptMatchesOwner(item, staleOwner));
+          if (askUsers.length) s.clearAskUsers(askUsers.map(item => item.requestId), activeConversationId);
         }
       }
       const pendingNavigation = useAppStore.getState();

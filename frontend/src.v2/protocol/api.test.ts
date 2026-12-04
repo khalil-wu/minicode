@@ -193,4 +193,34 @@ describe("HTTP operation lifetime", () => {
     expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
     remove.mockRestore();
   });
+
+  it("W10SELF-01: refreshes apiBase, wsBase, runtimeToken, and wsProtocols dynamically on runtime update without page reload", async () => {
+    const api = await loadApi({ DEV: false });
+    vi.stubGlobal("__MINICODE_RUNTIME__", {
+      apiBaseUrl: "http://127.0.0.1:8101",
+      wsBaseUrl: "ws://127.0.0.1:8101",
+      runtimeToken: "initial-token",
+      windowBindingToken: "win-1",
+    });
+    expect(api.apiBase()).toBe("http://127.0.0.1:8101");
+    expect(api.wsBase()).toBe("ws://127.0.0.1:8101");
+    expect(api.runtimeToken()).toBe("initial-token");
+    expect(api.wsProtocols()).toContain("minicode-window.win-1");
+
+    const changed = api.applyRuntimeConfigUpdate({
+      revision: 2,
+      reattach: true,
+      apiBaseUrl: "http://127.0.0.1:8202",
+      wsBaseUrl: "ws://127.0.0.1:8202",
+      runtimeToken: "reattached-token",
+      windowBindingToken: "win-2",
+    });
+    expect(changed).toBe(true);
+    expect(api.apiBase()).toBe("http://127.0.0.1:8202");
+    expect(api.wsBase()).toBe("ws://127.0.0.1:8202");
+    expect(api.runtimeToken()).toBe("reattached-token");
+    expect(api.wsProtocols()).toContain("minicode-window.win-2");
+    expect(new Headers(api.authHeaders()).get("X-MiniCode-Token")).toBe("reattached-token");
+    api.resetRuntimeConfigOverrideForTests();
+  });
 });

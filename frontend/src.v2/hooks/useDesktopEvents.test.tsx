@@ -726,4 +726,137 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("clear-active-terminal", clearSpy);
     }
   });
+
+  it("W10SELF-10: consumes settings subpath/params, plugins install, automations/:id, and review?pr deep links", async () => {
+    const { getAutomationDeepLinkIntent, getAutomationsPageState } = await import("../lib/automations-navigation");
+    const { consumePendingIntegrationSearch } = await import("../lib/settings-navigation");
+    const { consumePendingPullRequestSelection } = await import("../lib/changes-panel");
+
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    const ackDeepLink = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    const pluginDeepLinkEvents: CustomEvent[] = [];
+    const onPluginDeepLink = (event: Event) => pluginDeepLinkEvents.push(event as CustomEvent);
+    window.addEventListener("plugins:deep-link", onPluginDeepLink);
+    try {
+      render(<Harness />);
+      expect(emitDeepLink).toBeTruthy();
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-settings",
+          target: { kind: "settings", section: "browser", subpath: "passwords", params: { search: "github" }, hash: "autofill" },
+        });
+      });
+      expect(useAppStore.getState().settingsOpen).toBe(true);
+      expect(useAppStore.getState().settingsTab).toBe("browser");
+      expect(useAppStore.getState().browserSettingsSection).toBe("passwords");
+      expect(consumePendingIntegrationSearch()).toBe("github");
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-settings");
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-plugins",
+          target: { kind: "plugins", action: "install", pluginId: "acme@official", marketplace: "official" },
+        });
+      });
+      expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+      expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("acme@official");
+      expect(useAppStore.getState().skillsMarketplaceSelectedCategoryId).toBe("official");
+      expect(pluginDeepLinkEvents.at(-1)?.detail).toMatchObject({ action: "install", pluginId: "acme@official", marketplace: "official" });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-automations",
+          target: { kind: "automations", automationId: "auto-42", edit: true },
+        });
+      });
+      expect(getAutomationsPageState().open).toBe(true);
+      expect(getAutomationDeepLinkIntent()).toMatchObject({ automationId: "auto-42", edit: true });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-review-pr",
+          target: { kind: "review", pullRequest: "https://github.com/org/repo/pull/99" },
+        });
+      });
+      expect(useAppStore.getState().pullRequestsOpen).toBe(true);
+      expect(consumePendingPullRequestSelection()).toBe("https://github.com/org/repo/pull/99");
+    } finally {
+      window.removeEventListener("plugins:deep-link", onPluginDeepLink);
+      useAppStore.setState({ pullRequestsOpen: false });
+    }
+  });
+
+  it("W10SF2-01: routes initialNavigation.settingsTarget with kind='hook' to openManagedSettingsTarget(kind='hook') instead of config.toml", async () => {
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-prod", displayName: "Prod", kind: "ssh", platform: "linux", home: "/home/prod", generation: "1" },
+      initialNavigation: {
+        conversationId: null,
+        settingsTarget: { kind: "hook", hookKey: "pre-tool-use", workspaceRoot: "/remote/repo" },
+      },
+    };
+    useAppStore.setState({ isConnected: true, workingDirectory: "/remote/repo" });
+    render(<Harness />);
+    await waitFor(() => expect(settingsMocks.openTarget).toHaveBeenCalledWith({
+      kind: "hook",
+      hookKey: "pre-tool-use",
+      hostId: "ssh-prod",
+      workspaceRoot: "/remote/repo",
+    }));
+  });
+
+  it("W10SF2-04: routes review?path&line&side deep link into Git review and publishes ReviewDeepLinkIntent", async () => {
+    const { consumePendingReviewDeepLink } = await import("../lib/changes-panel");
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    useAppStore.setState({ conversationId: "conv-rev", workingDirectory: "/repo" });
+    render(<Harness />);
+    await act(async () => {
+      await emitDeepLink!({
+        id: "dl-review-side",
+        target: { kind: "review", path: "src/app.ts", line: 42, side: "left" },
+      });
+    });
+    expect(useAppStore.getState().gitReviewRequest).toMatchObject({
+      path: "src/app.ts",
+      section: "staged",
+      workspaceRoot: "/repo",
+      conversationId: "conv-rev",
+    });
+    expect(consumePendingReviewDeepLink()).toMatchObject({ path: "src/app.ts", line: 42, side: "left" });
+  });
 });

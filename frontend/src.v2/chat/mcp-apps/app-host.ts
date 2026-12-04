@@ -97,15 +97,55 @@ export function connectAppEventStream(
   };
 }
 
+function extractHttpErrorMessage(rawText: string, status: number, statusText: string): string {
+  const trimmed = rawText.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        detail?: string | { message?: string };
+        message?: string;
+        error?: string | { message?: string };
+      };
+      if (parsed && typeof parsed === "object") {
+        if (typeof parsed.detail === "string" && parsed.detail.trim()) return parsed.detail.trim();
+        if (parsed.detail && typeof parsed.detail === "object" && typeof parsed.detail.message === "string" && parsed.detail.message.trim()) {
+          return parsed.detail.message.trim();
+        }
+        if (typeof parsed.message === "string" && parsed.message.trim()) return parsed.message.trim();
+        if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim();
+        if (parsed.error && typeof parsed.error === "object" && typeof parsed.error.message === "string" && parsed.error.message.trim()) {
+          return parsed.error.message.trim();
+        }
+      }
+    } catch {
+      // Non-JSON response body (for example 502/504 HTML gateway page or plain text).
+      if (!/^<(?:!doctype|html|head|body)\b/i.test(trimmed)) {
+        const snippet = trimmed.replace(/\s+/g, " ").slice(0, 200);
+        return `MCP App request returned HTTP ${status}: ${snippet}`;
+      }
+    }
+  }
+  const suffix = statusText?.trim() ? ` (${statusText.trim()})` : "";
+  return `MCP App request returned HTTP ${status}${suffix}`;
+}
+
 export async function appHostRequest<T>(appId: string, operation: "open" | "request" | "close", body: object): Promise<T> {
   const response = await fetchWithTimeout(`${apiBase()}/api/mcp/apps/${encodeURIComponent(appId)}/${operation}`, {
     method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(body),
   }, { timeoutMs: 30_000 });
+  const rawText = await response.text().catch(() => "");
   if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.detail?.message || `MCP App request returned HTTP ${response.status}`);
+    throw new Error(extractHttpErrorMessage(rawText, response.status, response.statusText));
   }
-  return await response.json() as T;
+  if (!rawText.trim()) {
+    if (operation === "close") return {} as T;
+    throw new Error(`MCP App ${operation} returned an empty response (HTTP ${response.status})`);
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw new Error(`MCP App ${operation} returned invalid JSON (HTTP ${response.status})`);
+  }
 }
 
 /** The frame's Window and its exact isolated origin jointly own this channel. */
@@ -117,10 +157,10 @@ export class AppFrameTransport implements Transport {
   private receive = (event: MessageEvent) => {
     if (event.source !== this.frame.contentWindow || event.origin !== this.origin) return;
     try { this.onmessage?.(parseJSONRPCMessage(event.data)); }
-    catch (error) { this.onerror?.(error as Error); }
+    catch (error) { this.onerror?.(error instanceof Error ? error : new Error(String(error))); }
   };
   async start() { window.addEventListener("message", this.receive); }
-  async send(message: JSONRPCMessage) { this.frame.contentWindow!.postMessage(message, this.origin); }
+  async send(message: JSONRPCMessage) { this.frame.contentWindow?.postMessage(message, this.origin); }
   async close() { window.removeEventListener("message", this.receive); this.onclose?.(); }
 }
 
@@ -142,10 +182,15 @@ export class AppWebviewTransport implements Transport {
     this.didLoad = resolveReady;
   }
   private receive = (event: Event) => {
-    const message = event as Event & { channel: string; args: unknown[] };
+    const message = event as Event & { channel: string; args?: unknown[] };
     if (message.channel !== "minicode:mcpApp:message") return;
-    try { this.onmessage?.(parseJSONRPCMessage(message.args[0])); }
-    catch (error) { this.onerror?.(error as Error); }
+    try {
+      if (!Array.isArray(message.args) || message.args.length === 0) {
+        throw new Error("Empty MCP App IPC payload");
+      }
+      this.onmessage?.(parseJSONRPCMessage(message.args[0]));
+    }
+    catch (error) { this.onerror?.(error instanceof Error ? error : new Error(String(error))); }
   };
   async start() {
     this.frame.addEventListener("ipc-message", this.receive);

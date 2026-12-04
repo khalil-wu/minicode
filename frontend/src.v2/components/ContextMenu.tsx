@@ -73,6 +73,9 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
     const handleMouseDown = (e: MouseEvent) => {
       if (!containsEvent(e)) closeMenu();
     };
+    const handleClick = (e: MouseEvent) => {
+      if (!containsEvent(e)) closeMenu();
+    };
     const handleFocus = (event: FocusEvent) => {
       if (!containsEvent(event)) closeMenu();
     };
@@ -88,7 +91,10 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
         current = current.parentElement;
       }
     }
-    // Use setTimeout so the current click event doesn't immediately fire
+    // Dismiss immediately on outside click (runs after the opening event has
+    // already finished bubbling); defer mousedown/focusin by one tick so the
+    // opening gesture cannot immediately dismiss the menu.
+    window.addEventListener("click", handleClick);
     const timer = window.setTimeout(() => {
       window.addEventListener("mousedown", handleMouseDown);
       window.addEventListener("focusin", handleFocus);
@@ -96,6 +102,7 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
     return () => {
       window.clearTimeout(timer);
       mutationObserver?.disconnect();
+      window.removeEventListener("click", handleClick);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("focusin", handleFocus);
     };

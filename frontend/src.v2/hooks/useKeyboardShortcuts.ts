@@ -8,6 +8,7 @@ import { openSettings } from "../lib/settings-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { NATIVE_MENU_SHORTCUT_ACTIONS, allowsShortcutSequences, isCodeShortcut, isModifierOnlyShortcutEvent, matchesShortcut, matchesShiftedShortcutVariant, shortcutChords, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { buildInterruptCommand } from "../lib/interrupt-command";
+import { dictationController } from "../composer/dictation-controller";
 import { numberedShortcut } from "../lib/shortcut-navigation";
 import { SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
 import { queueHistoryShortcutIsStandard, routeQueuedMessageHistory } from "../composer/queued-message-undo";
@@ -119,6 +120,11 @@ export const useKeyboardShortcuts = () => {
 
       if (!completedAction && e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         if (modalOpen || isModalTarget(e.target)) return;
+        // Active dictation takes priority over interrupting a streaming turn.
+        if (dictationController.cancelActive()) {
+          e.preventDefault();
+          return;
+        }
         // Only an actually-running turn can be interrupted. Without this gate a
         // stray Escape while idle ran finishStreaming with no target message,
         // which cancels the plan and blocks every in-progress todo.

@@ -693,9 +693,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     ? pick("快速", "Fast")
     : serviceTier === "flex"
       ? "Flex"
-      : serviceTier === "priority"
-        ? pick("优先", "Priority")
-        : "";
+      : "";
   const closeModelMenu = () => {
     setModelOpen(false);
     queueMicrotask(() => dropdownRef.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true }));
@@ -1183,7 +1181,6 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
                     { id: "" as ServiceTierValue, label: pick("默认", "Default") },
                     { id: "fast" as ServiceTierValue, label: pick("快速", "Fast") },
                     { id: "flex" as ServiceTierValue, label: "Flex" },
-                    { id: "priority" as ServiceTierValue, label: pick("优先", "Priority") },
                   ]).map((option) => (
                     <button
                       key={option.id || "default"}
@@ -1321,7 +1318,6 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
                       { id: "" as ServiceTierValue, label: pick("默认", "Default") },
                       { id: "fast" as ServiceTierValue, label: pick("快速", "Fast") },
                       { id: "flex" as ServiceTierValue, label: "Flex" },
-                      { id: "priority" as ServiceTierValue, label: pick("优先", "Priority") },
                     ]).map((option) => (
                       <button
                         key={option.id || "default"}

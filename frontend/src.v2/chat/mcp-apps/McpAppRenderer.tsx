@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { Maximize2 } from "../../lib/icons";
+import { Maximize2, Minimize2, RotateCw } from "../../lib/icons";
+import { useI18n } from "../../i18n";
 import { desktop, isDesktop, openExternal } from "../../desktop/runtime";
 import { showConfirm } from "../../overlays/DialogService";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
-import { attachMcpAppOverlayAnchor, ensureMcpAppGlobalHost } from "./app-container";
+import { attachMcpAppOverlayAnchor, ensureMcpAppGlobalHost, hideOverlayHost } from "./app-container";
 import { AppFrameTransport, AppWebviewTransport, appHostContext, appHostRequest, createAppBridge, type McpAppView, type McpAppWebview } from "./app-host";
 import "./mcp-apps.css";
+
+const MCP_APP_TEARDOWN_TIMEOUT_MS = 500;
 
 export interface McpAppRendererProps {
   app: McpAppReceipt;
@@ -18,11 +21,15 @@ export interface McpAppRendererProps {
   /** Called only after the human accepts the visible follow-up preview. */
   onFollowUpMessage?: (text: string) => Promise<boolean>;
   onHostReady?: (host: HTMLDivElement | null, parking: HTMLDivElement | null) => void;
+  reloadNonce?: number;
+  onStateChange?: (state: { loading: boolean; error?: string; closed: boolean }) => void;
   fallback?: ReactNode;
 }
 
 export function McpAppRenderer(props: McpAppRendererProps) {
-  const { app, conversationId, fullscreenContainer = null, inlineContainer = null } = props;
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const { app, conversationId, fullscreenContainer = null, inlineContainer = null, reloadNonce = 0 } = props;
   const latest = useRef(props); latest.current = props;
   const inline = useRef<HTMLDivElement>(null);
   const live = useRef<{ host: HTMLDivElement; frame: HTMLIFrameElement | McpAppWebview; bridge: AppBridge; view: McpAppView; sandboxId?: string }>();
@@ -32,6 +39,15 @@ export function McpAppRenderer(props: McpAppRendererProps) {
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [closed, setClosed] = useState(false);
+  const [localReloadNonce, setLocalReloadNonce] = useState(0);
+  const effectiveReloadNonce = reloadNonce + localReloadNonce;
+  const handleReload = () => {
+    setLocalReloadNonce(value => value + 1);
+  };
+
+  useEffect(() => {
+    latest.current.onStateChange?.({ loading, error, closed });
+  }, [loading, error, closed]);
 
   const syncHostContext = (sizeOverride?: { width: number; height: number }) => {
     const current = live.current;
@@ -70,23 +86,47 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       if (!disposed) { setError(reason instanceof Error ? reason.message : String(reason)); setLoading(false); }
     };
     const updateContext = () => syncHostContext();
-    const close = () => closePromise ||= (async () => {
-      if (!active) {
-        if (pendingSandboxId) await desktop()!.mcpAppSandbox.release(pendingSandboxId);
-        if (pendingView) await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: pendingView.viewId });
-        return;
+    const close = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
       }
-      if (timer) clearTimeout(timer);
       theme?.disconnect();
-      try { await active.bridge.teardownResource({}, { timeout: 30_000 }); }
-      finally {
-        live.current = undefined;
-        await active.bridge.close();
+      theme = undefined;
+      if (active) {
+        // Hide and detach the body-level overlay synchronously so an unresponsive
+        // guest can never keep intercepting pointer events across thread/panel closes.
+        hideOverlayHost(active.host);
         active.host.remove();
-        if (active.sandboxId) await desktop()!.mcpAppSandbox.release(active.sandboxId);
-        await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: active.view.viewId });
+        if (live.current === active) live.current = undefined;
       }
-    })();
+      return closePromise ||= (async () => {
+        if (!active) {
+          if (pendingSandboxId) await desktop()!.mcpAppSandbox.release(pendingSandboxId).catch(() => {});
+          if (pendingView) await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: pendingView.viewId }).catch(() => {});
+          return;
+        }
+        const closingActive = active;
+        let teardownTimeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.resolve()
+              .then(() => closingActive.bridge.teardownResource({}, { timeout: MCP_APP_TEARDOWN_TIMEOUT_MS }))
+              .catch(() => {}),
+            new Promise<void>(resolve => {
+              teardownTimeout = setTimeout(resolve, MCP_APP_TEARDOWN_TIMEOUT_MS);
+            }),
+          ]);
+        } finally {
+          if (teardownTimeout) clearTimeout(teardownTimeout);
+          if (live.current === closingActive) live.current = undefined;
+          await Promise.resolve().then(() => closingActive.bridge.close()).catch(() => {});
+          closingActive.host.remove();
+          if (closingActive.sandboxId) await desktop()!.mcpAppSandbox.release(closingActive.sandboxId).catch(() => {});
+          await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: closingActive.view.viewId }).catch(() => {});
+        }
+      })();
+    };
     lastContextSignature.current = "";
     setReadyHost(null); setInlineHeight(320);
     setError(undefined); setLoading(true); setClosed(false);
@@ -156,7 +196,11 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       bridge.onopenlink = async ({ url }) => {
         const parsed = new URL(url);
         if (parsed.protocol !== "https:") return { isError: true };
-        const accepted = await showConfirm({ title: app.title, message: `打开此链接？\n${url}`, confirmLabel: "打开" });
+        const accepted = await showConfirm({
+          title: app.title,
+          message: isEn ? `Open this link?\n${url}` : `打开此链接？\n${url}`,
+          confirmLabel: isEn ? "Open" : "打开",
+        });
         if (!accepted) return { isError: true };
         if (isDesktop()) return { isError: !(await openExternal(url)) };
         return { isError: !window.open(url, "_blank", "noopener,noreferrer") };
@@ -164,11 +208,15 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       bridge.onmessage = async ({ content }) => {
         if (view.readOnly || !latest.current.onFollowUpMessage || content.some(block => block.type !== "text")) return { isError: true };
         const text = content.map(block => block.type === "text" ? block.text : "").join("\n");
-        if (!await showConfirm({ title: app.title, message: text, confirmLabel: "发送消息" })) return { isError: true };
+        if (!await showConfirm({ title: app.title, message: text, confirmLabel: isEn ? "Send message" : "发送消息" })) return { isError: true };
         return { isError: !await latest.current.onFollowUpMessage(text) };
       };
       bridge.ondownloadfile = async ({ contents }) => {
-        if (!await showConfirm({ title: app.title, message: "允许此 App 下载文件？", confirmLabel: "下载" })) return { isError: true };
+        if (!await showConfirm({
+          title: app.title,
+          message: isEn ? "Allow this App to download files?" : "允许此 App 下载文件？",
+          confirmLabel: isEn ? "Download" : "下载",
+        })) return { isError: true };
         for (const item of contents) {
           const resources = item.type === "resource" ? [item.resource] : (await appHostRequest<{ contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }> }>(app.id, "request", {
             conversation_id: conversationId, view_id: view.viewId, method: "resources/read", params: { uri: item.uri },
@@ -199,7 +247,7 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       disposed = true; latest.current.onHostReady?.(null, null);
       live.current = undefined; void close().catch(reason => console.error("MCP App teardown", reason));
     };
-  }, [app.id, conversationId]);
+  }, [app.id, conversationId, effectiveReloadNonce]);
 
   useLayoutEffect(() => {
     const current = live.current;
@@ -215,13 +263,91 @@ export function McpAppRenderer(props: McpAppRendererProps) {
     return detach;
   }, [readyHost, fullscreenContainer, inlineContainer, error, closed, inlineHeight]);
 
+  const showHeader = !closed && !error && (!loading || Boolean(props.onDisplayModeChange));
+
   return <div className="mc-mcp-app" data-app-id={app.id}>
-    {loading && !closed && <div className="mc-mcp-app-status">正在加载 {app.title}…</div>}
-    {error && <div className="mc-mcp-app-status">{app.title} 无法显示：{error}</div>}
+    {loading && !closed && !error && (
+      <div className="mc-mcp-app-status">
+        {isEn ? `Loading ${app.title}…` : `正在加载 ${app.title}…`}
+      </div>
+    )}
+    {error && (
+      <div className="mc-mcp-app-status mc-mcp-app-status-error" role="alert">
+        <span>{isEn ? `${app.title} could not be displayed: ${error}` : `${app.title} 无法显示：${error}`}</span>
+        <div className="mc-mcp-app-status-actions">
+          <button
+            type="button"
+            className="mc-mcp-app-action-btn"
+            onClick={handleReload}
+          >
+            <RotateCw size={13} aria-hidden="true" />
+            <span>{isEn ? "Try again" : "重试"}</span>
+          </button>
+          {fullscreenContainer && props.onDisplayModeChange && (
+            <button
+              type="button"
+              className="mc-mcp-app-action-btn"
+              onClick={() => props.onDisplayModeChange?.("inline", app)}
+            >
+              <Minimize2 size={13} aria-hidden="true" />
+              <span>{isEn ? "Return inline" : "切回内联"}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    )}
+    {closed && !error && (
+      <div className="mc-mcp-app-status mc-mcp-app-status-error">
+        <span>{isEn ? `${app.title} was closed.` : `${app.title} 已关闭。`}</span>
+        <div className="mc-mcp-app-status-actions">
+          <button
+            type="button"
+            className="mc-mcp-app-action-btn"
+            onClick={handleReload}
+          >
+            <RotateCw size={13} aria-hidden="true" />
+            <span>{isEn ? "Reload" : "重新加载"}</span>
+          </button>
+        </div>
+      </div>
+    )}
     {error && props.fallback}
-    {!closed && !error && (!loading || (!fullscreenContainer && props.onDisplayModeChange)) && <div className="mc-mcp-app-header">
+    {showHeader && <div className="mc-mcp-app-header">
       {!loading ? <div className="mc-mcp-app-attribution">{app.server} · {app.title}</div> : <span />}
-      {!fullscreenContainer && props.onDisplayModeChange && <button type="button" className="mc-mcp-app-expand" title="在侧面板打开" aria-label={`在侧面板打开 ${app.title}`} onClick={() => props.onDisplayModeChange?.("fullscreen", app)}><Maximize2 size={14} /></button>}
+      <div className="mc-mcp-app-header-actions">
+        <button
+          type="button"
+          className="mc-mcp-app-expand"
+          title={isEn ? "Reload" : "重新加载"}
+          aria-label={isEn ? `Reload ${app.title}` : `重新加载 ${app.title}`}
+          onClick={handleReload}
+        >
+          <RotateCw size={14} aria-hidden="true" />
+        </button>
+        {props.onDisplayModeChange && (
+          fullscreenContainer ? (
+            <button
+              type="button"
+              className="mc-mcp-app-expand"
+              title={isEn ? "Return to inline" : "切回内联"}
+              aria-label={isEn ? `Return ${app.title} to inline` : `切回内联 ${app.title}`}
+              onClick={() => props.onDisplayModeChange?.("inline", app)}
+            >
+              <Minimize2 size={14} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="mc-mcp-app-expand"
+              title={isEn ? "Open in side panel" : "在侧面板打开"}
+              aria-label={isEn ? `Open ${app.title} in side panel` : `在侧面板打开 ${app.title}`}
+              onClick={() => props.onDisplayModeChange?.("fullscreen", app)}
+            >
+              <Maximize2 size={14} aria-hidden="true" />
+            </button>
+          )
+        )}
+      </div>
     </div>}
     <div ref={inline} className="mc-mcp-app-inline" style={{ height: `${inlineHeight}px` }} hidden={Boolean(error) || closed || Boolean(fullscreenContainer)} />
   </div>;

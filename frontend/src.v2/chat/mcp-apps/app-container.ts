@@ -25,7 +25,7 @@ export function ensureMcpAppGlobalHost(doc: Document = document): HTMLDivElement
   return host;
 }
 
-function hideOverlayHost(host: HTMLElement) {
+export function hideOverlayHost(host: HTMLElement) {
   host.style.visibility = "hidden";
   host.style.pointerEvents = "none";
   host.style.clipPath = "inset(100%)";
@@ -197,5 +197,6 @@ export function attachMcpAppOverlayAnchor(
     sidebar?.removeEventListener("transitioncancel", onTransitionDone);
     win.removeEventListener("resize", sync);
     win.removeEventListener("scroll", sync, true);
+    hideOverlayHost(host);
   };
 }

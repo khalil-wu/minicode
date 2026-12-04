@@ -386,4 +386,16 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
     expect(send).not.toHaveBeenCalled();
     expect(awaitResult).not.toHaveBeenCalled();
   });
+
+  it("hides header history back/forward navigation controls while Settings is open in native titlebar mode", () => {
+    useAppStore.setState({ settingsOpen: false });
+    render(header({ nativeTitlebar: true }));
+    expect(screen.getByRole("button", { name: "后退" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "前进" })).toBeTruthy();
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    expect(screen.queryByRole("button", { name: "后退" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "前进" })).toBeNull();
+    act(() => useAppStore.setState({ settingsOpen: false }));
+    expect(screen.getByRole("button", { name: "后退" })).toBeTruthy();
+  });
 });

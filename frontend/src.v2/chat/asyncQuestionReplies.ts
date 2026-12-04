@@ -23,23 +23,41 @@ export interface AsyncQuestionResolutionState {
   allQuestionsResolved: boolean;
 }
 
-const REPLY_FRAME_RE = /<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>/g;
-
 export function buildAsyncQuestionItemId(itemId: string, index: number): string {
   return JSON.stringify(["request_user_input_async", itemId, index]);
 }
 
 export function parseAsyncQuestionReplyFrames(rawText: string): ParsedAsyncQuestionReply[] {
-  if (!rawText || !rawText.includes(ASYNC_QUESTION_REPLY_OPEN)) return [];
+  if (!rawText) return [];
+  const trimmed = rawText.trim();
+  // Codex uHDr.Y8 strict full-frame anchoring: only parse messages whose entire
+  // payload consists of <send_user_message_question_reply>...</send_user_message_question_reply>
+  // frame(s), never arbitrary substrings mentioned inside ordinary chat prose.
+  if (!trimmed.startsWith(ASYNC_QUESTION_REPLY_OPEN) || !trimmed.endsWith(ASYNC_QUESTION_REPLY_CLOSE)) {
+    return [];
+  }
+
   const results: ParsedAsyncQuestionReply[] = [];
-  REPLY_FRAME_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = REPLY_FRAME_RE.exec(rawText)) !== null) {
+  let cursor = 0;
+  while (cursor < trimmed.length) {
+    while (cursor < trimmed.length && /\s/.test(trimmed[cursor])) cursor += 1;
+    if (cursor >= trimmed.length) break;
+    if (!trimmed.startsWith(ASYNC_QUESTION_REPLY_OPEN, cursor)) {
+      return [];
+    }
+    const bodyStart = cursor + ASYNC_QUESTION_REPLY_OPEN.length;
+    const closeIndex = trimmed.indexOf(ASYNC_QUESTION_REPLY_CLOSE, bodyStart);
+    if (closeIndex < 0) return [];
+    const body = trimmed.slice(bodyStart, closeIndex).trim();
+    cursor = closeIndex + ASYNC_QUESTION_REPLY_CLOSE.length;
     try {
-      const parsed = JSON.parse(match[1]);
-      if (!Array.isArray(parsed)) continue;
-      for (const entry of parsed) {
-        if (!entry || typeof entry !== "object") continue;
+      const parsed: unknown = JSON.parse(body);
+      const entries = Array.isArray(parsed)
+        ? parsed
+        : (parsed && typeof parsed === "object" ? [parsed] : null);
+      if (!entries || entries.length === 0) return [];
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
         const record = entry as Record<string, unknown>;
         const questionItemId = typeof record.questionItemId === "string" ? record.questionItemId.trim() : "";
         const answer = typeof record.answer === "string" ? record.answer : "";
@@ -49,7 +67,7 @@ export function parseAsyncQuestionReplyFrames(rawText: string): ParsedAsyncQuest
         }
       }
     } catch {
-      // Ignore malformed JSON frames
+      return [];
     }
   }
   return results;
@@ -129,10 +147,11 @@ export function resolveAsyncQuestionState(
           if (isSending) sendingQuestionIds.add(qId);
           else if (isAccepted) answeredByQuestionId[qId] = legacyMatches[qId];
         }
+      } else if (questions.length === 1 && (msg.content || "").trim()) {
+        if (isSending) sendingQuestionIds.add(questionIds[0]);
+        else if (isAccepted) answeredByQuestionId[questionIds[0]] = (msg.content || "").trim();
       } else if (isSending) {
         for (const qId of questionIds) sendingQuestionIds.add(qId);
-      } else if (isAccepted) {
-        for (const qId of questionIds) answeredByQuestionId[qId] = msg.content || "";
       }
     }
   }

@@ -421,19 +421,102 @@ const appendBoundedOutput = (current: string | undefined, chunk: string): string
 const staleTurnEventKeys = new Set<string>();
 const MAX_STALE_TURN_EVENT_KEYS = 256;
 const latestResumeEventSeqs = new Map<string, number>();
+const latestResumeEventSeqByMessage = new Map<string, number>();
+const latestLiveStreamEventSeqs = new Map<string, number>();
 const MAX_RESUME_EVENT_SEQ_KEYS = 256;
 
 const turnEventKey = (conversationId?: string, messageId?: string) =>
   `${conversationId?.trim() || "__unowned__"}:${messageId?.trim() || ""}`;
 
-const rememberResumeEventSeq = (key: string, eventSeq: number) => {
-  if (latestResumeEventSeqs.has(key)) latestResumeEventSeqs.delete(key);
-  latestResumeEventSeqs.set(key, eventSeq);
-  while (latestResumeEventSeqs.size > MAX_RESUME_EVENT_SEQ_KEYS) {
-    const oldest = latestResumeEventSeqs.keys().next().value;
+const rememberBoundedSeq = (target: Map<string, number>, key: string, eventSeq: number) => {
+  const existing = target.get(key);
+  const next = existing !== undefined ? Math.max(existing, eventSeq) : eventSeq;
+  if (target.has(key)) target.delete(key);
+  target.set(key, next);
+  while (target.size > MAX_RESUME_EVENT_SEQ_KEYS) {
+    const oldest = target.keys().next().value;
     if (typeof oldest !== "string") break;
-    latestResumeEventSeqs.delete(oldest);
+    target.delete(oldest);
   }
+};
+
+const rememberResumeEventSeq = (key: string, eventSeq: number, messageKey?: string) => {
+  rememberBoundedSeq(latestResumeEventSeqs, key, eventSeq);
+  if (messageKey) rememberBoundedSeq(latestResumeEventSeqByMessage, messageKey, eventSeq);
+};
+
+const rememberLiveStreamEventSeq = (key: string, eventSeq: number, messageKey?: string) => {
+  rememberBoundedSeq(latestLiveStreamEventSeqs, key, eventSeq);
+  if (messageKey) rememberBoundedSeq(latestLiveStreamEventSeqs, messageKey, eventSeq);
+};
+
+const extractSourceEventSeq = (event: ServerEvent): number | undefined => {
+  const raw = (event as { source_event_seq?: unknown }).source_event_seq;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
+};
+
+const extractStructuredMemoryCitation = (candidate: unknown): Record<string, unknown> | null => {
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+  const record = candidate as Record<string, unknown>;
+  const hasEntries = Array.isArray(record.entries) && record.entries.length > 0;
+  const hasRollouts = (Array.isArray(record.rollout_ids) && record.rollout_ids.length > 0)
+    || (Array.isArray(record.rolloutIds) && record.rolloutIds.length > 0);
+  return hasEntries || hasRollouts ? record : null;
+};
+
+const attachMemoryCitationToMessage = (
+  conversationId: string | undefined,
+  messageId: string | undefined,
+  rawMemoryCitation: unknown,
+): void => {
+  const memoryCitation = extractStructuredMemoryCitation(rawMemoryCitation);
+  if (!memoryCitation) return;
+  const owner = conversationId?.trim();
+  const targetId = messageId?.trim();
+  const patchList = (list: ChatMessage[]): ChatMessage[] => {
+    let idx = -1;
+    if (targetId) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].id === targetId) { idx = i; break; }
+      }
+    }
+    if (idx < 0) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].role === "assistant") { idx = i; break; }
+      }
+    }
+    if (idx < 0) return list;
+    const next = [...list];
+    next[idx] = {
+      ...next[idx],
+      ...({ memory_citation: memoryCitation } as Record<string, unknown>),
+    } as ChatMessage;
+    return next;
+  };
+  useAppStore.setState((state) => {
+    if (owner && state.sideChats[owner]) {
+      const side = state.sideChats[owner];
+      const patched = patchList(side.messages);
+      if (patched === side.messages) return {};
+      return {
+        sideChats: {
+          ...state.sideChats,
+          [owner]: { ...side, messages: patched },
+        },
+      };
+    }
+    const patchActive = !owner || state.conversationId === owner;
+    const nextMessages = patchActive ? patchList(state.messages) : state.messages;
+    const existingScoped = owner ? state.conversationMessages[owner] : undefined;
+    const nextScoped = existingScoped ? patchList(existingScoped) : undefined;
+    if (nextMessages === state.messages && nextScoped === existingScoped) return {};
+    return {
+      ...(nextMessages !== state.messages ? { messages: nextMessages } : {}),
+      ...(owner && nextScoped && nextScoped !== existingScoped
+        ? { conversationMessages: { ...state.conversationMessages, [owner]: nextScoped } }
+        : {}),
+    };
+  });
 };
 
 const streamResumeRejectionReason = (
@@ -497,9 +580,12 @@ const streamResumeRejectionReason = (
 
   const eventSeq = Number(event.event_seq);
   if (Number.isSafeInteger(eventSeq) && eventSeq >= 0) {
-    const key = `${turnEventKey(owner, targetMessageId)}:${incomingTurnId}`;
+    const messageKey = turnEventKey(owner, targetMessageId);
+    const key = `${messageKey}:${incomingTurnId}`;
     const previous = latestResumeEventSeqs.get(key);
-    if (previous !== undefined && eventSeq <= previous) return "stale_event_seq";
+    if (previous !== undefined && eventSeq < previous) return "stale_event_seq";
+    const previousLive = latestLiveStreamEventSeqs.get(key) ?? latestLiveStreamEventSeqs.get(messageKey);
+    if (previousLive !== undefined && eventSeq < previousLive) return "stale_event_seq";
   }
   return undefined;
 };
@@ -849,6 +935,12 @@ const applyChatStreamEvent = (
             })),
             messageId,
           );
+        }
+        const itemMemoryCitation = (ev as unknown as { memory_citation?: unknown }).memory_citation
+          ?? (ev.item as unknown as { memory_citation?: unknown })?.memory_citation
+          ?? (ev.provider_raw as Record<string, unknown> | undefined)?.memory_citation;
+        if (itemMemoryCitation !== undefined) {
+          attachMemoryCitationToMessage(conversationId, messageId, itemMemoryCitation);
         }
       } else if (ev.item?.type === "context_compaction") {
         s.appendProcessItem({ id: ev.item.id!, itemKind: "context_compaction", content: "", source: ev.item.source,
@@ -1409,9 +1501,15 @@ const applyChatStreamEvent = (
         Number.isFinite(durationMs) ? durationMs : undefined,
         String((e as unknown as { reason?: unknown }).reason || "").trim() || undefined,
       );
+      const doneMemoryCitation = (e as unknown as { memory_citation?: unknown }).memory_citation
+        ?? (providerRaw as Record<string, unknown> | undefined)?.memory_citation;
+      if (doneMemoryCitation !== undefined) {
+        attachMemoryCitationToMessage(conversationId, terminalMessageId || messageId, doneMemoryCitation);
+      }
       if (metadataOnly) return true;
-      // DONE settles the original turn's prompts, including after reconnect.
-      if (!replayed) {
+      // DONE settles the original turn's prompts, including replayed terminal
+      // receipts after reconnect so resolved/cancelled prompts cannot stay stuck.
+      {
         const latest = useAppStore.getState();
         const owner = { conversationId, ...(turnId ? { turnId } : {}), ...(messageId ? { messageId } : {}),
           ...((e as { task_id?: string }).task_id ? { taskId: (e as { task_id?: string }).task_id } : {}) };
@@ -1634,9 +1732,11 @@ const applyChatStreamEvent = (
       s.resumeStreaming(resumeConversationId, toolStates, messageId, ev.turn_id, snapshotBlocks, ev.started_at);
       const eventSeq = Number(ev.event_seq);
       if (Number.isSafeInteger(eventSeq) && eventSeq >= 0) {
+        const messageKey = turnEventKey(resumeConversationId, messageId);
         rememberResumeEventSeq(
-          `${turnEventKey(resumeConversationId, messageId)}:${String(ev.turn_id || "").trim()}`,
+          `${messageKey}:${String(ev.turn_id || "").trim()}`,
           eventSeq,
+          messageKey,
         );
       }
       return true;
@@ -1664,7 +1764,12 @@ type ResumePages = {
 };
 const pendingResumePages = new Map<string, ResumePages>();
 
-export const resetStreamResumePages = () => pendingResumePages.clear();
+export const resetStreamResumePages = () => {
+  pendingResumePages.clear();
+  latestResumeEventSeqs.clear();
+  latestResumeEventSeqByMessage.clear();
+  latestLiveStreamEventSeqs.clear();
+};
 
 export const handleChatStreamEvent = (
   event: ServerEvent,
@@ -1686,7 +1791,22 @@ export const handleChatStreamEvent = (
       pending.liveEvents.push(event);
       return true;
     }
-    return applyChatStreamEvent(event, conversationId, handlers);
+    const sourceSeq = extractSourceEventSeq(event);
+    const turnId = eventTurnId(event);
+    if (sourceSeq !== undefined && CHAT_SCOPED_EVENT_TYPES.has(event.type)) {
+      const turnScopedKey = `${key}:${turnId}`;
+      const resumeSeq = turnId
+        ? latestResumeEventSeqs.get(turnScopedKey)
+        : (latestResumeEventSeqs.get(turnScopedKey) ?? latestResumeEventSeqByMessage.get(key));
+      if (resumeSeq !== undefined && sourceSeq <= resumeSeq) {
+        return true;
+      }
+    }
+    const applied = applyChatStreamEvent(event, conversationId, handlers);
+    if (applied && sourceSeq !== undefined && CHAT_SCOPED_EVENT_TYPES.has(event.type)) {
+      rememberLiveStreamEventSeq(`${key}:${turnId}`, sourceSeq, key);
+    }
+    return applied;
   }
   if (!event.snapshot_id) return applyChatStreamEvent(event, conversationId, handlers);
   if (event.snapshot_part === 0) {
@@ -1712,9 +1832,12 @@ export const handleChatStreamEvent = (
   pendingResumePages.delete(key);
   if (!applyChatStreamEvent(pending.snapshot as ServerEvent, owner, handlers)) return false;
   for (const liveEvent of pending.liveEvents) {
-    const sourceSeq = (liveEvent as { source_event_seq?: number }).source_event_seq;
+    const sourceSeq = extractSourceEventSeq(liveEvent);
     if (sourceSeq !== undefined && sourceSeq <= (pending.snapshot.event_seq ?? -1)) continue;
     if (!applyChatStreamEvent(liveEvent, owner, handlers)) return false;
+    if (sourceSeq !== undefined && CHAT_SCOPED_EVENT_TYPES.has(liveEvent.type)) {
+      rememberLiveStreamEventSeq(`${key}:${eventTurnId(liveEvent)}`, sourceSeq, key);
+    }
   }
   return true;
 };

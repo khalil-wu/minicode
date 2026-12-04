@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "../i18n";
+import { Copy, ListEnd, Trash2 } from "../lib/icons";
+import { SelectMenu } from "../components/SelectMenu";
 import { pushToast } from "../overlays/ToastContainer";
 import {
   clearOutputChannel,
@@ -69,18 +71,19 @@ export function OutputChannelPanel() {
   return (
     <div className="mc-output-panel">
       <div className="mc-output-toolbar">
-        <select
+        <SelectMenu
           className="mc-output-select"
-          aria-label={tr("选择输出通道")}
+          popoverClassName="mc-editor-select-popover"
+          ariaLabel={tr("选择输出通道")}
           value={channel}
-          onChange={(event) => setChannel(event.target.value as OutputChannelId)}
+          onValueChange={(value) => setChannel(value as OutputChannelId)}
         >
           {OUTPUT_CHANNELS.map((id) => (
             <option key={id} value={id}>
               {id} ({counts[id]})
             </option>
           ))}
-        </select>
+        </SelectMenu>
         <input
           type="search"
           className="mc-output-filter"
@@ -91,27 +94,33 @@ export function OutputChannelPanel() {
         />
         <button
           type="button"
-          className="mc-output-action"
+          className="mc-icon-button mc-icon-button-compact mc-output-icon-action"
+          aria-label={tr("自动滚动")}
+          title={tr("自动滚动")}
           aria-pressed={autoScroll}
           onClick={() => setAutoScroll((value) => !value)}
         >
-          {tr("自动滚动")}
+          <ListEnd size={13} aria-hidden="true" />
         </button>
         <button
           type="button"
-          className="mc-output-action"
+          className="mc-icon-button mc-icon-button-compact mc-output-icon-action"
+          aria-label={tr("复制日志")}
+          title={tr("复制日志")}
           disabled={visibleEntries.length === 0}
           onClick={handleCopy}
         >
-          {tr("复制日志")}
+          <Copy size={13} aria-hidden="true" />
         </button>
         <button
           type="button"
-          className="mc-output-action"
+          className="mc-icon-button mc-icon-button-compact mc-output-icon-action"
+          aria-label={tr("清空当前输出")}
+          title={tr("清空当前输出")}
           disabled={entries.length === 0}
           onClick={() => clearOutputChannel(channel)}
         >
-          {tr("清空当前输出")}
+          <Trash2 size={13} aria-hidden="true" />
         </button>
       </div>
       <div ref={listRef} className="mc-output-list" role="log" aria-live="off">

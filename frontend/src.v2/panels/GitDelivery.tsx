@@ -263,7 +263,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
       } else if (action === "rebase_start" || action === "rebase_abort") {
         setRebaseTarget("");
       }
-      if (historyOpen && (action === "commit" || action === "tag_create" || action === "cherry_pick" || action === "reset" || action.startsWith("rebase_"))) {
+      if (historyOpen && (action === "commit" || action === "tag_create" || action === "cherry_pick" || action === "cherry_pick_continue" || action === "reset" || action.startsWith("rebase_"))) {
         void loadHistory(0, false);
       }
       setRevision((value) => value + 1); onChanged();

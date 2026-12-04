@@ -196,7 +196,7 @@ it("keeps per-event expansion and opens only the registered hook target", async 
   expect(within(firstEvent).getByText(hook.command)).toBeTruthy();
   expect(within(secondEvent).getByText("echo after")).toBeTruthy();
   fireEvent.click(within(firstEvent).getByRole("button", { name: "打开配置文件" }));
-  expect(mocks.openTarget).toHaveBeenCalledWith({ kind: "hook", hookKey: hook.key });
+  expect(mocks.openTarget).toHaveBeenCalledWith({ kind: "hook", hookKey: hook.key, hostId: "local" });
   expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
 });
 
@@ -284,5 +284,60 @@ it("scopes hook load warnings and errors into source rows, collapsible detail ba
   fireEvent.click(refresh());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await screen.findByText("未找到钩子")).toBeTruthy();
+});
+
+it("clears stale host snapshot on host switch, blocks cross-host late writes, and passes hostId when opening hook config", async () => {
+  const { useSettingsHostStore } = await import("../hooks/useSettingsHost");
+  const remoteHost = { id: "ssh:dev-box", displayName: "Dev Box", kind: "ssh" as const };
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHook = { ...hook, key: "remote:pre_tool_use:0", command: "python remote_hook.py", source_path: "/srv/remote/hooks.json" };
+  let resolveLocalWrite!: (value: unknown) => void;
+  let resolveRemoteRead!: (value: unknown) => void;
+  const settingsReq = vi.fn((hostId: string, action: string) => {
+    if (hostId === "local" && action === "read-hooks") return Promise.resolve(snapshot(true));
+    if (hostId === "local" && action === "update-hooks") return new Promise(resolve => { resolveLocalWrite = resolve; });
+    if (hostId === "ssh:dev-box" && action === "read-hooks") return new Promise(resolve => { resolveRemoteRead = resolve; });
+    return Promise.resolve({ hooks: [], warnings: [] });
+  });
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      settings: {
+        listHosts: async () => [localHost, remoteHost],
+        request: settingsReq,
+        openTarget: mocks.openTarget,
+      },
+    } as never,
+  };
+  useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
+  try {
+    render(<HooksTab />);
+    await openSource();
+    // Trigger an in-flight write on local host, then switch to remote host before it settles.
+    fireEvent.click(toggle());
+    expect(settingsReq).toHaveBeenCalledWith("local", "update-hooks", expect.any(Object));
+
+    act(() => useSettingsHostStore.getState().selectHost("ssh:dev-box"));
+    // Old local dialog and source rows disappear immediately while remote is loading.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "用户配置", exact: true })).toBeNull();
+    expect(screen.getByTestId("hooks-remote-host-banner")).toBeTruthy();
+
+    // Settling the obsolete local write must NOT pollute the remote host view.
+    await act(async () => resolveLocalWrite(snapshot(false)));
+    expect(screen.queryByRole("button", { name: "用户配置", exact: true })).toBeNull();
+
+    // Settling the remote read displays only the remote hook and passes hostId when opening config.
+    await act(async () => resolveRemoteRead({ hooks: [remoteHook], warnings: [] }));
+    const remoteDialog = await openSource("用户配置");
+    mocks.openTarget.mockRejectedValueOnce(new Error("Remote settings paths cannot be opened by the local file manager."));
+    fireEvent.click(within(remoteDialog).getByRole("button", { name: "打开配置文件" }));
+    expect(mocks.openTarget).toHaveBeenCalledWith({ kind: "hook", hookKey: remoteHook.key, hostId: "ssh:dev-box" });
+    expect((await within(remoteDialog).findByRole("alert")).textContent).toContain("远程主机");
+  } finally {
+    cleanup();
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+    useSettingsHostStore.setState({ hosts: [localHost], selectedHostId: "local", error: "" });
+  }
 });
 

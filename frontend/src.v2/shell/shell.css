@@ -23,15 +23,15 @@
    ════════════════════════════════════════════════════════ */
 
 :root {
-  --desktop-rail-width: 52px;
+  --desktop-rail-width: 44px;
   --height-toolbar: 46px;
-  --height-toolbar-sm: 44px;
+  --height-toolbar-sm: 36px;
   --height-toolbar-pane: 40px;
-  --sidebar-navigation-header-height: 52px;
+  --sidebar-navigation-header-height: var(--height-toolbar);
   --app-shell-header-height: var(--height-toolbar);
   /* The chat toolbar and the right panel header share one height so their
      bottom borders land on the same line across the divider. */
-  --chat-toolbar-height: 70px;
+  --chat-toolbar-height: var(--height-toolbar);
   --shell-page-inset-top: 0px;
   --shell-page-inset-end: 0px;
   --shell-page-inset-bottom: 0px;
@@ -62,11 +62,11 @@
 }
 
 :root:has(.mc-desktop-shell[data-native-titlebar="true"]) {
-  --header-height: 44px;
-  --shell-page-inset-end: 4px;
-  --shell-page-inset-bottom: 4px;
-  --shell-page-radius: 12px;
-  --shell-page-shadow: 0 0 0 0.5px light-dark(rgb(from var(--border-strong) r g b / 0.04), rgb(from var(--border-strong) r g b / 0.06)), 0 4px 16px #0000000d;
+  --header-height: 46px;
+  --shell-page-inset-end: 0px;
+  --shell-page-inset-bottom: 0px;
+  --shell-page-radius: 0px;
+  --shell-page-shadow: none;
 }
 
 .mc-desktop-shell[data-native-titlebar="true"] {
@@ -169,7 +169,7 @@ html[data-theme="dark"] #root {
 .mc-main-surface[data-home="true"] .workbench-empty-brand {
   gap: 28px;
 }
-.mc-main-surface[data-home="true"] .chat-pane {
+html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .chat-pane {
   --mc-chat-width: 748px;
   --chat-composer-axis-width: min(748px, calc(100% - 32px));
 }
@@ -195,7 +195,28 @@ html[data-theme="dark"] #root {
 .mc-workbench-task-actions { display: flex; align-items: center; gap: 5px; margin-left: 4px; }
 .mc-desktop-body { display: flex; flex: 1; min-height: 0; min-width: 0; padding: 0; }
 .mc-desktop-workspace { margin: var(--shell-page-inset-top) var(--shell-page-inset-end) var(--shell-page-inset-bottom) 0; border: 0; border-radius: var(--shell-page-radius); background: var(--native-workspace-background, var(--surface-base)); }
-.mc-desktop-shell[data-native-titlebar="true"] .mc-desktop-workspace { box-shadow: var(--shell-page-shadow); }
+.mc-desktop-shell[data-native-titlebar="true"] > .mc-header { position: absolute; inset: 0 0 auto 0; z-index: var(--z-header); }
+.mc-desktop-shell[data-native-titlebar="true"] > .mc-connection-banner { margin-top: var(--header-height); }
+.mc-desktop-shell[data-native-titlebar="true"] .mc-navigation-rail { padding-top: calc(var(--header-height) + 4px); }
+.mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left:not([data-embedded="true"]) { padding-top: var(--header-height); }
+.mc-desktop-shell[data-native-titlebar="true"] .scheduled-tasks-page { padding-top: var(--header-height); box-sizing: border-box; }
+.mc-desktop-shell[data-native-titlebar="true"] .workbench-stage { background: var(--surface-base); }
+.mc-desktop-shell[data-native-titlebar="true"] .workbench-stage[data-app-shell-main-divider="true"] { border-top-left-radius: 10px; }
+.mc-desktop-shell[data-native-titlebar="true"] .workbench-stage:not(:has(.mc-main-surface[data-home="true"])),
+.mc-desktop-shell[data-native-titlebar="true"]:has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty)) .workbench-stage {
+  padding-top: var(--header-height);
+  box-sizing: border-box;
+}
+.mc-desktop-shell[data-native-titlebar="true"]:has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty)) .workbench-stage::before {
+  content: "";
+  position: absolute;
+  inset: var(--header-height) 0 auto 0;
+  height: 0.5px;
+  background: var(--border-subtle);
+  pointer-events: none;
+  z-index: 2;
+}
+.mc-desktop-shell[data-native-titlebar="true"] .mc-desktop-workspace { box-shadow: none; }
 .workbench-stage { border-top-left-radius: 0; }
 .workbench-stage[data-app-shell-main-divider="true"] { border-inline-start: 0.5px solid var(--border-subtle); }
 .mc-navigation-rail { display: flex; flex-direction: column; align-items: center; width: var(--desktop-rail-width); min-width: var(--desktop-rail-width); padding: 8px 0; gap: 8px; }
@@ -1318,8 +1339,9 @@ html[data-theme="dark"] .mc-sidebar-right {
   min-width: 0;
 }
 
-/* 只有一个标签时没有关闭按钮，两侧留白应对称。 */
-.mc-sidebar-right-tab-frame:not(:has(.mc-sidebar-right-tab-close)) {
+/* 只有一个标签或未激活未悬停（折叠关闭按钮）时，两侧留白对称以释放标题宽度。 */
+.mc-sidebar-right-tab-frame:not(:has(.mc-sidebar-right-tab-close)),
+.mc-sidebar-right-tab-frame[data-active="false"]:not(:hover):not(:focus-within) {
   padding-inline: 10px;
 }
 
@@ -1572,20 +1594,20 @@ body.layout-dragging .mc-header-right-tabs > .mc-sidebar-right-header {
 }
 
 .message-list-content {
-  width: min(var(--input-max-width), 100%);
+  width: min(var(--mc-chat-width, var(--input-max-width)), 100%);
   max-width: 100%;
   margin-inline: auto;
 }
 
 .message-list-content[data-layout-mode="cowork"],
 .message-list-content[data-layout-mode="code"] {
-  width: min(var(--input-max-width), 100%);
+  width: min(var(--mc-chat-width, var(--input-max-width)), 100%);
   max-width: 100%;
 }
 
 .chat-pane .workbench-empty-state {
-  width: min(var(--input-max-width), calc(100% - 48px));
-  max-width: var(--input-max-width);
+  width: min(var(--mc-chat-width, var(--input-max-width)), calc(100% - 48px));
+  max-width: var(--mc-chat-width, var(--input-max-width));
   margin-inline: auto;
 }
 
@@ -1748,4 +1770,6 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
 .mc-activity-options-section { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 0 2px 0 8px; color: var(--text-muted); font-size: var(--mc-font-caption, 12px); }
 .mc-activity-options-section > .mc-icon-button { --mc-icon-button-size: 24px; }
 /* Codex tab close sits at `end-1.75`: its centre is 15px from the tab's trailing edge. */
-#root .mc-sidebar-right-tab-frame:has(.mc-sidebar-right-tab-close) { padding-inline-end: 2px; }
+#root .mc-sidebar-right-tab-frame[data-active="true"]:has(.mc-sidebar-right-tab-close),
+#root .mc-sidebar-right-tab-frame:hover:has(.mc-sidebar-right-tab-close),
+#root .mc-sidebar-right-tab-frame:focus-within:has(.mc-sidebar-right-tab-close) { padding-inline-end: 4px; }

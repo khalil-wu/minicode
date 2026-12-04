@@ -213,4 +213,19 @@ describe("Browser Use permission matrix paging", () => {
     fireEvent.click(screen.getByRole("button", { name: "下一组权限" }));
     expect(scrolling).toHaveBeenLastCalledWith({ left: 400, behavior: "instant" });
   });
+
+  it("W10SF2-05: exposes chromeHistoryApprovalMode and fullCdpApprovalMode controls aligned with Desktop policy", async () => {
+    const settings = browserUseSettings({
+      chromeHistoryApprovalMode: "alwaysAsk",
+      fullCdpAccessEnabled: true,
+      defaults: { origin: "ask", download: "ask", upload: "ask", webMcp: "allow", fullCdp: "ask" },
+    });
+    const { onChange } = show(settings);
+    choose("Chrome 历史记录权限", "始终允许");
+    choose("完整 CDP 审批模式", "允许");
+    await waitFor(() => expect(onChange.mock.calls).toEqual([
+      [{ operation: "preferences", chromeHistoryApprovalMode: "neverAsk" }],
+      [{ operation: "default", resource: "fullCdp", value: "allow" }],
+    ]));
+  });
 });

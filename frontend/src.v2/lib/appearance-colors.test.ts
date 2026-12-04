@@ -15,7 +15,8 @@ describe("Codex chrome color contracts", () => {
     expect(completeColorInput(colorInputDraft("abcDEF-extra"))).toBe("#abcdef");
     expect(parseAppearanceColors(null)).toEqual({ light: null, dark: null });
     expect(parseAppearanceColors('{"light":{"surface":"#FFEEDD","accent":"#336699","ink":"#112233"},"dark":null}')).toEqual({ light: { surface: "#ffeedd", accent: "#336699", ink: "#112233" }, dark: null });
-    expect(() => parseAppearanceColors('{"light":{"surface":"red"},"dark":{}}')).toThrow();
+    expect(parseAppearanceColors('{"light":{"surface":"red"},"dark":{}}')).toEqual({ light: null, dark: null });
+    expect(parseAppearanceColors("{corrupt-json")).toEqual({ light: null, dark: null });
   });
 
   it("matches Source Pba/Bba/Rba RGB results at dark default contrast 60", () => {

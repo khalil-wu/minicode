@@ -471,4 +471,23 @@ describe("ThreadAutomationPanel", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "创建定时任务" })); });
     expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: "scheduler.add", schedule: validRule }), "scheduler.add");
   });
+
+  it("submits explicit empty execution_workspace_root and projectless_base when creating a global task with no workspace or recent projects", async () => {
+    useAppStore.setState({ workingDirectory: "", recentWorkspaces: [], conversations: [] });
+    const projectlessOwner = { id: "", title: "", workspaceRoot: "", permissionMode: "confirm" as const, schedulerScope: "global" as const };
+    render(<ThreadAutomationPanel editor={{ owner: projectlessOwner, task: null }} inSettings variant="create-dialog" />);
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    expect(screen.getByLabelText("定时任务项目")).toHaveProperty("value", "__none__");
+    change("说明…", "Daily summary without any project");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "创建" })); });
+    expect(mocks.preferences).toHaveBeenCalledTimes(1);
+    expect(mocks.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "scheduler.add",
+        execution_workspace_root: "",
+        projectless_base: "D:/Real task outputs",
+      }),
+      "scheduler.add",
+    );
+  });
 });

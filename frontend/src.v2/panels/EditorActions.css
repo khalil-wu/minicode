@@ -50,9 +50,24 @@
 .mc-editor-index-status[data-phase="partial"] { color: var(--state-warning); }
 .mc-editor-index-status:disabled { cursor: progress; }
 
+.editor-tab-close[data-dirty] .editor-tab-dirty {
+  color: var(--text-primary);
+  opacity: 0.88;
+}
 .editor-tab-close[data-dirty] .editor-tab-dismiss,
-.editor-tab:hover .editor-tab-dirty,
-.editor-tab:focus-within .editor-tab-dirty { display: none; }
-.editor-tab:hover .editor-tab-dismiss,
-.editor-tab:focus-within .editor-tab-dismiss { display: block; }
+.editor-tab:hover .editor-tab-close[data-dirty] .editor-tab-dirty,
+.editor-tab-close[data-dirty]:is(:hover, :focus-visible) .editor-tab-dirty { display: none; }
+.editor-tab:hover .editor-tab-close[data-dirty] .editor-tab-dismiss,
+.editor-tab-close[data-dirty]:is(:hover, :focus-visible) .editor-tab-dismiss { display: block; }
 .editor-tab-close:hover { background: var(--codex-background-secondary-ghost-hover); }
+
+.mc-editor-panel[data-workbench="code"] .mc-editor-actions button {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--mc-code-radius-control, 4px);
+  color: var(--text-secondary);
+}
+.mc-editor-panel[data-workbench="code"] .mc-editor-actions button:hover {
+  color: var(--text-primary);
+  background: var(--mc-code-list-hover, var(--surface-hover));
+}

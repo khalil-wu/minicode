@@ -2,21 +2,32 @@ import { useSyncExternalStore } from "react";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
 
-export type ServiceTierValue = "" | "fast" | "flex" | "priority";
+export type ServiceTierValue = "" | "fast" | "flex";
 
-const VALID_TIERS = new Set<string>(["", "fast", "flex", "priority"]);
+const VALID_TIERS = new Set<string>(["", "fast", "flex"]);
 const listeners = new Set<() => void>();
 const byConversation = new Map<string, ServiceTierValue>();
+const requestSeqByOwner = new Map<string, number>();
 let fallbackTier: ServiceTierValue = "";
 
 const notify = () => {
   for (const listener of listeners) listener();
 };
 
+const ownerSeqKey = (ownerId: string): string => ownerId || "__draft__";
+
+const bumpOwnerSeq = (ownerId: string): number => {
+  const key = ownerSeqKey(ownerId);
+  const next = (requestSeqByOwner.get(key) ?? 0) + 1;
+  requestSeqByOwner.set(key, next);
+  return next;
+};
+
 export const normalizeServiceTier = (value: unknown): ServiceTierValue => {
   const raw = String(value ?? "").trim().toLowerCase();
   if (!raw || raw === "default" || raw === "off" || raw === "standard") return "";
-  if (raw === "on") return "fast";
+  // Codex maps ServiceTier::Fast -> OpenAI wire value "priority"; normalize back to "fast".
+  if (raw === "on" || raw === "priority") return "fast";
   return VALID_TIERS.has(raw) ? (raw as ServiceTierValue) : "";
 };
 
@@ -34,12 +45,21 @@ export const setProjectedServiceTier = (conversationId: string | null | undefine
 };
 
 export const clearProjectedServiceTier = (conversationId: string): void => {
-  if (byConversation.delete(conversationId)) notify();
+  const key = conversationId.trim();
+  requestSeqByOwner.delete(ownerSeqKey(key));
+  if (byConversation.delete(key)) notify();
+};
+
+export const resetServiceTierStateForTests = (): void => {
+  byConversation.clear();
+  requestSeqByOwner.clear();
+  fallbackTier = "";
+  notify();
 };
 
 export const getServiceTier = (conversationId: string | null | undefined): ServiceTierValue => {
   const key = String(conversationId || "").trim();
-  if (key && byConversation.has(key)) return byConversation.get(key)!;
+  if (key) return byConversation.get(key) ?? "";
   return fallbackTier;
 };
 
@@ -57,8 +77,12 @@ export const applyServiceTierSetting = async (
 ): Promise<{ ok: boolean; serviceTier: ServiceTierValue; message?: string }> => {
   const state = useAppStore.getState();
   const ownerId = String(conversationId ?? state.conversationId ?? "").trim();
+  const normalizedNext = normalizeServiceTier(nextTier);
   const previous = getServiceTier(ownerId);
-  setProjectedServiceTier(ownerId, nextTier);
+  const seqKey = ownerSeqKey(ownerId);
+  const seq = bumpOwnerSeq(ownerId);
+  const isLatestRequest = () => requestSeqByOwner.get(seqKey) === seq;
+  setProjectedServiceTier(ownerId, normalizedNext);
   try {
     const activeTurnId = ownerId && state.isStreaming && state.conversationId === ownerId
       ? [...state.messages].reverse().find(message => message.role === "assistant" && message.turnId)?.turnId ?? ""
@@ -68,28 +92,37 @@ export const applyServiceTierSetting = async (
         type: "turn.settings.update",
         conversation_id: ownerId,
         turn_id: activeTurnId,
-        service_tier: nextTier || "default",
+        service_tier: normalizedNext || "default",
       }, "turn.settings.update");
-      if (commandResultSucceeded(turnResult)) {
-        const applied = normalizeServiceTier(turnResult.data?.service_tier ?? nextTier);
-        setProjectedServiceTier(ownerId, applied);
-        return { ok: true, serviceTier: applied };
+      const turnStatus = (turnResult.data as { status?: unknown } | undefined)?.status;
+      if (commandResultSucceeded(turnResult) && (turnStatus === undefined || turnStatus === "applied")) {
+        const applied = normalizeServiceTier(turnResult.data?.service_tier ?? normalizedNext);
+        if (isLatestRequest()) setProjectedServiceTier(ownerId, applied);
+        return { ok: true, serviceTier: isLatestRequest() ? applied : getServiceTier(ownerId) };
       }
     }
     const result = await sendClientCommandAwaitResult({
       type: "llm.config.set",
       ...(ownerId ? { conversation_id: ownerId } : {}),
-      service_tier: nextTier || "default",
+      service_tier: normalizedNext || "default",
     }, "llm.config.set");
     if (!commandResultSucceeded(result)) {
-      setProjectedServiceTier(ownerId, previous);
-      return { ok: false, serviceTier: previous, message: result.message || "Failed to update service tier." };
+      if (isLatestRequest()) setProjectedServiceTier(ownerId, previous);
+      return {
+        ok: false,
+        serviceTier: isLatestRequest() ? previous : getServiceTier(ownerId),
+        message: result.message || "Failed to update service tier.",
+      };
     }
-    const applied = normalizeServiceTier(result.data?.service_tier ?? nextTier);
-    setProjectedServiceTier(ownerId, applied);
-    return { ok: true, serviceTier: applied };
+    const applied = normalizeServiceTier(result.data?.service_tier ?? normalizedNext);
+    if (isLatestRequest()) setProjectedServiceTier(ownerId, applied);
+    return { ok: true, serviceTier: isLatestRequest() ? applied : getServiceTier(ownerId) };
   } catch (error) {
-    setProjectedServiceTier(ownerId, previous);
-    return { ok: false, serviceTier: previous, message: error instanceof Error ? error.message : String(error) };
+    if (isLatestRequest()) setProjectedServiceTier(ownerId, previous);
+    return {
+      ok: false,
+      serviceTier: isLatestRequest() ? previous : getServiceTier(ownerId),
+      message: error instanceof Error ? error.message : String(error),
+    };
   }
 };

@@ -47,8 +47,29 @@ const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
     || event.key === "Process",
   );
 
+const isSshAuthPaused = (connection: RemoteDesktopConnection): boolean =>
+  connection.status === "ssh_authentication_paused"
+  || connection.disconnectReason === "ssh_authentication_paused"
+  || connection.authPaused === true;
+
+const isRemovableConnection = (connection: RemoteDesktopConnection): boolean =>
+  connection.status !== "connected" && connection.status !== "connecting";
+
+const connectionStatusText = (
+  connection: RemoteDesktopConnection,
+  tr: ReturnType<typeof useI18n>["t"],
+  locale: ReturnType<typeof useI18n>["locale"],
+): string => {
+  if (connection.status === "connected") return tr("已连接");
+  if (connection.status === "connecting") return tr("正在连接");
+  if (isSshAuthPaused(connection)) {
+    return locale === "en-US" ? "SSH authentication paused" : "SSH 鉴权已暂停";
+  }
+  return tr("未连接");
+};
+
 export const ConnectionsTab = ({ active }: { active: boolean }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const api = desktop()?.connections;
   const [connections, setConnections] = useState<RemoteDesktopConnection[]>([]);
   const [kind, setKind] = useState<"ssh" | "wsl">("ssh");
@@ -125,7 +146,7 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
     setEditor({ mode: "add", draft: { id: crypto.randomUUID(), displayName: "", kind: "ssh", source: "manual", sshHost: "", sshPort: null, identity: "" } });
   };
   const remove = async (connection: RemoteDesktopConnection) => {
-    if (busy === connection.id || connection.status !== "disconnected") return;
+    if (busy === connection.id || !isRemovableConnection(connection)) return;
     await operate(connection.id, () => api!.remove(connection.id), (reason) => {
       console.error("[connections] remove_failed", { id: connection.id, reason });
       return formatConnectionSaveError(reason, tr);
@@ -199,7 +220,7 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
         ...visible.map(connection => ({ displayName: connection.displayName, row: <div className="settings-row settings-row-compact remote-connection-row" key={`connection:${connection.id}`}>
         <ConnectionMarker color={connection.color} /><div className="settings-row-copy"><div className="settings-row-title">{connection.displayName}</div>
           <div className="settings-row-description" title={connection.sshHost || connection.distribution}>{connection.kind === "ssh" ? `${connection.sshHost}${connection.sshPort ? `:${connection.sshPort}` : ""}` : connection.distribution}</div></div>
-        <div className="settings-row-control remote-connection-actions"><span className="remote-connection-status">{connection.status === "connected" ? tr("已连接") : connection.status === "connecting" ? tr("正在连接") : tr("未连接")}</span>
+        <div className="settings-row-control remote-connection-actions"><span className="remote-connection-status" data-auth-paused={isSshAuthPaused(connection) ? "true" : undefined} title={isSshAuthPaused(connection) ? (locale === "en-US" ? "Automatic reconnection paused after SSH authentication failed. Check credentials and connect again, or remove this connection." : "SSH 鉴权失败，已暂停自动重连。请检查凭据后重新连接，或移除该连接。") : undefined}>{connectionStatusText(connection, tr, locale)}</span>
           <button type="button" className="settings-action-button" disabled={busy === connection.id || connection.status === "connecting"} onClick={() => void operate(connection.id, () => api.open(connection.id))}>{busy === connection.id ? tr("正在连接") : connection.status === "connected" ? tr("打开") : tr("connections.action.connect")}</button>
           <button type="button" className="mc-icon-btn" aria-label={tr("{name}的连接操作", { name: connection.displayName })} aria-haspopup="menu" onClick={event => setMenu({ connection, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>
       </div> })),
@@ -213,7 +234,7 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
     {active && menu && <ContextMenu anchor={menu.anchor} position={{ x: menu.anchor.getBoundingClientRect().left, y: menu.anchor.getBoundingClientRect().bottom }} onClose={() => setMenu(null)} items={[
       { label: tr("详情"), icon: <Info size={16} />, onClick: () => setDetailsId(menu.connection.id) },
       ...(menu.connection.status === "connected" ? [{ label: tr("断开连接"), onClick: () => void operate(menu.connection.id, () => api.disconnect(menu.connection.id)) }] : []),
-      { label: tr("移除连接"), disabled: menu.connection.status !== "disconnected" || busy === menu.connection.id, onClick: () => void remove(menu.connection) },
+      { label: tr("移除连接"), disabled: !isRemovableConnection(menu.connection) || busy === menu.connection.id, onClick: () => void remove(menu.connection) },
     ]} />}
     {details && <ConnectionDetails active={active} connection={details} editDisabled={busy !== null || discovering || savingAliases} onClose={() => setDetailsId(null)} onEdit={() => {
       setDetailsId(null); setError(""); setEditor({ mode: "edit", draft: { ...details } });
@@ -229,7 +250,7 @@ export const ConnectionsTab = ({ active }: { active: boolean }) => {
 };
 
 function ConnectionDetails({ active = true, connection, editDisabled, onClose, onEdit }: { active?: boolean; connection: RemoteDesktopConnection; editDisabled: boolean; onClose(): void; onEdit(): void }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const focus = useFocusTrap(active);
   useEscapeKey(onClose, active, focus);
   const fields: Array<{ label: string; value: string | null | undefined }> = connection.kind === "wsl" ? [{ label: tr("发行版"), value: connection.distribution }] : [
@@ -240,7 +261,7 @@ function ConnectionDetails({ active = true, connection, editDisabled, onClose, o
   ];
   const version = connection.appServerVersion?.trim();
   if (connection.status === "connected" && version) fields.push({ label: tr("版本"), value: version });
-  const status = connection.status === "connected" ? tr("已连接") : connection.status === "connecting" ? tr("正在连接") : tr("未连接");
+  const status = connectionStatusText(connection, tr, locale);
   if (!active) return null;
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="mc-dialog-panel remote-connection-dialog remote-connection-details" role="dialog" aria-modal="true" aria-label={connection.displayName}

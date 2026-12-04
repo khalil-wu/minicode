@@ -76,10 +76,11 @@ vi.mock("@monaco-editor/react", async () => {
   const monacoApi = await import("monaco-editor/editor/editor.api.js");
   return {
     loader: { config: vi.fn() },
-    default: function MockMonacoEditor({ value, path, language, onChange, onMount, beforeMount, options }: {
+    default: function MockMonacoEditor({ value, path, language, keepCurrentModel, onChange, onMount, beforeMount, options }: {
       value: string;
       path: string;
       language?: string;
+      keepCurrentModel?: boolean;
       onChange?: (value: string) => void;
       onMount: (editor: unknown) => void;
       beforeMount?: (monaco: unknown) => void;
@@ -181,7 +182,9 @@ vi.mock("@monaco-editor/react", async () => {
           onDidChangeModel: (listener: () => void) => { listeners.current.model = listener; },
           onDidChangeModelContent: (listener: () => void) => { listeners.current.content = listener; },
           onDidScrollChange: (listener: () => void) => { listeners.current.scroll = listener; },
-          onDidDispose: (listener: () => void) => { disposals.push(listener); },
+          onDidFocusEditorWidget: () => ({ dispose: vi.fn() }),
+          onDidBlurEditorWidget: () => ({ dispose: vi.fn() }),
+          onDidDispose: (listener: () => void) => { disposals.push(listener); return { dispose: vi.fn() }; },
         };
         onMount(testEditor);
         return () => disposals.forEach((dispose) => dispose());
@@ -197,6 +200,7 @@ vi.mock("@monaco-editor/react", async () => {
         "data-testid": "monaco-editor",
         "data-model-path": path,
         "data-language": language,
+        "data-keep-current-model": String(Boolean(keepCurrentModel)),
         "data-font-family": options?.fontFamily,
         "data-font-size": options?.fontSize,
         "data-line-height": options?.lineHeight,
@@ -4477,5 +4481,79 @@ describe("EditorPanel", () => {
       expect(useAppStore.getState().activeTabPath).toBe("a.ts");
       draftsPreserved();
     });
+  });
+
+  it("W10GATE-07: keeps the primary Monaco instance mounted across split open/close and always passes keepCurrentModel=true for shared non-TS/read-only models", async () => {
+    await import("./EditorSplitPane");
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/repo" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({
+      workingDirectory: "/repo",
+      editorTabs: [
+        {
+          id: "py-tab",
+          path: "app.py",
+          content: "print('hello')\n",
+          original: "print('hello')\n",
+          contentHash: "hash-py",
+          language: "python",
+          readOnly: false,
+          loading: false,
+          error: null,
+        },
+      ],
+      activeTabPath: "app.py",
+      activeEditorPath: "app.py",
+    });
+
+    const { container } = render(<EditorPanel />);
+    const primaryEditor = await screen.findByTestId("monaco-editor", {}, { timeout: 5000 }) as HTMLTextAreaElement;
+    expect(primaryEditor.getAttribute("data-keep-current-model")).toBe("true");
+    expect(primaryEditor.getAttribute("data-model-path")).toContain("app.py");
+
+    // Open split editor via Mod+\: primary Monaco instance must NOT unmount/remount,
+    // and both primary & secondary share the canonical app.py URI with keepCurrentModel=true.
+    fireEvent.keyDown(primaryEditor, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2), { timeout: 5000 });
+    const primaryAfterOpen = container.querySelector<HTMLTextAreaElement>('.mc-editor-split-primary [data-testid="monaco-editor"]')!;
+    const secondaryAfterOpen = container.querySelector<HTMLTextAreaElement>('.mc-editor-split-secondary [data-testid="monaco-editor"]')!;
+    expect(primaryAfterOpen).toBe(primaryEditor);
+    expect(primaryAfterOpen.getAttribute("data-keep-current-model")).toBe("true");
+    expect(secondaryAfterOpen.getAttribute("data-keep-current-model")).toBe("true");
+    expect(secondaryAfterOpen.getAttribute("data-model-path")).toBe(primaryAfterOpen.getAttribute("data-model-path"));
+
+    // Add and switch primary pane to an image tab -> primary Monaco unmounts with keepCurrentModel=true,
+    // while secondary pane keeps app.py alive intact.
+    act(() => {
+      useAppStore.setState((state) => ({
+        editorTabs: [
+          ...state.editorTabs,
+          {
+            id: "img-tab",
+            path: "preview.png",
+            content: "",
+            original: "",
+            contentHash: "hash-img",
+            language: "plaintext",
+            readOnly: true,
+            loading: false,
+            error: null,
+          },
+        ],
+        activeTabPath: "preview.png",
+      }));
+    });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(1));
+    expect(screen.getByTestId("monaco-editor")).toBe(secondaryAfterOpen);
+    expect(secondaryAfterOpen.getAttribute("data-keep-current-model")).toBe("true");
+
+    // Switch primary back to app.py and close split: primary editor stays mounted across split close.
+    fireEvent.click(screen.getByRole("tab", { name: "app.py" }));
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const [primaryBeforeClose] = screen.getAllByTestId("monaco-editor");
+    fireEvent.click(screen.getByRole("button", { name: "关闭拆分编辑器" }));
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(1));
+    expect(screen.getByTestId("monaco-editor")).toBe(primaryBeforeClose);
   });
 });

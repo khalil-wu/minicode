@@ -80,16 +80,60 @@ it.each([false, true])("only persists don't ask again and removes after confirma
   } else expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "PUT" || init?.method === "POST")).toHaveLength(0);
 });
 
-it.each([["Worktree has local changes", "工作树有未提交的更改，无法删除。"], ["Removal rejected by host", "Removal rejected by host"]])("uses the persisted deletion preference while keeping server removal protections (%s)", async (error, expected) => {
+it("uses the persisted deletion preference while keeping non-dirty server removal protections", async () => {
   mocks.fetch.mockImplementation(async (url, init) => {
-    if (init?.method === "POST") return response({ removed: false, error });
+    if (init?.method === "POST") return response({ removed: false, error: "Removal rejected by host" });
     if (url.pathname.endsWith("/managed")) return response({ worktrees: [managedTree] });
     return url.pathname === "/api/settings/worktrees" ? response({ ...preferences, confirm_before_delete: false }) : snapshot(url);
   });
   render(<WorktreesTab />); await ready();
   fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
-  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(expected));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Removal rejected by host"));
   expect(screen.queryByRole("dialog")).toBeNull(); expect(screen.getByText(managedTree.path)).toBeTruthy();
+});
+
+it("refreshes inventory and offers force-delete confirmation when a previously clean worktree becomes dirty on removal", async () => {
+  let dirtyOnServer = false;
+  let trees = [{ ...managedTree, has_local_changes: false }];
+  const postBodies: Array<Record<string, unknown>> = [];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      postBodies.push(body);
+      if (dirtyOnServer && !body.force) return response({ removed: false, error: "Worktree has local changes" });
+      trees = [];
+      return response({ removed: true });
+    }
+    if (url.pathname.endsWith("/managed")) {
+      return response({ worktrees: trees.map(item => ({ ...item, has_local_changes: dirtyOnServer })) });
+    }
+    return url.pathname === "/api/settings/worktrees" ? response({ ...preferences, confirm_before_delete: false }) : snapshot(url);
+  });
+  render(<WorktreesTab />); await ready();
+
+  // Worktree gets uncommitted edits after initial clean inventory load.
+  dirtyOnServer = true;
+  fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
+
+  // First attempt fails with local changes -> immediately prompts dirty force-delete dialog without "don't ask again".
+  const dirtyDialog = await screen.findByRole("dialog", { name: "删除此工作树？" });
+  expect(within(dirtyDialog).getByText(/包含未提交的更改/)).toBeTruthy();
+  expect(within(dirtyDialog).queryByRole("checkbox", { name: "不再询问" })).toBeNull();
+
+  // Cancel once: keeps row, shows error, and refreshes inventory with has_local_changes=true.
+  fireEvent.click(within(dirtyDialog).getByRole("button", { name: "取消", exact: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("工作树有未提交的更改，无法删除。"));
+  expect(screen.getByText(managedTree.path)).toBeTruthy();
+  expect(postBodies).toEqual([{ path: managedTree.path }]);
+
+  // Clicking delete again now directly opens the dirty confirmation and sends { force: true } on confirm.
+  fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
+  const forceDialog = await screen.findByRole("dialog", { name: "删除此工作树？" });
+  expect(within(forceDialog).getByText(/包含未提交的更改/)).toBeTruthy();
+  fireEvent.click(within(forceDialog).getByRole("button", { name: "删除工作树", exact: true }));
+  await waitFor(() => expect(screen.queryByText(managedTree.path)).toBeNull());
+  expect(postBodies).toEqual([{ path: managedTree.path }, { path: managedTree.path, force: true }]);
 });
 
 it("owns one deletion through confirmation and releases it on cancellation", async () => {
@@ -431,7 +475,7 @@ it("FE-WORKTREE-DELETE-DIALOG-FOCUS-LOST: restores focus on confirm cancel/Escap
   let failRemove = false;
   mocks.fetch.mockImplementation(async (url, init) => {
     if (init?.method === "POST") {
-      if (failRemove) return response({ removed: false, error: "Worktree has local changes" });
+      if (failRemove) return response({ removed: false, error: "Removal rejected by host" });
       const { path } = JSON.parse(String(init.body));
       trees = trees.filter(item => item.path !== path);
       return response({ removed: true });

@@ -1,5 +1,7 @@
 import { useAppStore } from "../stores";
+import { getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
+import { openNewSideChat } from "./openSideChat";
 import { clearGitReviewSelection } from "./diff/git-review-selection";
 import { clearReviewExpansion } from "./diff/review-expansion-state";
 import type { CommandResultEvent, ServerEvent } from "../protocol/events";
@@ -246,12 +248,45 @@ const handleUiAction = (
   }
 
   if (action === "open_side_chat") {
+    const rawData = data as { conversation_id?: unknown; prompt?: unknown } | undefined;
+    const requestedConversationId = typeof rawData?.conversation_id === "string" ? rawData.conversation_id.trim() : "";
+    const prompt = typeof rawData?.prompt === "string" ? rawData.prompt.trim() : "";
+    const targetConversation = requestedConversationId
+      ? state.conversations.find((item) => item.id === requestedConversationId)
+      : undefined;
+    if (targetConversation) {
+      const workspaceRoot = targetConversation.executionCwd
+        || targetConversation.worktreePath
+        || targetConversation.workspaceRoot
+        || state.workingDirectory;
+      openNewSideChat({
+        conversationId: targetConversation.id,
+        workspaceRoot,
+        permissionMode: state.permissionMode,
+        ...(prompt ? { initialPrompt: prompt } : {}),
+      });
+      return true;
+    }
     const owner = captureThreadActionOwner();
     if (owner) {
-      void executeThreadAction("openSideChat", owner);
-    } else {
-      state.toggleSideChat();
+      openNewSideChat({
+        conversationId: requestedConversationId || owner.id,
+        workspaceRoot: owner.workspaceRoot,
+        permissionMode: owner.permissionMode,
+        ...(prompt ? { initialPrompt: prompt } : {}),
+      });
+      return true;
     }
+    if (requestedConversationId || prompt) {
+      openNewSideChat({
+        conversationId: requestedConversationId,
+        workspaceRoot: state.workingDirectory,
+        permissionMode: state.permissionMode,
+        ...(prompt ? { initialPrompt: prompt } : {}),
+      });
+      return true;
+    }
+    state.toggleSideChat();
     return true;
   }
 
@@ -282,6 +317,15 @@ const handleUiAction = (
   }
 
   if (action === "handoff_worktree") {
+    const rawData = data as { conversation_id?: unknown } | undefined;
+    const targetConversationId = typeof rawData?.conversation_id === "string" ? rawData.conversation_id.trim() : "";
+    if (targetConversationId) {
+      const targetConversation = state.conversations.find((item) => item.id === targetConversationId);
+      if (targetConversation?.archived) return true;
+      const fallbackTitle = getAppLocale() === "en-US" ? "Forked chat" : "分叉对话";
+      void handoffConversationWorktree(targetConversationId, targetConversation?.title || fallbackTitle, "worktree");
+      return true;
+    }
     const owner = captureThreadActionOwner();
     if (owner && owner.isGitRepo && !owner.archived && !owner.gitIsolated) {
       void handoffConversationWorktree(owner.id, owner.title, "worktree");
@@ -338,7 +382,9 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
           id: noticeId,
           role: "system",
           content: ev.message || `Switched to ${personality} personality.`,
-          systemNoticeTitle: `已切换为 ${personality} 风格`,
+          systemNoticeTitle: getAppLocale() === "en-US"
+            ? `Switched to ${personality} personality`
+            : `已切换为 ${personality} 风格`,
           artifacts: [],
           timestamp: Date.now(),
         },
@@ -450,7 +496,20 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
     });
   }
 
-  if (targetsActiveScope()) handleUiAction(ev.data);
+  const uiAction = typeof ev.data?.ui_action === "string" ? ev.data.ui_action.trim() : "";
+  const envelopeConversationId = typeof envelope.conversation_id === "string" ? envelope.conversation_id : "";
+  const dataConversationId = typeof ev.data?.conversation_id === "string" ? ev.data.conversation_id.trim() : "";
+  const targetsUiActionScope = targetsActiveScope()
+    || (
+      (uiAction === "handoff_worktree" || uiAction === "open_side_chat")
+      && (
+        !envelopeConversationId
+        || envelopeConversationId === (useAppStore.getState().conversationId || "")
+        || (Boolean(dataConversationId) && envelopeConversationId === dataConversationId)
+      )
+      && (!workspaceRoot || workspaceRootsEqual(workspaceRoot, useAppStore.getState().workingDirectory))
+    );
+  if (targetsUiActionScope) handleUiAction(ev.data);
 
   if (ev.command === "send_message" && typeof ev.data?.message_id === "string") {
     const messageId = ev.data.message_id;

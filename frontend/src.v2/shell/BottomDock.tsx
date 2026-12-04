@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { Bug, CircleAlert, Columns2, FileText, Gauge, GitBranch, Plus, TerminalSquare, X } from "../lib/icons";
+import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Gauge, GitBranch, Plus, TerminalSquare, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
@@ -66,6 +66,11 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   const terminalPanelRef = useRef<TerminalPanelHandle>(null);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTabSummary[]>([]);
   const [terminalSplit, setTerminalSplit] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const { locale } = useI18n();
+  const maximizeLabel = maximized
+    ? (locale === "en-US" ? "Restore panel size" : "还原底部面板大小")
+    : (locale === "en-US" ? "Maximize panel size" : "最大化底部面板");
   const [terminalTabHosts, setTerminalTabHosts] = useState<Record<string, HTMLElement>>({});
   const terminalHostCallbacks = useRef(new Map<string, (node: HTMLDivElement | null) => void>());
   const terminalHostRef = (id: string) => {
@@ -173,10 +178,12 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
       ref={dockRef}
       className="mc-bottom-drawer"
       data-open={isOpen ? "true" : "false"}
+      data-app-mode={appMode}
+      data-maximized={maximized ? "true" : undefined}
       aria-label={tr("底部工具")}
       aria-hidden={!isOpen}
       style={{
-        "--mc-bottom-drawer-height": `${dockHeight}px`,
+        "--mc-bottom-drawer-height": maximized ? "min(75vh, calc(100vh - 96px))" : `${dockHeight}px`,
       } as React.CSSProperties}
     >
       {isOpen && <div className="mc-bottom-drawer-resize" role="separator" aria-orientation="horizontal" aria-label={tr("调整底部工具高度")} aria-valuemin={180} aria-valuemax={520} aria-valuenow={Math.round(dockHeight)} tabIndex={0} onPointerDown={startResize} onKeyDown={handleResizeKeyDown} />}
@@ -233,6 +240,18 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
             else void terminalPanelRef.current?.split();
           }}><Columns2 size={15} /></button>}
         <div className="mc-bottom-drawer-spacer" />
+        {appMode === "code" && (
+          <button
+            type="button"
+            className="mc-icon-button"
+            aria-label={maximizeLabel}
+            title={maximizeLabel}
+            aria-pressed={maximized}
+            onClick={() => setMaximized((current) => !current)}
+          >
+            {maximized ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+          </button>
+        )}
         <button type="button" className="mc-icon-button" aria-label={tr("关闭底部工具")} title={tr("关闭底部工具")} onClick={closeBottomDock}>
           <X size={15} />
         </button>

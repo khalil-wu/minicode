@@ -67,7 +67,10 @@ const panelSlotsAfterClosingLastEditor = (state: AppStore) => {
 
 export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (set, get) => {
   const initialEditorState = editorStateForWorkspace("");
-  const storedPreferences = safeJsonParse<Partial<WorkbenchPreferences> & { speechVocabulary?: string }>(readLS("minicode.workbench.preferences") ?? "{}", {});
+  const rawPreferences = safeJsonParse<unknown>(readLS("minicode.workbench.preferences") ?? "{}", {});
+  const storedPreferences = rawPreferences && typeof rawPreferences === "object" && !Array.isArray(rawPreferences)
+    ? rawPreferences as Partial<WorkbenchPreferences> & { speechVocabulary?: string }
+    : {};
   const workbenchPreferences = migrateWorkbenchPreferences(storedPreferences);
   if ("speechVocabulary" in storedPreferences) writeLS("minicode.workbench.preferences", JSON.stringify(workbenchPreferences));
   let preferenceErrorToast: string | null = null;
@@ -157,7 +160,10 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
     consumeEditorBufferTransactions: (path, workspaceRoot) => updateWorkspace(workspaceRoot, (state) => ({
       editorTabs: state.editorTabs.map((tab) => editorPathsEqual(tab.path, path, workspaceRoot) ? { ...tab, pendingBufferTransactions: undefined } : tab),
     })),
-    agentEditReviewKept: safeJsonParse<Record<string, string[]>>(readLS(LS.editorReviewKept) ?? "{}", {}),
+    agentEditReviewKept: (() => {
+      const raw = safeJsonParse<unknown>(readLS(LS.editorReviewKept) ?? "{}", {});
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, string[]> : {};
+    })(),
     keepAgentEditBlocks: (scope, keys) => set((state) => {
       const agentEditReviewKept = { ...state.agentEditReviewKept, [scope]: [...new Set([...(state.agentEditReviewKept[scope] ?? []), ...keys])] };
       writeLS(LS.editorReviewKept, JSON.stringify(agentEditReviewKept));
