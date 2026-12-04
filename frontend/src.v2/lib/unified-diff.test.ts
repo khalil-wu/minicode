@@ -26,4 +26,28 @@ describe("unified diff parsing", () => {
     const patch = [String.raw`diff --git "a/quote\"name.ts" "b/quote\"name.ts"`, String.raw`--- "a/quote\"name.ts"`, "+++ /dev/null", "@@ -1,1 +0,0 @@", "-gone"].join("\n");
     expect(unifiedDiffFilePaths(parseUnifiedDiffLines(patch))).toEqual({ oldPath: 'quote"name.ts', newPath: "/dev/null" });
   });
+
+  it("W6FE1-04: recognizes copy from/copy to metadata and preserves bare empty context lines inside open hunks", () => {
+    const copyPatch = [
+      "diff --git a/src/orig.ts b/src/copy.ts",
+      "similarity index 100%",
+      "copy from src/orig.ts",
+      "copy to src/copy.ts",
+      "dissimilarity index 0%",
+    ].join("\n");
+    const copyLines = parseUnifiedDiffLines(copyPatch);
+    expect(copyLines.every((line) => line.kind === "meta")).toBe(true);
+    expect(unifiedDiffFilePaths(copyLines)).toEqual({ oldPath: "src/orig.ts", newPath: "src/copy.ts" });
+
+    // Bare empty line ("") inside an open hunk is a context line (some tools strip the leading space)
+    const blankContextPatch = ["@@ -1,3 +1,3 @@", " first", "", "-old", "+new"].join("\n");
+    const parsed = parseUnifiedDiffLines(blankContextPatch);
+    expect(parsed.map((line) => [line.kind, line.text])).toEqual([
+      ["hunk", "@@ -1,3 +1,3 @@"],
+      ["context", " first"],
+      ["context", ""],
+      ["del", "-old"],
+      ["add", "+new"],
+    ]);
+  });
 });

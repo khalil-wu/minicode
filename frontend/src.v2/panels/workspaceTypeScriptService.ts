@@ -19,19 +19,75 @@ export interface WorkspaceTypeScriptCreateData {
   inlayHintsOptions?: object;
 }
 
-const canonicalUri = (fileName: string): string => fileName.startsWith("file:") ? URI.parse(fileName).toString() : fileName;
-const parentUri = (fileName: string): string => {
-  const uri = URI.parse(fileName);
-  return uri.with({ path: uri.path.slice(0, uri.path.lastIndexOf("/")) || "/" }).toString();
+const canonicalUri = (fileName: string): string => {
+  if (!fileName) return "";
+  if (!fileName.startsWith("file:")) return fileName;
+  try {
+    return URI.parse(fileName).toString();
+  } catch {
+    return fileName;
+  }
 };
-const fileBasename = (fileName: string): string => URI.parse(fileName).path.split("/").pop()!;
-const isDependency = (fileName: string): boolean => URI.parse(fileName).path.toLowerCase().split("/").includes("node_modules");
+const parentUri = (fileName: string): string => {
+  if (!fileName) return "file:///";
+  try {
+    const uri = URI.parse(fileName);
+    return uri.with({ path: uri.path.slice(0, uri.path.lastIndexOf("/")) || "/" }).toString();
+  } catch {
+    return "file:///";
+  }
+};
+const fileBasename = (fileName: string): string => {
+  if (!fileName) return "";
+  try {
+    return URI.parse(fileName).path.split("/").pop() ?? "";
+  } catch {
+    return fileName.split("/").pop() ?? "";
+  }
+};
+const isDependency = (fileName: string): boolean => {
+  if (!fileName) return false;
+  try {
+    return URI.parse(fileName).path.toLowerCase().split("/").includes("node_modules");
+  } catch {
+    return fileName.toLowerCase().split(/[/\\]/).includes("node_modules");
+  }
+};
 const configName = (fileName: string): boolean => /^(?:tsconfig(?:\.[^.]+)*|jsconfig)\.json$/i.test(fileBasename(fileName));
+
+function parseWorkspaceMetadata(extraLibs: IExtraLibs | undefined): WorkspaceTypeScriptMetadata {
+  const raw = extraLibs?.[WORKSPACE_TYPESCRIPT_METADATA_URI]?.content;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<WorkspaceTypeScriptMetadata>;
+      if (parsed && typeof parsed === "object") {
+        return {
+          workspaceRoot: typeof parsed.workspaceRoot === "string" ? parsed.workspaceRoot : "",
+          caseSensitive: typeof parsed.caseSensitive === "boolean" ? parsed.caseSensitive : true,
+          sourceFileNames: Array.isArray(parsed.sourceFileNames) ? parsed.sourceFileNames : [],
+          readOnlyFileNames: Array.isArray(parsed.readOnlyFileNames) ? parsed.readOnlyFileNames : [],
+          dependencyFileNames: Array.isArray(parsed.dependencyFileNames) ? parsed.dependencyFileNames : [],
+        };
+      }
+    } catch {
+      // Fall back to empty standalone metadata when extraLibs has no valid workspace metadata.
+    }
+  }
+  return {
+    workspaceRoot: "",
+    caseSensitive: true,
+    sourceFileNames: [],
+    readOnlyFileNames: [],
+    dependencyFileNames: [],
+  };
+}
 
 interface WorkspaceProject {
   configFileName?: string;
+  configSource?: TS.TsConfigSourceFile;
   directory: string;
   parsed: TS.ParsedCommandLine;
+  dynamicFileNames?: Set<string>;
   worker?: WorkspaceProjectWorker;
 }
 
@@ -39,23 +95,24 @@ class WorkspaceSnapshot {
   metadata: WorkspaceTypeScriptMetadata;
   mirrors = new Map<string, WorkspaceMirrorModel>();
   private files = new Map<string, { fileName: string; entry: IExtraLibs[string] }>();
-  private directories = new Map<string, { files: Set<string>; directories: Set<string> }>();
+  private baseDirectories = new Map<string, { files: Set<string>; directories: Set<string> }>();
+  private mirrorDirectories = new Map<string, { files: Set<string>; directories: Set<string> }>();
   private configurationRequests = new Set<string>();
   private dependencyRequests = new Set<string>();
   private dependencyFiles = new Set<string>();
 
   constructor(readonly context: WorkspaceTypeScriptContext, readonly extraLibs: IExtraLibs) {
-    this.metadata = JSON.parse(extraLibs[WORKSPACE_TYPESCRIPT_METADATA_URI].content);
-    for (const [fileName, entry] of Object.entries(extraLibs)) {
+    this.metadata = parseWorkspaceMetadata(extraLibs);
+    for (const [fileName, entry] of Object.entries(extraLibs ?? {})) {
       if (!fileName.startsWith("file:")) continue;
       const normalized = canonicalUri(fileName);
       this.files.set(this.key(normalized), { fileName: normalized, entry });
-      this.addDirectoryEntry(normalized);
+      this.addDirectoryEntry(this.baseDirectories, normalized);
     }
     for (const fileName of this.metadata.dependencyFileNames ?? []) {
       const normalized = canonicalUri(fileName);
       this.dependencyFiles.add(this.key(normalized));
-      this.addDirectoryEntry(normalized);
+      this.addDirectoryEntry(this.baseDirectories, normalized);
     }
     // Monaco creates this service before its worker server exists. Mirror
     // models become available when the first RPC query reaches projectFor.
@@ -68,10 +125,11 @@ class WorkspaceSnapshot {
 
   refreshMirrors(): void {
     this.mirrors.clear();
+    this.mirrorDirectories.clear();
     for (const model of this.context.getMirrorModels()) {
       const fileName = canonicalUri(model.uri.toString());
       this.mirrors.set(this.key(fileName), model);
-      this.addDirectoryEntry(fileName);
+      this.addDirectoryEntry(this.mirrorDirectories, fileName);
     }
   }
 
@@ -92,8 +150,18 @@ class WorkspaceSnapshot {
   configurationFileExists = (fileName: string): boolean => this.readConfigurationFile(fileName) !== undefined;
   requestedConfigurationFiles(): string[] { return Array.from(this.configurationRequests); }
   requestedDependencyFiles(): string[] { return Array.from(this.dependencyRequests); }
-  directoryExists = (directory: string): boolean => this.directories.has(this.directoryKey(directory));
-  getDirectories = (directory: string): string[] => Array.from(this.directories.get(this.directoryKey(directory))?.directories ?? []);
+  directoryExists = (directory: string): boolean => {
+    const key = this.directoryKey(directory);
+    return this.baseDirectories.has(key) || this.mirrorDirectories.has(key);
+  };
+  getDirectories = (directory: string): string[] => {
+    const key = this.directoryKey(directory);
+    const merged = new Set<string>([
+      ...(this.baseDirectories.get(key)?.directories ?? []),
+      ...(this.mirrorDirectories.get(key)?.directories ?? []),
+    ]);
+    return Array.from(merged);
+  };
   version(fileName: string): string | undefined {
     const key = this.key(fileName);
     const model = this.mirrors.get(key);
@@ -105,27 +173,37 @@ class WorkspaceSnapshot {
   readDirectory = (root: string, extensions?: readonly string[], excludes?: readonly string[], includes?: readonly string[], depth?: number): string[] => {
     return ts.matchFiles(root, extensions, excludes, includes, this.metadata.caseSensitive, this.metadata.workspaceRoot, depth,
       (directory) => {
-        const entry = this.directories.get(this.directoryKey(directory));
-        return { files: Array.from(entry?.files ?? []), directories: Array.from(entry?.directories ?? []) };
+        const key = this.directoryKey(directory);
+        const base = this.baseDirectories.get(key);
+        const mirror = this.mirrorDirectories.get(key);
+        const files = new Set<string>([...(base?.files ?? []), ...(mirror?.files ?? [])]);
+        const directories = new Set<string>([...(base?.directories ?? []), ...(mirror?.directories ?? [])]);
+        return { files: Array.from(files), directories: Array.from(directories) };
       }, canonicalUri);
   };
 
   private directoryKey(directory: string): string { return this.key(directory).replace(/\/$/, ""); }
-  private directory(directory: string) {
+  private directory(map: Map<string, { files: Set<string>; directories: Set<string> }>, directory: string) {
     const key = this.directoryKey(directory);
-    let entry = this.directories.get(key);
+    let entry = map.get(key);
     if (!entry) {
       entry = { files: new Set<string>(), directories: new Set<string>() };
-      this.directories.set(key, entry);
+      map.set(key, entry);
     }
     return entry;
   }
-  private addDirectoryEntry(fileName: string): void {
+  private addDirectoryEntry(map: Map<string, { files: Set<string>; directories: Set<string> }>, fileName: string): void {
+    if (!fileName) return;
     let directory = parentUri(fileName);
-    this.directory(directory).files.add(fileBasename(fileName));
-    while (URI.parse(directory).path !== "/" && URI.parse(directory).path !== "") {
+    this.directory(map, directory).files.add(fileBasename(fileName));
+    let guard = 0;
+    while (guard < 128) {
+      guard += 1;
+      const parsedPath = URI.parse(directory).path;
+      if (parsedPath === "/" || parsedPath === "") break;
       const parent = parentUri(directory);
-      this.directory(parent).directories.add(fileBasename(directory));
+      if (parent === directory) break;
+      this.directory(map, parent).directories.add(fileBasename(directory));
       directory = parent;
     }
   }
@@ -138,7 +216,9 @@ class WorkspaceProjectWorker extends NativeTypeScriptWorker {
     this._languageService.dispose();
     this._languageService = ts.createLanguageService(this);
   }
-  getScriptFileNames = (): string[] => this.project.parsed.fileNames;
+  getScriptFileNames = (): string[] => this.project.dynamicFileNames?.size
+    ? [...this.project.parsed.fileNames, ...this.project.dynamicFileNames]
+    : this.project.parsed.fileNames;
   getScriptKind(fileName: string): TS.ScriptKind { return ts.getScriptKindFromFileName(fileName); }
   getCurrentDirectory = (): string => this.project.directory;
   useCaseSensitiveFileNames = (): boolean => this.snapshot.metadata.caseSensitive;
@@ -190,8 +270,9 @@ export class WorkspaceTypeScriptService implements TypeScriptWorkerRpc {
     }, directory, undefined, normalized);
     Object.assign(parsed.options, { ...this.createData.compilerOptions, ...parsed.options });
     const sourceKeys = new Set(this.snapshot.sourceNames().map((fileName) => this.snapshot.key(fileName)));
+    for (const mirrorKey of this.snapshot.mirrors.keys()) sourceKeys.add(mirrorKey);
     parsed.fileNames = parsed.fileNames.map(canonicalUri).filter((fileName) => sourceKeys.has(this.snapshot.key(fileName)));
-    const project = { configFileName: normalized, directory, parsed };
+    const project: WorkspaceProject = { configFileName: normalized, configSource: config, directory, parsed };
     this.projects.set(key, project);
     return project;
   }
@@ -210,24 +291,69 @@ export class WorkspaceTypeScriptService implements TypeScriptWorkerRpc {
     return this.snapshot.configurationFileExists(resolved) ? this.parseConfig(resolved).parsed : undefined;
   }
 
+  private isFileWithinDirectory(fileName: string, directory: string): boolean {
+    const normalizedFile = this.snapshot.key(fileName);
+    const normalizedDir = this.snapshot.key(directory).replace(/\/$/, "");
+    if (!normalizedDir) return false;
+    return normalizedFile === normalizedDir || normalizedFile.startsWith(`${normalizedDir}/`);
+  }
+
+  private matchesProjectConfig(project: WorkspaceProject, fileName: string): boolean {
+    if (!project.configSource || !project.configFileName) return false;
+    if (!this.isFileWithinDirectory(fileName, project.directory)) return false;
+    const key = this.snapshot.key(fileName);
+    const parsed = ts.parseJsonSourceFileConfigFileContent(project.configSource, {
+      useCaseSensitiveFileNames: this.snapshot.metadata.caseSensitive,
+      readDirectory: this.snapshot.readDirectory,
+      fileExists: this.snapshot.configurationFileExists,
+      readFile: this.snapshot.readConfigurationFile,
+    }, project.directory, undefined, project.configFileName);
+    return parsed.fileNames.some((candidate) => this.snapshot.key(candidate) === key);
+  }
+
   private projectFor(fileName: string): WorkspaceProject {
     this.snapshot.refreshMirrors();
     for (const [key, project] of this.viewProjects) {
       if (!this.snapshot.mirrors.has(key)) { project.worker?._languageService.dispose(); this.viewProjects.delete(key); }
     }
-    const key = this.snapshot.key(fileName);
+    for (const project of this.projects.values()) {
+      if (!project.dynamicFileNames?.size) continue;
+      for (const dynamicFile of Array.from(project.dynamicFileNames)) {
+        if (!this.snapshot.mirrors.has(this.snapshot.key(dynamicFile))) {
+          project.dynamicFileNames.delete(dynamicFile);
+        }
+      }
+    }
+    const normalized = canonicalUri(fileName);
+    const key = this.snapshot.key(normalized);
     const candidates = Array.from(this.projects.values()).filter((project) =>
-      project.parsed.fileNames.some((source) => this.snapshot.key(source) === key));
+      project.parsed.fileNames.some((source) => this.snapshot.key(source) === key)
+      || Array.from(project.dynamicFileNames ?? []).some((source) => this.snapshot.key(source) === key));
     candidates.sort((left, right) => right.directory.length - left.directory.length
       || Number(/(?:tsconfig|jsconfig)\.json$/.test(right.configFileName!)) - Number(/(?:tsconfig|jsconfig)\.json$/.test(left.configFileName!)));
     if (candidates[0]) return candidates[0];
     if (this.snapshot.sourceNames().some((source) => this.snapshot.key(source) === key)) return this.defaultProject;
     if (!this.snapshot.mirrors.has(key)) return this.defaultProject;
-    // Diff excerpts, dependency viewers and an opened file before indexing
-    // still need a native root. Keep each view out of the workspace program.
+    // A newly created or unindexed workspace file opened as a mirror should still
+    // inherit its owning tsconfig.json (paths, strict, JSX, sibling symbols).
+    if (normalized.startsWith("file:") && !isDependency(normalized)) {
+      const matchingProjects = Array.from(this.projects.values())
+        .filter((project) => this.isFileWithinDirectory(normalized, project.directory))
+        .sort((left, right) => right.directory.length - left.directory.length
+          || Number(/(?:tsconfig|jsconfig)\.json$/.test(right.configFileName!)) - Number(/(?:tsconfig|jsconfig)\.json$/.test(left.configFileName!)));
+      for (const project of matchingProjects) {
+        if (this.matchesProjectConfig(project, normalized)) {
+          project.dynamicFileNames ??= new Set<string>();
+          project.dynamicFileNames.add(normalized);
+          return project;
+        }
+      }
+    }
+    // Diff excerpts, dependency viewers and standalone buffers keep an isolated
+    // native root out of the workspace program.
     let project = this.viewProjects.get(key);
     if (!project) {
-      project = { directory: parentUri(fileName), parsed: { options: this.createData.compilerOptions, fileNames: [fileName], errors: [] } };
+      project = { directory: parentUri(normalized), parsed: { options: this.createData.compilerOptions, fileNames: [normalized], errors: [] } };
       this.viewProjects.set(key, project);
     }
     return project;
@@ -238,10 +364,30 @@ export class WorkspaceTypeScriptService implements TypeScriptWorkerRpc {
     return project.worker ??= new WorkspaceProjectWorker(this.snapshot, project, this, this.createData);
   }
 
+  private projectReferencesTarget(project: WorkspaceProject, target: WorkspaceProject): boolean {
+    if (!target.configFileName) return false;
+    const targetKey = this.snapshot.key(target.configFileName);
+    return (project.parsed.projectReferences ?? []).some((reference) => {
+      const resolved = ts.resolveProjectReferencePath(reference);
+      const configPath = resolved.endsWith(".json") ? resolved : `${resolved.replace(/\/$/, "")}/tsconfig.json`;
+      return this.snapshot.key(configPath) === targetKey;
+    });
+  }
+
   private relatedWorkers(fileName: string): WorkspaceProjectWorker[] {
     const owner = this.workerFor(fileName);
+    const ownerProject = owner.project;
     const workers = new Set([owner]);
+    const fileKey = this.snapshot.key(fileName);
     for (const project of [...this.projects.values(), this.defaultProject]) {
+      if (project === ownerProject) continue;
+      const ownsOrIncludesFile = project.parsed.fileNames.some((source) => this.snapshot.key(source) === fileKey)
+        || Array.from(project.dynamicFileNames ?? []).some((source) => this.snapshot.key(source) === fileKey);
+      const linkedByReference = this.projectReferencesTarget(project, ownerProject)
+        || this.projectReferencesTarget(ownerProject, project);
+      const relevant = Boolean(project.worker) || ownsOrIncludesFile || linkedByReference
+        || (project === this.defaultProject && this.projects.size === 0);
+      if (!relevant) continue;
       const worker = project.worker ??= new WorkspaceProjectWorker(this.snapshot, project, this, this.createData);
       if (worker._languageService.getProgram()?.getSourceFile(fileName)) workers.add(worker);
     }
@@ -315,7 +461,7 @@ export class WorkspaceTypeScriptService implements TypeScriptWorkerRpc {
   }
   provideInlayHints(fileName: string, start: number, end: number) { return this.workerFor(fileName).provideInlayHints(fileName, start, end); }
   getScriptText(fileName: string) { return this.workerFor(fileName).getScriptText(fileName); }
-  getLibFiles() { return this.workerFor(this.snapshot.sourceNames()[0] ?? this.snapshot.metadata.workspaceRoot).getLibFiles(); }
+  getLibFiles() { return this.workerFor(this.snapshot.sourceNames()[0] ?? (this.snapshot.metadata.workspaceRoot || "file:///")).getLibFiles(); }
   async getConfigurationFileRequests(): Promise<string[]> { return this.snapshot.requestedConfigurationFiles(); }
   async getDependencyFileRequests(): Promise<string[]> {
     this.snapshot.refreshMirrors();

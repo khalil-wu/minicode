@@ -168,7 +168,49 @@ describe("Guardian Source projection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Get-Content source.ts" }));
     expect(screen.getByRole("button", { name: "自动审核中" }).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "自动审核中" }));
-    expect(screen.getByText("经过精心提示的审查智能体正在审查此请求，随后 ChatGPT 才会运行它")).toBeTruthy();
+    expect(screen.getByText("正在检查此操作是否可以继续")).toBeTruthy();
+    expect(container.textContent).not.toContain("ChatGPT");
+  });
+
+  it("W6FE1-02: renders approved tool reviews, treats critical as high risk, supports execve actions, and removes ChatGPT branding", () => {
+    const approved = assessment({
+      status: "approved",
+      risk_level: "low",
+      rationale: "Read-only inspection inside workspace.",
+      action: { type: "execve", program: "/usr/bin/git", argv: ["git", "status", "--short"] },
+    });
+    const critical = assessment({
+      id: "review-critical",
+      status: "denied",
+      risk_level: "critical",
+      rationale: "Destructive command blocked.",
+      action: { type: "execve", program: "/bin/rm", argv: ["rm", "-rf", "/"] },
+    });
+
+    const { container, rerender } = render(
+      <>
+        <GuardianReviewCell key={approved.id} cell={cell(approved)} />
+        <GuardianToolReviews reviews={[approved]} />
+      </>,
+    );
+    // GuardianToolReviews no longer filters out approved reviews; clicking expands its rationale
+    fireEvent.click(screen.getByRole("button", { name: "自动审核已批准" }));
+    expect(screen.getByText("Read-only inspection inside workspace.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "git status --short" }));
+    expect(screen.getAllByRole("button", { name: "自动审核已批准" })).toHaveLength(2);
+    expect(container.textContent).not.toContain("ChatGPT");
+
+    rerender(
+      <>
+        <GuardianReviewCell key={critical.id} cell={cell(critical)} />
+        <GuardianToolReviews reviews={[critical]} declined />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "rm -rf /" }));
+    expect(container.querySelector('.guardian-review-details[data-high-risk="true"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "自动审核已拒绝高风险操作" })).toBeTruthy();
+    expect(screen.getByText("此操作被视为高风险，需要明确授权")).toBeTruthy();
+    expect(container.textContent).not.toContain("ChatGPT");
   });
 
   it("uses Source explicit-authorization explanation and interruption guidance without new actions", () => {

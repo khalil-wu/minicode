@@ -76,4 +76,57 @@ describe("StatusNoticeCell", () => {
     expect(counter?.querySelector(".rolling-number")?.getAttribute("aria-label")).toBe("1");
     expect(counter?.textContent).toContain("/5");
   });
+
+  it("W6FE1-01: recognizes Chinese reconnect titles without reconnect id prefix and survives message toggle without hook violations", () => {
+    const { container, rerender } = render(
+      <StatusNoticeCell
+        cell={{
+          kind: "status_notice",
+          id: "notice-42",
+          title: "服务器繁忙，正在重连 2/5",
+          tone: "info",
+          processing: true,
+          createdAt: 4,
+        }}
+      />,
+    );
+
+    expect(container.querySelector('[data-source-icon="wifi-light-16"]')).toBeTruthy();
+    expect(container.querySelector(".status-notice-counter .rolling-number")?.getAttribute("aria-label")).toBe("2");
+    expect(screen.queryByRole("button")).toBeNull();
+
+    // Toggling message from empty -> non-empty -> empty must keep Hook call order identical
+    rerender(
+      <StatusNoticeCell
+        cell={{
+          kind: "status_notice",
+          id: "notice-42",
+          title: "服务器繁忙，正在重连 2/5",
+          message: "HTTP 503 overloaded",
+          tone: "info",
+          processing: true,
+          createdAt: 4,
+        }}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: /服务器繁忙，正在重连\s+2\/5/ });
+    fireEvent.click(trigger);
+    expect(screen.getByText("HTTP 503 overloaded")).toBeTruthy();
+
+    rerender(
+      <StatusNoticeCell
+        cell={{
+          kind: "status_notice",
+          id: "notice-42",
+          title: "服务器繁忙，正在重连 3/5",
+          message: "",
+          tone: "info",
+          processing: true,
+          createdAt: 4,
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(container.querySelector(".status-notice-counter .rolling-number")?.getAttribute("aria-label")).toBe("3");
+  });
 });

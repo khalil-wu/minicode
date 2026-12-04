@@ -32,10 +32,17 @@ export interface FullDiffContext {
   unifiedLineCount: number;
 }
 
-type PatchContentLine = { kind: "context" | "add" | "del"; value: string };
+type PatchContentLine = { kind: "context" | "add" | "del"; value: string; ambiguousTerminalEol?: boolean };
 const sameLine = (left: string, right: string, ignoreWhitespace: boolean) => ignoreWhitespace
   ? left.replace(/[ \t\r\n\f\v]/g, "") === right.replace(/[ \t\r\n\f\v]/g, "")
   : left === right;
+
+const matchesCarriedLine = (carried: PatchContentLine, target: string, ignoreWhitespace: boolean): boolean => {
+  if (sameLine(carried.value, target, ignoreWhitespace)) return true;
+  if (!carried.ambiguousTerminalEol) return false;
+  return sameLine(`${carried.value}\n`, target, ignoreWhitespace)
+    || (!carried.value.endsWith("\r") && sameLine(`${carried.value}\r\n`, target, ignoreWhitespace));
+};
 
 /** Line comparison uses the carried EOL bytes; display text omits the EOL. */
 export const diffLineText = (line: string) => line.replace(/\r?\n$/, "");
@@ -46,10 +53,19 @@ function carriedLines(lines: string[], terminalNewline: boolean): PatchContentLi
     const line = lines[index];
     if (line.startsWith("\\")) {
       const previous = content[content.length - 1];
-      previous.value = previous.value.replace(/\r?\n$/, "");
+      if (previous) {
+        previous.value = previous.value.replace(/\r?\n$/, "");
+        previous.ambiguousTerminalEol = false;
+      }
     } else {
-      const value = line.slice(1), carriedEol = terminalNewline || index < lines.length - 1 || value === "";
-      content.push({ kind: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "context", value: value + (carriedEol ? "\n" : "") });
+      const value = line.slice(1);
+      const isLast = index === lines.length - 1;
+      const carriedEol = terminalNewline || !isLast || value === "";
+      content.push({
+        kind: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "context",
+        value: value + (carriedEol ? "\n" : ""),
+        ambiguousTerminalEol: !terminalNewline && isLast && value !== "",
+      });
     }
   }
   return content;
@@ -80,16 +96,30 @@ export function splitHunkLineCount(lines: readonly DiffLine[]): number {
 
 /** Build full-file hunk context from the patch plus both file contents; no new diff or disk read. */
 export function buildFullDiffContext(patch: string, oldLines: string[], newLines: string[], ignoreWhitespace = false): FullDiffContext | null {
-  const [parsed] = parsePatch(patch);
+  const patches = parsePatch(patch);
+  const parsed = patches[0];
   if (!parsed) return null;
   const positioned = parsePositionedDiff(patch);
-  const headers = positioned.filter(line => line.kind === "hunk");
+  const headers: DiffLine[] = [];
   const bodies = parsed.hunks.map(() => [] as DiffLine[]);
-  for (const line of positioned) if (line.hunkIndex !== undefined && line.lineIndex !== undefined) bodies[line.hunkIndex].push(line);
+  for (const line of positioned) {
+    if (line.kind === "hunk") {
+      if (headers.length >= parsed.hunks.length) break;
+      headers.push(line);
+      continue;
+    }
+    if (line.hunkIndex !== undefined && line.lineIndex !== undefined) {
+      if (line.hunkIndex < 0 || line.hunkIndex >= bodies.length) break;
+      bodies[line.hunkIndex].push(line);
+    }
+  }
+  if (headers.length < parsed.hunks.length) return null;
   const hunks: FullDiffHunk[] = [];
   let oldEnd = 0, newEnd = 0, splitLineCount = 0, unifiedLineCount = 0;
   for (let index = 0; index < parsed.hunks.length; index++) {
-    const hunk = parsed.hunks[index], oldLineStart = headers[index].oldLine!, newLineStart = headers[index].newLine!;
+    const hunk = parsed.hunks[index], header = headers[index];
+    if (!header || header.oldLine === undefined || header.newLine === undefined) return null;
+    const oldLineStart = header.oldLine, newLineStart = header.newLine;
     // A hunk header may carry a zero-count start that jsdiff normalizes away;
     // use the original coordinates for the exact range checks below.
     const oldStart = Math.max(oldLineStart - 1, 0), newStart = Math.max(newLineStart - 1, 0);
@@ -101,9 +131,10 @@ export function buildFullDiffContext(patch: string, oldLines: string[], newLines
     let oldIndex = oldStart, newIndex = newStart;
     for (let offset = 0; offset < carried.length; offset++) {
       const line = carried[offset];
-      if (line.kind !== "add" && (oldLines[oldIndex] == null || !sameLine(line.value, oldLines[oldIndex], ignoreWhitespace))) return null;
-      if (line.kind !== "del" && (newLines[newIndex] == null || !sameLine(line.value, newLines[newIndex], ignoreWhitespace))) return null;
-      body.push({ ...bodies[index][offset], kind: line.kind,
+      if (line.kind !== "add" && (oldLines[oldIndex] == null || !matchesCarriedLine(line, oldLines[oldIndex], ignoreWhitespace))) return null;
+      if (line.kind !== "del" && (newLines[newIndex] == null || !matchesCarriedLine(line, newLines[newIndex], ignoreWhitespace))) return null;
+      const baseLine = bodies[index]?.[offset];
+      body.push({ ...(baseLine ?? {}), kind: line.kind,
         text: diffLineText(line.kind === "del" ? oldLines[oldIndex] : newLines[newIndex]),
         oldLine: line.kind === "add" ? undefined : oldIndex + 1, newLine: line.kind === "del" ? undefined : newIndex + 1,
         unifiedIndex: unifiedLineCount + gap + offset });

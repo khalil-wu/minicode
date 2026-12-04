@@ -3,6 +3,7 @@ import { useI18n, type Locale, type Translate, type TranslationKey } from "../..
 // surfaces. The journal continues to use the same real transcript projection.
 import { PromptSourceIcon } from "../../lib/prompt-source-icons";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
 import { ChatTurn } from "../../chat/components/ChatTurn";
 import type { ChatTurnState } from "../../chat/cells/cellTypes";
@@ -313,6 +314,10 @@ const AgentDetail = ({
   stopping = false,
   stopError = "",
   onStop,
+  canInteract = false,
+  sendingFollowUp = false,
+  followUpError = "",
+  onSendFollowUp,
   transcriptMessages,
   turns,
   hasCompleteFinalAnswer,
@@ -332,6 +337,10 @@ const AgentDetail = ({
   stopping?: boolean;
   stopError?: string;
   onStop?: () => void;
+  canInteract?: boolean;
+  sendingFollowUp?: boolean;
+  followUpError?: string;
+  onSendFollowUp?: (message: string) => Promise<boolean>;
   transcriptMessages: ChatMessage[];
   turns: ChatTurnState[];
   hasCompleteFinalAnswer: boolean;
@@ -346,6 +355,7 @@ const AgentDetail = ({
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const [mountNowMs] = useState(() => Date.now());
+  const [followUpDraft, setFollowUpDraft] = useState("");
   const timestampSeparators = useMemo(() => computeTurnTimestampSeparators(turns, mountNowMs), [turns, mountNowMs]);
   const metadata = source ?? executionMetadata;
   const executionWorkspaceRoot = metadata.workspaceRoot ?? "";
@@ -369,6 +379,13 @@ const AgentDetail = ({
     : isRetryStop
       ? (isEn ? "Retry stopping subagent" : "重试停止子智能体")
       : (isEn ? "Stop subagent" : "停止子智能体");
+
+  const submitFollowUp = async () => {
+    const trimmed = followUpDraft.trim();
+    if (!trimmed || sendingFollowUp || !onSendFollowUp) return;
+    const ok = await onSendFollowUp(trimmed);
+    if (ok) setFollowUpDraft("");
+  };
 
   return (
     <section className="subagents-detail" aria-label={t("子智能体任务详情：{name}", { name: title })}>
@@ -491,6 +508,71 @@ const AgentDetail = ({
           <div className="subagents-retained-result-content md-prose"><MarkdownRenderer content={view.resultContent} conversationId={conversationId} workspaceRoot={executionWorkspaceRoot} /></div>
         </div>}
       </div>
+      {canInteract && onSendFollowUp && (
+        <form
+          className="subagents-followup-composer"
+          data-subagent-interactive-composer="true"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            padding: "8px 10px",
+            borderTop: "1px solid var(--border-subtle)",
+            background: "var(--surface-base)",
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitFollowUp();
+          }}
+        >
+          {followUpError && (
+            <div className="subagents-transcript-error" role="alert">
+              <span>{followUpError}</span>
+            </div>
+          )}
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 6 }}>
+            <textarea
+              rows={2}
+              value={followUpDraft}
+              disabled={sendingFollowUp}
+              aria-label={isEn ? `Send follow-up to ${title}` : `向后台代理 ${title} 发送追问`}
+              placeholder={isLive
+                ? (isEn ? "Send follow-up instruction to background agent…" : "向运行中的后台代理发送追加指令…")
+                : (isEn ? "Send follow-up to resume background agent…" : "发送追问以继续此后台代理…")}
+              style={{
+                flex: 1,
+                minHeight: 34,
+                maxHeight: 120,
+                resize: "vertical",
+                padding: "6px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--border-subtle)",
+                background: "var(--surface-panel, var(--surface-base))",
+                color: "var(--text-primary)",
+                fontSize: 12,
+                fontFamily: "inherit",
+              }}
+              onChange={(event) => setFollowUpDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) return;
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void submitFollowUp();
+                }
+              }}
+            />
+            <button
+              type="submit"
+              className="subagents-editor-button"
+              disabled={sendingFollowUp || !followUpDraft.trim()}
+              aria-busy={sendingFollowUp || undefined}
+              style={{ flex: "0 0 auto", minHeight: 30, padding: "4px 10px" }}
+            >
+              {sendingFollowUp ? (isEn ? "Sending…" : "发送中…") : (isEn ? "Send" : "发送")}
+            </button>
+          </div>
+        </form>
+      )}
     </section>
   );
 };
@@ -505,7 +587,10 @@ export const SubagentsTab = () => {
   const pendingActionRef = useRef<{ id: string; conversationId: string; workspaceRoot: string } | null>(null);
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
   const [stopErrors, setStopErrors] = useState<Record<string, string>>({});
+  const [sendingFollowUpIds, setSendingFollowUpIds] = useState<Set<string>>(() => new Set());
+  const [followUpErrors, setFollowUpErrors] = useState<Record<string, string>>({});
   const stopInFlightRef = useRef<Set<string>>(new Set());
+  const followUpInFlightRef = useRef<Set<string>>(new Set());
   const stopScopeSeqRef = useRef(0);
   const [transcriptPresentation, setTranscriptPresentation] = useState<TranscriptPresentation>(
     emptyTranscriptPresentation,
@@ -722,8 +807,11 @@ export const SubagentsTab = () => {
   useEffect(() => {
     stopScopeSeqRef.current += 1;
     stopInFlightRef.current.clear();
+    followUpInFlightRef.current.clear();
     setStoppingIds(new Set());
     setStopErrors({});
+    setSendingFollowUpIds(new Set());
+    setFollowUpErrors({});
   }, [conversationId, workingDirectory]);
 
   useEffect(() => {
@@ -797,6 +885,65 @@ export const SubagentsTab = () => {
     }
   }, [conversationId, workingDirectory, locale]);
 
+  const sendSubagentFollowUp = useCallback(async (id: string, message: string): Promise<boolean> => {
+    const trimmed = message.trim();
+    if (!conversationId || !trimmed || followUpInFlightRef.current.has(id)) return false;
+    const scopeSeq = stopScopeSeqRef.current;
+    const ownerConversationId = conversationId;
+    const ownerWorkspaceRoot = workingDirectory;
+    const fallbackError = locale === "en-US" ? "Failed to send follow-up to background agent." : "向后台代理发送指令失败，请重试。";
+    const isScopeCurrent = () =>
+      scopeSeq === stopScopeSeqRef.current
+      && useAppStore.getState().conversationId === ownerConversationId
+      && useAppStore.getState().workingDirectory === ownerWorkspaceRoot;
+
+    followUpInFlightRef.current.add(id);
+    setSendingFollowUpIds((current) => {
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+    setFollowUpErrors((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "followup_task",
+        target: id,
+        message: trimmed,
+        conversation_id: ownerConversationId,
+        workspace_root: ownerWorkspaceRoot || "",
+      }, "followup_task", { silent: true });
+      if (!isScopeCurrent()) return false;
+      if (!commandResultSucceeded(result)) {
+        const errorText = result.message || fallbackError;
+        setFollowUpErrors((current) => ({ ...current, [id]: errorText }));
+        pushToast(errorText, "error", 4000);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      if (!isScopeCurrent()) return false;
+      const errorText = error instanceof Error && error.message ? error.message : fallbackError;
+      setFollowUpErrors((current) => ({ ...current, [id]: errorText }));
+      pushToast(errorText, "error", 4000);
+      return false;
+    } finally {
+      if (scopeSeq === stopScopeSeqRef.current) {
+        followUpInFlightRef.current.delete(id);
+        setSendingFollowUpIds((current) => {
+          if (!current.has(id)) return current;
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+  }, [conversationId, workingDirectory, locale]);
+
   const transcriptIsLive = selectedView ? selectedView.status === "running" || selectedView.status === "waiting"
     : ["pending", "running", "blocked"].includes(visibleTranscript.runtimeStatus ?? "");
   const transcriptWorkspaceRoot = (selectedAgent ?? visibleTranscript.executionMetadata).workspaceRoot ?? "";
@@ -816,6 +963,12 @@ export const SubagentsTab = () => {
       && request?.conversationId === conversationId && request?.planReview?.subagentId === selectedAgentId
       && (!selectedAgent.activePlanRequestId || selectedAgent.activePlanRequestId === request.requestId),
     ) ?? undefined : undefined;
+    const canInteractBackground = Boolean(
+      conversationId
+      && selectedAgent
+      && !selectedAgent.readOnly
+      && (selectedAgent.background || selectedView?.executionMode === "background"),
+    );
     return (
       <AgentDetail
         key={`${conversationId}:${selectedAgentId}`}
@@ -830,6 +983,10 @@ export const SubagentsTab = () => {
         stopping={stoppingIds.has(selectedAgentId)}
         stopError={stopErrors[selectedAgentId] ?? ""}
         onStop={selectedView?.canStop ? () => { void cancelSubagent(selectedAgentId); } : undefined}
+        canInteract={canInteractBackground}
+        sendingFollowUp={sendingFollowUpIds.has(selectedAgentId)}
+        followUpError={followUpErrors[selectedAgentId] ?? ""}
+        onSendFollowUp={canInteractBackground ? (text) => sendSubagentFollowUp(selectedAgentId, text) : undefined}
         transcriptMessages={visibleTranscript.messages}
         turns={transcriptTurns}
         hasCompleteFinalAnswer={transcriptHasResult}

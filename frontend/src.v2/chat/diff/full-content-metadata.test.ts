@@ -64,4 +64,32 @@ describe("Source full-content metadata reconstruction", () => {
     expect(result.trailing.map(line => line.text)).toEqual(["f"]);
     expect(result).toMatchObject({ splitLineCount: 6, unifiedLineCount: 8 });
   });
+
+  it("W6FE1-04: tolerates trimmed final newline without false rejection and never crashes on multi-file patches or leading backslash markers", () => {
+    // Patch whose trailing '\n' was stripped via .trimEnd(), while files genuinely end with '\n'
+    const trimmed = "@@ -1,2 +1,2 @@\n keep\n-old\n+new";
+    const reconstructed = buildFullDiffContext(trimmed, ["keep\n", "old\n"], ["keep\n", "new\n"]);
+    expect(reconstructed).not.toBeNull();
+    expect(reconstructed!.hunks[0].body.map((line) => line.text)).toEqual(["keep", "old", "new"]);
+
+    // Multi-file patch passed to single-file context builder must not throw TypeError
+    const multiFile = [
+      "diff --git a/one.ts b/one.ts",
+      "--- a/one.ts",
+      "+++ b/one.ts",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "diff --git a/two.ts b/two.ts",
+      "--- a/two.ts",
+      "+++ b/two.ts",
+      "@@ -1 +1 @@",
+      "-c",
+      "+d",
+    ].join("\n");
+    expect(() => buildFullDiffContext(multiFile, ["a\n"], ["b\n"])).not.toThrow();
+
+    // Malformed leading backslash marker inside hunk must not throw TypeError
+    expect(() => buildFullDiffContext("@@ -1 +1 @@\n\\ No newline at end of file\n-a\n+b\n", ["a\n"], ["b\n"])).not.toThrow();
+  });
 });

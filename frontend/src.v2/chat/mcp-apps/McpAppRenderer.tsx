@@ -214,11 +214,18 @@ export function McpAppRenderer(props: McpAppRendererProps) {
         // guest can never keep intercepting pointer events across thread/panel closes.
         hideOverlayHost(active.host);
         active.host.remove();
+        if (!(active.frame instanceof HTMLIFrameElement)) {
+          try {
+            (active.frame as McpAppWebview & { destroy?: () => void }).destroy?.();
+          } catch {
+            // Best-effort guest webview teardown.
+          }
+        }
         if (live.current === active) live.current = undefined;
       }
       return closePromise ||= (async () => {
         if (!active) {
-          if (pendingSandboxId) await desktop()!.mcpAppSandbox.release(pendingSandboxId).catch(() => {});
+          if (pendingSandboxId) await desktop()?.mcpAppSandbox?.release(pendingSandboxId).catch(() => {});
           if (pendingView) await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: pendingView.viewId }).catch(() => {});
           return;
         }
@@ -238,7 +245,7 @@ export function McpAppRenderer(props: McpAppRendererProps) {
           if (live.current === closingActive) live.current = undefined;
           await Promise.resolve().then(() => closingActive.bridge.close()).catch(() => {});
           closingActive.host.remove();
-          if (closingActive.sandboxId) await desktop()!.mcpAppSandbox.release(closingActive.sandboxId).catch(() => {});
+          if (closingActive.sandboxId) await desktop()?.mcpAppSandbox?.release(closingActive.sandboxId).catch(() => {});
           await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: closingActive.view.viewId }).catch(() => {});
         }
       })();

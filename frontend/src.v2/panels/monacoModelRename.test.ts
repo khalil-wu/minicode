@@ -1,7 +1,12 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as monaco from "monaco-editor/editor/editor.api.js";
-import { renameMonacoModel } from "./monacoModelRename";
+import {
+  rebindMonacoModelUndoStack,
+  renameDisposedMonacoModelHistory,
+  renameMonacoModel,
+  type MonacoUndoService,
+} from "./monacoModelRename";
 
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -112,5 +117,63 @@ describe("Monaco file-model rename", () => {
     expect(renamed.getValue()).toBe("original\r\nline");
     expect(renamed.getAlternativeVersionId()).toBe(cleanVersion);
     expect(renamed.canUndo()).toBe(false);
+  });
+
+  it("W6FE2-02: rebinds WorkspaceStackElement with 3-arg setValid and preserves sibling files during rename", () => {
+    const oldUri = monaco.Uri.parse("file:///workspace/alpha.ts");
+    const newUri = monaco.Uri.parse("file:///workspace/alpha-renamed.ts");
+    const siblingUri = monaco.Uri.parse("file:///workspace/beta.ts");
+    const oldKey = oldUri.toString();
+    const newKey = newUri.toString();
+    const siblingKey = siblingUri.toString();
+
+    const workspaceSetValid = vi.fn((_label: string, _key: string, _isValid: boolean) => {});
+    const singleSetValid = vi.fn((_isValid: boolean) => {});
+    const invalidated = new Map<string, unknown>([[oldKey, { reason: 0 }]]);
+    const workspaceElement = {
+      type: 1,
+      strResource: oldKey,
+      resourceLabel: oldUri.fsPath,
+      strResources: [oldKey, siblingKey],
+      resourceLabels: [oldUri.fsPath, siblingUri.fsPath],
+      invalidatedResources: invalidated,
+      setValid: workspaceSetValid,
+    };
+    const singleElement = {
+      type: 0,
+      strResource: oldKey,
+      resourceLabel: oldUri.fsPath,
+      strResources: [oldKey],
+      resourceLabels: [oldUri.fsPath],
+      setValid: singleSetValid,
+    };
+    const stack = {
+      strResource: oldKey,
+      resourceLabel: oldUri.fsPath,
+      _past: [workspaceElement, singleElement],
+      _future: [],
+    };
+    const undoService: MonacoUndoService = {
+      getUriComparisonKey: (uri) => uri.toString(),
+      removeElements: vi.fn(),
+      _editStacks: new Map([[oldKey, stack]]),
+    };
+
+    // Renaming disposed model history must only rewrite oldKey while preserving siblingKey
+    expect(renameDisposedMonacoModelHistory(monaco, oldUri, newUri, undoService)).toBe(true);
+    expect(undoService._editStacks.has(oldKey)).toBe(false);
+    expect(undoService._editStacks.get(newKey)).toBe(stack);
+    expect(workspaceElement.strResources).toEqual([newKey, siblingKey]);
+    expect(workspaceElement.resourceLabels).toEqual([newUri.fsPath, siblingUri.fsPath]);
+    expect(invalidated.has(oldKey)).toBe(false);
+    expect(invalidated.has(newKey)).toBe(true);
+    expect(singleElement.strResources).toEqual([newKey]);
+
+    // Rebinding a reopened model calls 3-arg setValid(fsPath, key, true) for WorkspaceStackElement
+    // and 1-arg setValid(true) for single ResourceStackElement
+    const reopened = { uri: newUri, _undoRedoService: undoService } as unknown as monaco.editor.ITextModel;
+    rebindMonacoModelUndoStack(reopened, undoService);
+    expect(workspaceSetValid).toHaveBeenCalledWith(newUri.fsPath, newKey, true);
+    expect(singleSetValid).toHaveBeenCalledWith(true);
   });
 });

@@ -80,7 +80,7 @@ export function diffCommentHunk(raw: string, position: DiffCommentPosition): str
   let hunk = -1;
   return parseUnifiedDiffLines(raw).flatMap(line => {
     if (line.kind === "hunk") hunk++;
-    if (hunk < start || hunk > end || line.kind === "meta" || line.kind === "marker") return [];
+    if (hunk < start || hunk > end || line.kind === "meta") return [];
     return [line.text];
   }).join("\r\n");
 }

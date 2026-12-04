@@ -18,7 +18,7 @@ const TONE_ICONS: Record<StatusNoticeCellState["tone"], LucideIcon> = {
   danger: CircleAlert,
 };
 
-const RECONNECT_TITLE_RE = /^(?:正在重?连|正在重新连接|服务器繁忙，正在重连|Reconnecting|Server is busy, reconnecting)\b/i;
+const RECONNECT_TITLE_RE = /^(?:(?:正在重新?连(?:接)?|服务器繁忙，正在重连)(?=$|[\s\d….:：，,！!])|(?:Reconnecting|Server is busy, reconnecting)\b)/i;
 const RETRY_COUNTER_RE = /^(.*?)\s+(\d+)\s*\/\s*(\d+)$/;
 
 function parseReconnectSummary(cell: StatusNoticeCellState): {
@@ -30,7 +30,7 @@ function parseReconnectSummary(cell: StatusNoticeCellState): {
   const title = cell.title.trim();
   const isReconnect =
     RECONNECT_TITLE_RE.test(title)
-    || /^(?:reconnect|stream[-_]?error)/i.test(cell.id);
+    || /(?:^|[-_])(?:reconnect|stream[-_]?error)/i.test(cell.id);
   if (!isReconnect) return { isReconnect: false, label: cell.title };
   const match = RETRY_COUNTER_RE.exec(title);
   if (!match) return { isReconnect: true, label: title };
@@ -59,7 +59,8 @@ function ReconnectStatusNotice({
   );
   const details = cell.message?.trim() ?? "";
   const hasDetails = details.length > 0;
-  const expanded = hasDetails && (useTranscriptSearch() || preference);
+  const transcriptSearchActive = useTranscriptSearch();
+  const expanded = hasDetails && (transcriptSearchActive || preference);
   const protectDetailReading = useContext(ProcessDetailReadingContext);
   const disclosure = useProcessDisclosure(expanded);
 

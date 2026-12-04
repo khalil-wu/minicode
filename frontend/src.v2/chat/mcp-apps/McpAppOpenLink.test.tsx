@@ -430,3 +430,18 @@ it("W11UI-03: surfaces 5-second ui/initialize handshake timeout diagnostics with
     document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
   }
 });
+
+it("FE8-01: safely tears down MCP App overlay in web mode without desktop mcpAppSandbox and without leaking overlay host", async () => {
+  const prevBridge = (window as unknown as { minicodeDesktop?: unknown }).minicodeDesktop;
+  (window as unknown as { minicodeDesktop?: unknown }).minicodeDesktop = undefined;
+  try {
+    const view = render(<McpAppRenderer app={app} conversationId="owner" />);
+    await waitFor(() => expect(mocks.bridge.oninitialized).toBeTypeOf("function"));
+    expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeTruthy();
+    expect(() => view.unmount()).not.toThrow();
+    expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeNull();
+  } finally {
+    (window as unknown as { minicodeDesktop?: unknown }).minicodeDesktop = prevBridge;
+    document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+  }
+});

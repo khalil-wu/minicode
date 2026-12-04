@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AnnotationMode, GlobalWorkerOptions, PasswordResponses, getDocument, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useI18n } from "../../i18n";
@@ -42,7 +42,13 @@ function PdfPage({ document, pageNumber, width }: { document: PDFDocumentProxy; 
 
   useEffect(() => {
     if (page === null) return;
-    const canvas = canvasRef.current!;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) {
+      setPageError(true);
+      return;
+    }
     const natural = page.getViewport({ scale: 1 });
     const scale = width !== null && width > 0 ? width / natural.width : 1;
     const viewport = page.getViewport({ scale });
@@ -53,7 +59,7 @@ function PdfPage({ document, pageNumber, width }: { document: PDFDocumentProxy; 
     canvas.style.width = `${Math.floor(viewport.width)}px`;
     canvas.style.height = `${Math.floor(viewport.height)}px`;
     canvas.style.visibility = "hidden";
-    const renderTask = page.render({ canvasContext: canvas.getContext("2d", { alpha: false })!, viewport: pixels,
+    const renderTask = page.render({ canvasContext: context, viewport: pixels,
       annotationMode: AnnotationMode.ENABLE });
     let active = true;
     renderTask.promise.then(() => {
@@ -77,31 +83,63 @@ function PdfSide({ url, side, loading }: { url: string | undefined; side: "befor
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [documentError, setDocumentError] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
+  const [passwordRequest, setPasswordRequest] = useState<{
+    reason: number;
+    submit: (password: string) => void;
+  } | null>(null);
+  const [passwordInput, setPasswordInput] = useState("");
   const empty = locale === "zh-CN" ? "无 PDF 预览" : "No PDF preview";
   const error = locale === "zh-CN" ? "无法渲染 PDF 预览" : "Unable to render PDF preview";
 
   useEffect(() => {
-    if (url === undefined) return;
+    if (url === undefined || loading) return;
+    const target = widthRef.current;
+    if (!target || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => { setWidth(Math.floor(entry.contentRect.width)); });
-    observer.observe(widthRef.current!);
+    observer.observe(target);
     return () => observer.disconnect();
-  }, [url]);
+  }, [url, loading]);
 
   useEffect(() => {
+    setPasswordRequest(null);
+    setPasswordInput("");
     if (url === undefined) return;
+    let active = true;
     const task = getDocument({ url });
     task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
-      if (reason === PasswordResponses.NEED_PASSWORD) updatePassword(window.prompt("Enter the password to open this PDF file.") as string);
-      else if (reason === PasswordResponses.INCORRECT_PASSWORD) updatePassword(window.prompt("Invalid password. Please try again.") as string);
+      if (!active) return;
+      if (reason === PasswordResponses.NEED_PASSWORD || reason === PasswordResponses.INCORRECT_PASSWORD) {
+        setPasswordInput("");
+        setPasswordRequest({ reason, submit: updatePassword });
+      }
     };
-    let active = true;
     task.promise.then((next) => {
-      if (active) { setDocument(next); setPageNumber((current) => current > next.numPages ? next.numPages : current); }
+      if (active) {
+        setPasswordRequest(null);
+        setDocument(next);
+        setPageNumber((current) => current > next.numPages ? next.numPages : current);
+      }
     }, (reason: unknown) => {
-      if (active) { console.warn(reason); setDocumentError(true); }
+      if (active) { console.warn(reason); setPasswordRequest(null); setDocumentError(true); }
     });
     return () => { active = false; void task.destroy(); };
   }, [url]);
+
+  const handlePasswordSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!passwordRequest) return;
+    const { submit } = passwordRequest;
+    const nextPassword = passwordInput;
+    setPasswordRequest(null);
+    setPasswordInput("");
+    submit(nextPassword);
+  };
+
+  const handlePasswordCancel = () => {
+    setPasswordRequest(null);
+    setPasswordInput("");
+    setDocumentError(true);
+  };
 
   const totalPages = document?.numPages ?? null;
   const showPager = totalPages !== null && totalPages > 1;
@@ -111,7 +149,33 @@ function PdfSide({ url, side, loading }: { url: string | undefined; side: "befor
         {loading ? <span className="text-text-secondary">{locale === "zh-CN" ? "正在加载预览…" : "Loading preview…"}</span>
           : url === undefined ? <span className="text-text-secondary">{empty}</span>
           : <div ref={widthRef} className="w-full max-w-full">
-            {documentError ? <span className="block text-center text-text-secondary">{error}</span>
+            {passwordRequest ? (
+              <form className="mx-auto flex max-w-xs flex-col gap-2 rounded-md border border-border-soft bg-surface-soft p-3 text-left" onSubmit={handlePasswordSubmit}>
+                <label className="flex flex-col gap-1 text-xs text-text-secondary">
+                  <span>
+                    {passwordRequest.reason === PasswordResponses.INCORRECT_PASSWORD
+                      ? (locale === "zh-CN" ? "密码错误，请重新输入以打开此 PDF。" : "Invalid password. Please try again.")
+                      : (locale === "zh-CN" ? "请输入密码以打开此 PDF 文件。" : "Enter the password to open this PDF file.")}
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    className="rounded border border-border-soft bg-surface-base px-2 py-1 text-sm text-text-primary"
+                    aria-label={locale === "zh-CN" ? "PDF 密码" : "PDF password"}
+                    value={passwordInput}
+                    onChange={(event) => setPasswordInput(event.target.value)}
+                  />
+                </label>
+                <div className="flex items-center justify-end gap-1.5">
+                  <button type="button" className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover" onClick={handlePasswordCancel}>
+                    {t("取消")}
+                  </button>
+                  <button type="submit" className="rounded bg-accent-primary px-2.5 py-1 text-xs text-white disabled:opacity-40" disabled={!passwordInput}>
+                    {t("确定")}
+                  </button>
+                </div>
+              </form>
+            ) : documentError ? <span className="block text-center text-text-secondary">{error}</span>
               : document !== null ? <PdfPreviewBoundary fallback={<span className="block text-center text-text-secondary">{error}</span>}>
                 <PdfPage document={document} pageNumber={pageNumber} width={width} />
               </PdfPreviewBoundary> : null}

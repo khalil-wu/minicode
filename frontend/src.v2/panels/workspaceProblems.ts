@@ -52,36 +52,70 @@ function problemFromSourceDiagnostic(uri: Monaco.Uri, content: string, version: 
 }
 
 const isTypeScriptModel = (model: Monaco.editor.ITextModel) => ['typescript', 'javascript'].includes(model.getLanguageId())
-const webMarkerLanguages = new Set(['html', 'handlebars', 'razor', 'css', 'scss', 'less', 'json', 'python', 'yaml', 'c', 'cpp'])
-export async function collectWorkspaceProblems(monaco: typeof Monaco, workspaceRoot: string, indexedSources: Array<{ uri: Monaco.Uri; content: string }> = []): Promise<WorkspaceProblem[]> {
+
+function collectWorkspaceMarkers(monaco: typeof Monaco, workspaceRoot: string): WorkspaceProblem[] {
+  const workspaceModels = new Map(
+    monaco.editor.getModels()
+      .filter((model) => model.uri.scheme === 'file'
+        && workspacePathWithin(model.uri.fsPath, workspaceRoot)
+        && !isDependencyIndexPath(model.uri.fsPath))
+      .map((model) => [model.uri.toString(), model]),
+  )
+  return monaco.editor.getModelMarkers({}).flatMap((marker) => {
+    const model = workspaceModels.get(marker.resource.toString())
+    if (!model) return []
+    const owner = String(marker.owner || '').toLowerCase()
+    if (isTypeScriptModel(model) && (owner === 'typescript' || owner === 'javascript')) return []
+    const range = { startLineNumber: marker.startLineNumber, startColumn: marker.startColumn, endLineNumber: marker.endLineNumber, endColumn: marker.endColumn }
+    const start = model.getOffsetAt({ lineNumber: marker.startLineNumber, column: marker.startColumn })
+    const code = typeof marker.code === 'object' ? marker.code.value : marker.code
+    return [{
+      id: `${marker.owner}:${marker.resource.toString()}:${code ?? ''}:${start}:${marker.message}`,
+      path: normalizeWorkspacePath(marker.resource.fsPath),
+      uri: marker.resource.toString(),
+      source: marker.source || marker.owner,
+      code,
+      message: marker.message,
+      severity: marker.severity === monaco.MarkerSeverity.Error ? 'error' : marker.severity === monaco.MarkerSeverity.Warning ? 'warning' : marker.severity === monaco.MarkerSeverity.Hint ? 'hint' : 'info',
+      range,
+      modelVersion: model.getVersionId(),
+      workerDiagnostic: false,
+      start,
+      length: Math.max(0, model.getOffsetAt({ lineNumber: marker.endLineNumber, column: marker.endColumn }) - start),
+    } satisfies WorkspaceProblem]
+  })
+}
+
+async function collectTypeScriptWorkspaceProblems(monaco: typeof Monaco, workspaceRoot: string, indexedSources: Array<{ uri: Monaco.Uri; content: string }> = []): Promise<WorkspaceProblem[]> {
   const models = monaco.editor.getModels().filter((model) => model.uri.scheme === 'file'
     && workspacePathWithin(model.uri.fsPath, workspaceRoot) && !isDependencyIndexPath(model.uri.fsPath))
   const sources = new Map(indexedSources.map((source) => [source.uri.toString(), source]))
   for (const model of models.filter(isTypeScriptModel)) sources.set(model.uri.toString(), { uri: model.uri, content: model.getValue(undefined, true) })
   const problems = await Promise.all([...sources.values()].map(async (source) => {
-    const worker = await getWorkspaceTypeScriptWorker(source.uri)
-    const resource = source.uri.toString()
-    const content = (await worker.getScriptText(resource))!
-    const model = monaco.editor.getModel(source.uri)
-    const diagnostics = (await Promise.all([worker.getSyntacticDiagnostics(resource), worker.getSemanticDiagnostics(resource), worker.getSuggestionDiagnostics(resource)])).flat()
-    return diagnostics.map((diagnostic) => problemFromSourceDiagnostic(source.uri, content, model?.getVersionId() ?? 0, diagnostic as TS.Diagnostic))
+    try {
+      const worker = await getWorkspaceTypeScriptWorker(source.uri)
+      const resource = source.uri.toString()
+      const content = (await worker.getScriptText(resource)) ?? source.content
+      if (typeof content !== 'string') return []
+      const model = monaco.editor.getModel(source.uri)
+      const diagnostics = (await Promise.all([worker.getSyntacticDiagnostics(resource), worker.getSemanticDiagnostics(resource), worker.getSuggestionDiagnostics(resource)])).flat()
+      return diagnostics.map((diagnostic) => problemFromSourceDiagnostic(source.uri, content, model?.getVersionId() ?? 0, diagnostic as TS.Diagnostic))
+    } catch {
+      return []
+    }
   }))
-  const webModels = new Map(models.filter((model) => webMarkerLanguages.has(model.getLanguageId())).map((model) => [model.uri.toString(), model]))
-  const markers = monaco.editor.getModelMarkers({}).flatMap((marker) => {
-    const model = webModels.get(marker.resource.toString())
-    if (!model) return []
-    const range = { startLineNumber: marker.startLineNumber, startColumn: marker.startColumn, endLineNumber: marker.endLineNumber, endColumn: marker.endColumn }
-    const start = model.getOffsetAt({ lineNumber: marker.startLineNumber, column: marker.startColumn })
-    const code = typeof marker.code === 'object' ? marker.code.value : marker.code
-    return [{ id: `${marker.owner}:${marker.resource.toString()}:${code ?? ''}:${start}:${marker.message}`, path: normalizeWorkspacePath(marker.resource.fsPath),
-      uri: marker.resource.toString(), source: marker.source || marker.owner, code, message: marker.message,
-      severity: marker.severity === monaco.MarkerSeverity.Error ? 'error' : marker.severity === monaco.MarkerSeverity.Warning ? 'warning' : marker.severity === monaco.MarkerSeverity.Hint ? 'hint' : 'info',
-      range, modelVersion: model.getVersionId(), workerDiagnostic: false, start,
-      length: model.getOffsetAt({ lineNumber: marker.endLineNumber, column: marker.endColumn }) - start,
-    } satisfies WorkspaceProblem]
-  })
-  const items = new Map([...problems.flat(), ...markers].map((problem) => [problem.id, problem]))
+  return problems.flat()
+}
+
+function mergeWorkspaceProblems(tsProblems: WorkspaceProblem[], markers: WorkspaceProblem[]): WorkspaceProblem[] {
+  const items = new Map([...tsProblems, ...markers].map((problem) => [problem.id, problem]))
   return [...items.values()].sort((left, right) => left.path.localeCompare(right.path) || left.range.startLineNumber - right.range.startLineNumber || left.range.startColumn - right.range.startColumn)
+}
+
+export async function collectWorkspaceProblems(monaco: typeof Monaco, workspaceRoot: string, indexedSources: Array<{ uri: Monaco.Uri; content: string }> = []): Promise<WorkspaceProblem[]> {
+  const tsProblems = await collectTypeScriptWorkspaceProblems(monaco, workspaceRoot, indexedSources)
+  const markers = collectWorkspaceMarkers(monaco, workspaceRoot)
+  return mergeWorkspaceProblems(tsProblems, markers)
 }
 
 export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
@@ -128,27 +162,70 @@ export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
     let disposed = false
     let revision = 0
     let timer: number | undefined
+    let pendingFullScan = false
+    let cachedTsProblems: WorkspaceProblem[] | null = null
     const listeners = new Map<Monaco.editor.ITextModel, Monaco.IDisposable>()
-    const schedule = () => {
+    const schedule = (fullScan = true) => {
+      pendingFullScan = pendingFullScan || fullScan || cachedTsProblems === null
       const request = ++revision
       window.clearTimeout(timer)
       timer = window.setTimeout(() => {
-        void collectWorkspaceProblems(monaco, workspaceRoot, projectIndex.sourceFiles()).then((items) => {
-          if (!disposed && request === revision && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot)) setState({ phase: projectIndex.status.phase === 'partial' ? 'partial' : 'ready', items, issues: projectIndex.status.issues })
+        const shouldScanTs = pendingFullScan || cachedTsProblems === null
+        pendingFullScan = false
+        if (!shouldScanTs && cachedTsProblems !== null) {
+          if (!disposed && request === revision && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot)) {
+            const items = mergeWorkspaceProblems(cachedTsProblems, collectWorkspaceMarkers(monaco, workspaceRoot))
+            setState({ phase: projectIndex.status.phase === 'partial' ? 'partial' : 'ready', items, issues: projectIndex.status.issues })
+          }
+          return
+        }
+        void collectTypeScriptWorkspaceProblems(monaco, workspaceRoot, projectIndex.sourceFiles()).then((tsProblems) => {
+          if (!disposed && request === revision && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot)) {
+            cachedTsProblems = tsProblems
+            const items = mergeWorkspaceProblems(tsProblems, collectWorkspaceMarkers(monaco, workspaceRoot))
+            setState({ phase: projectIndex.status.phase === 'partial' ? 'partial' : 'ready', items, issues: projectIndex.status.issues })
+          }
         }).catch((error: unknown) => {
           if (!disposed && request === revision && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot)) setState({ phase: 'error', items: [], issues: [{ path: workspaceRoot, message: error instanceof Error ? error.message : String(error) }] })
         })
       }, 180)
     }
     const attach = (model: Monaco.editor.ITextModel) => {
-      if (model.uri.scheme === 'file' && workspacePathWithin(model.uri.fsPath, workspaceRoot)) listeners.set(model, model.onDidChangeContent(schedule))
-      schedule()
+      if (model.uri.scheme === 'file' && workspacePathWithin(model.uri.fsPath, workspaceRoot)) {
+        if (!listeners.has(model)) {
+          listeners.set(model, model.onDidChangeContent(() => schedule(isTypeScriptModel(model))))
+        }
+      }
+      schedule(isTypeScriptModel(model))
+    }
+    const detach = (model: Monaco.editor.ITextModel) => {
+      const listener = listeners.get(model)
+      if (listener) {
+        listener.dispose()
+        listeners.delete(model)
+      }
+      schedule(isTypeScriptModel(model))
     }
     monaco.editor.getModels().forEach(attach)
     const creation = monaco.editor.onDidCreateModel(attach)
-    const markers = monaco.editor.onDidChangeMarkers(schedule)
-    schedule()
-    return () => { disposed = true; window.clearTimeout(timer); creation.dispose(); markers.dispose(); listeners.forEach((listener) => listener.dispose()) }
+    const disposal = monaco.editor.onWillDisposeModel(detach)
+    const markers = monaco.editor.onDidChangeMarkers((uris) => {
+      const touchesTsModel = uris.some((uri) => {
+        const model = monaco.editor.getModel(uri)
+        return Boolean(model && isTypeScriptModel(model))
+      })
+      schedule(touchesTsModel)
+    })
+    schedule(true)
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      creation.dispose()
+      disposal.dispose()
+      markers.dispose()
+      listeners.forEach((listener) => listener.dispose())
+      listeners.clear()
+    }
   }, [workspaceRoot, visible, monacoEpoch, scanEpoch, projectIndex.status])
 
   const navigate = useCallback((problem: WorkspaceProblem) => {
@@ -159,7 +236,8 @@ export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
   }, [])
   const quickFixes = useCallback(async (problem: WorkspaceProblem): Promise<ProblemQuickFix[]> => {
     if (!problem.workerDiagnostic || typeof problem.code !== 'number') return []
-    const monaco = monacoRef.current!
+    const monaco = monacoRef.current
+    if (!monaco) return []
     const resource = monaco.Uri.parse(problem.uri)
     const model = monaco.editor.getModel(resource)
     const worker = await getWorkspaceTypeScriptWorker(resource)
@@ -180,9 +258,10 @@ export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
         if (tab?.readOnly) { changes.length = 0; break }
         const disk = tab ? null : await readWorkspaceFile(path, workspaceRoot)
         if (disk?.read_only) { changes.length = 0; break }
-        const before = source ? source.getValue(undefined, true) : (await worker.getScriptText(change.fileName))!
+        const before = source ? source.getValue(undefined, true) : await worker.getScriptText(change.fileName)
+        if (before === undefined) { changes.length = 0; break }
         if (disk && before !== disk.content) throw new Error('修复涉及的文件已在磁盘上变化，请刷新项目索引后重试。')
-        changes.push({ path, before, original: tab?.original ?? disk!.content,
+        changes.push({ path, before, original: tab?.original ?? disk?.content ?? before,
           contentHash: tab?.contentHash ?? disk?.content_hash, sizeBytes: tab?.sizeBytes ?? disk?.size_bytes, readOnly: tab?.readOnly ?? disk?.read_only,
           expectedVersion: source?.getVersionId(), edits: change.textChanges.map((edit) => ({ offset: edit.span.start, length: edit.span.length, text: edit.newText })) })
       }
@@ -195,10 +274,16 @@ export function useWorkspaceProblems(workspaceRoot: string, visible: boolean) {
     const first = fix.changes.find((change) => change.edits.length)
     if (first) {
       const edit = [...first.edits].sort((left, right) => left.offset - right.offset)[0]
-      const model = monacoRef.current!.editor.getModel(monacoRef.current!.Uri.parse(editorModelUri(first.path, workspaceRoot)))!
-      const start = model.getPositionAt(edit.offset)
-      const end = model.getPositionAt(edit.offset + edit.text.length)
-      useAppStore.getState().openEditorFile(first.path, undefined, { exact: true, line: start.lineNumber, column: start.column, endLine: end.lineNumber, endColumn: end.column })
+      const monaco = monacoRef.current
+      const model = monaco?.editor.getModel(monaco.Uri.parse(editorModelUri(first.path, workspaceRoot))) ?? null
+      if (model) {
+        const start = model.getPositionAt(edit.offset)
+        const end = model.getPositionAt(edit.offset + edit.text.length)
+        useAppStore.getState().openEditorFile(first.path, undefined, { exact: true, line: start.lineNumber, column: start.column, endLine: end.lineNumber, endColumn: end.column })
+      } else {
+        const range = offsetRange(first.before, { offset: edit.offset, length: edit.text.length, text: '' })
+        useAppStore.getState().openEditorFile(first.path, undefined, { exact: true, line: range.startLineNumber, column: range.startColumn, endLine: range.endLineNumber, endColumn: range.endColumn })
+      }
     }
     setScanEpoch((value) => value + 1)
   }, [workspaceRoot])

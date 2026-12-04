@@ -1,19 +1,83 @@
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 
 interface UndoSnapshot { resource: Monaco.Uri; elements: number[] }
+interface ModelUndoActual {
+  setModel?: (model: RenameableModel | Monaco.Uri) => void;
+  matchesResource?: (resource: Monaco.Uri) => boolean;
+}
 interface ModelUndoElement {
-  actual: { setModel: (model: RenameableModel | Monaco.Uri) => void; matchesResource?: (resource: Monaco.Uri) => boolean };
-  strResource: string;
-  resourceLabel: string;
-  strResources: string[];
-  resourceLabels: string[];
-  setValid?: (isValid: boolean) => void;
+  type?: number;
+  actual?: ModelUndoActual;
+  strResource?: string;
+  resourceLabel?: string;
+  strResources?: string[];
+  resourceLabels?: string[];
+  invalidatedResources?: Map<string, unknown>;
+  setValid?: ((isValid: boolean) => void) | ((resourceLabel: string, strResource: string, isValid: boolean) => void);
 }
 interface ModelUndoStack {
   strResource: string;
   resourceLabel: string;
   _past: ModelUndoElement[];
   _future: ModelUndoElement[];
+}
+
+function isWorkspaceUndoElement(element: ModelUndoElement): boolean {
+  return element.type === 1
+    || (Array.isArray(element.strResources) && element.strResources.length > 1)
+    || (typeof element.setValid === "function" && element.setValid.length >= 3);
+}
+
+function markUndoElementValid(element: ModelUndoElement, resourceLabel: string, strResource: string, isValid: boolean): void {
+  if (typeof element.setValid !== "function") return;
+  if (isWorkspaceUndoElement(element)) {
+    (element.setValid as (label: string, key: string, valid: boolean) => void)(resourceLabel, strResource, isValid);
+  } else {
+    (element.setValid as (valid: boolean) => void)(isValid);
+  }
+}
+
+function rewriteUndoElementResource(
+  element: ModelUndoElement,
+  oldKey: string,
+  newKey: string,
+  nextUri: Monaco.Uri,
+  nextTarget?: RenameableModel | Monaco.Uri,
+): void {
+  const nextLabel = nextUri.fsPath;
+  if (isWorkspaceUndoElement(element)) {
+    if (element.strResource === oldKey) {
+      element.strResource = newKey;
+      element.resourceLabel = nextLabel;
+    }
+    if (Array.isArray(element.strResources)) {
+      const nextResources = [...element.strResources];
+      const nextLabels = Array.isArray(element.resourceLabels) ? [...element.resourceLabels] : undefined;
+      for (let index = 0; index < nextResources.length; index += 1) {
+        if (nextResources[index] === oldKey) {
+          nextResources[index] = newKey;
+          if (nextLabels && index < nextLabels.length) nextLabels[index] = nextLabel;
+        }
+      }
+      element.strResources = nextResources;
+      if (nextLabels) element.resourceLabels = nextLabels;
+    }
+    if (element.invalidatedResources instanceof Map && element.invalidatedResources.has(oldKey)) {
+      const entry = element.invalidatedResources.get(oldKey);
+      element.invalidatedResources.delete(oldKey);
+      element.invalidatedResources.set(newKey, entry);
+    }
+    if (nextTarget && typeof element.actual?.setModel === "function"
+      && (!element.actual.matchesResource || element.actual.matchesResource(nextUri))) {
+      element.actual.setModel(nextTarget);
+    }
+    return;
+  }
+  element.strResource = newKey;
+  element.resourceLabel = nextLabel;
+  element.strResources = [newKey];
+  element.resourceLabels = [nextLabel];
+  if (nextTarget) element.actual?.setModel?.(nextTarget);
 }
 export interface MonacoUndoService {
   getUriComparisonKey: (resource: Monaco.Uri) => string;
@@ -77,11 +141,7 @@ export function renameDisposedMonacoModelHistory(
   stack.strResource = newKey;
   stack.resourceLabel = nextUri.fsPath;
   for (const element of [...stack._past, ...stack._future]) {
-    element.strResource = newKey;
-    element.resourceLabel = nextUri.fsPath;
-    element.strResources = [newKey];
-    element.resourceLabels = [nextUri.fsPath];
-    element.actual?.setModel?.(nextUri);
+    rewriteUndoElementResource(element, oldKey, newKey, nextUri, nextUri);
   }
   service._editStacks.set(newKey, stack);
   return true;
@@ -99,11 +159,11 @@ export function rebindMonacoModelUndoStack(
   if (!stack) return false;
   let rebound = false;
   for (const element of [...stack._past, ...stack._future]) {
-    if (element.actual && (!element.actual.matchesResource || element.actual.matchesResource(model.uri))) {
+    if (element.actual?.setModel && (!element.actual.matchesResource || element.actual.matchesResource(model.uri))) {
       element.actual.setModel(model as RenameableModel);
       rebound = true;
     }
-    element.setValid?.(true);
+    markUndoElementValid(element, model.uri.fsPath, key, true);
   }
   if (typeof service.setElementsValidFlag === "function") {
     service.setElementsValidFlag(model.uri, true, (actual) => {
@@ -133,26 +193,24 @@ export function renameMonacoModel(monaco: typeof Monaco, source: Monaco.editor.I
   renamed.updateOptions(original.getOptions());
   renamed.setEOL(original.getEOL() === "\r\n" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
 
-  const service = original._undoRedoService;
-  const oldKey = service.getUriComparisonKey(original.uri);
-  const newKey = service.getUriComparisonKey(renamed.uri);
-  // A previously closed file can leave history under the destination URI.
-  // The renamed buffer owns its source history, including an empty history.
-  service.removeElements(renamed.uri);
-  const stack = service._editStacks.get(oldKey);
-  if (stack) {
-    service._editStacks.delete(oldKey);
-    stack.strResource = newKey;
-    stack.resourceLabel = renamed.uri.fsPath;
-    for (const element of [...stack._past, ...stack._future]) {
-      if (typeof element.actual?.setModel !== "function") continue;
-      element.strResource = newKey;
-      element.resourceLabel = renamed.uri.fsPath;
-      element.strResources = [newKey];
-      element.resourceLabels = [renamed.uri.fsPath];
-      element.actual.setModel(renamed);
+  const service = captureMonacoUndoService(original) ?? resolveUndoService(monaco);
+  if (service) {
+    const oldKey = service.getUriComparisonKey(original.uri);
+    const newKey = service.getUriComparisonKey(renamed.uri);
+    // A previously closed file can leave history under the destination URI.
+    // The renamed buffer owns its source history, including an empty history.
+    service.removeElements(renamed.uri);
+    const stack = service._editStacks.get(oldKey);
+    if (stack) {
+      service._editStacks.delete(oldKey);
+      stack.strResource = newKey;
+      stack.resourceLabel = renamed.uri.fsPath;
+      for (const element of [...stack._past, ...stack._future]) {
+        if (!isWorkspaceUndoElement(element) && typeof element.actual?.setModel !== "function") continue;
+        rewriteUndoElementResource(element, oldKey, newKey, renamed.uri, renamed);
+      }
+      service._editStacks.set(newKey, stack);
     }
-    service._editStacks.set(newKey, stack);
   }
   renamed._overwriteVersionId(original.getVersionId());
   renamed._overwriteAlternativeVersionId(original.getAlternativeVersionId());

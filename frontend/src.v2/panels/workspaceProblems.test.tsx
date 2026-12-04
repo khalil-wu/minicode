@@ -90,4 +90,46 @@ describe('workspace Problems native diagnostics and edits', () => {
     expect(problems.some((problem) => problem.message === 'Required property' && problem.source === 'JSON')).toBe(true)
     expect(problems.some((problem) => problem.message === 'Foreign property')).toBe(false)
   })
+
+  it('W5FE2-03: collects Go, Rust, and custom LSP markers without whitelist drops and survives missing script text', async () => {
+    ;['go', 'rust', 'vue'].forEach((id) => monaco.languages.register({ id }))
+    render(<Fixture />)
+    await screen.findByText(/Cannot find name 'mesage'/)
+
+    const goModel = monaco.editor.createModel('package main\n', 'go', monaco.Uri.parse(editorModelUri('main.go', '/project')))
+    const rustModel = monaco.editor.createModel('fn main() {}\n', 'rust', monaco.Uri.parse(editorModelUri('src/main.rs', '/project')))
+    const customModel = monaco.editor.createModel('<template/>\n', 'vue', monaco.Uri.parse(editorModelUri('src/App.vue', '/project')))
+
+    monaco.editor.setModelMarkers(goModel, 'gopls', [{
+      severity: monaco.MarkerSeverity.Error, message: 'undefined: foo', source: 'gopls',
+      startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 4,
+    }])
+    monaco.editor.setModelMarkers(rustModel, 'rust-analyzer', [{
+      severity: monaco.MarkerSeverity.Warning, message: 'unused variable `x`', source: 'rust-analyzer',
+      startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 3,
+    }])
+    monaco.editor.setModelMarkers(customModel, 'volar', [{
+      severity: monaco.MarkerSeverity.Error, message: 'Custom LSP diagnostic', source: 'volar',
+      startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 5,
+    }])
+
+    const problems = await collectWorkspaceProblems(monaco, '/project')
+    expect(problems.some((p) => p.source === 'gopls' && p.message === 'undefined: foo')).toBe(true)
+    expect(problems.some((p) => p.source === 'rust-analyzer' && p.message === 'unused variable `x`')).toBe(true)
+    expect(problems.some((p) => p.source === 'volar' && p.message === 'Custom LSP diagnostic')).toBe(true)
+
+    // Dispose models and verify collection still works cleanly with undefined getScriptText
+    goModel.dispose()
+    rustModel.dispose()
+    customModel.dispose()
+    const spy = vi.spyOn(runtime.service, 'getScriptText').mockResolvedValueOnce(undefined)
+    try {
+      const resilient = await collectWorkspaceProblems(monaco, '/project', [
+        { uri: monaco.Uri.parse(editorModelUri('src/unopened.ts', '/project')), content: runtime.source },
+      ])
+      expect(resilient.some((p) => p.message.includes("Cannot find name 'mesage'"))).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
