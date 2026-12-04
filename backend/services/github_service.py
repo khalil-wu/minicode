@@ -63,6 +63,33 @@ async def github_connection_status() -> dict:
     return {**base, "authenticated": True, "login": account.get("login"), "message": "GitHub 已连接。"}
 
 
+def _parse_github_remote(remote: str) -> tuple[str, str, str]:
+    """Return ``(host, sanitized_https_url, owner_repo)`` for a GitHub remote, or empty strings."""
+    cleaned = remote.strip()
+    if not cleaned:
+        return "", "", ""
+    allowed_hosts = {"github.com", github_host()}
+    host = ""
+    raw_path = ""
+    if "://" in cleaned:
+        parsed = urlsplit(cleaned)
+        host = (parsed.hostname or "").strip().lower()
+        raw_path = parsed.path or ""
+    elif ":" in cleaned:
+        host_part, raw_path = cleaned.split(":", 1)
+        host = host_part.rsplit("@", 1)[-1].strip().lower()
+    if host not in allowed_hosts:
+        return "", "", ""
+    repo = raw_path.strip().lstrip("/").rstrip("/")
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    parts = [segment for segment in repo.split("/") if segment]
+    if len(parts) < 2:
+        return host, "", ""
+    owner_repo = f"{parts[0]}/{parts[1]}"
+    return host, f"https://{host}/{owner_repo}", owner_repo
+
+
 async def github_repository_context(root: Path) -> dict:
     from backend.services.workspace_api_service import run_ui_git_metadata
 
@@ -79,23 +106,46 @@ async def github_repository_context(root: Path) -> dict:
     code, _output, error = await metadata("rev-parse", "--is-inside-work-tree")
     if code:
         if is_not_git_repository(code, error):
-            return {"is_git_repo": False, "eligible": False, "host": "", "branch": ""}
+            return {
+                "is_git_repo": False,
+                "eligible": False,
+                "host": "",
+                "branch": "",
+                "remote_url": "",
+                "repository": "",
+            }
         raise GitHubCommandError(error)
     code, remotes, error = await metadata("config", "--get-regexp", r"^remote\..*\.url$")
     if code not in {0, 1}:
         raise GitHubCommandError(error)
     host = ""
+    remote_url = ""
+    repository = ""
+    matched_entries: list[tuple[str, str, str, str]] = []
     for line in remotes.splitlines():
-        remote = line.split(None, 1)[1]
-        candidate = urlsplit(remote).hostname if "://" in remote else remote.split(":", 1)[0].rsplit("@", 1)[-1]
-        if candidate in {"github.com", github_host()}:
-            host = candidate
-            break
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        key, remote = parts[0].strip(), parts[1].strip()
+        cand_host, cand_url, cand_repo = _parse_github_remote(remote)
+        if cand_host:
+            matched_entries.append((key, cand_host, cand_url, cand_repo))
+    selected = next((entry for entry in matched_entries if entry[0] == "remote.origin.url"), None)
+    if selected is None and matched_entries:
+        selected = matched_entries[0]
+    if selected is not None:
+        _, host, remote_url, repository = selected
     code, branch, error = await metadata("symbolic-ref", "--quiet", "--short", "HEAD")
     if code not in {0, 1}:
         raise GitHubCommandError(error)
-    return {"is_git_repo": True, "eligible": bool(host), "host": host,
-        "branch": branch.strip() if code == 0 else ""}
+    return {
+        "is_git_repo": True,
+        "eligible": bool(host),
+        "host": host,
+        "branch": branch.strip() if code == 0 else "",
+        "remote_url": remote_url,
+        "repository": repository,
+    }
 
 
 async def github_login_events(command: str):

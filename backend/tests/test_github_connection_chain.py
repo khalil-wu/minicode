@@ -202,7 +202,14 @@ async def test_detached_head_is_a_repository_without_an_active_pr_branch(tmp_pat
     subprocess.run(["git", "checkout", "--detach", "-q", "HEAD"], cwd=tmp_path, check=True)
     subprocess.run(["git", "remote", "add", "origin", "https://github.com/group/project.git"], cwd=tmp_path, check=True)
     context = await github_service.github_repository_context(tmp_path)
-    assert context == {"is_git_repo": True, "eligible": True, "host": "github.com", "branch": ""}
+    assert context == {
+        "is_git_repo": True,
+        "eligible": True,
+        "host": "github.com",
+        "branch": "",
+        "remote_url": "https://github.com/group/project",
+        "repository": "group/project",
+    }
 
 
 @pytest.mark.asyncio

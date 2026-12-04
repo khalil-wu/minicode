@@ -1164,6 +1164,137 @@ def _build_next_oss_section(
     }
 
 
+def _build_next_gcp_section(
+    updates: Mapping[str, Any],
+    current_section: Mapping[str, Any],
+    *,
+    validation_mode: Literal["create", "edit"] = "edit",
+) -> dict[str, Any]:
+    from backend.llm.gcp import GCP_MODELS, configured, vertex_base_url
+    from backend.llm.oss_providers import _SENSITIVE_HEADER_NAMES
+
+    project_id = (
+        str(updates.get("project_id") or "").strip()
+        if "project_id" in updates
+        else str(current_section.get("project_id") or "").strip()
+    )
+    location = (
+        str(updates.get("location") or "").strip()
+        if "location" in updates
+        else str(current_section.get("location") or "").strip()
+    )
+    raw_base_url = (
+        str(updates.get("base_url") or "").strip()
+        if "base_url" in updates
+        else str(current_section.get("base_url") or "").strip()
+    )
+    if raw_base_url:
+        raw_base_url = validate_provider_base_url(
+            raw_base_url,
+            field_name="Base URL",
+            mode=validation_mode,
+        )
+    validation_cfg: dict[str, Any] = {}
+    if raw_base_url:
+        validation_cfg["base_url"] = raw_base_url
+    else:
+        if project_id or "project_id" in updates:
+            validation_cfg["project_id"] = project_id
+        if location or "location" in updates:
+            validation_cfg["location"] = location or "global"
+    if validation_cfg and (raw_base_url or project_id or location or configured(validation_cfg)):
+        try:
+            vertex_base_url(validation_cfg)
+        except ValueError as exc:
+            raise SettingsError(str(exc)) from exc
+
+    raw_headers = (
+        updates.get("headers")
+        if "headers" in updates
+        else dict(current_section.get("headers") or ())
+    )
+    clean_headers: dict[str, str] = {}
+    if isinstance(raw_headers, Mapping):
+        for k, v in raw_headers.items():
+            clean_key = str(k or "").strip()
+            if not clean_key or v is None:
+                continue
+            val_str = str(v)
+            if any(ch in clean_key or ch in val_str for ch in ("\r", "\n", "\x00")):
+                raise SettingsError(f"Header '{clean_key}' contains illegal control characters.")
+            if any(ord(ch) < 32 or ch == "\x7f" or ch in " \t:" for ch in clean_key):
+                raise SettingsError(f"Header name '{clean_key}' is invalid.")
+            if clean_key.lower() in _SENSITIVE_HEADER_NAMES:
+                if "headers" in updates:
+                    raise SettingsError(
+                        f"Sensitive header '{clean_key}' must not be saved in plaintext settings.json."
+                    )
+                continue
+            clean_headers[clean_key] = val_str
+
+    model = (
+        str(updates.get("model") or "").strip()
+        if "model" in updates
+        else str(current_section.get("model") or "").strip()
+    )
+    available_models = (
+        _coerce_model_list(updates.get("available_models"))
+        if "available_models" in updates
+        else _coerce_model_list(current_section.get("available_models"))
+    ) or list(GCP_MODELS)
+    if model and model not in available_models:
+        available_models = [model, *available_models]
+
+    auth_mode = str(
+        updates.get("auth_mode")
+        if "auth_mode" in updates
+        else current_section.get("auth_mode") or "adc"
+    ).strip() or "adc"
+    if auth_mode not in {"adc", "command", "credentials_file"}:
+        raise SettingsError(f"Unsupported GCP auth_mode '{auth_mode}'.")
+
+    credentials_path = (
+        str(updates.get("credentials_path") or "").strip()
+        if "credentials_path" in updates
+        else str(current_section.get("credentials_path") or "").strip()
+    )
+    if any(ch in credentials_path for ch in ("\r", "\n", "\x00")):
+        raise SettingsError("GCP credentials_path contains illegal control characters.")
+
+    result: dict[str, Any] = {
+        "display_name": str(
+            updates.get("display_name")
+            if "display_name" in updates
+            else current_section.get("display_name") or "Google Cloud Vertex AI"
+        ).strip()
+        or "Google Cloud Vertex AI",
+        "model": model or GCP_MODELS[0],
+        "available_models": available_models,
+        "auth_mode": auth_mode,
+        "reasoning_effort": str(
+            updates.get("reasoning_effort")
+            if "reasoning_effort" in updates
+            else current_section.get("reasoning_effort") or ""
+        ).strip(),
+        "proxy_mode": _normalize_proxy_mode(
+            updates.get("proxy_mode") if "proxy_mode" in updates else current_section.get("proxy_mode"),
+            default="inherit",
+        ),
+        "headers": clean_headers,
+    }
+    if project_id:
+        result["project_id"] = project_id
+    if location:
+        result["location"] = location
+    if raw_base_url:
+        result["base_url"] = raw_base_url
+    if credentials_path:
+        result["credentials_path"] = credentials_path
+    if isinstance(current_section.get("auth"), Mapping):
+        result["auth"] = dict(current_section["auth"])
+    return result
+
+
 @_serialized_settings_update
 def save_llm_settings(
     payload: dict[str, Any],
@@ -1213,6 +1344,7 @@ def save_llm_settings(
         else {}
         for oss_id in ("ollama", "lmstudio")
     }
+    gcp_updates = dict(payload.get("gcp")) if isinstance(payload.get("gcp"), dict) and payload.get("gcp") else {}
 
     requested_profile_id = str(payload.get("profile_id") or "").strip().lower()
     if not requested_profile_id:
@@ -1259,9 +1391,34 @@ def save_llm_settings(
     if raw_profile_mode in {"create", "edit", "activate"}:
         submitted_pairs = [(bp, upd) for bp, upd in section_updates_by_provider.items() if upd]
         submitted_oss_pairs = [(bp, upd) for bp, upd in oss_updates_by_provider.items() if upd]
-        if len(submitted_pairs) + len(submitted_oss_pairs) > 1:
+        submitted_gcp = bool(gcp_updates)
+        if len(submitted_pairs) + len(submitted_oss_pairs) + (1 if submitted_gcp else 0) > 1:
             raise SettingsError("Only one provider profile may be updated per profile operation.")
-        if submitted_oss_pairs or (
+        if submitted_gcp or (
+            raw_profile_mode == "activate"
+            and not submitted_pairs
+            and not submitted_oss_pairs
+            and (requested_base_provider == "gcp" or requested_profile_id == "gcp")
+        ):
+            if submitted_gcp:
+                current_gcp = (
+                    dict(stored_llm.get("gcp"))
+                    if isinstance(stored_llm.get("gcp"), Mapping)
+                    else {}
+                )
+                next_gcp = _build_next_gcp_section(
+                    gcp_updates,
+                    current_gcp,
+                    validation_mode=_resolve_url_validation_mode(raw_validation_mode, current_gcp),
+                )
+                next_llm["gcp"] = next_gcp
+            saved_profile_id = "gcp"
+            if raw_provider is not None or raw_profile_mode == "activate":
+                next_llm["provider"] = "gcp"
+                next_llm.pop("active_provider_profile_id", None)
+            else:
+                next_llm["provider"] = stored_llm.get("provider", current_base_provider)
+        elif submitted_oss_pairs or (
             raw_profile_mode == "activate"
             and not submitted_pairs
             and (
@@ -1646,7 +1803,21 @@ def save_llm_settings(
                     if not saved_profile_id and requested_base_provider == oss_id:
                         saved_profile_id = oss_id
                     updated_targets.append((oss_id, oss_id, next_oss, current_oss, oss_upd, True))
-            if requested_base_provider in OSS_PROVIDER_IDS or custom_mp_provider_id:
+            if gcp_updates:
+                current_gcp = (
+                    dict(stored_llm.get("gcp"))
+                    if isinstance(stored_llm.get("gcp"), Mapping)
+                    else {}
+                )
+                next_gcp = _build_next_gcp_section(
+                    gcp_updates,
+                    current_gcp,
+                    validation_mode=_resolve_url_validation_mode(raw_validation_mode, current_gcp),
+                )
+                next_llm["gcp"] = next_gcp
+                if not saved_profile_id and requested_base_provider == "gcp":
+                    saved_profile_id = "gcp"
+            if requested_base_provider == "gcp" or requested_base_provider in OSS_PROVIDER_IDS or custom_mp_provider_id:
                 next_llm.pop("active_provider_profile_id", None)
             if not updated_targets and raw_provider is not None:
                 active_section = next_sections.get(requested_base_provider)

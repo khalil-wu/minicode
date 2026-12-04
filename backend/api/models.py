@@ -224,6 +224,20 @@ class OSSSettingsPayload(BaseModel):
     proxy_mode: Literal["inherit", "direct"] = "inherit"
 
 
+class GCPSettingsPayload(BaseModel):
+    display_name: str = Field(default="", max_length=256)
+    project_id: str = ""
+    location: str = ""
+    base_url: str = ""
+    model: str = ""
+    available_models: list[str] = Field(default_factory=list)
+    auth_mode: Literal["adc", "command", "credentials_file"] = "adc"
+    credentials_path: str = ""
+    reasoning_effort: str = ""
+    proxy_mode: Literal["inherit", "direct"] = "inherit"
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
 class OSSModelPrepareRequest(BaseModel):
     provider: Literal["ollama", "lmstudio"] = "ollama"
     model: str = ""
@@ -238,6 +252,7 @@ class LLMSettingsUpdateRequest(BaseModel):
     openai: OpenAISettingsPayload = Field(default_factory=OpenAISettingsPayload)
     anthropic: AnthropicSettingsPayload = Field(default_factory=AnthropicSettingsPayload)
     custom: CustomSettingsPayload = Field(default_factory=CustomSettingsPayload)
+    gcp: GCPSettingsPayload = Field(default_factory=GCPSettingsPayload)
     ollama: OSSSettingsPayload = Field(default_factory=OSSSettingsPayload)
     lmstudio: OSSSettingsPayload = Field(default_factory=OSSSettingsPayload)
     confirm_sensitive_change: bool = False

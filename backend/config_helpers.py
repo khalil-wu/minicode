@@ -2776,6 +2776,10 @@ def get_llm_settings_payload(
 
     gcp = provider_config(settings_data)
     active_by_provider["gcp"] = gcp.get("model", settings_data.get("model", ""))
+    try:
+        gcp_base_url = vertex_base_url(gcp) if configured(gcp) else ""
+    except ValueError:
+        gcp_base_url = str(gcp.get("base_url") or "").strip()
     ollama_section = get_configured_model_provider_settings("ollama", settings_data, resolve_credentials=include_api_keys) or {}
     lmstudio_section = get_configured_model_provider_settings("lmstudio", settings_data, resolve_credentials=include_api_keys) or {}
     active_by_provider["ollama"] = str(ollama_section.get("model") or "")
@@ -2790,10 +2794,22 @@ def get_llm_settings_payload(
         "active_provider_id": active_provider_id,
         "active_custom_provider_id": active_custom_id,
         "providers": ["openai", "anthropic", "custom", "gcp", "ollama", "lmstudio"],
-        "gcp": {"display_name": "Google Cloud Vertex AI", "model": active_by_provider["gcp"],
-            "available_models": list(GCP_MODELS), "base_url": vertex_base_url(gcp) if configured(gcp) else "",
-            "wire_api": "responses", "models_source": "bundled", "has_api_key": configured(gcp),
-            "reasoning_effort": gcp.get("reasoning_effort", ""), "image_mode": "disabled"},
+        "gcp": {
+            "display_name": str(gcp.get("display_name") or "Google Cloud Vertex AI"),
+            "project_id": str(gcp.get("project_id") or ""),
+            "location": str(gcp.get("location") or ""),
+            "model": active_by_provider["gcp"],
+            "available_models": list(gcp.get("available_models") or GCP_MODELS),
+            "base_url": gcp_base_url,
+            "wire_api": "responses",
+            "models_source": str(gcp.get("models_source") or "bundled"),
+            "has_api_key": configured(gcp),
+            "auth_mode": str(gcp.get("auth_mode") or "adc"),
+            "credentials_path": str(gcp.get("credentials_path") or ""),
+            "reasoning_effort": str(gcp.get("reasoning_effort") or ""),
+            "proxy_mode": str(gcp.get("proxy_mode") or "inherit"),
+            "image_mode": "disabled",
+        },
         "ollama": {
             "display_name": str(ollama_section.get("display_name") or "Ollama"),
             "model": active_by_provider["ollama"],

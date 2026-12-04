@@ -108,6 +108,13 @@ def discover_bedrock_api(response: Response):
         raise HTTPException(400, str(error)) from error
 
 
+@router.get("/api/llm/gcp/discover")
+def discover_gcp_api(response: Response, credentials_path: str = ""):
+    from backend.llm.gcp import discover_gcp
+    response.headers["Cache-Control"] = "no-store"
+    return discover_gcp(credentials_path=credentials_path or None)
+
+
 @router.get("/api/llm/bedrock/gov-cloud-check")
 def bedrock_gov_cloud_check_api(response: Response):
     from backend.services.bedrock_service import bedrock_gov_cloud_check
