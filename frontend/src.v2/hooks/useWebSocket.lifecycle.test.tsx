@@ -56,11 +56,13 @@ class MockWebSocket {
   static instances: MockWebSocket[] = [];
 
   readonly url: string;
+  readonly protocols?: string | string[];
   readyState = MockWebSocket.CONNECTING;
   private listeners = new Map<string, Set<SocketListener>>();
 
-  constructor(url: string) {
+  constructor(url: string, protocols?: string | string[]) {
     this.url = url;
+    this.protocols = protocols;
     MockWebSocket.instances.push(this);
   }
 
@@ -1540,6 +1542,122 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(getLastReceivedServerSeqForTests()).toBe(0);
     expect(useAppStore.getState().availableSkills).toEqual([]);
     expect(socket.close).toHaveBeenCalledWith(4002, "event replay required");
+  });
+
+  it("W10SELF-01: reconnects losslessly with updated wsBaseUrl and runtimeToken on minicode:runtime-updated", async () => {
+    const { resetRuntimeConfigOverrideForTests } = await import("../protocol/api");
+    window.__MINICODE_RUNTIME__ = {
+      apiBaseUrl: "http://127.0.0.1:8110",
+      wsBaseUrl: "ws://127.0.0.1:8110",
+      runtimeToken: "token-v1",
+    };
+    try {
+      render(<Harness />);
+      act(() => vi.advanceTimersByTime(0));
+      const first = MockWebSocket.instances[0];
+      expect(first.url).toContain("ws://127.0.0.1:8110");
+
+      act(() => first.emit("open"));
+      await flushQueuedCommands();
+      const sync = sentCommands(first).find(command => command.type === "session.sync" || command.type === "session.restore")!;
+      act(() => first.emitMessage({
+        type: sync.type === "session.sync" ? "session.synced" : "session.restored",
+        client_command_id: sync.client_command_id,
+        client_command_type: sync.type,
+        active_conversation_id: null,
+        conversation_switched_follows: false,
+        current_seq: 0,
+        last_seq: 0,
+        requested_last_seq: 0,
+        replayed_events: 0,
+        session: { active_conversation_id: null, workspace_root: "", selected_model: "fixture-model" },
+      }));
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("minicode:runtime-updated", {
+          detail: {
+            revision: 2,
+            reattach: true,
+            apiBaseUrl: "http://127.0.0.1:8220",
+            wsBaseUrl: "ws://127.0.0.1:8220",
+            runtimeToken: "token-v2",
+            windowBindingToken: "win-v2",
+          },
+        }));
+      });
+
+      expect(first.close).toHaveBeenCalled();
+      const reattached = MockWebSocket.instances[1];
+      expect(reattached).toBeTruthy();
+      expect(reattached.url).toContain("ws://127.0.0.1:8220");
+      expect(reattached.protocols).toContain("minicode-window.win-v2");
+    } finally {
+      window.__MINICODE_RUNTIME__ = undefined;
+      resetRuntimeConfigOverrideForTests();
+    }
+  });
+
+  it("WSSTREAM-03: buffers live agent_message.delta arriving during awaitingSessionRestore until finishSessionRecovery", async () => {
+    const owner = "conv-buffer-live";
+    useAppStore.setState({
+      conversationId: owner,
+      workingDirectory: "/repo",
+      conversations: [{ id: owner, title: "Streaming", workspaceRoot: "/repo", updatedAt: "" }],
+      messages: [{
+        id: "assistant-live",
+        turnId: "turn-live",
+        role: "assistant",
+        content: "",
+        blocks: [{ type: "text", itemId: "agent-message", content: "Hello", status: "in_progress", isStreaming: true }],
+        artifacts: [],
+        timestamp: 1,
+        isStreaming: true,
+      }],
+      isStreaming: true,
+      conversationStreaming: { [owner]: true },
+    });
+
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    const socket = MockWebSocket.instances[0];
+    act(() => socket.emit("open"));
+    await flushQueuedCommands();
+    const restore = sentCommands(socket).find(command => command.type === "session.restore")!;
+
+    // Non-cursor live delta arrives BEFORE session.restored finishes!
+    act(() => {
+      socket.emitMessage({
+        type: "agent_message.delta",
+        conversation_id: owner,
+        message_id: "assistant-live",
+        turn_id: "turn-live",
+        item_id: "agent-message",
+        delta: " world!",
+        source_event_seq: 5,
+      });
+    });
+
+    // Must still be buffered, not applied or dropped prematurely.
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Hello" });
+
+    // Completing session.restored flushes buffered live delta in order.
+    act(() => {
+      socket.emitMessage({
+        type: "session.restored",
+        client_command_id: restore.client_command_id,
+        client_command_type: "session.restore",
+        active_conversation_id: owner,
+        conversation_switched_follows: false,
+        current_seq: 0,
+        last_seq: 0,
+        requested_last_seq: 0,
+        replayed_events: 0,
+        session: { active_conversation_id: owner, workspace_root: "/repo", selected_model: "fixture-model" },
+      });
+    });
+    act(() => vi.advanceTimersByTime(100));
+
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Hello world!" });
   });
 
 });

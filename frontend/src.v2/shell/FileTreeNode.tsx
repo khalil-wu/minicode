@@ -4,7 +4,7 @@ import { ChevronRight, LoaderCircle } from "../lib/icons";
 import type { WorkspaceTreeNode } from "../protocol/workspace";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
-import { desktop } from "../desktop/runtime";
+import { desktop, fsPrepareDrag, isDesktop } from "../desktop/runtime";
 import { normalizeWorkspacePath, workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
 import {
   clearActiveTreeDrag,
@@ -234,6 +234,18 @@ export const TreeNode = memo(({
         onDoubleClick={() => { if (!targetNode.is_dir) useAppStore.getState().openEditorFile(targetNode.path, targetNode.name, { exact: true, preview: false }); }}
         onKeyDown={handleKeyDown}
         onContextMenu={handleContextMenu}
+        onPointerDown={() => {
+          if (!draggable || targetNode.is_dir || !isDesktop()) return;
+          const rawPath = targetNode.path;
+          const isAbs = rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath);
+          const normalizedRoot = normalizeWorkspacePath(workingDirectory);
+          const absolutePath = isAbs
+            ? rawPath
+            : normalizedRoot
+              ? `${normalizedRoot.replace(/\/+$/, "")}/${rawPath.replace(/^[./\\]+/, "")}`
+              : rawPath;
+          void fsPrepareDrag(absolutePath);
+        }}
         onDragStart={(e) => {
           if (!draggable) return;
           if (e.altKey && !targetNode.is_dir && desktop()?.fs?.startDrag) {

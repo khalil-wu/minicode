@@ -464,7 +464,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     const theme = { codeThemeId: "codex" as const, ...defaultThemePreferences(variant), ...current.theme,
       ...(role === "accent" ? { accentSource: "custom" as const } : {}) };
     applySavedAppearance(writeAppearanceVariant(variant, { ...current, theme,
-      colors: { ...(current.colors ?? (get().resolvedTheme === variant ? effectiveAppearanceColors() : defaultAppearanceColors[variant])), [role]: value } }));
+      colors: { ...(current.colors ?? (get().resolvedTheme === variant ? effectiveAppearanceColors() : defaultAppearanceColors[variant])), [role]: value } }, { suppressWriteError: true }));
   },
   setCodeThemeId: async (variant, codeThemeId) => {
     const revision = ++themeEditRevision[variant];
@@ -531,7 +531,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       applySavedAppearance(writeAppearanceVariant(variant, { ...previous, theme: { ...previous.theme,
         contrast: defaults.contrast, opaqueWindows: supportsTranslucency ? defaults.opaqueWindows : previous.theme.opaqueWindows,
         fonts: { ui: previous.theme.fonts?.ui ?? null, content: null, code: null },
-      } }));
+      } }, { suppressWriteError: true }));
     }
   },
   setViewMode: (m) => {

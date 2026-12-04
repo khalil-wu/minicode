@@ -553,4 +553,58 @@ describe("ChatPane search shortcuts", () => {
       restoreSpy.mockRestore();
     }
   });
+
+  it("W10SELF-02: still discovers restorable snapshots when fetchWorkspaceGitWorktree throws 409 on a deleted worktree", async () => {
+    const workspaceApi = await import("../protocol/workspace");
+    const {
+      WorktreeRestoreBanner,
+      resetWorktreeRestoreStateForTests,
+    } = await import("./WorktreeRestoreBanner");
+    resetWorktreeRestoreStateForTests();
+
+    const repoRoot = "/Users/dev/projects/isolated-repo";
+    const deletedWorktreePath = "/Users/dev/.minicode/worktrees/deadbeef/isolated-repo";
+    const convId = "conv_deleted_409";
+
+    const worktreeSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktree").mockRejectedValue(
+      new Error("409 Conflict: workspace owner no longer exists"),
+    );
+    const snapshotsSpy = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktreeSnapshots").mockResolvedValue({
+      snapshots: [{
+        id: "snap-409",
+        conversation_id: convId,
+        branch: "minicode/conv_deleted_409",
+        original_path: deletedWorktreePath,
+        snapshot_sha: "409sha",
+        snapshot_ref: "refs/snapshots/409",
+        label: "409",
+        created_at: "2026-12-04T00:10:00Z",
+      }],
+    });
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: convId,
+        workingDirectory: deletedWorktreePath,
+        recentWorkspaces: [],
+        conversations: [{
+          id: convId,
+          title: "Deleted 409 worktree",
+          workspaceRoot: deletedWorktreePath,
+          worktreePath: deletedWorktreePath,
+          worktreeRepoRoot: repoRoot,
+          gitIsolated: true,
+        } as unknown as import("../stores/types").ConversationMeta],
+      });
+
+      render(<WorktreeRestoreBanner />);
+      await waitFor(() => expect(snapshotsSpy).toHaveBeenCalledWith(repoRoot, convId, { worktreePath: deletedWorktreePath, repoRoot }));
+      expect(await screen.findByRole("button", { name: "恢复工作树" })).toBeTruthy();
+    } finally {
+      resetWorktreeRestoreStateForTests();
+      worktreeSpy.mockRestore();
+      snapshotsSpy.mockRestore();
+    }
+  });
 });

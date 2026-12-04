@@ -613,7 +613,29 @@ export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;
 };
 
+export interface RuntimeConfigSnapshot {
+  revision?: number;
+  reattach?: boolean;
+  apiBaseUrl?: string;
+  wsBaseUrl?: string;
+  runtimeToken?: string;
+  remoteHost?: { id: string; displayName: string; kind: "ssh" | "wsl"; platform: string; home: string; generation: string } | null;
+  windowOwnerId?: string;
+  windowInstanceId?: string;
+  windowBindingToken?: string;
+}
+
+export interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  folder: string;
+  createdAt?: number;
+}
+
 export interface MiniCodeDesktop {
+  getRuntimeConfig?(): RuntimeConfigSnapshot | null;
+  onRuntimeUpdated?(callback: (snapshot: RuntimeConfigSnapshot) => void): (() => void) | void;
   quickChat?: { open(): Promise<boolean> };
   appshots?: AppshotsComposerApi & {
     setHotkey(hotkey: AppshotHotkey | null): Promise<{ success: true; state: AppshotState } | { success: false; error: string; state: AppshotState }>;
@@ -843,7 +865,7 @@ export interface MiniCodeDesktop {
     write(sessionId: string, data: string, conversationId: string): Promise<boolean>;
     resize(sessionId: string, cols: number, rows: number, conversationId: string): Promise<void>;
     kill(sessionId: string, conversationId: string): Promise<boolean>;
-    restart(sessionId: string, conversationId: string): Promise<Record<string, unknown> | null>;
+    restart(sessionId: string, conversationId: string, options?: { cwd?: string }): Promise<Record<string, unknown> | null>;
     killConversation(conversationId: string, preserveHistory?: boolean): Promise<number>;
     list(conversationId?: string): Promise<Record<string, unknown>[]>;
     snapshot(sessionId: string, maxChars: number | undefined, conversationId: string): Promise<Record<string, unknown> | null>;
@@ -867,10 +889,15 @@ export interface MiniCodeDesktop {
   browserProfileImport: {
     listImportableBrowserProfiles(): Promise<ImportableBrowserProfile[]>;
     importBrowserProfile(request: BrowserProfileImportRequest): Promise<BrowserProfileImportResult>;
+    isImportAllowed?(): Promise<boolean>;
+    listBookmarks?(): Promise<BrowserBookmark[]>;
   };
   browser: {
     history(query: { text?: string; source?: "all" | "agent" | "other" }): Promise<BrowserHistoryVisit[]>;
     removeHistory(ids: string[]): Promise<boolean>;
+    bookmarks?(query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]>;
+    addBookmark?(payload: { title: string; url: string; folder?: string }): Promise<BrowserBookmark | null>;
+    removeBookmarks?(ids: string[]): Promise<boolean>;
     discover(endpoint?: string): Promise<BrowserDiscoveryResult>;
     captureScreenshot(endpoint: string | undefined, targetId: string): Promise<BrowserScreenshotResult>;
     navigate(endpoint: string | undefined, targetId: string, url: string): Promise<BrowserActionResult>;
@@ -941,6 +968,7 @@ export interface MiniQuickChatDesktop {
 declare global {
   interface WindowEventMap {
     "close-tab": CustomEvent<DesktopCloseTabDetail | undefined>;
+    "minicode:runtime-updated": CustomEvent<RuntimeConfigSnapshot>;
   }
   interface Window {
     __MINICODE_RUNTIME__?: {
@@ -959,10 +987,61 @@ declare global {
   }
 }
 
-export const runtime = () =>
-  typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined;
+export const runtime = () => {
+  if (typeof window === "undefined") return undefined;
+  const base = window.__MINICODE_RUNTIME__;
+  if (!base) return undefined;
+  const live = base.desktop?.getRuntimeConfig?.();
+  if (!live || typeof live !== "object") return base;
+  return {
+    ...base,
+    ...(typeof live.apiBaseUrl === "string" ? { apiBaseUrl: live.apiBaseUrl } : {}),
+    ...(typeof live.wsBaseUrl === "string" ? { wsBaseUrl: live.wsBaseUrl } : {}),
+    ...(typeof live.runtimeToken === "string" ? { runtimeToken: live.runtimeToken } : {}),
+    ...(typeof live.windowOwnerId === "string" ? { windowOwnerId: live.windowOwnerId } : {}),
+    ...(typeof live.windowInstanceId === "string" ? { windowInstanceId: live.windowInstanceId } : {}),
+    ...(typeof live.windowBindingToken === "string" ? { windowBindingToken: live.windowBindingToken } : {}),
+    ...(live.remoteHost !== undefined ? { remoteHost: live.remoteHost ?? undefined } : {}),
+  };
+};
 
-export const desktop = (): MiniCodeDesktop | undefined => runtime()?.desktop;
+export const desktop = (): MiniCodeDesktop | undefined =>
+  typeof window !== "undefined" ? window.__MINICODE_RUNTIME__?.desktop : undefined;
+
+export const subscribeRuntimeUpdates = (
+  callback: (snapshot: RuntimeConfigSnapshot) => void,
+): (() => void) => {
+  let lastDedupKey = "";
+  const emit = (raw: unknown) => {
+    if (!raw || typeof raw !== "object") return;
+    const snapshot = raw as RuntimeConfigSnapshot;
+    const dedupKey = typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision)
+      ? `rev:${snapshot.revision}`
+      : [
+          snapshot.apiBaseUrl ?? "",
+          snapshot.wsBaseUrl ?? "",
+          snapshot.runtimeToken ?? "",
+          snapshot.windowBindingToken ?? "",
+          snapshot.remoteHost?.id ?? "",
+        ].join("\0");
+    if (dedupKey && dedupKey === lastDedupKey) return;
+    lastDedupKey = dedupKey;
+    callback(snapshot);
+  };
+  const unsubscribeDesktop = desktop()?.onRuntimeUpdated?.((snapshot) => emit(snapshot));
+  const onWindowEvent = (event: Event) => {
+    emit((event as CustomEvent<RuntimeConfigSnapshot>).detail);
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("minicode:runtime-updated", onWindowEvent);
+  }
+  return () => {
+    unsubscribeDesktop?.();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("minicode:runtime-updated", onWindowEvent);
+    }
+  };
+};
 export const miniQuickChatDesktop = (): MiniQuickChatDesktop | undefined =>
   runtime()?.windowKind === "mini-quick-chat" ? runtime()!.desktop as unknown as MiniQuickChatDesktop : undefined;
 export const getDesktopPreferences = () => desktop()!.preferences.get();
@@ -1246,10 +1325,19 @@ export const ptySpawn = async (cwd: string | undefined, conversationId: string):
 export const ptyWrite = (sessionId: string, data: string, conversationId: string) => desktop()?.pty.write(sessionId, data, conversationId);
 export const ptyResize = (sessionId: string, cols: number, rows: number, conversationId: string) => desktop()?.pty.resize(sessionId, cols, rows, conversationId);
 export const ptyKill = (sessionId: string, conversationId: string) => desktop()?.pty.kill(sessionId, conversationId);
-export const ptyRestart = async (sessionId: string, conversationId: string): Promise<PtySession | null> => {
+export const ptyRestart = async (
+  sessionId: string,
+  conversationId: string,
+  options?: { cwd?: string },
+): Promise<PtySession | null> => {
   const owner = conversationId.trim();
   if (!owner) return null;
-  const session = normalizePtySession(await desktop()?.pty.restart(sessionId, owner));
+  const pty = desktop()?.pty;
+  if (!pty) return null;
+  const raw = options !== undefined
+    ? await pty.restart(sessionId, owner, options)
+    : await pty.restart(sessionId, owner);
+  const session = normalizePtySession(raw, options?.cwd ?? "");
   return session?.conversationId === owner ? session : null;
 };
 export const ptyKillConversation = (conversationId: string, preserveHistory = false) => desktop()?.pty.killConversation(conversationId, preserveHistory);

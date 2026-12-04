@@ -498,10 +498,15 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
 
   const uiAction = typeof ev.data?.ui_action === "string" ? ev.data.ui_action.trim() : "";
   const envelopeConversationId = typeof envelope.conversation_id === "string" ? envelope.conversation_id : "";
+  const dataConversationId = typeof ev.data?.conversation_id === "string" ? ev.data.conversation_id.trim() : "";
   const targetsUiActionScope = targetsActiveScope()
     || (
       (uiAction === "handoff_worktree" || uiAction === "open_side_chat")
-      && (!envelopeConversationId || envelopeConversationId === (useAppStore.getState().conversationId || ""))
+      && (
+        !envelopeConversationId
+        || envelopeConversationId === (useAppStore.getState().conversationId || "")
+        || (Boolean(dataConversationId) && envelopeConversationId === dataConversationId)
+      )
       && (!workspaceRoot || workspaceRootsEqual(workspaceRoot, useAppStore.getState().workingDirectory))
     );
   if (targetsUiActionScope) handleUiAction(ev.data);

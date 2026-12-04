@@ -27,11 +27,12 @@ function BrowserControlIcon() {
 }
 
 export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { preferences, error: preferencesError, update } = useDesktopPreferences();
   const section = useAppStore(state => state.browserSettingsSection);
   const setSection = useAppStore(state => state.setBrowserSettingsSection);
   const [importOpen, setImportOpen] = useState(false);
+  const [importAllowed, setImportAllowed] = useState(true);
   const [browserSettings, setBrowserSettings] = useState<EmbeddedBrowserSettings>();
   const [browserError, setBrowserError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -70,6 +71,16 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
       if (mounted) setBrowserError(tRef.current("无法加载浏览器设置。"));
     });
     const unsubscribe = onEmbeddedBrowserSettingsChanged(settings => { settingsRevision.current++; setBrowserSettings({ ...settings, origin: "", permissions: [] }); });
+    const checkImportAllowed = desktop()?.browserProfileImport?.isImportAllowed;
+    if (checkImportAllowed) {
+      void Promise.resolve(checkImportAllowed()).then(allowed => {
+        if (mounted) setImportAllowed(allowed !== false);
+      }).catch(() => {
+        if (mounted) setImportAllowed(true);
+      });
+    } else {
+      setImportAllowed(true);
+    }
     return () => { mounted = false; unsubscribe?.(); };
   }, [active]);
   const saveBrowserSettings = async (patch: EmbeddedBrowserSettingsPatch) => {
@@ -106,7 +117,20 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
     {browserError && <p role="alert">{browserError}</p>}
     {browserSettings && <div className="settings-card settings-browser-control-card"><div className="settings-row"><div className="settings-row-copy"><BrowserControlIcon /><div><div className="settings-row-title">{t("浏览器")}</div><div className="settings-row-description">{t("让 MiniCode 控制内置浏览器")}</div></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("让 MiniCode 控制内置浏览器")} aria-checked={browserSettings.browserEnabled} data-active={browserSettings.browserEnabled} disabled={saving} onClick={() => updateBrowserSettings({ browserEnabled: !browserSettings.browserEnabled })}><span /></button></div></div>}
     <section className="settings-group settings-browser-group">
-      <div className="settings-browser-group-heading"><h3 className="settings-group-title">{t("常规")}</h3>{isDesktop() && <button type="button" className="settings-action-button" onClick={() => setImportOpen(true)}>{t("导入…")}</button>}</div>
+      <div className="settings-browser-group-heading">
+        <h3 className="settings-group-title">{t("常规")}</h3>
+        {isDesktop() && (
+          <button
+            type="button"
+            className="settings-action-button"
+            disabled={!importAllowed}
+            title={!importAllowed ? (locale === "en-US" ? "Browser profile import is disabled by managed policy." : "管理员策略已禁用浏览器配置导入。") : undefined}
+            onClick={() => { if (importAllowed) setImportOpen(true); }}
+          >
+            {t("导入…")}
+          </button>
+        )}
+      </div>
       <div className="settings-card">
         {preferences && <>
           {([['urlOpenTarget', t("网页 URL 和链接打开位置"), undefined], ['localUrlOpenTarget', t("本地 URL 打开位置"), t("本地开发站点默认打开的位置。")]] as const).map(([key, label, description]) => <div key={key} className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{description && <div className="settings-row-description">{description}</div>}</div><SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" value={preferences[key]} onValueChange={value => updatePreference({ [key]: value as typeof preferences[typeof key] })}><option value="external-browser">{t("默认浏览器")}</option><option value="in-app-browser">MiniCode</option></SelectMenu></div>)}
@@ -133,41 +157,95 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
 };
 
 function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [profiles, setProfiles] = useState<ImportableBrowserProfile[]>([]);
   const [profilePath, setProfilePath] = useState("");
   const [importHistory, setImportHistory] = useState(true);
+  const [importBookmarks, setImportBookmarks] = useState(false);
+  const [importAllowed, setImportAllowed] = useState(true);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const dialog = useFocusTrap(true);
   useEffect(() => {
     let mounted = true;
-    void desktop()!.browserProfileImport.listImportableBrowserProfiles().then(items => {
-      if (mounted) { setProfiles(items); setProfilePath(items[0]?.profilePath ?? ""); }
+    const bridge = desktop()!.browserProfileImport;
+    const policyCheck = bridge.isImportAllowed
+      ? Promise.resolve(bridge.isImportAllowed()).catch(() => true)
+      : Promise.resolve(true);
+    void policyCheck.then(async (allowed) => {
+      if (!mounted) return;
+      if (allowed === false) {
+        setImportAllowed(false);
+        return;
+      }
+      setImportAllowed(true);
+      const items = await bridge.listImportableBrowserProfiles();
+      if (mounted) {
+        setProfiles(items);
+        setProfilePath(items[0]?.profilePath ?? "");
+      }
     }).catch(reason => { if (mounted) setError(String(reason)); }).finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
   }, []);
   const selectedProfile = profiles.find(profile => profile.profilePath === profilePath);
+  const canImportBookmarks = selectedProfile ? selectedProfile.hasBookmarks !== false : false;
+  const effectiveImportBookmarks = canImportBookmarks && importBookmarks;
+  const canSubmit = !loading && !importing && importAllowed && Boolean(selectedProfile) && (importHistory || effectiveImportBookmarks);
   const importData = async () => {
+    if (!selectedProfile || !importAllowed || (!importHistory && !effectiveImportBookmarks)) return;
     setImporting(true); setError("");
     try {
-      const result = await desktop()!.browserProfileImport.importBrowserProfile({ source: selectedProfile!.source, profilePath,
-        importHistory: true, importCookies: false, importPasswords: false, importExtensions: false });
-      pushToast(t("已导入 {count} 条历史记录", { count: result.history.imported }), "success");
+      const result = await desktop()!.browserProfileImport.importBrowserProfile({
+        source: selectedProfile.source,
+        profilePath,
+        importHistory,
+        ...(effectiveImportBookmarks ? { importBookmarks: true } : {}),
+        importCookies: false,
+        importPasswords: false,
+        importExtensions: false,
+      });
+      const historyCount = result.history?.imported ?? 0;
+      const bookmarksCount = result.bookmarks?.status === "completed" ? (result.bookmarks.imported ?? 0) : 0;
+      if (effectiveImportBookmarks && !importHistory) {
+        pushToast(
+          isEn ? `Imported ${bookmarksCount} bookmarks` : `已导入 ${bookmarksCount} 条书签`,
+          "success",
+        );
+      } else if (effectiveImportBookmarks) {
+        pushToast(
+          isEn
+            ? `Imported ${historyCount} history items and ${bookmarksCount} bookmarks`
+            : `已导入 ${historyCount} 条历史记录和 ${bookmarksCount} 条书签`,
+          "success",
+        );
+      } else {
+        pushToast(t("已导入 {count} 条历史记录", { count: historyCount }), "success");
+      }
       onClose();
     } catch (reason) { setError(String(reason)); }
     finally { setImporting(false); }
   };
   return createPortal(<div className="settings-browser-import-backdrop" onClick={() => { if (!importing) onClose(); }}><div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="browser-profile-import-title" aria-describedby="browser-profile-import-description" tabIndex={-1} className="settings-browser-import-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!importing) onClose(); } }}>
     <header><h2 id="browser-profile-import-title">{t("从浏览器导入")}</h2><button type="button" aria-label={t("关闭")} disabled={importing} onClick={onClose}><X size={18} /></button><p id="browser-profile-import-description">{t("选择要导入到内置浏览器的数据")}</p></header>
-    {loading ? <p role="status">{t("正在查找浏览器个人资料…")}</p> : profiles.length === 0 ? !error && <p>{t("未找到可导入的浏览器个人资料")}</p> : <>
+    {loading ? <p role="status">{t("正在查找浏览器个人资料…")}</p> : !importAllowed ? (
+      <p role="alert">{isEn ? "Browser profile import is disabled by managed policy." : "管理员策略已禁用浏览器配置导入。"}</p>
+    ) : profiles.length === 0 ? !error && <p>{t("未找到可导入的浏览器个人资料")}</p> : <>
       <div className="settings-browser-import-source"><span>{t("从")}</span><SelectMenu ariaLabel={t("浏览器个人资料")} value={profilePath} onValueChange={setProfilePath} disabled={importing} className="settings-select settings-select-regular">{profiles.map(profile => <option key={profile.profilePath} value={profile.profilePath}>{profile.appName}　{profile.profileName}</option>)}</SelectMenu></div>
       <p className="settings-browser-import-note">{t("导入前，请完全关闭 Google Chrome")}</p>
-      <div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览记录")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("浏览记录")} aria-checked={importHistory} data-active={importHistory} disabled={importing} onClick={() => setImportHistory(current => !current)}><span /></button></div></div>
+      <div className="settings-card">
+        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览记录")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("浏览记录")} aria-checked={importHistory} data-active={importHistory} disabled={importing} onClick={() => setImportHistory(current => !current)}><span /></button></div>
+        {canImportBookmarks && (
+          <div className="settings-row">
+            <div className="settings-row-copy"><div className="settings-row-title">{isEn ? "Bookmarks" : "书签"}</div></div>
+            <button type="button" className="settings-toggle" role="switch" aria-label={isEn ? "Bookmarks" : "书签"} aria-checked={importBookmarks} data-active={importBookmarks} disabled={importing} onClick={() => setImportBookmarks(current => !current)}><span /></button>
+          </div>
+        )}
+      </div>
     </>}
     {error && <p role="alert">{error}</p>}
-    <footer><button type="button" className="settings-action-button" disabled={importing} onClick={onClose}>{t("取消")}</button><button type="button" className="settings-action-button" data-primary="true" disabled={loading || importing || !selectedProfile || !importHistory} onClick={() => void importData()}>{importing ? t("导入中…") : t("导入")}</button></footer>
+    <footer><button type="button" className="settings-action-button" disabled={importing} onClick={onClose}>{t("取消")}</button><button type="button" className="settings-action-button" data-primary="true" disabled={!canSubmit} onClick={() => void importData()}>{importing ? t("导入中…") : t("导入")}</button></footer>
   </div></div>, document.body);
 }
 

@@ -7,9 +7,31 @@ import type { ThreadActionOwner } from "./thread-actions";
 
 export const openAutomations = () => {
   settingsIntent = null;
+  deepLinkIntent = null;
   pageState = { ...pageState, open: true, navigationId: pageState.navigationId + 1 };
   listeners.forEach(listener => listener());
   useAppStore.setState({ settingsOpen: false, settingsReturnPlugins: null, modelsOpen: false, skillsMarketplaceOpen: false, skillsMarketplaceReturnTarget: "app", skillsMarketplaceReturnSettingsTab: null, projectsOpen: false });
+};
+
+export interface AutomationDeepLinkIntent {
+  automationId: string;
+  edit?: boolean;
+  source?: string;
+}
+
+export const openAutomationById = (
+  automationId: string,
+  options?: { edit?: boolean; source?: string },
+) => {
+  const id = automationId.trim();
+  openAutomations();
+  if (!id) return;
+  deepLinkIntent = {
+    automationId: id,
+    ...(options?.edit !== undefined ? { edit: options.edit } : {}),
+    ...(options?.source ? { source: options.source } : {}),
+  };
+  listeners.forEach(listener => listener());
 };
 
 export const closeAutomations = () => {
@@ -35,6 +57,7 @@ export interface AutomationSettingsIntent {
 }
 let editors: ThreadAutomationEditor[] = [];
 let settingsIntent: AutomationSettingsIntent | null = null;
+let deepLinkIntent: AutomationDeepLinkIntent | null = null;
 let pageState = { open: false, sidebarOpen: true, navigationId: 0 };
 const listeners = new Set<() => void>();
 const publish = (next: ThreadAutomationEditor[]) => { editors = next; listeners.forEach(listener => listener()); };
@@ -43,6 +66,17 @@ const snapshot = () => editors;
 export const useThreadAutomationEditors = () => useSyncExternalStore(subscribe, snapshot);
 const settingsSnapshot = () => settingsIntent;
 export const useAutomationSettingsIntent = () => useSyncExternalStore(subscribe, settingsSnapshot);
+const deepLinkSnapshot = () => deepLinkIntent;
+export const useAutomationDeepLinkIntent = () => useSyncExternalStore(subscribe, deepLinkSnapshot);
+export const getAutomationDeepLinkIntent = () => deepLinkIntent;
+export const consumeAutomationDeepLinkIntent = () => {
+  const current = deepLinkIntent;
+  if (deepLinkIntent !== null) {
+    deepLinkIntent = null;
+    listeners.forEach(listener => listener());
+  }
+  return current;
+};
 export const getAutomationsPageState = () => pageState;
 export const useAutomationsPageState = () => useSyncExternalStore(subscribe, getAutomationsPageState);
 

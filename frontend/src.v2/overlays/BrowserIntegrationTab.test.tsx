@@ -15,9 +15,9 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
   Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class { observe() {} disconnect() {} } });
 });
-const { list, settings, update, historySearch, historyRemove, preferenceState, preferenceUpdate, pickDirectory, settingsListeners, clearData, downloadList, downloadAction, downloadListeners, importProfiles, importBrowserProfile } = vi.hoisted(() => ({ clearData: vi.fn(async () => true), list: vi.fn(), settings: vi.fn(), update: vi.fn(), historySearch: vi.fn(), historyRemove: vi.fn(), preferenceState: { current: null as Record<string, unknown> | null }, preferenceUpdate: vi.fn(), pickDirectory: vi.fn(async (): Promise<string | null> => null), settingsListeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(), downloadList: vi.fn(), downloadAction: vi.fn(), downloadListeners: new Set<(records: unknown[]) => void>(), importProfiles: vi.fn(), importBrowserProfile: vi.fn() }));
+const { list, settings, update, historySearch, historyRemove, preferenceState, preferenceUpdate, pickDirectory, settingsListeners, clearData, downloadList, downloadAction, downloadListeners, importProfiles, importBrowserProfile, isImportAllowed } = vi.hoisted(() => ({ clearData: vi.fn(async () => true), list: vi.fn(), settings: vi.fn(), update: vi.fn(), historySearch: vi.fn(), historyRemove: vi.fn(), preferenceState: { current: null as Record<string, unknown> | null }, preferenceUpdate: vi.fn(), pickDirectory: vi.fn(async (): Promise<string | null> => null), settingsListeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(), downloadList: vi.fn(), downloadAction: vi.fn(), downloadListeners: new Set<(records: unknown[]) => void>(), importProfiles: vi.fn(), importBrowserProfile: vi.fn(), isImportAllowed: vi.fn(async () => true) }));
 const personalData = vi.hoisted(() => ({ listPasswords: vi.fn(async () => ({ available: true, passwordAutofillEnabled: true, contactAutofillEnabled: true, items: [] })), listContacts: vi.fn(async () => []) }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); } } }), isDesktop: () => true,
+vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile, isImportAllowed }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); } } }), isDesktop: () => true,
   embeddedBrowserList: list, embeddedBrowserGetSettings: settings, embeddedBrowserSetSettings: update, browserHistorySearch: historySearch, browserHistoryRemove: historyRemove,
   onEmbeddedBrowserEvent: () => () => {},
   onEmbeddedBrowserSettingsChanged: (listener: (settings: EmbeddedBrowserSettingsSnapshot) => void) => { settingsListeners.add(listener); return () => { settingsListeners.delete(listener); }; } }));
@@ -30,6 +30,7 @@ beforeEach(() => {
   downloadAction.mockResolvedValue("");
   importProfiles.mockResolvedValue([]);
   importBrowserProfile.mockResolvedValue({ history: { imported: 2 } });
+  isImportAllowed.mockResolvedValue(true);
   preferenceState.current = null;
   preferenceUpdate.mockReset();
   pickDirectory.mockReset();
@@ -483,6 +484,42 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-sele
     fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
     fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
     await waitFor(() => expect(preferenceUpdate).toHaveBeenCalledExactlyOnceWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true }));
+  } finally {
+    toastSpy.mockRestore();
+  }
+});
+
+it("W10SELF-10: supports bookmark import toggle and enforces managed isImportAllowed policy", async () => {
+  isImportAllowed.mockResolvedValueOnce(false);
+  const blockedView = render(<BrowserIntegrationTab />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "导入…" })).toHaveProperty("disabled", true));
+  blockedView.unmount();
+
+  isImportAllowed.mockResolvedValue(true);
+  importProfiles.mockResolvedValue([{ ...importableProfile, hasBookmarks: true }]);
+  importBrowserProfile.mockResolvedValueOnce({
+    history: { status: "completed", discovered: 2, imported: 2, skippedExisting: 0, skippedInvalid: 0, failed: 0 },
+    bookmarks: { status: "completed", discovered: 4, imported: 4 },
+  });
+  const toastSpy = vi.spyOn(toast, "pushToast");
+  try {
+    render(<BrowserIntegrationTab />);
+    fireEvent.click(screen.getByRole("button", { name: "导入…" }));
+    const bookmarksToggle = await screen.findByRole("switch", { name: "书签" });
+    expect(bookmarksToggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(bookmarksToggle);
+    expect(bookmarksToggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "导入", exact: true }));
+    await waitFor(() => expect(importBrowserProfile).toHaveBeenCalledWith({
+      source: "chrome",
+      profilePath: importableProfile.profilePath,
+      importHistory: true,
+      importBookmarks: true,
+      importCookies: false,
+      importPasswords: false,
+      importExtensions: false,
+    }));
+    expect(toastSpy).toHaveBeenLastCalledWith("已导入 2 条历史记录和 4 条书签", "success");
   } finally {
     toastSpy.mockRestore();
   }

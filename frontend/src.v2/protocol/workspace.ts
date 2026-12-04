@@ -494,16 +494,17 @@ export const restoreWorkspaceGitWorktree = async (
   dest?: string,
   options?: { worktreePath?: string; repoRoot?: string },
 ): Promise<WorkspaceGitWorktreeRestoreResponse> => {
+  const params: Record<string, string> = {};
+  if (options?.worktreePath) params.worktree_path = options.worktreePath;
+  if (options?.repoRoot) params.repo_root = options.repoRoot;
   const r = await fetchWithTimeout(
-    ws("/git/worktree/restore", workspaceRoot),
+    ws("/git/worktree/restore", workspaceRoot, params),
     {
       method: "POST",
       headers: authHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({
         snapshot_id: snapshotId,
         ...(dest ? { dest } : {}),
-        ...(options?.worktreePath ? { worktree_path: options.worktreePath } : {}),
-        ...(options?.repoRoot ? { repo_root: options.repoRoot } : {}),
       }),
     },
   );

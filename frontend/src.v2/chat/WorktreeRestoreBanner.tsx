@@ -189,7 +189,7 @@ async function resyncConversationTerminals(conversationId: string, restoredPath:
     if (isDesktop()) {
       await Promise.allSettled(
         ownedSessions.map(async (session) => {
-          const replacement = await ptyRestart(session.id, conversationId);
+          const replacement = await ptyRestart(session.id, conversationId, restoredPath ? { cwd: restoredPath } : undefined);
           if (replacement) {
             const latest = useAppStore.getState();
             latest.removeTerminalSession(session.id);
@@ -356,22 +356,31 @@ export function WorktreeRestoreBanner() {
       }
 
       for (const candidateRoot of rootsToProbe) {
+        let present = false;
+        let statusError: unknown = null;
         try {
           const info = await fetchWorkspaceGitWorktree(candidateRoot);
           if (seq !== activeCheckId.current) return;
           succeededCount += 1;
-          const present = Boolean(
+          present = Boolean(
             info.worktrees?.some((entry) => workspaceRootsEqual(entry.path, worktreePath)),
           );
-          if (present) {
-            setConversationBannerState(conversationId, HIDDEN_BANNER);
-            return;
-          }
+        } catch (error) {
+          if (seq !== activeCheckId.current) return;
+          statusError = error;
+          lastError = error;
+        }
+        if (present) {
+          setConversationBannerState(conversationId, HIDDEN_BANNER);
+          return;
+        }
+        try {
           const snapshotsResult = await fetchWorkspaceGitWorktreeSnapshots(candidateRoot, conversationId, {
             worktreePath,
             repoRoot: candidateRoot,
           });
           if (seq !== activeCheckId.current) return;
+          succeededCount += 1;
           const matched = snapshotsResult.snapshots.find((snap) =>
             (snap.conversation_id && snap.conversation_id === conversationId)
             || (snap.original_path && workspaceRootsEqual(snap.original_path, worktreePath)),
@@ -386,7 +395,8 @@ export function WorktreeRestoreBanner() {
             return;
           }
         } catch (error) {
-          lastError = error;
+          if (seq !== activeCheckId.current) return;
+          if (!statusError) lastError = error;
         }
       }
 

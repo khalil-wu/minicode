@@ -941,6 +941,11 @@ export const hydrateMessages = (
     const messageTurnId = stringValue(message.turnId ?? message.turn_id);
     const localComposerFormat = role === "user" ? normalizeUserMessageFormat(message.user_message_format) : undefined;
     const turnDiff = role === "assistant" ? messageTurnDiff(message.metadata, id, messageTurnId) : undefined;
+    const rawMemoryCitation = (message as Record<string, unknown>).memory_citation
+      ?? (message as Record<string, unknown>).memoryCitation;
+    const memoryCitation = rawMemoryCitation && typeof rawMemoryCitation === "object" && !Array.isArray(rawMemoryCitation)
+      ? rawMemoryCitation as Record<string, unknown>
+      : undefined;
     return {
       toolPage,
       id,
@@ -954,6 +959,7 @@ export const hydrateMessages = (
       ...(hasDisplayContent ? { backendContent } : {}),
       ...(role === "user" && typeof message.submitted_content === "string" ? { submittedContent: message.submitted_content } : {}),
       ...(message.code_review ? { codeReview: message.code_review } : {}),
+      ...(memoryCitation ? ({ memory_citation: memoryCitation } as Record<string, unknown>) : {}),
       ...(role === "user" ? { quotedMessage: normalizeQuotedMessage(message.quoted_message) } : {}),
       messageSource: role === "user" ? normalizeMessageSource(message.metadata) : undefined,
       blocks,

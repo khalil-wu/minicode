@@ -1387,6 +1387,10 @@ const hasValidSemanticPayload = (
         isRecord(value.provider_raw)
         && hasBoundedJsonShape(value.provider_raw)
       ))
+      && (!("memory_citation" in value) || (
+        isRecord(value.memory_citation)
+        && hasBoundedJsonShape(value.memory_citation)
+      ))
       && (!("attachments" in value) || (
         Array.isArray(value.attachments)
         && value.attachments.length <= 512
@@ -1681,6 +1685,9 @@ const hasValidSemanticPayload = (
       ))
       && (!("provider_raw" in value) || (
         isRecord(value.provider_raw) && hasBoundedJsonShape(value.provider_raw)
+      ))
+      && (!("memory_citation" in value) || (
+        isRecord(value.memory_citation) && hasBoundedJsonShape(value.memory_citation)
       ))
       && (!("lifecycle_cleanup_pending_count" in value)
         || isNonNegativeSafeInteger(value.lifecycle_cleanup_pending_count))

@@ -4,12 +4,12 @@ import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEve
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { openSettings } from "../lib/settings-navigation";
-import { openAutomations } from "../lib/automations-navigation";
+import { openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
 import { shortcutKeymapActions } from "../lib/shortcut-keymap";
-import { toggleChangesPanel } from "../lib/changes-panel";
+import { requestPullRequestSelection, toggleChangesPanel } from "../lib/changes-panel";
 import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
@@ -419,15 +419,52 @@ export const useDesktopEvents = () => {
         if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) openWebInBrowser(target.browserUrl);
       } else if (target.kind === "settings") {
         const rawSection = String(target.section || "general").trim().toLowerCase();
-        const mappedTab = SETTINGS_SECTION_MAP[rawSection] || "general";
-        openSettings(mappedTab);
+        const rawSubpath = String(target.subpath || "").trim().replace(/^\/+|\/+$/g, "");
+        const subpathFirst = rawSubpath.split("/")[0]?.toLowerCase() || "";
+        const mappedTab = SETTINGS_SECTION_MAP[rawSection]
+          || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
+          || "general";
+        if (mappedTab === "browser" && subpathFirst) {
+          const validBrowserSections = new Set(["general", "history", "downloads", "passwords", "contacts", "sites", "extensions"]);
+          if (validBrowserSections.has(subpathFirst)) {
+            useAppStore.getState().setBrowserSettingsSection(
+              subpathFirst as "general" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions",
+            );
+          }
+        }
+        const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
+        openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);
+        if (rawSubpath || target.params || target.hash) {
+          window.dispatchEvent(new CustomEvent("settings:deep-link", {
+            detail: {
+              section: mappedTab,
+              subpath: rawSubpath || undefined,
+              params: target.params,
+              hash: target.hash,
+            },
+          }));
+        }
       } else if (target.kind === "plugins") {
         const store = useAppStore.getState();
         if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace("app", "plugins");
+        const marketplaceCategory = target.marketplace?.trim() || "";
         useAppStore.setState({
           skillsMarketplaceTab: "plugins",
           ...(target.pluginId ? { skillsMarketplaceSelectedPluginId: target.pluginId } : {}),
+          ...(marketplaceCategory ? { skillsMarketplaceSelectedCategoryId: marketplaceCategory } : {}),
         });
+        if (target.action === "install" || target.marketplace || target.marketplacePath || target.hostId || target.mode) {
+          window.dispatchEvent(new CustomEvent("plugins:deep-link", {
+            detail: {
+              action: target.action ?? "open",
+              pluginId: target.pluginId,
+              hostId: target.hostId,
+              marketplace: target.marketplace,
+              marketplacePath: target.marketplacePath,
+              mode: target.mode,
+            },
+          }));
+        }
       } else if (target.kind === "skills") {
         const store = useAppStore.getState();
         if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace("app", "skills");
@@ -436,11 +473,32 @@ export const useDesktopEvents = () => {
           ...(target.category ? { skillsMarketplaceSelectedCategoryId: target.category } : {}),
         });
       } else if (target.kind === "automations") {
-        openAutomations();
+        if (target.automationId) {
+          openAutomationById(target.automationId, {
+            edit: target.edit,
+            source: target.automationSource,
+          });
+        } else {
+          openAutomations();
+        }
       } else if (target.kind === "review") {
+        if (target.pullRequest) {
+          requestPullRequestSelection(target.pullRequest);
+          useAppStore.getState().setPullRequestsOpen(true);
+        }
         if (target.path) {
           useAppStore.getState().openEditorFile(target.path, undefined, { line: target.line, exact: true, preview: false });
-        } else {
+          if (target.side) {
+            window.dispatchEvent(new CustomEvent("review:deep-link", {
+              detail: {
+                pullRequest: target.pullRequest,
+                path: target.path,
+                line: target.line,
+                side: target.side,
+              },
+            }));
+          }
+        } else if (!target.pullRequest) {
           toggleChangesPanel();
         }
       } else if (target.kind === "pets") {

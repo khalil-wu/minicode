@@ -80,4 +80,35 @@ describe("TreeNode", () => {
     expect(guide?.style.left).toBe(`${16 + depth * 8}px`);
     expect(guide?.style.left).toBe("40px");
   });
+
+  it("W10SELF-10: prewarms desktop native drag icon via fsPrepareDrag on file pointerDown", () => {
+    const prepareDrag = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        fs: { prepareDrag },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      render(
+        <TreeNode
+          node={{ name: "main.ts", path: "src/main.ts", is_dir: false }}
+          depth={1}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/Users/dev/project"
+          activeEditorPath={null}
+          density="compact"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+        />,
+      );
+      fireEvent.pointerDown(screen.getByRole("treeitem"));
+      expect(prepareDrag).toHaveBeenCalledWith("/Users/dev/project/src/main.ts");
+    } finally {
+      window.__MINICODE_RUNTIME__ = undefined;
+    }
+  });
 });

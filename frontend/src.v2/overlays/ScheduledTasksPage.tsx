@@ -7,7 +7,7 @@ import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import {
-  closeAutomations, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
+  closeAutomations, consumeAutomationDeepLinkIntent, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationDeepLinkIntent, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
   type ThreadAutomationEditor, type ThreadAutomationOwner,
 } from "../lib/automations-navigation";
 import { formatScheduledTimestamp, readAutomationSchedule, readCustomSchedule } from "../lib/automation-schedule";
@@ -55,6 +55,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const { t: tr } = useI18n();
   const { sidebarOpen, navigationId } = useAutomationsPageState();
   const settingsIntent = useAutomationSettingsIntent();
+  const deepLinkIntent = useAutomationDeepLinkIntent();
   const conversations = useAppStore(state => state.conversations);
   const recentWorkspaces = useAppStore(state => state.recentWorkspaces);
   const conversationId = useAppStore(state => state.conversationId);
@@ -161,6 +162,15 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     const row = { owner: taskOwner(settingsIntent.task), task: settingsIntent.task };
     acknowledgeTask(row.task, row.owner); openTask(row);
   }, [settingsIntent, navigationId]);
+  useEffect(() => {
+    if (!active || !deepLinkIntent || !loaded) return;
+    const targetId = deepLinkIntent.automationId.trim();
+    const matched = rows.find(row => row.task.id === targetId || row.task.name === targetId);
+    if (matched) {
+      openTask(matched);
+      consumeAutomationDeepLinkIntent();
+    }
+  }, [active, deepLinkIntent, loaded, rows]);
   const createTask = () => {
     const owner = currentOwner!;
     const id = `scheduled-draft:${JSON.stringify([owner.id, owner.workspaceRoot])}`;

@@ -564,4 +564,40 @@ describe("slash /side and /fork worktree ui_action routing", () => {
       handoffSpy.mockRestore();
     }
   });
+
+  it("W10SELF-04: executes handoff_worktree when backend mirrors new data.conversation_id onto envelope.conversation_id", () => {
+    const handoffSpy = vi.spyOn(handoffWorktree, "handoffConversationWorktree").mockResolvedValue(undefined);
+    try {
+      useAppStore.setState({
+        conversationId: "conv-old",
+        workingDirectory: "/repo/main",
+        conversations: [
+          {
+            id: "conv-old",
+            title: "Old",
+            workspaceRoot: "/repo/main",
+            updatedAt: "",
+          },
+        ],
+      });
+
+      expect(applyCommandResultEvent({
+        type: "command.result",
+        command: "fork",
+        level: "success",
+        message: "Forked conversation.",
+        conversation_id: "conv-new-mirrored",
+        workspace_root: "/repo/main",
+        data: {
+          ui_action: "handoff_worktree",
+          conversation_id: "conv-new-mirrored",
+        },
+      } as ServerEvent)).toBe(true);
+
+      expect(handoffSpy).toHaveBeenCalledTimes(1);
+      expect(handoffSpy).toHaveBeenCalledWith("conv-new-mirrored", expect.any(String), "worktree");
+    } finally {
+      handoffSpy.mockRestore();
+    }
+  });
 });

@@ -88,8 +88,18 @@ class FolderFileCountQuery {
 
 const queries = new Map<string, FolderFileCountQuery>();
 
+const currentAttachmentHostId = (): string => {
+  const liveHostId = desktop()?.getRuntimeConfig?.()?.remoteHost?.id?.trim();
+  if (liveHostId) return liveHostId;
+  if (typeof window !== "undefined") {
+    const staticHostId = window.__MINICODE_RUNTIME__?.remoteHost?.id?.trim();
+    if (staticHostId) return staticHostId;
+  }
+  return "local";
+};
+
 export function folderFileCountQuery(folderPath: string): FolderFileCountQuery {
-  const key = JSON.stringify(["folder-file-count", "local", folderPath]);
+  const key = JSON.stringify(["folder-file-count", currentAttachmentHostId(), folderPath]);
   let query = queries.get(key);
   if (!query) {
     query = new FolderFileCountQuery(folderPath, () => { if (queries.get(key) === query) queries.delete(key); });

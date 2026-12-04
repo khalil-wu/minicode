@@ -59,3 +59,20 @@ export function toggleChangesPanel() {
   if (maximizedEditor) state.togglePanelMaximized(maximizedEditor.id);
   state.setRightStackTab("diff");
 }
+
+let pendingPullRequestTarget: string | null = null;
+
+export const requestPullRequestSelection = (pullRequest: string): void => {
+  const value = pullRequest.trim();
+  if (!value) return;
+  pendingPullRequestTarget = value;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("pull-requests:select", { detail: { pullRequest: value } }));
+  }
+};
+
+export const consumePendingPullRequestSelection = (): string | null => {
+  const current = pendingPullRequestTarget;
+  pendingPullRequestTarget = null;
+  return current;
+};

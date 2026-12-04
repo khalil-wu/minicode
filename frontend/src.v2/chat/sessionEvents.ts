@@ -4,7 +4,7 @@ import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared
 import { setProjectedServiceTier } from "../composer/serviceTierState";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
-import type { PendingApproval, PendingDiffReview } from "../stores/types";
+import type { PendingApproval, PendingAskUser, PendingDiffReview } from "../stores/types";
 import { composerDraftOf, composerWorkspaceKey, emptyComposerDraft, isComposerConversationDeleted } from "../stores/composer-drafts";
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { captureCommittedUserMessage, capturePendingUserMessageQueueUpdate } from "./sendChatMessage";
@@ -1548,6 +1548,9 @@ export const handleSessionEvent = (
           const reviews = [s.pendingDiffReview, ...s.diffReviewQueue]
             .filter((item): item is PendingDiffReview => Boolean(item) && pendingPromptMatchesOwner(item, staleOwner));
           if (reviews.length) s.clearDiffReviews(reviews.map(item => item.requestId), staleOwner);
+          const askUsers = [s.pendingAskUser, ...s.askUserQueue]
+            .filter((item): item is PendingAskUser => item !== null && !item.planReview && pendingPromptMatchesOwner(item, staleOwner));
+          if (askUsers.length) s.clearAskUsers(askUsers.map(item => item.requestId), activeConversationId);
         }
       }
       const pendingNavigation = useAppStore.getState();

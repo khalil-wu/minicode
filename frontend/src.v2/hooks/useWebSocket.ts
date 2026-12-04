@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { wsProtocols, wsUrl } from "../protocol/api";
+import { applyRuntimeConfigUpdate, wsProtocols, wsUrl } from "../protocol/api";
+import { subscribeRuntimeUpdates } from "../desktop/runtime";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import {
   SERVER_EVENT_TYPES,
@@ -66,6 +67,18 @@ const PING_INTERVAL_MS = 10_000;
 const PONG_TIMEOUT_MS = 60_000;
 const MAX_BUFFERED_CLIENT_COMMANDS = 1_000;
 const PERMANENT_CLOSE_CODES = new Set([1002, 1008, 4001, 4003]);
+// Non-cursor live streaming events emitted concurrently while session.restore /
+// session.sync is still hydrating must wait until finishSessionRecovery() so
+// deltas are neither dropped against an unhydrated transcript nor overwritten
+// by the incoming conversation.switched snapshot.
+const LIVE_STREAM_RECOVERY_BUFFERED_TYPES = new Set<string>([
+  "agent_message.delta",
+  "agent.item.delta",
+  "tool_output_delta",
+  "command_output_chunk",
+  "thinking_delta",
+  "stream_resume",
+]);
 // Browsers reject server-only close code 1012 from WebSocket.close(). Use a
 // private client code so replay/protocol recovery can still reconnect normally.
 export const CLIENT_RESYNC_CLOSE_CODE = 4002;
@@ -1191,7 +1204,10 @@ export const useWebSocketConnection = () => {
           ws.close();
           return;
         }
-        if (awaitingSessionRestore && shouldAdvanceReplayCursor(parsed)) {
+        if (
+          awaitingSessionRestore
+          && (shouldAdvanceReplayCursor(parsed) || LIVE_STREAM_RECOVERY_BUFFERED_TYPES.has(parsed.type))
+        ) {
           if (bufferedRecoveryEvents.length >= MAX_RECOVERY_BUFFERED_EVENTS) {
               closeWebSocketForResync(ws, "session recovery buffer exceeded");
             return;
@@ -1295,7 +1311,16 @@ export const useWebSocketConnection = () => {
         : "连接已断开",
     );
 
+    const unsubscribeRuntimeUpdates = subscribeRuntimeUpdates((snapshot) => {
+      if (!alive) return;
+      const endpointChanged = applyRuntimeConfigUpdate(snapshot);
+      if (endpointChanged || snapshot.reattach === true) {
+        singleton?.reconnect();
+      }
+    });
+
     return () => {
+      unsubscribeRuntimeUpdates();
       realtimeController.onTransportClosed();
       alive = false;
       if (timer !== null) window.clearTimeout(timer);
