@@ -526,12 +526,24 @@ class AgentControlPlane:
             return list(merged.values())
         return self.tree_agents()
 
+    def is_resident_agent(self, subagent_id: str) -> bool:
+        """Return True iff the subagent thread is still loaded/resident in runtime."""
+        normalized = str(subagent_id or "").strip()
+        if not normalized:
+            return False
+        if self.runtime.subagent_session(normalized) is not None:
+            return True
+        if self.runtime.has_live_subagent_task(normalized):
+            return True
+        return False
+
     def select_agents(
         self,
         *,
         scope: AgentTreeScope,
         include_completed: bool = True,
         background_only: bool = False,
+        live_only: bool = False,
         path_prefix: str = "",
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -549,6 +561,8 @@ class AgentControlPlane:
         public_paths = self.public_tree_paths() if prefix else {}
         selected: list[dict[str, Any]] = []
         for item in self.agents_for_scope(scope):
+            if live_only and not self.is_resident_agent(_agent_id(item)):
+                continue
             status = str(item.get("status") or "running")
             if not include_completed and status not in {"pending", "running"}:
                 continue

@@ -54,9 +54,24 @@ def source_utility_tool_gates(config: Any, *, model: str = "", definition: Any =
         raise ValueError("features.sleep_tool.mode must be model_driven or always_on")
     reminder_config = features.get("current_time_reminder", {})
     reminder_sleep = reminder_config.get("sleep_tool", False) if isinstance(reminder_config, dict) else False
+    tools_cfg = effective.get("tools", {})
+    tools_cfg = tools_cfg if isinstance(tools_cfg, dict) else {}
+    user_input_cfg = tools_cfg.get("experimental_request_user_input", {})
+    user_input_enabled = (
+        bool(user_input_cfg.get("enabled", True))
+        if isinstance(user_input_cfg, dict)
+        else True
+    )
+    update_plan_cfg = tools_cfg.get("update_plan", {})
+    update_plan_enabled = (
+        bool(update_plan_cfg.get("enabled", False))
+        if isinstance(update_plan_cfg, dict)
+        else False
+    )
     return {
-        "update_plan": effective.get("tools", {}).get("update_plan", {}).get("enabled", False),
-        "request_user_input_async": not is_subagent and any(name in supported for name in
+        "update_plan": update_plan_enabled,
+        "request_user_input": user_input_enabled,
+        "request_user_input_async": user_input_enabled and not is_subagent and any(name in supported for name in
             ("request_user_input_async", "send_user_message_async")),
         "send_message_to_user_async": not is_subagent and (
             config.feature_flags.enabled("send_message_to_user_async") or "send_message_to_user_async" in supported),

@@ -3211,6 +3211,12 @@ class TaskTool(BaseTool):
                     parent_prompt_cache_safe_params
                 )
 
+            parent_builder = getattr(parent_run_context, "context_builder", None)
+            inherited_user_instructions = (
+                parent_builder.export_inherited_user_instructions()
+                if parent_builder is not None and hasattr(parent_builder, "export_inherited_user_instructions")
+                else None
+            )
             sub_context_builder = self._build_subagent_context_builder(
                 context=context,
                 token_budget=sub_budget,
@@ -3224,6 +3230,7 @@ class TaskTool(BaseTool):
                 skill_config=effective_role_config.get("skills", {}),
                 role_features=llm_resolution.config.feature_flags.flags,
                 source_agent_role=source_agent_role,
+                inherited_user_instructions=inherited_user_instructions,
             )
             if resume_snapshot:
                 sub_context_builder.load_snapshot(resume_snapshot)
@@ -5101,6 +5108,7 @@ class TaskTool(BaseTool):
         skill_config: dict[str, Any] | None = None,
         role_features: Any = None,
         source_agent_role: bool = False,
+        inherited_user_instructions: str | None = None,
     ) -> ContextBuilder:
         # A worker cannot see the parent conversation. Its delegated
         # prompt is self-contained, while ContextBuilder still loads workspace
@@ -5117,4 +5125,5 @@ class TaskTool(BaseTool):
             skill_config=skill_config,
             role_features=role_features,
             source_agent_role=source_agent_role,
+            inherited_user_instructions=inherited_user_instructions,
         )

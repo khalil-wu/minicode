@@ -43,7 +43,7 @@ def test_plain_and_name_only_selection_do_not_normalize_unmentioned_paths(catalo
 
     monkeypatch.setattr(SkillManager, "_skill_key", staticmethod(unnecessary))
     assert manager.detect("Complete the local task") == []
-    selected = manager.detect("Use $only and $name-alias and $demo:shared")
+    selected = manager.detect("Use $only and $name_alias and $demo:shared")
     assert [item.name for item in selected] == ["only", "name_alias", "demo:shared"]
     assert [item.source_path for item in selected] == [str(paths["workspace", "only"]),
         str(paths["user", "name_alias"]), str(paths["plugin", "shared"])]

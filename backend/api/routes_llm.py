@@ -418,17 +418,27 @@ async def update_feature_flags_settings_api(request: FeatureFlagsUpdateRequest, 
 
 
 def _personalization_payload() -> dict[str, Any]:
-    with file_mutation_locks([USER_INSTRUCTIONS_FILE, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
+    from backend.agent.user_instructions import (
+        has_active_user_instructions_override,
+        override_user_instructions_path,
+    )
+
+    override_file = override_user_instructions_path(USER_INSTRUCTIONS_FILE.parent)
+    with file_mutation_locks([USER_INSTRUCTIONS_FILE, override_file, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
         try:
             source = resolve_user_instructions_path(USER_INSTRUCTIONS_FILE)
             instructions = source.read_text(encoding="utf-8") if source.is_file() else ""
             exists = source.is_file()
+            has_override = has_active_user_instructions_override(USER_INSTRUCTIONS_FILE.parent)
         except (OSError, UnicodeDecodeError) as exc:
             raise HTTPException(status_code=500, detail=f"无法读取自定义指令：{exc}") from exc
     return {
         "instructions": instructions,
         "path": str(USER_INSTRUCTIONS_FILE),
         "exists": exists,
+        "hasOverride": has_override,
+        "has_override": has_override,
+        "overridePath": str(override_file),
     }
 
 
@@ -443,10 +453,13 @@ def update_personalization_settings_api(
     request: PersonalizationUpdateRequest,
     response: Response,
 ) -> dict[str, Any]:
+    from backend.agent.user_instructions import override_user_instructions_path
+
     response.headers["Cache-Control"] = "no-store"
     instructions = request.instructions.replace("\r\n", "\n")
+    override_file = override_user_instructions_path(USER_INSTRUCTIONS_FILE.parent)
     try:
-        with file_mutation_locks([USER_INSTRUCTIONS_FILE, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
+        with file_mutation_locks([USER_INSTRUCTIONS_FILE, override_file, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
             if instructions.strip():
                 atomic_write_text(USER_INSTRUCTIONS_FILE, instructions)
             elif USER_INSTRUCTIONS_FILE.name == "AGENTS.md" and USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md").exists():

@@ -57,4 +57,4 @@ def test_optional_policy_yaml_does_not_share_normalized_product_lists():
     first["policy"]["products"][0] = "codex"
     assert parse_skill_yaml(source)["policy"]["products"] == ["CODEX"]
     with pytest.raises(ValueError):
-        parse_skill_frontmatter("---\ndescription: [broken\n---\n", "bad")
+        parse_skill_frontmatter("---\nname: broken\n  bad: indent\n---\n", "bad")

@@ -131,7 +131,8 @@ def build_tool_registry(
     registry.register(MonitorTool())
     registry.register(ReadTerminalTool())
 
-    registry.register(RequestUserInputTool(default_mode_enabled=config_snapshot.feature_flags.enabled("default_mode_request_user_input")))
+    if utility_gates["request_user_input"]:
+        registry.register(RequestUserInputTool(default_mode_enabled=config_snapshot.feature_flags.enabled("default_mode_request_user_input")))
     if config_snapshot.feature_flags.enabled("request_permissions_tool"):
         registry.register(RequestPermissionsTool())
     if config_snapshot.feature_flags.enabled("token_budget"):

@@ -288,6 +288,8 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     cloned._emitted_project_instruction_warning_key = None
     cloned._last_host_user_instructions = ""
     cloned._has_loaded_host_user_instructions = False
+    cloned._use_inherited_user_instructions = builder._use_inherited_user_instructions
+    cloned._inherited_user_instructions = builder._inherited_user_instructions
     cloned._request_usage_accepted = False
     return cloned
 
@@ -856,6 +858,7 @@ class ContextBuilder:
         source_agent_role: bool = False,
         compact_prompt: str | None = None,
         experimental_compact_prompt_file: str | None = None,
+        inherited_user_instructions: str | None = None,
     ) -> None:
         self._budget = token_budget or TokenBudget()
         self._agent_settings = agent_settings or AgentSettings()
@@ -974,6 +977,8 @@ class ContextBuilder:
         self._emitted_project_instruction_warning_key: tuple[Any, ...] | None = None
         self._last_host_user_instructions = ""
         self._has_loaded_host_user_instructions = False
+        self._use_inherited_user_instructions = inherited_user_instructions is not None
+        self._inherited_user_instructions = str(inherited_user_instructions) if inherited_user_instructions is not None else ""
         self._exec_policy_owner: Any | None = None
         self._guideline_load_reason = "session_start"
         self._project_root_markers: tuple[str, ...] | None = None
@@ -1548,6 +1553,37 @@ class ContextBuilder:
             if self._project_instructions_trusted
             else ()
         )
+        if self._use_inherited_user_instructions:
+            bundle = instruction_discovery.load_project_guideline_bundle(
+                resolved_workspace,
+                additional_directories=effective_additional_dirs,
+                load_reason=reason,
+                project_root_markers=self._project_root_markers,
+                project_doc_fallback_filenames=self._project_doc_fallback_filenames,
+                project_doc_max_bytes=self._project_doc_max_bytes,
+                include_user_instructions=False,
+                hook_manager=self._hook_manager,
+            )
+            if consume_load_reason:
+                warnings = tuple(getattr(bundle, "warnings", ()) or ())
+                max_bytes = instruction_discovery._normalize_project_doc_max_bytes(self._project_doc_max_bytes)
+                self._latest_project_instruction_warnings = warnings
+                self._latest_project_instruction_warning_key = (
+                    (("host", str(resolved_workspace or "")), max_bytes, warnings)
+                    if warnings
+                    else None
+                )
+            inherited_user = self._inherited_user_instructions.strip()
+            project_md = bundle.rendered_markdown.strip()
+            if inherited_user and project_md:
+                project_body = project_md.removeprefix("# Project Guidelines & Memory").strip()
+                if inherited_user.startswith("# Project Guidelines & Memory"):
+                    return f"\n\n{inherited_user}\n\n{project_body}" if project_body else f"\n\n{inherited_user}"
+                return f"\n\n# Project Guidelines & Memory\n{inherited_user}\n\n{project_body}" if project_body else f"\n\n{inherited_user}"
+            if inherited_user:
+                return f"\n\n{inherited_user}" if not inherited_user.startswith("\n") else inherited_user
+            return bundle.rendered_markdown
+
         if getattr(instruction_discovery.load_project_guidelines, "__module__", "") != instruction_discovery.__name__:
             return instruction_discovery.load_project_guidelines(
                 resolved_workspace,
@@ -1567,6 +1603,16 @@ class ContextBuilder:
             project_doc_max_bytes=self._project_doc_max_bytes,
             hook_manager=self._hook_manager,
         )
+        user_blocks = [
+            block for block in getattr(bundle, "blocks", ())
+            if getattr(block, "source_kind", "") in {"managed_instruction", "managed_rule", "user_instruction", "user_rule"}
+        ]
+        self._last_host_user_instructions = (
+            "\n\n# Project Guidelines & Memory\n" + "\n\n".join(block.to_markdown() for block in user_blocks)
+            if user_blocks
+            else ""
+        )
+        self._has_loaded_host_user_instructions = True
         if consume_load_reason:
             warnings = tuple(getattr(bundle, "warnings", ()) or ())
             max_bytes = instruction_discovery._normalize_project_doc_max_bytes(self._project_doc_max_bytes)
@@ -2800,29 +2846,32 @@ class ContextBuilder:
             clear_guideline_cache()
 
         # Host user/managed instructions are explicit controller configuration and
-        # must refresh every step (Codex agents_md_manager.refresh); project
-        # documents belong to the captured executor snapshot.
-        try:
-            user = await to_thread_cancel_safe(
-                load_project_guidelines,
-                None,
-                hook_manager=self._hook_manager,
-                load_reason=load_reason,
-            )
-        except (OSError, UnicodeDecodeError) as exc:
-            logger.warning("Failed to load host user/managed instructions: %s", exc)
-            user = self._last_host_user_instructions
+        # must refresh every step (Codex agents_md_manager.refresh); subagents
+        # inherit the parent's applied global snapshot without rereading host files.
+        if self._use_inherited_user_instructions:
+            user = self._inherited_user_instructions
         else:
-            if (
-                self._has_loaded_host_user_instructions
-                and self._last_host_user_instructions
-                and "[This instruction file exists but could not be read (" in user
-            ):
-                logger.warning("Retaining last successful host user instructions after read failure.")
+            try:
+                user = await to_thread_cancel_safe(
+                    load_project_guidelines,
+                    None,
+                    hook_manager=self._hook_manager,
+                    load_reason=load_reason,
+                )
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning("Failed to load host user/managed instructions: %s", exc)
                 user = self._last_host_user_instructions
             else:
-                self._last_host_user_instructions = user
-                self._has_loaded_host_user_instructions = True
+                if (
+                    self._has_loaded_host_user_instructions
+                    and self._last_host_user_instructions
+                    and "[This instruction file exists but could not be read (" in user
+                ):
+                    logger.warning("Retaining last successful host user instructions after read failure.")
+                    user = self._last_host_user_instructions
+                else:
+                    self._last_host_user_instructions = user
+                    self._has_loaded_host_user_instructions = True
 
         current_settings = (
             self._project_root_markers,
@@ -6390,7 +6439,24 @@ class ContextBuilder:
             **({"inactive_context_windows": deepcopy(self._inactive_context_windows)} if self._inactive_context_windows else {}),
             **({"history_notes_hint": deepcopy(self._history_notes_hint)} if self._history_notes_hint else {}),
             **({"baseline_conditional_rules": self._baseline_conditional_rules} if self._baseline_conditional_rules is not None else {}),
+            **({"inherited_user_instructions": self._inherited_user_instructions} if self._use_inherited_user_instructions else {}),
         }
+
+    def export_inherited_user_instructions(self) -> str:
+        """Capture the applied global user-instructions snapshot for child subagents."""
+        if self._use_inherited_user_instructions:
+            return self._inherited_user_instructions
+        if self._has_loaded_host_user_instructions:
+            return self._last_host_user_instructions
+        from backend.agent.instruction_discovery import load_project_guidelines
+
+        try:
+            loaded = load_project_guidelines(None, hook_manager=self._hook_manager)
+        except (OSError, UnicodeDecodeError):
+            return self._last_host_user_instructions
+        self._last_host_user_instructions = loaded
+        self._has_loaded_host_user_instructions = True
+        return loaded
 
     def prepare_recovery_snapshot(self) -> None:
         """Prepare the idle thread's canonical, detached history projection."""
@@ -6806,6 +6872,11 @@ class ContextBuilder:
         self._baseline_conditional_rules = (
             raw_baseline_rules if isinstance(raw_baseline_rules, str) else None
         )
+        if "inherited_user_instructions" in snapshot:
+            raw_inherited_user = snapshot.get("inherited_user_instructions")
+            if isinstance(raw_inherited_user, str):
+                self._use_inherited_user_instructions = True
+                self._inherited_user_instructions = raw_inherited_user
         # A durable projection is not proof of its original execution authority.
         self._git_status_authority = None
         self._invoked_skill_payloads = {}

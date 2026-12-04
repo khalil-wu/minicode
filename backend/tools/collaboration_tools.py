@@ -194,7 +194,7 @@ class ListAgentsTool(CollaborationTool):
                 prefix = control.normalize_public_tree_path(prefix, strict=True)
             except ValueError as exc:
                 return self._error_result(str(exc))
-        records = control.select_agents(scope="tree")
+        records = control.select_agents(scope="tree", live_only=True)
         paths = control.public_tree_paths()
         agents = [{"agent_name": paths[record["subagent_id"]], "agent_status": source_agent_status(record, control)}
             for record in sorted(records, key=lambda record: paths[record["subagent_id"]])

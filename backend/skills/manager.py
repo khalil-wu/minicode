@@ -300,8 +300,7 @@ class SkillManager:
         for name in all_skills:
             if name.casefold() in selected_names:
                 continue
-            variants = {name.casefold(), name.casefold().replace("_", "-"), name.casefold().replace("-", "_")}
-            if not mentioned_names & variants:
+            if name.casefold() not in mentioned_names:
                 continue
             meta = self._loader.get_invocation_meta(name)
             if meta is None:

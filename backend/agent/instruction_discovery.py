@@ -16,7 +16,11 @@ import yaml
 from pathspec.gitignore import GitIgnoreSpec
 from backend.managed_settings import default_minicode_managed_dir
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
-from backend.agent.user_instructions import canonical_user_instructions_path, resolve_user_instructions_path
+from backend.agent.user_instructions import (
+    canonical_user_instructions_path,
+    resolve_effective_user_instructions_path,
+    resolve_user_instructions_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +389,8 @@ def _iter_guideline_specs(
     *,
     project_root_markers: tuple[str, ...],
     project_doc_fallback_filenames: tuple[str, ...],
+    include_user_instructions: bool = True,
+    warnings_out: list[str] | None = None,
 ) -> list[tuple[Path, str, str, int, str]]:
     specs: list[tuple[Path, str, str, int, str]] = []
     seen_paths: set[str] = set()
@@ -408,39 +414,40 @@ def _iter_guideline_specs(
         specs.append((logical, source_kind, label, priority, scope))
 
     # MiniCode's single precedence chain is managed, user, then project scope.
-    managed_dir = _get_managed_minicode_dir()
-    add_candidate(
-        managed_dir / "INSTRUCTIONS.md",
-        "managed_instruction",
-        "Managed Instructions",
-        0,
-        str(managed_dir),
-    )
-    for index, rule_file in enumerate(_rule_files(managed_dir / "rules")):
+    if include_user_instructions:
+        managed_dir = _get_managed_minicode_dir()
         add_candidate(
-            rule_file,
-            "managed_rule",
-            "Managed Rule",
-            1 + index,
+            managed_dir / "INSTRUCTIONS.md",
+            "managed_instruction",
+            "Managed Instructions",
+            0,
             str(managed_dir),
         )
+        for index, rule_file in enumerate(_rule_files(managed_dir / "rules")):
+            add_candidate(
+                rule_file,
+                "managed_rule",
+                "Managed Rule",
+                1 + index,
+                str(managed_dir),
+            )
 
-    user_dir = get_minicode_config_home_dir()
-    add_candidate(
-        resolve_user_instructions_path(canonical_user_instructions_path(user_dir)),
-        "user_instruction",
-        "User Instructions",
-        10,
-        str(user_dir),
-    )
-    for index, rule_file in enumerate(_rule_files(user_dir / "rules")):
+        user_dir = get_minicode_config_home_dir()
         add_candidate(
-            rule_file,
-            "user_rule",
-            "User Rule",
-            11 + index,
+            resolve_effective_user_instructions_path(user_dir, warnings_out=warnings_out),
+            "user_instruction",
+            "User Instructions",
+            10,
             str(user_dir),
         )
+        for index, rule_file in enumerate(_rule_files(user_dir / "rules")):
+            add_candidate(
+                rule_file,
+                "user_rule",
+                "User Rule",
+                11 + index,
+                str(user_dir),
+            )
 
     def register_scope(scope_dir: Path) -> None:
         # Render order is INSERTION order of this list (the `priority` field is
@@ -807,6 +814,7 @@ def load_project_guideline_bundle(
     project_root_markers: list[str] | tuple[str, ...] | None = None,
     project_doc_fallback_filenames: list[str] | tuple[str, ...] | None = None,
     project_doc_max_bytes: int | None = None,
+    include_user_instructions: bool = True,
     hook_manager: Any | None = None,
 ) -> GuidelineBundle:
     workspace_path = _normalize_directory(workspace_dir) if workspace_dir is not None else None
@@ -824,18 +832,22 @@ def load_project_guideline_bundle(
         root_markers,
         fallback_filenames,
         max_bytes,
+        bool(include_user_instructions),
     )
+    discovery_warnings: list[str] = []
     specs = _expand_guideline_imports(
         _iter_guideline_specs(
             workspace_path,
             extra_paths,
             project_root_markers=root_markers,
             project_doc_fallback_filenames=fallback_filenames,
+            include_user_instructions=bool(include_user_instructions),
+            warnings_out=discovery_warnings,
         ),
         project_root_markers=root_markers,
         workspace_dir=workspace_path,
     )
-    signature = _build_signature(specs)
+    signature = (*_build_signature(specs), tuple(discovery_warnings))
 
     with _GUIDELINE_CACHE_LOCK:
         cached = _GUIDELINE_CACHE.get(cache_key)
@@ -843,7 +855,7 @@ def load_project_guideline_bundle(
         _notify_guideline_bundle(cached, hook_manager, load_reason)
         return cached
 
-    warnings: list[str] = []
+    warnings: list[str] = list(discovery_warnings)
     blocks = _read_blocks(
         specs,
         load_reason=load_reason,

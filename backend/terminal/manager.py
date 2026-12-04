@@ -656,7 +656,7 @@ class BackgroundCommandManager:
                     elicitations=bg_cmd.elicitations,
                     process_started_callback=_process_started,
                     process_ready_callback=_process_ready,
-                    keep_stdin_open=True,
+                    keep_stdin_open=(bool(bg_cmd.tty) if isinstance(runner, ExecutorCommandRunner) else True),
                     stream_callback=_stream_output,
                     **({"executor_started_callback": _executor_started, "process_id": bg_cmd.executor_process_id}
                        if isinstance(runner, ExecutorCommandRunner) else {}),
@@ -1110,8 +1110,16 @@ class BackgroundCommandManager:
                 f"Background command {command_id} is {command.status}; stdin is closed."
             )
         process = self._processes.get(command_id)
+        if not command.tty and chars and not interrupt:
+            if isinstance(process, ExecutorCommandProcess) or process is None or process.stdin is None:
+                raise StdinAuthorityError(
+                    f"Background command {command_id} stdin is closed (non-TTY session); "
+                    "restart with tty=true for interactive input."
+                )
         if close_stdin and isinstance(process, ExecutorCommandProcess):
             raise StdinAuthorityError("The executor process protocol does not support closing stdin independently; no input was sent.")
+        if close_stdin and not command.tty and (process is None or process.stdin is None):
+            raise StdinAuthorityError(f"Background command {command_id} stdin is already closed (non-TTY session).")
         if context is not None and isinstance(process, ExecutorCommandProcess):
             from backend.agent.environment_selection import select_turn_environment
 

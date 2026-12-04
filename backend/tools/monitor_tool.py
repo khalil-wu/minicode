@@ -99,11 +99,11 @@ class MonitorTool(BaseTool):
                     },
                     "chars": {
                         "type": "string",
-                        "description": "Exact UTF-8 characters to write. Include a newline explicitly when the process expects Enter.",
+                        "description": "Exact UTF-8 characters to write to an interactive (tty=true) session, or '\\x03' to interrupt a non-TTY session. Non-TTY commands close stdin at launch.",
                     },
                     "close_stdin": {
                         "type": "boolean",
-                        "description": "Close the command's stdin after writing. Default false.",
+                        "description": "Close a legacy non-executor pipe stdin after writing. Not supported by executor processes (non-TTY executor commands already launch with stdin closed). Default false.",
                     },
                     "include_completed": {
                         "type": "boolean",

@@ -202,12 +202,20 @@ def effective_toolset_policy(
                         register_selected(tool)
             denied.update(v2_names)
             denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
-        from backend.tools.agent_user_tools import RequestUserInputAsyncTool, SendMessageToUserAsyncTool
+        from backend.tools.agent_user_tools import (
+            RequestUserInputAsyncTool,
+            RequestUserInputTool,
+            SendMessageToUserAsyncTool,
+        )
         from backend.tools.goal_tools import GoalTool
         from backend.tools.plan_tool import UpdatePlanTool
         from backend.tools.sleep_tool import CurrentTimeTool, SleepTool
         from backend.tools.source_tool_gates import source_utility_tool_gates
-        factories = {"request_user_input_async": RequestUserInputAsyncTool,
+        factories = {
+            "request_user_input": lambda: RequestUserInputTool(
+                default_mode_enabled=config.feature_flags.enabled("default_mode_request_user_input")
+            ),
+            "request_user_input_async": RequestUserInputAsyncTool,
             "send_message_to_user_async": SendMessageToUserAsyncTool, "clock__curr_time": CurrentTimeTool,
             "sleep": SleepTool, "update_plan": UpdatePlanTool,
             **{name: (lambda name=name: GoalTool(name, config)) for name in ("create_goal", "get_goal", "update_goal")}}
