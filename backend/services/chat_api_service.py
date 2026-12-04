@@ -696,6 +696,27 @@ def upload_document_payload(
     }
 
 
+def attachment_ids_from_records(records: Any) -> set[str]:
+    """Extract normalized attachment artifact IDs from a sequence of attachment dicts."""
+    ids: set[str] = set()
+    if not isinstance(records, (list, tuple)):
+        return ids
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        aid = str(
+            record.get("artifactId")
+            or record.get("artifact_id")
+            or record.get("docId")
+            or record.get("doc_id")
+            or record.get("id")
+            or ""
+        ).strip()
+        if aid:
+            ids.add(aid)
+    return ids
+
+
 def transcript_attachment_ids(transcript: Any) -> set[str]:
     """Collect every attachment artifact_id referenced in a conversation transcript."""
     referenced: set[str] = set()
@@ -705,23 +726,82 @@ def transcript_attachment_ids(transcript: Any) -> set[str]:
         if not isinstance(message, dict):
             continue
         for key in ("attachmentRefs", "attachments"):
-            records = message.get(key)
-            if not isinstance(records, list):
-                continue
-            for record in records:
-                if not isinstance(record, dict):
-                    continue
-                aid = str(
-                    record.get("artifactId")
-                    or record.get("artifact_id")
-                    or record.get("docId")
-                    or record.get("doc_id")
-                    or record.get("id")
-                    or ""
-                ).strip()
-                if aid:
-                    referenced.add(aid)
+            referenced.update(attachment_ids_from_records(message.get(key)))
     return referenced
+
+
+def queued_attachment_ids(session: Any, conversation_id: str) -> set[str]:
+    """Collect every attachment artifact_id still referenced by queued user messages."""
+    referenced: set[str] = set()
+    if not conversation_id:
+        return referenced
+    sessions: list[Any] = [session] if session is not None else []
+    ws_manager = getattr(session, "ws_manager", None) if session is not None else None
+    if ws_manager is not None and callable(getattr(ws_manager, "resource_sessions", None)):
+        for peer in ws_manager.resource_sessions():
+            if peer not in sessions:
+                sessions.append(peer)
+    for owner in sessions:
+        run_manager = getattr(owner, "run_manager", None)
+        snapshot_fn = getattr(run_manager, "queued_user_message_snapshot", None)
+        if not callable(snapshot_fn):
+            continue
+        try:
+            rows = snapshot_fn(conversation_id)
+        except Exception:
+            continue
+        for row in rows or ():
+            if isinstance(row, dict):
+                referenced.update(attachment_ids_from_records(row.get("attachments")))
+    return referenced
+
+
+def cleanup_unreferenced_attachments(
+    session: Any,
+    conversation_id: str,
+    candidate_ids: set[str] | list[str] | tuple[str, ...],
+    *,
+    workspace_root: str = "",
+) -> int:
+    """Delete candidate attachments no longer referenced by transcript or queued inputs."""
+    clean_ids = {str(aid or "").strip() for aid in candidate_ids if str(aid or "").strip()}
+    if not clean_ids or session is None or not conversation_id:
+        return 0
+    attachment_store = getattr(session, "attachment_store", None)
+    if attachment_store is None or not callable(getattr(attachment_store, "delete_one", None)):
+        return 0
+    protected = set(queued_attachment_ids(session, conversation_id))
+    repo = getattr(session, "conversation_repo", None)
+    if repo is not None:
+        conversation = repo.get_conversation(conversation_id)
+        if conversation is not None:
+            protected.update(transcript_attachment_ids(getattr(conversation, "transcript", [])))
+            if not workspace_root:
+                lifecycle = getattr(session, "session_lifecycle", None)
+                if lifecycle is not None and callable(getattr(lifecycle, "workspace_root_for_conversation", None)):
+                    workspace_root = str(lifecycle.workspace_root_for_conversation(conversation) or "")
+    artifact_store = getattr(session, "artifact_store", None)
+    removed = 0
+    for aid in clean_ids - protected:
+        try:
+            if attachment_store.delete_one(
+                aid,
+                conversation_id=conversation_id,
+                workspace_root=workspace_root,
+            ):
+                removed += 1
+        except Exception:
+            logger.debug("Failed to delete orphaned attachment %s", aid, exc_info=True)
+        if artifact_store is not None and callable(getattr(artifact_store, "delete_one", None)):
+            try:
+                artifact_store.delete_one(
+                    aid,
+                    conversation_id=conversation_id,
+                    workspace_root=workspace_root,
+                )
+            except Exception:
+                logger.debug("Failed to delete companion artifact %s", aid, exc_info=True)
+    return removed
 
 
 def delete_uploaded_attachment_payload(
@@ -757,6 +837,13 @@ def delete_uploaded_attachment_payload(
             "artifact_id": clean_artifact_id,
             "conversation_id": fixed_conversation_id,
             "reason": "referenced_in_transcript",
+        }
+    if clean_artifact_id in queued_attachment_ids(session, fixed_conversation_id):
+        return {
+            "deleted": False,
+            "artifact_id": clean_artifact_id,
+            "conversation_id": fixed_conversation_id,
+            "reason": "referenced_in_queue",
         }
     deleted = attachment_store.delete_one(
         clean_artifact_id,

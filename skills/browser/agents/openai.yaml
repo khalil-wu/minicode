@@ -4,3 +4,4 @@ interface:
   icon_small: "./assets/browser.svg"
   icon_large: "./assets/browser.svg"
   brand_color: "#3b82f6"
+  default_prompt: "Use $browser to inspect or interact with the requested web page or local preview."

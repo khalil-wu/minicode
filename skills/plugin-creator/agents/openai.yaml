@@ -4,3 +4,4 @@ interface:
   icon_small: "./assets/plugin-creator.svg"
   icon_large: "./assets/plugin-creator.svg"
   brand_color: "#d97706"
+  default_prompt: "Use $plugin-creator to scaffold, validate, or package a MiniCode plugin."

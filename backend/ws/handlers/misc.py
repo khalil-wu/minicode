@@ -828,7 +828,25 @@ async def handle_user_message_queue_cancel(session: "WebSocketSession", data: di
             "conversation_id and message_id are required",
         )
         return True
+    from backend.services.chat_api_service import (
+        attachment_ids_from_records,
+        cleanup_unreferenced_attachments,
+    )
+
+    removed_attachment_ids: set[str] = set()
+    snapshot_fn = getattr(session.run_manager, "queued_user_message_snapshot", None)
+    if callable(snapshot_fn):
+        for row in snapshot_fn(conversation_id) or ():
+            if isinstance(row, dict) and str(row.get("message_id") or "").strip() == message_id:
+                removed_attachment_ids.update(attachment_ids_from_records(row.get("attachments")))
     if session.run_manager.remove_queued_user_message(conversation_id, message_id):
+        if removed_attachment_ids:
+            await asyncio.to_thread(
+                cleanup_unreferenced_attachments,
+                session,
+                conversation_id,
+                removed_attachment_ids,
+            )
         await session.send_event(
             AgentEvent.user_message_queue_updated(
                 status="cancelled",

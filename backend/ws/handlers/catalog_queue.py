@@ -90,12 +90,24 @@ async def handle_queue_add(session, data: dict[str, Any]) -> bool:
 
 
 async def handle_queue_update(session, data: dict[str, Any]) -> bool:
+    import asyncio
+    from backend.services.chat_api_service import (
+        attachment_ids_from_records,
+        cleanup_unreferenced_attachments,
+    )
+
     command = "user_message.queue.update"
+    previous_attachment_ids: set[str] = set()
     try:
         conversation_id = _queue_owner(session, data)
         message_id = data.get("message_id")
         if not isinstance(message_id, str) or not message_id:
             raise ValueError("message_id is required")
+        snapshot_fn = getattr(session.run_manager, "queued_user_message_snapshot", None)
+        if callable(snapshot_fn):
+            for row in snapshot_fn(conversation_id) or ():
+                if isinstance(row, dict) and str(row.get("message_id") or "").strip() == message_id:
+                    previous_attachment_ids.update(attachment_ids_from_records(row.get("attachments")))
         payload = _queue_payload(session, conversation_id, data)
         updated = session.run_manager.update_queued_user_message(conversation_id, message_id, payload)
         if updated is None:
@@ -103,6 +115,14 @@ async def handle_queue_update(session, data: dict[str, Any]) -> bool:
     except ValueError as exc:
         await emit_command_error(session, command, exc)
         return True
+    dropped_attachment_ids = previous_attachment_ids - attachment_ids_from_records(payload.get("attachments"))
+    if dropped_attachment_ids:
+        await asyncio.to_thread(
+            cleanup_unreferenced_attachments,
+            session,
+            conversation_id,
+            dropped_attachment_ids,
+        )
     await _publish_queue(session, conversation_id, updated_message_id=message_id)
     await session.emit_command_result(command, "", level="success", data={"conversation_id": conversation_id,
         "message_id": message_id, "queued": True})

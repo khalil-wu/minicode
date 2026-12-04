@@ -1,6 +1,6 @@
 ---
 name: "imagegen"
-description: "Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when Codex should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas."
+description: "Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when MiniCode should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas."
 ---
 
 # Image Generation Skill
@@ -25,7 +25,7 @@ Rules:
 - Image generation can take minutes. In `tool_exec`, use `yield_time_ms: 120000` for the initial call; if it returns a running cell ID, wait for that cell with `tool_wait` before reporting the result. Forward the selected image with `generatedImage(result.images[0])`, and do not print its base64 data with `text()`.
 - In code mode, check `result.is_error` before publishing: return the actual error with `text(result.content)` on failure, and call `generatedImage(result.images[0])` on success.
 - Do not send a generation request merely to check credentials or API capabilities. Report a real failure rather than claiming an image exists.
-- For transparent images, request a transparent background when the selected API supports it and preserve the alpha.
+- For transparent images, request a transparent background when the selected API supports it and preserve the alpha. Note that `gpt-image-2` does not support `background=transparent`; when using an external OpenAI-compatible Images API with `transparent_background: true`, explicitly specify a transparency-capable model such as `gpt-image-1.5` instead of relying on the default `gpt-image-2`.
 - Do not silently switch the user's selected provider or model.
 - For a different API contract, use its documentation and existing tools. Save the result in the workspace. When `tool_exec` is available, forward the saved image through the same generated-image projection:
   ```js

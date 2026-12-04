@@ -80,10 +80,12 @@ def focused_head_cell(cell: Image.Image) -> Image.Image:
     )
     crop = cell.crop(crop_box)
     focused = Image.new("RGBA", (CELL_WIDTH, CELL_HEIGHT), (0, 0, 0, 0))
-    crop.thumbnail((CELL_WIDTH, CELL_HEIGHT), Image.Resampling.LANCZOS)
+    scale = min(CELL_WIDTH / max(1, crop.width), CELL_HEIGHT / max(1, crop.height))
+    target_size = (max(1, round(crop.width * scale)), max(1, round(crop.height * scale)))
+    zoomed = crop.resize(target_size, Image.Resampling.LANCZOS)
     focused.alpha_composite(
-        crop,
-        ((CELL_WIDTH - crop.width) // 2, (CELL_HEIGHT - crop.height) // 2),
+        zoomed,
+        ((CELL_WIDTH - zoomed.width) // 2, (CELL_HEIGHT - zoomed.height) // 2),
     )
     return focused
 

@@ -213,6 +213,17 @@ async def lifespan(app: FastAPI):
         await start_import_sync()
         warmup_task: asyncio.Task[None] | None = None
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from backend.artifact.store import ArtifactStore
+                from backend.services.tool_registry_factory import get_attachment_store
+
+                await asyncio.to_thread(
+                    get_attachment_store().prune_unreferenced_drafts,
+                    max_age_seconds=86_400.0,
+                    artifact_store=ArtifactStore(),
+                )
+            except Exception as exc:
+                logger.debug("Startup draft attachment prune skipped: %s", exc)
             from backend.services.official_agents_service import get_official_agents_service
             warmup_task = asyncio.create_task(
                 get_official_agents_service().warm_enabled_connections(),

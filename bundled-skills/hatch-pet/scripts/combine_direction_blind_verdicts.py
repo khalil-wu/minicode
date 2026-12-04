@@ -34,7 +34,11 @@ def main() -> None:
         result: dict[str, object] = {"pair": pair_id}
         vote_summary: dict[str, object] = {}
         for slot in ("A", "B"):
-            votes = [review[pair_id].get(slot) for review in reviews]
+            votes = []
+            for review in reviews:
+                raw_vote = review[pair_id].get(slot)
+                clean_vote = raw_vote.strip() if isinstance(raw_vote, str) else ""
+                votes.append(clean_vote if clean_vote else "ambiguous")
             counts = Counter(votes)
             direction, count = counts.most_common(1)[0]
             result[slot] = direction if count >= threshold else "ambiguous"

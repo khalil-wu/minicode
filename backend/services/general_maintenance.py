@@ -84,11 +84,13 @@ def compress_cold_history(repository, files: list[Path], *, now: datetime) -> in
 
 
 async def maintain_local_chats(manager, *, auto_archive_after_days: int, compress_local_history: bool,
-                              repository=None, now: datetime | None = None, compress=compress_cold_history) -> dict[str, Any]:
+                              repository=None, now: datetime | None = None, compress=compress_cold_history,
+                              attachment_store=None, artifact_store=None) -> dict[str, Any]:
     from backend.ws.handlers.conversation import _broadcast_conversation_lists, _schedule_long_term_memory_forgetting
 
     current_time = now or datetime.now(UTC)
     sessions = list(manager.resource_sessions())
+    use_default_stores = repository is None
     repository = repository or (sessions[0].conversation_repo if sessions else ConversationRepository())
     scheduler = _current_scheduler()
     summaries = await asyncio.to_thread(repository.list_conversations)
@@ -143,5 +145,29 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
         files = await asyncio.to_thread(cold_history_files, repository, summaries,
             protected_ids=protected_ids, now=current_time)
         compressed_files = await asyncio.to_thread(compress, repository, files, now=current_time)
+    pruned_draft_attachments = 0
+    resolved_attachment_store = attachment_store or next(
+        (getattr(s, "attachment_store", None) for s in sessions if getattr(s, "attachment_store", None) is not None),
+        None,
+    )
+    resolved_artifact_store = artifact_store or next(
+        (getattr(s, "artifact_store", None) for s in sessions if getattr(s, "artifact_store", None) is not None),
+        None,
+    )
+    if resolved_attachment_store is None and use_default_stores:
+        try:
+            from backend.services.tool_registry_factory import get_attachment_store
+
+            resolved_attachment_store = get_attachment_store()
+        except Exception:
+            resolved_attachment_store = None
+    if resolved_attachment_store is not None and callable(getattr(resolved_attachment_store, "prune_unreferenced_drafts", None)):
+        pruned_draft_attachments = await asyncio.to_thread(
+            resolved_attachment_store.prune_unreferenced_drafts,
+            max_age_seconds=86_400.0,
+            now=current_time.timestamp(),
+            artifact_store=resolved_artifact_store,
+        )
     return {"archived_conversation_ids": archived, "compressed_files": compressed_files,
-        "removed_history_temporaries": removed_history_temporaries}
+        "removed_history_temporaries": removed_history_temporaries,
+        "pruned_draft_attachments": pruned_draft_attachments}
