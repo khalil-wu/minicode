@@ -216,3 +216,102 @@ test("image popup rejects command, path, duplicate and invalid coordinate payloa
   assert.throws(() => popupImageContextMenu(Menu, [item], { x: NaN, y: 0 }, owner.window), /Invalid image context menu/);
   assert.equal(require("./security").assertIpcCapability("minicode:image:contextMenu"), "minicode:image:contextMenu");
 });
+
+test("W8DT1-08: generic multi-level showContextMenu and main-window default native context menu handle spellcheck, Look Up, clipboard, links, images, and Inspect Element", async () => {
+  const { showContextMenu, buildMainWindowContextMenuTemplate, attachMainWindowContextMenu } = require("./menu-popup");
+  const owner = imageMenuWindow();
+  let builtTemplate = null;
+  let popupOptions = null;
+  const Menu = {
+    buildFromTemplate(template) {
+      builtTemplate = template;
+      return { popup(options) { popupOptions = options; } };
+    },
+  };
+
+  // 1) Multi-level showContextMenu with nested submenu, checkbox, separator
+  const promise = showContextMenu(Menu, [
+    { id: "copy-md", label: "Copy Markdown" },
+    { type: "separator" },
+    {
+      label: "Export As",
+      submenu: [
+        { id: "export-pdf", label: "PDF", type: "checkbox", checked: true },
+        { id: "export-disabled", label: "Locked", enabled: false },
+      ],
+    },
+  ], { x: 10, y: 20 }, owner.window);
+  assert.equal(builtTemplate.length, 3);
+  assert.equal(builtTemplate[2].type, "submenu");
+  assert.equal(builtTemplate[2].submenu.length, 2);
+  builtTemplate[2].submenu[1].click(); // disabled item must not select
+  builtTemplate[2].submenu[0].click(); // enabled nested item selects
+  popupOptions.callback();
+  assert.equal(await promise, "export-pdf");
+  assert.equal(require("./security").assertIpcCapability("minicode:menu:showContextMenu"), "minicode:menu:showContextMenu");
+
+  // 2) Main window default context menu builds spellcheck, Add to Dictionary, macOS Look Up, clipboard, link, image, Inspect Element
+  const calls = [];
+  const fakeWc = Object.assign(new EventEmitter(), {
+    replaceMisspelling: (w) => calls.push(["replace", w]),
+    session: { addWordToSpellCheckerDictionary: (w) => calls.push(["addDict", w]) },
+    showDefinitionForSelection: () => calls.push(["lookup"]),
+    copyImageAt: (x, y) => calls.push(["copyImage", x, y]),
+    downloadURL: (u) => calls.push(["download", u]),
+    inspectElement: (x, y) => calls.push(["inspect", x, y]),
+  });
+  const clipboardWrites = [];
+  const openedLinks = [];
+  const template = buildMainWindowContextMenuTemplate(fakeWc, {
+    misspelledWord: "teh",
+    dictionarySuggestions: ["the", "ten"],
+    selectionText: "teh quick",
+    isEditable: true,
+    editFlags: { canUndo: true, canRedo: true, canCut: true, canCopy: true, canPaste: true, canDelete: true, canSelectAll: true },
+    linkURL: "https://example.org/docs",
+    mediaType: "image",
+    srcURL: "https://example.org/pic.png",
+    x: 120,
+    y: 240,
+  }, {
+    clipboard: { writeText: (t) => clipboardWrites.push(t) },
+    shell: { openExternal: (u) => openedLinks.push(u) },
+    locale: "en-US",
+    platform: "darwin",
+  });
+  template.find(i => i.label === "the").click();
+  template.find(i => i.label === "Add to Dictionary").click();
+  template.find(i => i.label?.startsWith("Look Up")).click();
+  assert.ok(template.find(i => i.role === "pasteAndMatchStyle"));
+  template.find(i => i.label === "Open Link in Browser").click();
+  template.find(i => i.label === "Copy Link Address").click();
+  template.find(i => i.label === "Copy Image").click();
+  template.find(i => i.label === "Copy Image Address").click();
+  template.find(i => i.label === "Save Image As…").click();
+  template.find(i => i.label === "Inspect Element").click();
+
+  assert.deepEqual(calls, [
+    ["replace", "the"],
+    ["addDict", "teh"],
+    ["lookup"],
+    ["copyImage", 120, 240],
+    ["download", "https://example.org/pic.png"],
+    ["inspect", 120, 240],
+  ]);
+  assert.deepEqual(openedLinks, ["https://example.org/docs"]);
+  assert.deepEqual(clipboardWrites, ["https://example.org/docs", "https://example.org/pic.png"]);
+
+  // 3) attachMainWindowContextMenu wires context-menu listener and detaches cleanly
+  let popped = 0;
+  const fakeWin = { isDestroyed: () => false, webContents: fakeWc };
+  const detach = attachMainWindowContextMenu(fakeWin, {
+    Menu: { buildFromTemplate: () => ({ popup: () => { popped += 1; } }) },
+    getLocale: () => "en-US",
+    platform: "darwin",
+  });
+  fakeWc.emit("context-menu", {}, { x: 10, y: 10 });
+  assert.equal(popped, 1);
+  detach();
+  fakeWc.emit("context-menu", {}, { x: 10, y: 10 });
+  assert.equal(popped, 1);
+});

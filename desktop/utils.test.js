@@ -552,3 +552,165 @@ test("W8DT1-06: resident cancellable workspace & chat search workers respect .gi
   assert.equal(chatStats.cancelledTrackedCount, 0, "chat worker must drop late cancels for completed requests");
   assert.equal(wsStats.cancelledTrackedCount, 0, "workspace worker must drop late cancels for completed requests");
 });
+
+test("W7DT-03 & W7DT-04: build/verify scripts harden Windows spawn shell, execpolicy +x permissions, macOS universal arch, and cross-platform extraResources", () => {
+  const runDesktopSrc = fs.readFileSync(path.join(__dirname, "scripts", "run-desktop.js"), "utf8");
+  assert.match(runDesktopSrc, /shell:\s*process\.platform === "win32"/);
+
+  const execpolicyPySrc = fs.readFileSync(path.join(__dirname, "scripts", "verify-execpolicy-runtime.py"), "utf8");
+  assert.match(execpolicyPySrc, /shutil\.copy2\(/);
+  assert.equal(execpolicyPySrc.includes("shutil.copyfile("), false);
+  assert.match(execpolicyPySrc, /os\.chmod\(binary,\s*binary\.stat\(\)\.st_mode \| 0o111\)/);
+
+  const { resolveMacTargetArch, isWindowsOnlyResource } = require("./scripts/verify-release-before-pack");
+  const mockArchEnum = { 1: "x64", 3: "arm64", 4: "universal", x64: 1, arm64: 3, universal: 4 };
+  assert.equal(resolveMacTargetArch(4, mockArchEnum), "universal");
+  assert.equal(resolveMacTargetArch("universal", mockArchEnum), "universal");
+  assert.equal(resolveMacTargetArch(3, mockArchEnum), "arm64");
+  assert.equal(resolveMacTargetArch(1, mockArchEnum), "x64");
+  assert.equal(isWindowsOnlyResource({ from: "windows-sandbox-runtime", to: "windows-sandbox" }), true);
+  assert.equal(isWindowsOnlyResource({ from: "scripts/dictation-keyboard.ps1", to: "dictation/dictation-keyboard.ps1" }), true);
+  assert.equal(isWindowsOnlyResource({ from: "appshot-runtime/appshot-macos", to: "appshots/appshot-macos" }), false);
+
+  const releaseIdentitySrc = fs.readFileSync(path.join(__dirname, "scripts", "release-identity.js"), "utf8");
+  assert.match(releaseIdentitySrc, /platform !== "win32" && isWindowsOnlyResource\(resource\) && !fs\.existsSync\(source\)/);
+  const appshotPrepSrc = fs.readFileSync(path.join(__dirname, "scripts", "prepare-appshot-runtime.js"), "utf8");
+  assert.match(appshotPrepSrc, /architecture === "universal"[\s\S]*\/usr\/bin\/lipo/);
+});
+
+test("W8DT1-11: orphan-reaper reclaims dead-owner node_repl/active_exec orphans, skips live owners, deduplicates child-process-gone, and tracks AudioService crashes", (t) => {
+  const { createOrphanExecReaper, createChildProcessCrashTracker } = require("./orphan-reaper");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-orphan-reaper-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const alivePids = new Set([1001, 2002, 3003, 4004]); // 1001 = dead-owner orphan, 2002 = live owner, 3003 = owned by 2002, 4004 = current process
+  const killed = [];
+  const reaperA = createOrphanExecReaper({
+    userDataDir: dir,
+    currentPid: 9999, // dead owner
+    isProcessAlive: (pid) => alivePids.has(pid),
+    killProcess: (pid, sig) => { killed.push({ pid, sig }); alivePids.delete(pid); return true; },
+  });
+  assert.equal(reaperA.registerActiveExec({ pid: 1001, kind: "node_repl", ownerPid: 9999, commandHint: "node" }), true);
+  assert.equal(reaperA.registerActiveExec({ pid: 3003, kind: "active_exec", ownerPid: 2002, commandHint: "sh" }), true);
+  assert.equal(reaperA.registerActiveExec({ pid: 8888, kind: "active_exec", ownerPid: 9999, commandHint: "already-dead" }), true);
+
+  const reaperB = createOrphanExecReaper({
+    userDataDir: dir,
+    currentPid: 4004,
+    isProcessAlive: (pid) => alivePids.has(pid),
+    killProcess: (pid, sig) => { killed.push({ pid, sig }); alivePids.delete(pid); return true; },
+  });
+  const summary = reaperB.reclaimOrphanedExecs();
+  assert.equal(summary.inspected, 3);
+  assert.equal(summary.reclaimed.length, 1);
+  assert.equal(summary.reclaimed[0].pid, 1001);
+  assert.equal(summary.reclaimed[0].kind, "node_repl");
+  assert.equal(summary.skippedLiveOwner, 1);
+  assert.equal(summary.alreadyDead, 1);
+  assert.deepEqual(killed, [{ pid: 1001, sig: "SIGTERM" }]);
+
+  // child-process-gone deduplication + AudioService crash tracking
+  let nowTs = 10_000;
+  const tracker = createChildProcessCrashTracker({ dedupWindowMs: 5_000, now: () => nowTs });
+  const first = tracker.record({ type: "Utility", reason: "crashed", exitCode: -11, serviceName: "audio.mojom.AudioService", name: "Audio Service" });
+  assert.equal(first.deduplicated, false);
+  assert.equal(first.audioService, true);
+  nowTs += 1_000;
+  const dup = tracker.record({ type: "Utility", reason: "crashed", exitCode: -11, serviceName: "audio.mojom.AudioService", name: "Audio Service" });
+  assert.equal(dup.deduplicated, true);
+  assert.equal(dup.occurrences, 2);
+  nowTs += 6_000;
+  const afterWindow = tracker.record({ type: "Utility", reason: "crashed", exitCode: -11, serviceName: "audio.mojom.AudioService", name: "Audio Service" });
+  assert.equal(afterWindow.deduplicated, false);
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.totalObserved, 3);
+  assert.equal(snap.totalSuppressedDuplicates, 1);
+  assert.equal(snap.audioService.crashes, 3);
+  assert.ok(snap.audioService.lastCrashAt);
+
+  // Verify main.js wires app.on("session-created"), setWebsiteReportingEnabled(false), and app.getAppMetrics()
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /app\.on\("session-created"/);
+  assert.match(mainSource, /setWebsiteReportingEnabled\?\.\(false\)/);
+  assert.match(mainSource, /processMetrics:\s*typeof app\.getAppMetrics === "function" \? app\.getAppMetrics\(\) : \[\]/);
+});
+
+test("W8DT1-12: local app-host bridges (tabDragPreview, getKeyboardLayout, openConfigToml, setUnsentReviewComments) enforce local security boundaries and close confirmation", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-apphost-"));
+  const prevConfigDir = process.env.MINICODE_CONFIG_DIR;
+  process.env.MINICODE_CONFIG_DIR = path.join(dir, "config-root");
+  t.after(() => {
+    if (prevConfigDir === undefined) delete process.env.MINICODE_CONFIG_DIR;
+    else process.env.MINICODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const handles = new Map();
+  const openedPaths = [];
+  const mainFrame = { url: "file:///app/index.html" };
+  const sender = { id: 811, mainFrame, getURL: () => "file:///app/index.html" };
+  const win = { isDestroyed: () => false, webContents: sender };
+  let isRemote = false;
+  let unsentState = { count: 0, conversationId: "", summary: "" };
+  let previewState = { visible: false };
+
+  const mod = { exports: {} };
+  const filename = require.resolve("./ipc-handlers");
+  vm.runInNewContext(fs.readFileSync(filename, "utf8"), {
+    module: mod, exports: mod.exports, __dirname, __filename: filename,
+    process, console, Buffer, URL, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          app: { getPath: () => dir, getLocale: () => "en-US" },
+          dialog: {},
+          ipcMain: { handle: (ch, fn) => handles.set(ch, fn), on() {}, removeAllListeners() {} },
+          Menu: {},
+          nativeImage: {},
+          shell: { openPath: async (p) => { openedPaths.push(p); return ""; } },
+        };
+      }
+      return require(name);
+    },
+  }, { filename });
+
+  mod.exports.init({
+    getWindowForSender: (s) => (s === sender ? win : null),
+    getWindowRecord: () => ({ windowInstanceId: "host-win-1", remoteHostId: isRemote ? "ssh-1" : null }),
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    updateTabDragPreview: (p) => { previewState = { visible: p.action !== "hide", ...p }; return previewState; },
+    getKeyboardLayoutInfo: () => ({ platform: process.platform, locale: "en-US", layout: `${process.platform}:en-US`, revision: 2 }),
+    setUnsentReviewComments: (_w, p) => { unsentState = { count: Number(p?.count) || 0, conversationId: p?.conversationId || "", summary: p?.summary || "" }; return unsentState; },
+  });
+  mod.exports.registerIpcHandlers();
+
+  const ev = { sender, senderFrame: mainFrame };
+  const preview = await handles.get("minicode:host:tabDragPreview")(ev, { action: "show", title: "App.tsx", x: 120, y: 80 });
+  assert.equal(preview.visible, true);
+  assert.equal(preview.title, "App.tsx");
+
+  const kb = await handles.get("minicode:host:getKeyboardLayout")(ev);
+  assert.equal(kb.revision, 2);
+
+  const opened = await handles.get("minicode:host:openConfigToml")(ev);
+  assert.equal(opened.ok, true);
+  assert.equal(fs.existsSync(opened.path), true);
+  assert.equal(openedPaths[0], opened.path);
+
+  isRemote = true;
+  await assert.rejects(() => handles.get("minicode:host:openConfigToml")(ev), /only supported on local windows/i);
+  isRemote = false;
+
+  const comments = await handles.get("minicode:host:setUnsentReviewComments")(ev, { count: 3, conversationId: "c1", summary: "3 draft comments" });
+  assert.equal(comments.count, 3);
+
+  // Verify window-manager close handler intercepts close when unsentReviewComments.count > 0
+  const wmSource = fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8");
+  assert.match(wmSource, /const unsentCount = Number\(record\.unsentReviewComments\?\.count\) \|\| 0;/);
+  assert.match(wmSource, /if \(!record\.closeConfirmed && \(unsentCount > 0 \|\| needsClosePref\)\)/);
+  const preloadSource = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
+  assert.match(preloadSource, /appHost:\s*\{[\s\S]*tabDragPreview:[\s\S]*onKeyboardLayoutChanged:[\s\S]*openConfigToml:[\s\S]*setUnsentReviewComments:/);
+});

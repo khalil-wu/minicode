@@ -3,7 +3,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { isIP } = require("node:net");
-const { randomUUID } = require("node:crypto");
+const { randomUUID, createHash } = require("node:crypto");
 const {
   MCP_ANNOTATION_BINDING_NAME,
   MCP_ANNOTATION_WORLD_NAME,
@@ -14,6 +14,7 @@ const {
 const MCP_APP_SCHEME = "minicode-mcp-host";
 const MCP_APP_PARTITION = "persist:minicode-mcp-apps";
 const MCP_APP_CONNECTOR_PARTITION_PREFIX = "persist:minicode-mcp-conn-";
+const MCP_APP_ISOLATED_PARTITION_PREFIX = "persist:minicode-mcp-app-";
 const MAX_DIAGNOSTIC_ENTRIES = 50;
 const VISUALIZATION_SCHEME = "minicode-visualization";
 const VISUALIZATION_GUEST_CHANNEL = "minicode:visualization:guest-init";
@@ -452,7 +453,13 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       throw new TypeError("MCP App frame must belong to the connected local backend.");
     }
     const connectorHash = hostMatch[1];
-    const partition = `${MCP_APP_CONNECTOR_PARTITION_PREFIX}${connectorHash}`;
+    const rawAppId = typeof options?.appId === "string"
+      ? options.appId.trim()
+      : (typeof options?.app_id === "string" ? options.app_id.trim() : "");
+    const rawPartitionScope = typeof options?.origin === "string" ? options.origin.trim() : "";
+    const partition = rawAppId || rawPartitionScope
+      ? `${MCP_APP_ISOLATED_PARTITION_PREFIX}${createHash("sha256").update(`${connectorHash}:${rawAppId}:${rawPartitionScope}`).digest("hex").slice(0, 32)}`
+      : `${MCP_APP_CONNECTOR_PARTITION_PREFIX}${connectorHash}`;
     const isolatedSession = getMcpSession(partition);
     const permissionDeclarations = normalizePermissionDeclarations(options);
     const allowedOrigins = normalizeAllowedOrigins(options);
@@ -707,19 +714,57 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       const recordGesture = () => userActivations.set(guest, {
         at: clock(), sandboxId: surface.sandboxId, initId: surface.initId,
       });
+      let lastNavRelay = { direction: "", at: 0 };
+      let lastShortcutRelay = { key: "", shift: false, at: 0 };
+      const relayNavigation = (direction) => {
+        if (direction !== "back" && direction !== "forward") return;
+        const nowTs = clock();
+        if (lastNavRelay.direction === direction && nowTs - lastNavRelay.at < 150) return;
+        lastNavRelay = { direction, at: nowTs };
+        if (!owner.isDestroyed?.()) {
+          owner.send?.("minicode:sandbox:navigation", {
+            surfaceId: surface.id,
+            kind: surface.kind,
+            direction,
+          });
+        }
+      };
+      const relayShortcut = (key, shift) => {
+        const normalizedKey = String(key || "").toLowerCase();
+        if (!["k", "w", ",", "p"].includes(normalizedKey)) return;
+        const nowTs = clock();
+        if (lastShortcutRelay.key === normalizedKey && lastShortcutRelay.shift === Boolean(shift) && nowTs - lastShortcutRelay.at < 150) return;
+        lastShortcutRelay = { key: normalizedKey, shift: Boolean(shift), at: nowTs };
+        if (!owner.isDestroyed?.()) {
+          owner.send?.("minicode:sandbox:shortcut", {
+            surfaceId: surface.id,
+            kind: surface.kind,
+            key: normalizedKey,
+            shift: Boolean(shift),
+          });
+        }
+      };
+      guest.on("ipc-message", (_ipcEvent, channel, ...args) => {
+        if (surface.kind !== "mcp") return;
+        if (channel === "minicode:mcpApp:mouseNavigation") {
+          relayNavigation(args[0]?.direction);
+        } else if (channel === "minicode:mcpApp:shortcut") {
+          relayShortcut(args[0]?.key, args[0]?.shift);
+        } else if (channel === "minicode:mcpApp:openDevTools") {
+          if (typeof guest.isDevToolsOpened === "function" && guest.isDevToolsOpened()) {
+            guest.closeDevTools?.();
+          } else {
+            guest.openDevTools?.({ mode: "detach" });
+          }
+        }
+      });
       guest.on("before-mouse-event", (event, input) => {
         if (input.type === "mouseDown") recordGesture();
         const isBack = input.button === "back" || input.button === 3;
         const isForward = input.button === "forward" || input.button === 4;
         if ((isBack || isForward) && input.type === "mouseDown") {
           event?.preventDefault?.();
-          if (!owner.isDestroyed?.()) {
-            owner.send?.("minicode:sandbox:navigation", {
-              surfaceId: surface.id,
-              kind: surface.kind,
-              direction: isBack ? "back" : "forward",
-            });
-          }
+          relayNavigation(isBack ? "back" : "forward");
         }
       });
       guest.on("before-input-event", (event, input) => {
@@ -738,14 +783,7 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
         }
         if (mod && !input.alt && ["k", "w", ",", "p"].includes(key)) {
           event?.preventDefault?.();
-          if (!owner.isDestroyed?.()) {
-            owner.send?.("minicode:sandbox:shortcut", {
-              surfaceId: surface.id,
-              kind: surface.kind,
-              key,
-              shift: Boolean(input.shift),
-            });
-          }
+          relayShortcut(key, Boolean(input.shift));
         }
       });
       guest.on("context-menu", (_ctxEvent, params) => {
@@ -762,17 +800,34 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
         }
         if (!electronMenu || typeof electronMenu.buildFromTemplate !== "function") return;
         const template = [];
+        if (params?.selectionText && String(params.selectionText).trim()) {
+          template.push({
+            label: "Copy",
+            click: () => { try { electronClipboard?.writeText?.(String(params.selectionText)); } catch {} },
+          });
+        }
         if (params?.linkURL) {
           template.push({
             label: "Copy link address",
             click: () => { try { electronClipboard?.writeText?.(String(params.linkURL)); } catch {} },
           });
         }
+        if (template.length > 0) template.push({ type: "separator" });
         template.push({
           label: "Inspect",
           click: () => {
             if (typeof guest.inspectElement === "function" && Number.isFinite(params?.x) && Number.isFinite(params?.y)) {
               guest.inspectElement(params.x, params.y);
+            } else {
+              guest.openDevTools?.({ mode: "detach" });
+            }
+          },
+        });
+        template.push({
+          label: "Toggle DevTools",
+          click: () => {
+            if (typeof guest.isDevToolsOpened === "function" && guest.isDevToolsOpened()) {
+              guest.closeDevTools?.();
             } else {
               guest.openDevTools?.({ mode: "detach" });
             }

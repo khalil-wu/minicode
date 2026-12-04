@@ -28,9 +28,11 @@ def main() -> None:
     cold.mkdir(parents=True, exist_ok=True)
     for name, expected in manifest["files"].items():
         assert sha256(runtime / name) == expected, name
-        shutil.copyfile(runtime / name, cold / name)
-    shutil.copyfile(runtime / "runtime.json", cold / "runtime.json")
+        shutil.copy2(runtime / name, cold / name)
+    shutil.copy2(runtime / "runtime.json", cold / "runtime.json")
     binary = cold / ("minicode-execpolicy.exe" if sys.platform == "win32" else "minicode-execpolicy")
+    if sys.platform != "win32" and binary.exists():
+        os.chmod(binary, binary.stat().st_mode | 0o111)
     environment = dict(os.environ)
     environment.pop("CARGO_HOME", None)
     environment.pop("RUSTUP_HOME", None)

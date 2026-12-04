@@ -242,6 +242,7 @@ const runtimeConfig = {
       getHotkeys: () => ipcRenderer.invoke("minicode:screenshot:getHotkeys"),
       setHotkeys: patch => ipcRenderer.invoke("minicode:screenshot:setHotkeys", patch),
       triggerSelection: payload => ipcRenderer.invoke("minicode:screenshot:triggerSelection", payload),
+      consumePendingSelection: () => ipcRenderer.invoke("minicode:regionScreenshot:consumePendingSelection"),
       onSelectionShortcut: callback => {
         const listener = (_event, value) => callback(value);
         ipcRenderer.on("minicode:screenshot:selectionShortcut", listener);
@@ -517,9 +518,16 @@ const runtimeConfig = {
         rememberDeliveredDeepLinkId(payload.id);
         callback(payload);
       };
+      const deliverMany = (result) => {
+        if (Array.isArray(result)) {
+          for (const item of result) deliver(item);
+        } else {
+          deliver(result);
+        }
+      };
       const handler = (_event, payload) => deliver(payload);
       ipcRenderer.on("minicode:deep-link", handler);
-      void ipcRenderer.invoke("minicode:deepLink:pending").then(deliver);
+      void ipcRenderer.invoke("minicode:deepLink:pending").then(deliverMany);
       return () => {
         subscribed = false;
         ipcRenderer.removeListener("minicode:deep-link", handler);
@@ -661,6 +669,23 @@ const runtimeConfig = {
       popup: (key) => ipcRenderer.invoke("minicode:menu:popup", key),
       setState: (state) => ipcRenderer.invoke("minicode:menu:setState", state),
       execute: (action) => ipcRenderer.invoke("minicode:menu:execute", action),
+      showContextMenu: (items, position) => ipcRenderer.invoke("minicode:menu:showContextMenu", items, position),
+    },
+    appHost: {
+      tabDragPreview: (payload) => ipcRenderer.invoke("minicode:host:tabDragPreview", payload),
+      getKeyboardLayout: () => ipcRenderer.invoke("minicode:host:getKeyboardLayout"),
+      onKeyboardLayoutChanged: (callback) => {
+        const listener = (_event, info) => callback(info);
+        ipcRenderer.on("minicode:host:keyboardLayoutChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:host:keyboardLayoutChanged", listener);
+      },
+      openConfigToml: () => ipcRenderer.invoke("minicode:host:openConfigToml"),
+      setUnsentReviewComments: (payload) => ipcRenderer.invoke("minicode:host:setUnsentReviewComments", payload),
+    },
+    browserImport: {
+      listProfiles: () => ipcRenderer.invoke("minicode:browserProfileImport:list"),
+      importData: (request) => ipcRenderer.invoke("minicode:browserProfileImport:import", request),
+      isAllowed: () => ipcRenderer.invoke("minicode:browserProfileImport:isAllowed"),
     },
     browserProfileImport: {
       listImportableBrowserProfiles: () => ipcRenderer.invoke("minicode:browserProfileImport:list"),
@@ -829,7 +854,7 @@ if (process.contextIsolated) {
   ipcRenderer.on("minicode:menu:redo-app-action", () => window.dispatchEvent(new Event("redo-app-action")));
   ipcRenderer.on("minicode:menu:image-preview-zoom", (_event, detail) => window.dispatchEvent(new CustomEvent("image-preview-zoom", { detail })));
   ipcRenderer.on("minicode:pets:refreshed", () => window.dispatchEvent(new Event("pets:refreshed")));
-  for (const event of ["new-project", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
+  for (const event of ["new-project", "new-temporary-chat", "toggle-full-view", "cycle-layout", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
     ipcRenderer.on(`minicode:menu:${event}`, () => window.dispatchEvent(new Event(event)));
   }
   ipcRenderer.on("minicode:menu:close-tab", (_event, detail) => {

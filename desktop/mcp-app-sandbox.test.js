@@ -1010,3 +1010,118 @@ test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network lay
   assert.equal(mappedCsp.includes("localhost"), false, "trailing-dot localhost. must be stripped from CSP");
   assert.match(mappedCsp, /connect-src blob: data: https:\/\/api\.example\.com/);
 });
+
+test("DESKTOP-05 & W9FDR-07: per-app MCP partition isolation, preload empty-frame/shortcut/side-button guards, and ipc-message host relay dedup", () => {
+  const path = require("node:path");
+  const { createSandboxServices } = require("./sandbox-services");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        on() {},
+        webRequest: { onBeforeRequest() {} },
+        protocol: { handle() {} },
+        clearCache: async () => {},
+        clearStorageData: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  let now = 1_000;
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    clock: () => now,
+    logger() {},
+  });
+  const owner = new EventEmitter();
+  owner.id = 95;
+  owner.isDestroyed = () => false;
+  const ownerSent = [];
+  owner.send = (ch, payload) => ownerSent.push({ ch, payload });
+  services.attachOwner(owner);
+
+  const frameUrl = `http://mcp-app-${"d".repeat(48)}.localhost:8799/mcp-app/frame/app_iso`;
+  const appA = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", { appId: "github-app" });
+  const appB = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", { appId: "linear-app" });
+  assert.match(appA.partition, /^persist:minicode-mcp-app-[a-f0-9]{32}$/);
+  assert.match(appB.partition, /^persist:minicode-mcp-app-[a-f0-9]{32}$/);
+  assert.notEqual(appA.partition, appB.partition, "distinct MCP apps must receive isolated partitions");
+
+  // Attach guest for appA and verify ipc-message relay + deduplication with before-mouse-event/before-input-event
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: appA.src, partition: appA.partition, instanceId: 55,
+  });
+  const guest = new EventEmitter();
+  guest.id = 755;
+  guest.viewInstanceId = 55;
+  guest.session = prefs.session;
+  guest.getURL = () => "";
+  guest.setWindowOpenHandler = () => {};
+  let devToolsOpens = 0;
+  guest.isDevToolsOpened = () => false;
+  guest.openDevTools = () => { devToolsOpens += 1; };
+  owner.emit("did-attach-webview", {}, guest);
+
+  guest.emit("before-mouse-event", { preventDefault() {} }, { type: "mouseDown", button: 3 });
+  guest.emit("ipc-message", {}, "minicode:mcpApp:mouseNavigation", { direction: "back" }); // deduped within 150ms
+  assert.equal(ownerSent.filter(e => e.ch === "minicode:sandbox:navigation").length, 1);
+
+  now += 200;
+  guest.emit("ipc-message", {}, "minicode:mcpApp:mouseNavigation", { direction: "forward" });
+  assert.equal(ownerSent.filter(e => e.ch === "minicode:sandbox:navigation").length, 2);
+  assert.equal(ownerSent.at(-1).payload.direction, "forward");
+
+  guest.emit("ipc-message", {}, "minicode:mcpApp:shortcut", { key: "k", shift: false });
+  assert.equal(ownerSent.filter(e => e.ch === "minicode:sandbox:shortcut").length, 1);
+  assert.equal(ownerSent.at(-1).payload.key, "k");
+
+  guest.emit("ipc-message", {}, "minicode:mcpApp:openDevTools");
+  assert.equal(devToolsOpens, 1);
+
+  // Preload empty-frame guard, side-button single emission, and shortcut/DevTools forwarding
+  const winListeners = new Map();
+  const ipcOn = new Map();
+  const sentToHost = [];
+  let iframe = null;
+  vm.runInNewContext(readFileSync(path.join(__dirname, "mcp-app-preload.js"), "utf8"), {
+    URL,
+    document: { querySelector: () => iframe },
+    window: { addEventListener: (name, cb) => winListeners.set(name, cb) },
+    require: (name) => {
+      assert.equal(name, "electron");
+      return {
+        ipcRenderer: {
+          on: (ch, cb) => ipcOn.set(ch, cb),
+          sendToHost: (ch, payload) => sentToHost.push({ ch, payload }),
+        },
+      };
+    },
+  });
+
+  // Empty / disconnected / about:blank frame drops messages silently
+  iframe = { isConnected: false, src: "http://mcp-app.localhost:8799/frame", contentWindow: { postMessage() { assert.fail("disconnected iframe must not receive messages"); } } };
+  ipcOn.get("minicode:mcpApp:message")(null, { hello: 1 });
+  winListeners.get("message")({ source: iframe.contentWindow, origin: "http://mcp-app.localhost:8799", data: { forged: 1 } });
+  iframe = { isConnected: true, src: "about:blank", contentWindow: { postMessage() { assert.fail("about:blank iframe must not receive messages"); } } };
+  ipcOn.get("minicode:mcpApp:message")(null, { hello: 2 });
+  assert.equal(sentToHost.length, 0);
+
+  // Side mouse button triggers once on mouseup only
+  for (const type of ["mousedown", "mouseup", "auxclick"]) {
+    winListeners.get(type)({ type, button: 3, isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+  }
+  assert.equal(sentToHost.filter(x => x.ch === "minicode:mcpApp:mouseNavigation").length, 1);
+
+  // Cmd/Ctrl+K and F12 forward to host
+  winListeners.get("keydown")({ isTrusted: true, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "k", preventDefault() {}, stopImmediatePropagation() {} });
+  winListeners.get("keydown")({ isTrusted: true, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: "F12", preventDefault() {}, stopImmediatePropagation() {} });
+  assert.ok(sentToHost.some(x => x.ch === "minicode:mcpApp:shortcut" && x.payload.key === "k"));
+  assert.ok(sentToHost.some(x => x.ch === "minicode:mcpApp:openDevTools"));
+});

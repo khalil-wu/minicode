@@ -348,7 +348,8 @@ const IPC_CAPABILITIES = new Set([
   "minicode:pets:getState", "minicode:pets:refresh", "minicode:pets:update",
   "minicode:pets:toggleMini", "minicode:pets:openFolder", "minicode:pets:getSprite", "minicode:pets:publishActivity",
   "minicode:pets:completeAction", "minicode:pets:setNotificationMuted",
-  "minicode:menu:popup", "minicode:menu:setState", "minicode:menu:execute", "minicode:image:contextMenu",
+  "minicode:menu:popup", "minicode:menu:setState", "minicode:menu:execute", "minicode:menu:showContextMenu", "minicode:image:contextMenu",
+  "minicode:host:tabDragPreview", "minicode:host:getKeyboardLayout", "minicode:host:openConfigToml", "minicode:host:setUnsentReviewComments",
   "minicode:fs:listTree", "minicode:fs:readFile",
   "minicode:fs:deletePath",
   "minicode:fs:searchFiles", "minicode:fs:prepareDrag", "minicode:fs:startDrag", "minicode:fs:startLinkDrag", "minicode:fs:readDraggedImage", "minicode:fs:readDraggedImageAsync", "minicode:notify", "minicode:notifications:hide",
@@ -405,6 +406,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:cuaPip:togglePosition", "minicode:cuaPip:control",
   "minicode:window:initialAppearance", "minicode:startup:dismissed",
   "minicode:screenshot:getHotkeys", "minicode:screenshot:setHotkeys", "minicode:screenshot:triggerSelection",
+  "minicode:regionScreenshot:consumePendingSelection",
   "minicode:workspace:pickDirectory", "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:attachments:importRemoteFile", "minicode:attachments:pickFiles", "minicode:attachments:countFolderFiles",
 ]);
 

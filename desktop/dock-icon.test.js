@@ -137,3 +137,72 @@ test("packaging contains each actual Dock bitmap and required preference module"
     assert.deepEqual([...fs.readFileSync(path.join(__dirname, "build", name)).subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   }
 });
+
+test("W7DT-05: dock-icon guards missing app.dock, blocks empty NativeImage, filters broken previews, and applies 1/128 edge crop to non-default icons", () => {
+  const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColorsForSystemIntegratedUI: false });
+
+  // 1) Missing app.dock does not throw on macOS
+  const noDock = createDockIcon({
+    app: { isPackaged: false, dock: null },
+    nativeTheme,
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false, toDataURL: () => "data:image/png;base64,AAAA" }) },
+    getPreferences: () => ({ dockIconPreference: "minicode-system" }),
+    platform: "darwin",
+  });
+  assert.doesNotThrow(() => {
+    noDock.initialize();
+    noDock.sync();
+    noDock.dispose();
+  });
+
+  // 2) Empty NativeImage is blocked from setIcon and filtered out of getPreviews()
+  const setIcons = [];
+  const cropCalls = [];
+  const nativeImage = {
+    createFromPath(file) {
+      const base = path.basename(file);
+      if (base === "dock-icon-dark.png") {
+        return { isEmpty: () => true, toDataURL: () => "data:image/png;base64," };
+      }
+      return {
+        file,
+        isEmpty: () => false,
+        getSize: () => ({ width: 256, height: 256 }),
+        crop(rect) {
+          cropCalls.push({ base, rect });
+          return {
+            file,
+            croppedRect: rect,
+            isEmpty: () => false,
+            toDataURL: () => `data:image/png;base64,CROPPED_${base}`,
+          };
+        },
+        toDataURL: () => `data:image/png;base64,RAW_${base}`,
+      };
+    },
+  };
+  const saved = { dockIconPreference: "minicode-system" };
+  const dockIcon = createDockIcon({
+    app: { isPackaged: false, dock: { setIcon: (img) => setIcons.push(img) } },
+    nativeTheme,
+    nativeImage,
+    getPreferences: () => saved,
+    platform: "darwin",
+  });
+  dockIcon.initialize();
+  assert.equal(setIcons.length, 1);
+  assert.deepEqual(setIcons[0].croppedRect, { x: 2, y: 2, width: 252, height: 252 });
+  assert.deepEqual(cropCalls, [{ base: "dock-icon-light.png", rect: { x: 2, y: 2, width: 252, height: 252 } }]);
+
+  // Switching to dark icon which is empty must NOT call app.dock.setIcon with empty image
+  nativeTheme.shouldUseDarkColorsForSystemIntegratedUI = true;
+  nativeTheme.emit("updated");
+  assert.equal(setIcons.length, 1);
+
+  // getPreviews excludes empty dark icon and preserves non-cropped appDefault + cropped minicodeLight
+  const previews = dockIcon.getPreviews();
+  assert.equal("minicodeDark" in previews, false);
+  assert.equal(previews.appDefault, "data:image/png;base64,RAW_icon.png");
+  assert.equal(previews.minicodeLight, "data:image/png;base64,CROPPED_dock-icon-light.png");
+  dockIcon.dispose();
+});

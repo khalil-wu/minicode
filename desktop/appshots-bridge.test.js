@@ -56,3 +56,66 @@ test("Appshots IPC and preload keep the native owner, system cancellation, and r
   subscriptions.get("minicode:appshots:captureEvent")({}, payload); assert.equal(delivered, payload);
   stop(); assert.equal(subscriptions.has("minicode:appshots:captureEvent"), false);
 });
+
+test("W10FW4-07 & W11DESK-15: minicode:regionScreenshot:consumePendingSelection consumes cold-start queued screenshot via preload and rejects foreign senders", async () => {
+  const handlers = new Map();
+  const contents = { id: 91, mainFrame: {} };
+  const win = { webContents: contents, isDestroyed: () => false };
+  const event = { sender: contents, senderFrame: contents.mainFrame };
+  const consumedSenderIds = [];
+  let queued = { destination: "current-chat", imageDataUrl: "data:image/png;base64,AA==", width: 100, height: 80 };
+
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, __dirname, process, console, setTimeout, clearTimeout,
+    require: name => name === "electron"
+      ? { ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) } }
+      : require(name),
+  });
+  moduleBox.exports.init({
+    regionScreenshot: {
+      consumePendingSelection: (senderId) => {
+        consumedSenderIds.push(senderId);
+        const value = queued;
+        queued = null;
+        return value;
+      },
+    },
+    getWindowForSender: sender => sender === contents ? win : null,
+    getWindowRecord: () => ({ windowInstanceId: "region-owner" }),
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  let runtime;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({
+      ipcRenderer: {
+        sendSync: () => ({}),
+        on() {},
+        removeListener() {},
+        invoke: async (channel, ...args) => handlers.get(channel)(event, ...args),
+      },
+      contextBridge: { exposeInMainWorld: (_name, value) => { runtime = value; } },
+    }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: "darwin", arch: "arm64" },
+    window: {},
+    console,
+  });
+
+  // First call consumes pending selection for event.sender.id; second call returns null
+  const first = await runtime.desktop.regionScreenshot.consumePendingSelection();
+  assert.equal(first?.destination, "current-chat");
+  assert.equal(first?.imageDataUrl, "data:image/png;base64,AA==");
+  assert.equal(await runtime.desktop.regionScreenshot.consumePendingSelection(), null);
+  assert.deepEqual(consumedSenderIds, [91, 91]);
+
+  // Untrusted frame is rejected and channel is registered in IPC_CAPABILITIES
+  assert.throws(
+    () => handlers.get("minicode:regionScreenshot:consumePendingSelection")({ ...event, senderFrame: {} }),
+    { code: "ERR_UNTRUSTED_IPC_SENDER" },
+  );
+  assert.equal(
+    require("./security").assertIpcCapability("minicode:regionScreenshot:consumePendingSelection"),
+    "minicode:regionScreenshot:consumePendingSelection",
+  );
+});

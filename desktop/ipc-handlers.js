@@ -7,7 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
 const { Worker } = require("node:worker_threads");
 const { ipcMain, dialog, shell, app, Menu, nativeImage } = require("electron");
-const { NATIVE_MENU_KEYS, popupImageContextMenu } = require("./menu-popup");
+const { NATIVE_MENU_KEYS, popupImageContextMenu, showContextMenu } = require("./menu-popup");
 const { openInTarget } = require("./open-targets");
 const windowAppearance = require("./window-appearance");
 const nativeFileExtensions = require("./native-open-file-extensions.json");
@@ -245,7 +245,9 @@ async function searchAbsoluteWorkspacePath(workspaceRoot, rawQuery, searchKind) 
 function resolveWorkerScriptPath(workerFilename) {
   const basePath = typeof __dirname === "string"
     ? path.join(__dirname, workerFilename)
-    : require.resolve(`./${workerFilename}`);
+    : (typeof require.resolve === "function"
+      ? require.resolve(`./${workerFilename}`)
+      : path.resolve(process.cwd(), workerFilename));
   const asarSegment = `${path.sep}app.asar${path.sep}`;
   if (basePath.includes(asarSegment)) {
     const unpackedPath = basePath.replace(asarSegment, `${path.sep}app.asar.unpacked${path.sep}`);
@@ -340,32 +342,37 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
     const requestId = `req_${++seq}`;
     activeByOwner.set(ownerKey, requestId);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!pending.has(requestId)) return;
-        pending.delete(requestId);
-        if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
-        updateRefState();
-        const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
-        // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
-        // terminating the shared worker and killing unrelated windows' active searches.
-        // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
-        consecutiveTimeouts += 1;
-        try {
-          if (worker === instance) instance.postMessage({ type: "cancel", requestId });
-        } catch { /* ignore */ }
-        if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
-          recycleWorker(null);
-        }
-        reject(timeoutErr);
-      }, timeoutMs);
-      timer.unref?.();
-      pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
-      updateRefState();
+      let timer = null;
       try {
+        const scheduleFn = typeof setTimeout === "function" ? setTimeout : globalThis.setTimeout;
+        const clearFn = typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout;
+        timer = scheduleFn(() => {
+          if (!pending.has(requestId)) return;
+          pending.delete(requestId);
+          if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+          updateRefState();
+          const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
+          // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
+          // terminating the shared worker and killing unrelated windows' active searches.
+          // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
+          consecutiveTimeouts += 1;
+          try {
+            if (worker === instance) instance.postMessage({ type: "cancel", requestId });
+          } catch { /* ignore */ }
+          if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
+            recycleWorker(null);
+          }
+          reject(timeoutErr);
+        }, timeoutMs);
+        timer?.unref?.();
+        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
+        updateRefState();
         instance.postMessage({ type: "search", requestId, payload });
       } catch (err) {
         pending.delete(requestId);
-        clearTimeout(timer);
+        if (timer !== null) {
+          try { (typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout)(timer); } catch {}
+        }
         if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
         recycleWorker(err);
         reject(err);
@@ -715,6 +722,9 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:screenshot:triggerSelection", withMainSender("minicode:screenshot:triggerSelection", (_event, payload = {}) => {
     if (!ctx.regionScreenshot) throw new Error("Region screenshot controller is unavailable.");
     return ctx.regionScreenshot.triggerSelection(payload?.destination, payload);
+  }));
+  ipcMain.handle("minicode:regionScreenshot:consumePendingSelection", withMainSender("minicode:regionScreenshot:consumePendingSelection", (event) => {
+    return ctx.regionScreenshot?.consumePendingSelection?.(event.sender.id) ?? null;
   }));
 
   ipcMain.handle("minicode:settings:listHosts", withMainSender("minicode:settings:listHosts", () =>
@@ -1164,6 +1174,9 @@ function registerIpcHandlers() {
     if ("localeOverride" in patch) ctx.onLocaleChanged();
     if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
     if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
+    if ("localHistoryCompression" in patch || "autoArchiveAfterDays" in patch) {
+      ctx.getGeneralMaintenance?.()?.syncPreferences?.(patch);
+    }
     if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
       const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
       if (typeof ctx.miniQuickChat?.registerGlobalHotkeyAsync === "function") {
@@ -2163,7 +2176,13 @@ function registerIpcHandlers() {
     return ptyManager.clearSession(sessionId, conversationId, getWindowInstanceId(_event));
   }));
 
-  ipcMain.handle("minicode:deepLink:pending", withMainSender("minicode:deepLink:pending", (event) => ctx.getPendingDeepLink(getWin(event))));
+  ipcMain.handle("minicode:deepLink:pending", withMainSender("minicode:deepLink:pending", (event) => {
+    const win = getWin(event);
+    if (typeof ctx.getPendingDeepLinks === "function") {
+      return ctx.getPendingDeepLinks(win);
+    }
+    return ctx.getPendingDeepLink(win);
+  }));
 
   ipcMain.handle("minicode:deepLink:ack", withMainSender("minicode:deepLink:ack", (_event, id) => {
     return typeof ctx.acknowledgeDeepLink === "function" ? ctx.acknowledgeDeepLink(id, getWin(_event)) : false;
@@ -2212,6 +2231,36 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:image:contextMenu", withMainSender("minicode:image:contextMenu", (event, items, position) => {
     return popupImageContextMenu(Menu, items, position, getWin(event));
+  }));
+  ipcMain.handle("minicode:menu:showContextMenu", withMainSender("minicode:menu:showContextMenu", (event, items, position) => {
+    return showContextMenu(Menu, items, position, getWin(event));
+  }));
+  ipcMain.handle("minicode:host:tabDragPreview", withMainSender("minicode:host:tabDragPreview", (_event, payload) => {
+    return ctx.updateTabDragPreview?.(payload) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:host:getKeyboardLayout", withMainSender("minicode:host:getKeyboardLayout", () => {
+    return ctx.getKeyboardLayoutInfo?.() ?? { platform: process.platform, locale: app.getLocale?.() || "en-US", layout: "default", revision: 0 };
+  }));
+  ipcMain.handle("minicode:host:openConfigToml", withMainSender("minicode:host:openConfigToml", async (event) => {
+    const win = getWin(event);
+    const record = win ? getWindowRecord(win) : null;
+    if (record?.remoteHostId) {
+      throw new Error("Opening local config.toml is only supported on local windows.");
+    }
+    const configRoot = process.env.MINICODE_CONFIG_DIR || path.join(app.getPath("home"), ".minicode");
+    const configPath = path.join(configRoot, "config.toml");
+    fs.mkdirSync(configRoot, { recursive: true });
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, "# MiniCode configuration\n", { encoding: "utf8", mode: 0o600 });
+    }
+    const openedError = await shell.openPath(configPath);
+    if (openedError) {
+      throw new Error(openedError);
+    }
+    return { ok: true, path: configPath };
+  }));
+  ipcMain.handle("minicode:host:setUnsentReviewComments", withMainSender("minicode:host:setUnsentReviewComments", (event, payload) => {
+    return ctx.setUnsentReviewComments?.(getWin(event), payload) ?? { count: 0, conversationId: "", summary: "" };
   }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
     const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];

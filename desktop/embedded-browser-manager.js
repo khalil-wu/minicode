@@ -4920,6 +4920,10 @@ function runMenuCommand(window, focusedContents, action) {
     const history = contents.navigationHistory;
     if (action === "back" && history.canGoBack()) history.goBack();
     if (action === "forward" && history.canGoForward()) history.goForward();
+  } else if (action === "copy-url") {
+    const currentUrl = typeof contents.getURL === "function" ? String(contents.getURL() || entry.url || "") : String(entry.url || "");
+    if (!currentUrl) return false;
+    clipboard?.writeText?.(currentUrl);
   } else {
     throw new Error(`Unsupported browser menu command: ${action}`);
   }

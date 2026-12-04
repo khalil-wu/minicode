@@ -48,7 +48,8 @@ const ipcHandlers = require("./ipc-handlers");
 const updater = require("./updater");
 const crashReporting = require("./crash-reporter");
 const { setupWindowsSandbox } = require("./windows-sandbox-setup");
-const { popupApplicationMenu } = require("./menu-popup");
+const { popupApplicationMenu, attachMainWindowContextMenu } = require("./menu-popup");
+const { createOrphanExecReaper, createChildProcessCrashTracker } = require("./orphan-reaper");
 const desktopPreferences = require("./preferences");
 const browserHistory = require("./browser-history");
 const browserBookmarks = require("./browser-bookmarks");
@@ -80,6 +81,13 @@ let petInitialization = null;
 let mcpAppSandbox = null;
 let sandboxServices = null;
 let generalMaintenance = null;
+let orphanExecReaper = null;
+let lastOrphanReclamationSummary = null;
+const childProcessCrashTracker = createChildProcessCrashTracker();
+let tabDragPreviewWindow = null;
+let tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
+let keyboardLayoutSubscriptionId = null;
+let lastKeyboardLayoutSignature = "";
 registerSandboxSchemes(protocol);
 const petActionBridge = createPetActionBridge(windowManager.getWindowByInstanceId);
 const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows: windowManager.getMainWindows,
@@ -515,6 +523,9 @@ function buildDiagnosticsPayload() {
       desktopLogPath: logPath,
       desktopLogExists: fs.existsSync(logPath),
     },
+    processMetrics: typeof app.getAppMetrics === "function" ? app.getAppMetrics() : [],
+    childProcessCrashes: childProcessCrashTracker.getSnapshot(),
+    orphanReclamation: lastOrphanReclamationSummary,
     recentIncidents: recentDiagnosticIncidents.slice(),
   };
 }
@@ -802,6 +813,22 @@ function getPendingDeepLink(win) {
   return { id: queue[0].id, target: queue[0].target };
 }
 
+function getPendingDeepLinks(win) {
+  const record = windowManager.getWindowRecord(win);
+  if (!record) return [];
+  const { windowInstanceId } = record;
+  const queue = pendingDeepLinksByWindow.get(windowInstanceId) || [];
+  if (unassignedPendingDeepLinks.length > 0) {
+    while (unassignedPendingDeepLinks.length > 0) {
+      const adopted = unassignedPendingDeepLinks.shift();
+      adopted.windowInstanceId = windowInstanceId;
+      queue.push(adopted);
+    }
+    pendingDeepLinksByWindow.set(windowInstanceId, queue);
+  }
+  return queue.map((item) => ({ id: item.id, target: item.target }));
+}
+
 function acknowledgeDeepLink(id, win) {
   const record = windowManager.getWindowRecord(win);
   if (!record) return false;
@@ -1059,7 +1086,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
       submenu: [
         {
           label: label("新建窗口", "New Window"),
-          visible: false, acceleratorWorksWhenHidden: true,
+          visible: true,
           click: () => {
             if (!windowManager.getMainWindow()) { void attemptAppStartup("new-window"); return; }
             void windowManager.createNewWindow().catch((error) => {
@@ -1072,7 +1099,10 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           label: label("新聊天", "New Chat"), accelerator: "Ctrl+N",
           click: () => send("minicode:menu:new-chat"),
         },
-        { label: label("新建临时聊天", "New Temporary Chat"), accelerator: "Ctrl+Shift+N", enabled: false },
+        {
+          label: label("新建临时聊天", "New Temporary Chat"), accelerator: "Ctrl+Shift+N", enabled: true,
+          click: () => send("minicode:menu:new-temporary-chat"),
+        },
         {
           label: label("新建项目…", "New Project…"), enabled: state?.newProjectEnabled === true,
           click: () => send("minicode:menu:new-project"),
@@ -1113,6 +1143,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         { role: "cut", label: label("剪切", "Cut") },
         { role: "copy", label: label("复制", "Copy") },
         { role: "paste", label: label("粘贴", "Paste") },
+        { role: "pasteAndMatchStyle", label: label("粘贴并匹配样式", "Paste and Match Style") },
         { role: "delete", label: label("删除", "Delete") },
         { type: "separator" },
         { role: "selectAll", label: label("全选", "Select All") },
@@ -1157,10 +1188,19 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           click: () => send("minicode:menu:toggle-side-panel"),
         },
         {
+          label: label("全视图", "Full View"),
+          click: () => send("minicode:menu:toggle-full-view"),
+        },
+        {
+          label: label("切换布局", "Cycle Layout"),
+          click: () => send("minicode:menu:cycle-layout"),
+        },
+        {
           label: label("浏览器", "Browser"), enabled: editorWorkspace,
           submenu: [
             { label: label("打开浏览器标签页", "Open Browser Tab"), accelerator: "Ctrl+T", click: () => send("minicode:menu:open-browser-tab") },
             { label: label("聚焦浏览器地址栏", "Focus Browser Address Bar"), click: () => send("minicode:menu:focus-browser-address-bar") },
+            { label: label("复制浏览器网址", "Copy Browser URL"), enabled: Boolean(canReloadBrowser), click: () => browserCommand("copy-url") },
             { label: label("重新加载页面", "Reload Browser Page"), accelerator: "Ctrl+R", enabled: Boolean(canReloadBrowser), click: () => browserCommand("reload") },
           ],
         },
@@ -1218,6 +1258,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
             if (window && !window.isDestroyed()) window.setFullScreen(!window.isFullScreen());
           },
         },
+        { role: "toggleDevTools", label: label("切换开发者工具", "Toggle Developer Tools") },
         hidden("Open command menu", "Ctrl+K", () => send("minicode:menu:open-command-menu")),
         hidden("Search Files…", "Ctrl+P", () => send("minicode:menu:search-files")),
       ],
@@ -1230,15 +1271,10 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
       id: "minicode-menu-help", role: "help",
       label: label("帮助", "Help"),
       submenu: [
-        { label: label("文档", "Documentation"), click: () => shell.openExternal("https://developers.openai.com/codex/app") },
         {
           label: label("显示键盘快捷键", "Keyboard Shortcuts"), accelerator: "Ctrl+/",
           click: () => send("minicode:menu:open-shortcuts"),
         },
-        { label: label("新功能", "What's New"), click: () => shell.openExternal("https://developers.openai.com/codex/changelog") },
-        { type: "separator" },
-        { label: label("故障排除", "Troubleshooting"), click: () => shell.openExternal("https://developers.openai.com/codex/app/troubleshooting") },
-        { label: label("系统状态", "System Status"), click: () => shell.openExternal("https://status.openai.com") },
         { type: "separator" },
         {
           id: "minicode-help-task-manager",
@@ -1289,12 +1325,13 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   ];
   const commands = [
     ["undoAppAction", ["撤销", "Undo"]], ["redoAppAction", ["重做", "Redo"]],
-    ["newWindow", ["新建窗口", "New Window"]], ["newConversation", ["新聊天", "New Chat"]], ["newProject", ["新建项目…", "New Project…"]],
+    ["newWindow", ["新建窗口", "New Window"]], ["newConversation", ["新聊天", "New Chat"]], ["newTemporaryChat", ["新建临时聊天", "New Temporary Chat"]], ["newProject", ["新建项目…", "New Project…"]],
     ["openFolder", ["打开文件夹…", "Open Folder…"]], ["closeTab", ["关闭", "Close"]], ["quit", ["退出 " + app.getName(), "Quit " + app.getName()]],
     ["settings", ["设置…", "Settings…"]], ["leftSidebar", ["显示/隐藏侧边栏", "Toggle Sidebar"]], ["bottomPanel", ["显示/隐藏底部面板", "Toggle Bottom Panel"]],
     ["pinnedSummary", ["切换摘要面板固定状态", "Toggle Pinned Summary"]], ["terminal", ["打开终端", "Open Terminal"]],
     ["fileTree", ["显示/隐藏导航面板", "Toggle navigation panel"]], ["sidePanel", ["显示/隐藏“变更”面板", "Toggle Changes Panel"]],
-    ["browserTab", ["打开浏览器标签页", "Open Browser Tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]],
+    ["fullView", ["全视图", "Full View"]], ["cycleLayout", ["切换布局", "Cycle Layout"]],
+    ["browserTab", ["打开浏览器标签页", "Open Browser Tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]], ["browserCopyUrl", ["复制浏览器网址", "Copy Browser URL"]],
     ["browserReload", ["重新加载页面", "Reload Browser Page"]], ["browserHardReload", ["Force Reload Browser Page"]],
     ["browserBack", ["Browser Back"]], ["browserForward", ["Browser Forward"]], ["find", ["查找", "Find"]], ["findNext", ["Find Next"]], ["findPrevious", ["Find Previous"]],
     ["navigateBack", ["返回", "Back"]], ["navigateForward", ["前进", "Forward"]],
@@ -1653,6 +1690,8 @@ ptyManager.init({
   appendDesktopLog,
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
   assertTrustedPath: security.assertTrustedPath,
+  onExecSpawned: (entry) => orphanExecReaper?.registerActiveExec?.(entry),
+  onExecExited: (pid) => orphanExecReaper?.unregisterActiveExec?.(pid),
 });
 
 windowManager.init({
@@ -1665,6 +1704,12 @@ windowManager.init({
   getAppRoot,
   onMainWindowCreated: (mainWindow, record) => {
     sandboxServices.attachOwner(mainWindow.webContents);
+    attachMainWindowContextMenu(mainWindow, {
+      Menu,
+      clipboard,
+      shell,
+      getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
+    });
     record.dictationSenderId = mainWindow.webContents.id;
     if (!record.remoteHostId) record.runtime = getBackendRuntimeConfig();
     else installRendererCspHeaders(mainWindow.webContents.session);
@@ -1688,6 +1733,7 @@ windowManager.init({
       appshots.releaseRoute(record.dictationSenderId);
       updater.invalidateActivity(record.windowInstanceId, "activity.renderer_gone");
       petActionBridge.release(record.windowInstanceId);
+      windowManager.setUnsentReviewComments(mainWindow, { count: 0 });
     });
   },
   onMainWindowClosed: (_mainWindow, record) => {
@@ -1802,7 +1848,11 @@ ipcHandlers.init({
   onStartupScreenDismissed: () => appendDesktopLog("[desktop] startup screen dismissed by renderer"),
   dockIcon,
   taskPresence,
-  onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); petManager?.syncLocale?.(); },
+  onLocaleChanged: () => { buildApplicationMenu(); syncDockMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); petManager?.syncLocale?.(); },
+  getGeneralMaintenance: () => generalMaintenance,
+  updateTabDragPreview,
+  getKeyboardLayoutInfo,
+  setUnsentReviewComments: windowManager.setUnsentReviewComments,
   popoutWindow,
   browserHistory,
   browserBookmarks,
@@ -1856,6 +1906,7 @@ ipcHandlers.init({
   dispatchDeepLink,
   acknowledgeDeepLink,
   getPendingDeepLink,
+  getPendingDeepLinks,
   attemptAppStartup,
   get startupFailureState() { return startupFailureState; },
   getDesktopLogPath: utils.getDesktopLogPath,
@@ -1965,10 +2016,11 @@ async function attemptAppStartup(source = "startup") {
     generalMaintenance = startGeneralMaintenance({
       getPreferences: desktopPreferences.getPreferences,
       getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
-      runMaintenance: async payload => {
+      runMaintenance: async (payload, options = {}) => {
         const response = await fetch(`${resolvedApiBaseUrl}/api/settings/general/maintenance`, {
           method: "POST", headers: { "Content-Type": "application/json", "X-MiniCode-Token": RUNTIME_TOKEN },
           body: JSON.stringify(payload),
+          ...(options?.signal ? { signal: options.signal } : {}),
         });
         if (!response.ok) throw new Error(await response.text());
         return response.json();
@@ -2053,6 +2105,9 @@ async function drainDesktopResources() {
     if (typeof taskManager !== "undefined" && taskManager?.dispose) taskManager.dispose();
     if (typeof cuaPipWindow !== "undefined" && cuaPipWindow?.dispose) cuaPipWindow.dispose();
     if (typeof regionScreenshot !== "undefined" && regionScreenshot?.dispose) regionScreenshot.dispose();
+    if (typeof disposeTabDragPreview === "function") disposeTabDragPreview();
+    if (typeof disposeKeyboardLayoutWatcher === "function") disposeKeyboardLayoutWatcher();
+    if (typeof orphanExecReaper !== "undefined" && orphanExecReaper?.clearOwnedExecs) orphanExecReaper.clearOwnedExecs();
     if (typeof ipcHandlers !== "undefined" && ipcHandlers?.disposeSearchWorkers) ipcHandlers.disposeSearchWorkers();
     dockIcon.dispose();
     popoutWindow.dispose();
@@ -2157,14 +2212,214 @@ app.on("activate", async () => {
   }
 });
 
-app.on("child-process-gone", (_event, details) => {
-  recordDiagnosticIncident("child-process-gone", {
-    type: details?.type,
-    reason: details?.reason,
-    exitCode: details?.exitCode,
-    serviceName: details?.serviceName,
-    name: details?.name,
+// ---------------------------------------------------------------------------
+// macOS Dock menu, global managed network policy & local app-host bridges
+// ---------------------------------------------------------------------------
+
+function syncDockMenu() {
+  if (process.platform !== "darwin") return;
+  if (!app?.dock || typeof app.dock.setMenu !== "function") return;
+  const locale = desktopPreferences.getPreferences().localeOverride ?? app.getLocale();
+  const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
+  const label = (zh, en) => (chinese ? zh : en);
+  const dockMenu = Menu.buildFromTemplate([
+    {
+      label: label("新聊天", "New Chat"),
+      click: async () => {
+        const target = windowManager.getFocusedMainWindow() || await windowManager.createNewWindow().catch(() => null);
+        if (target) sendWorkbenchMenuEvent("minicode:menu:new-chat", target);
+      },
+    },
+    {
+      label: label("新建窗口", "New Window"),
+      click: () => {
+        if (!windowManager.getMainWindow()) { void attemptAppStartup("dock-new-window"); return; }
+        void windowManager.createNewWindow().catch((error) => {
+          appendDesktopLog("[desktop] dock new window failed: " + error.message);
+        });
+      },
+    },
+  ]);
+  app.dock.setMenu(dockMenu);
+}
+
+function readManagedBlockedHosts() {
+  const hosts = new Set();
+  const envList = String(process.env.MINICODE_MANAGED_BLOCKED_HOSTS || "").split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  for (const host of envList) hosts.add(host);
+  try {
+    const policyFile = path.join(app.getPath("userData"), "managed-network-policy.json");
+    if (fs.existsSync(policyFile)) {
+      const parsed = JSON.parse(fs.readFileSync(policyFile, "utf8"));
+      const denied = Array.isArray(parsed?.blockedHosts) ? parsed.blockedHosts : (Array.isArray(parsed?.deniedHosts) ? parsed.deniedHosts : []);
+      for (const host of denied) {
+        if (typeof host === "string" && host.trim()) hosts.add(host.trim().toLowerCase());
+      }
+    }
+  } catch {}
+  return hosts;
+}
+
+function hostMatchesManagedDenyRule(hostname, rule) {
+  const host = String(hostname || "").toLowerCase();
+  const pattern = String(rule || "").toLowerCase();
+  if (!host || !pattern) return false;
+  if (pattern.startsWith("*.")) {
+    const suffix = pattern.slice(2);
+    return host === suffix || host.endsWith(`.${suffix}`);
+  }
+  return host === pattern;
+}
+
+function applyGlobalManagedSessionPolicy(createdSession) {
+  if (!createdSession) return;
+  try {
+    createdSession.setWebsiteReportingEnabled?.(false);
+  } catch {}
+  // Enforce global managed host deny-list without clobbering dedicated sandbox/browser partition handlers.
+  const storagePath = typeof createdSession.getStoragePath === "function" ? String(createdSession.getStoragePath() || "") : "";
+  const isDedicatedManagedPartition = /(?:minicode-mcp-|minicode-vis-|minicode-browser)/i.test(storagePath);
+  if (isDedicatedManagedPartition) return;
+  const blockedHosts = readManagedBlockedHosts();
+  if (blockedHosts.size === 0 || !createdSession.webRequest || typeof createdSession.webRequest.onBeforeRequest !== "function") {
+    return;
+  }
+  createdSession.webRequest.onBeforeRequest((details, callback) => {
+    try {
+      const parsed = new URL(details.url);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "ws:" || parsed.protocol === "wss:")
+        && parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost" && parsed.hostname !== "::1") {
+        for (const rule of blockedHosts) {
+          if (hostMatchesManagedDenyRule(parsed.hostname, rule)) {
+            appendDesktopLog(`[desktop] managed network policy blocked ${parsed.hostname}`);
+            callback({ cancel: true });
+            return;
+          }
+        }
+      }
+    } catch {}
+    callback({ cancel: false });
   });
+}
+
+function disposeTabDragPreview() {
+  tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
+  if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
+    try { tabDragPreviewWindow.destroy(); } catch {}
+  }
+  tabDragPreviewWindow = null;
+}
+
+function updateTabDragPreview(payload = {}) {
+  const action = typeof payload?.action === "string" ? payload.action : (payload?.visible === false ? "hide" : "show");
+  if (action === "hide" || payload?.visible === false) {
+    if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
+      try { tabDragPreviewWindow.hide(); } catch {}
+    }
+    tabDragPreviewState = { ...tabDragPreviewState, visible: false };
+    return { ...tabDragPreviewState };
+  }
+  const title = typeof payload?.title === "string" ? payload.title.trim().slice(0, 120) : "";
+  const subtitle = typeof payload?.subtitle === "string" ? payload.subtitle.trim().slice(0, 160) : "";
+  const width = Math.max(140, Math.min(480, Math.round(Number(payload?.width) || 240)));
+  const height = Math.max(36, Math.min(160, Math.round(Number(payload?.height) || 48)));
+  const x = Number.isFinite(Number(payload?.x)) ? Math.round(Number(payload?.x)) : tabDragPreviewState.x;
+  const y = Number.isFinite(Number(payload?.y)) ? Math.round(Number(payload?.y)) : tabDragPreviewState.y;
+  tabDragPreviewState = { visible: true, title, subtitle, x, y, width, height };
+  try {
+    if (!tabDragPreviewWindow || tabDragPreviewWindow.isDestroyed?.()) {
+      tabDragPreviewWindow = new BrowserWindow({
+        width,
+        height,
+        x,
+        y,
+        frame: false,
+        transparent: true,
+        resizable: false,
+        movable: false,
+        focusable: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        hasShadow: true,
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      tabDragPreviewWindow.setIgnoreMouseEvents?.(true);
+      tabDragPreviewWindow.on("closed", () => { tabDragPreviewWindow = null; });
+    }
+    if (action === "show" || payload?.title !== undefined) {
+      const esc = (s) => String(s || "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+      const html = `<!doctype html><html><body style="margin:0;padding:8px 12px;font:500 12px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f8fafc;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.35);border-radius:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;"><div>${esc(title || "Tab")}</div>${subtitle ? `<div style="font-size:11px;opacity:0.75">${esc(subtitle)}</div>` : ""}</body></html>`;
+      void tabDragPreviewWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)?.catch?.(() => {});
+    }
+    tabDragPreviewWindow.setBounds?.({ x, y, width, height });
+    if (typeof tabDragPreviewWindow.showInactive === "function") tabDragPreviewWindow.showInactive();
+    else tabDragPreviewWindow.show?.();
+  } catch {
+    // Allow state tracking to succeed even in headless / mock test environments
+  }
+  return { ...tabDragPreviewState };
+}
+
+let keyboardLayoutRevision = 0;
+
+function getKeyboardLayoutInfo() {
+  const locale = desktopPreferences.getPreferences().localeOverride ?? app.getLocale?.() ?? "en-US";
+  return {
+    platform: process.platform,
+    locale,
+    layout: `${process.platform}:${locale}`,
+    revision: keyboardLayoutRevision,
+  };
+}
+
+function broadcastKeyboardLayoutChanged(reason = "system") {
+  keyboardLayoutRevision += 1;
+  const info = { ...getKeyboardLayoutInfo(), reason };
+  const sig = `${info.layout}:${info.revision}`;
+  if (sig === lastKeyboardLayoutSignature) return info;
+  lastKeyboardLayoutSignature = sig;
+  for (const win of windowManager.getMainWindows()) {
+    if (win && !win.isDestroyed?.()) {
+      win.webContents?.send?.("minicode:host:keyboardLayoutChanged", info);
+    }
+  }
+  return info;
+}
+
+function startKeyboardLayoutWatcher() {
+  if (process.platform === "darwin" && typeof systemPreferences?.subscribeNotification === "function" && keyboardLayoutSubscriptionId === null) {
+    try {
+      keyboardLayoutSubscriptionId = systemPreferences.subscribeNotification(
+        "AppleSelectedInputSourcesChangedNotification",
+        () => { broadcastKeyboardLayoutChanged("input-source"); },
+      );
+    } catch {}
+  }
+}
+
+function disposeKeyboardLayoutWatcher() {
+  if (keyboardLayoutSubscriptionId !== null && typeof systemPreferences?.unsubscribeNotification === "function") {
+    try { systemPreferences.unsubscribeNotification(keyboardLayoutSubscriptionId); } catch {}
+  }
+  keyboardLayoutSubscriptionId = null;
+}
+
+app.on("session-created", (createdSession) => {
+  applyGlobalManagedSessionPolicy(createdSession);
+});
+
+app.on("child-process-gone", (_event, details) => {
+  const tracked = childProcessCrashTracker.record(details);
+  if (tracked.audioService) {
+    appendDesktopLog(`[desktop] AudioService process gone (count=${childProcessCrashTracker.getSnapshot().audioService.crashes}): reason=${tracked.payload.reason} exitCode=${tracked.payload.exitCode}`);
+  }
+  if (tracked.deduplicated) return;
+  recordDiagnosticIncident("child-process-gone", tracked.payload);
 });
 
 // ---------------------------------------------------------------------------
@@ -2174,6 +2429,13 @@ app.on("child-process-gone", (_event, details) => {
 app.whenReady().then(async () => {
   if (!singleInstanceLock) return;
   app.setAppUserModelId("MiniCode.Desktop");
+  orphanExecReaper = createOrphanExecReaper({
+    userDataDir: app.getPath("userData"),
+    logger: appendDesktopLog,
+  });
+  lastOrphanReclamationSummary = orphanExecReaper.reclaimOrphanedExecs();
+  applyGlobalManagedSessionPolicy(session.defaultSession);
+  startKeyboardLayoutWatcher();
   // Load packaged login shell PATH concurrently with Electron subsystem setup
   // and updater initialization rather than serially blocking window launch.
   const loginShellEnvPromise = loadLoginShellEnvironment({
@@ -2190,6 +2452,7 @@ app.whenReady().then(async () => {
     app.setAsDefaultProtocolClient("minicode");
   }
   buildApplicationMenu();
+  syncDockMenu();
   ipcHandlers.registerIpcHandlers();
   if (powerMonitor && typeof powerMonitor.on === "function") {
     powerMonitor.on("suspend", () => {

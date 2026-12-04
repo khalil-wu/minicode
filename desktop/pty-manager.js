@@ -47,6 +47,8 @@ let sanitizedPtyEnv = () => ({});
 let appendDesktopLog = () => {};
 let getWindowByInstanceId = () => null;
 let assertTrustedPath = null;
+let onExecSpawned = null;
+let onExecExited = null;
 let killExitTimeoutMs = PTY_KILL_EXIT_TIMEOUT_MS;
 let forceKillExitTimeoutMs = PTY_FORCE_KILL_EXIT_TIMEOUT_MS;
 let outputBatchMs = PTY_OUTPUT_BATCH_MS;
@@ -77,6 +79,8 @@ function init(deps) {
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.getWindowByInstanceId === "function") getWindowByInstanceId = deps.getWindowByInstanceId;
   if (typeof deps.assertTrustedPath === "function") assertTrustedPath = deps.assertTrustedPath;
+  if (typeof deps.onExecSpawned === "function") onExecSpawned = deps.onExecSpawned;
+  if (typeof deps.onExecExited === "function") onExecExited = deps.onExecExited;
   killExitTimeoutMs = Number.isFinite(deps.killExitTimeoutMs)
     ? Math.max(1, Math.floor(deps.killExitTimeoutMs))
     : PTY_KILL_EXIT_TIMEOUT_MS;
@@ -518,6 +522,11 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     killPromise: null,
   };
   ptySessions.set(sessionId, session);
+  try {
+    if (typeof onExecSpawned === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
+      onExecSpawned({ pid: ptyProcess.pid, kind: "active_exec", commandHint: shellStr });
+    }
+  } catch {}
 
   ptyProcess.onData((data) => {
     if (session.isAlive) appendSessionOutput(sessionId, session, data);
@@ -539,6 +548,11 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     session.exitSignal = hasRealExitCode ? null : (signal || "unknown");
     session.exitedAt = Date.now();
     session.exitSettled = true;
+    try {
+      if (typeof onExecExited === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
+        onExecExited(ptyProcess.pid);
+      }
+    } catch {}
     session.resolveExit();
     const wc = getSendTarget(session);
     if (wc) {
