@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import glob as glob_module
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -604,21 +605,51 @@ def sandbox_policy_for_permission_context(
     allowed_modes = requirements.value_for("allowed_sandbox_modes", ())
     if not isinstance(allowed_modes, list):
         allowed_modes = ()
+    effective_sandbox_copy = dict(effective_sandbox)
+    workspace_write_copy = (
+        dict(effective_workspace_write)
+        if isinstance(effective_workspace_write, Mapping)
+        else {}
+    )
+    resolved_sandbox_mode = (
+        getattr(effective_permission, "sandbox_mode", "")
+        or requirements.sandbox_mode_for_permission_mode(resolved_mode)
+    )
+    read_only_network_access = False
+    policy_override = getattr(effective_permission, "sandbox_policy_override", None)
+    if isinstance(policy_override, Mapping):
+        override_mode = str(policy_override.get("mode") or "").strip().lower()
+        effective_mode_token = str(resolved_sandbox_mode or "workspace-write").strip().lower()
+        if not override_mode or override_mode == effective_mode_token:
+            if "writable_roots" in policy_override and isinstance(policy_override["writable_roots"], (list, tuple)):
+                merged_roots = list(_string_tuple(workspace_write_copy.get("writable_roots")))
+                for root in policy_override["writable_roots"]:
+                    if isinstance(root, str) and root.strip() and root.strip() not in merged_roots:
+                        merged_roots.append(root.strip())
+                workspace_write_copy["writable_roots"] = merged_roots
+            if "exclude_tmpdir_env_var" in policy_override and isinstance(policy_override["exclude_tmpdir_env_var"], bool):
+                workspace_write_copy["exclude_tmpdir_env_var"] = policy_override["exclude_tmpdir_env_var"]
+            if "exclude_slash_tmp" in policy_override and isinstance(policy_override["exclude_slash_tmp"], bool):
+                workspace_write_copy["exclude_slash_tmp"] = policy_override["exclude_slash_tmp"]
+            if "read_only_access" in policy_override and policy_override["read_only_access"] is not None:
+                effective_sandbox_copy["read_only_access"] = deepcopy(policy_override["read_only_access"])
+            if "network_access" in policy_override and policy_override["network_access"] is not None:
+                net_val = policy_override["network_access"]
+                if effective_mode_token == "workspace-write":
+                    workspace_write_copy["network_access"] = bool(net_val) if isinstance(net_val, bool) else str(net_val).strip().lower() == "enabled"
+                elif effective_mode_token == "external-sandbox":
+                    effective_sandbox_copy["network_access"] = net_val
+                elif effective_mode_token == "read-only":
+                    read_only_network_access = bool(net_val) if isinstance(net_val, bool) else str(net_val).strip().lower() == "enabled"
+
     policy = sandbox_policy_from_config_snapshot(
         workspace,
-        sandbox_mode=(
-            getattr(effective_permission, "sandbox_mode", "")
-            or requirements.sandbox_mode_for_permission_mode(resolved_mode)
-        ),
-        sandbox_settings=effective_sandbox,
+        sandbox_mode=resolved_sandbox_mode,
+        sandbox_settings=effective_sandbox_copy,
         managed_sandbox_settings=managed_sandbox_snapshot,
         permission_settings=effective_permissions,
         managed_permission_settings=managed_permissions,
-        workspace_write_settings=(
-            effective_workspace_write
-            if isinstance(effective_workspace_write, Mapping)
-            else {}
-        ),
+        workspace_write_settings=workspace_write_copy,
         filesystem_constraints=(
             getattr(effective_permission, "filesystem_constraints", {}) or {}
         ),
@@ -626,6 +657,7 @@ def sandbox_policy_for_permission_context(
         requirements_network=requirements.network_constraints,
         allowed_sandbox_modes=allowed_modes,
         shell_environment_policy=effective_config.get("shell_environment_policy"),
+        read_only_network_access=read_only_network_access,
     )
     # Generic subprocesses may read host storage but must not publish control
     # state through an ordinary workspace-write grant. Host repositories keep
@@ -687,6 +719,7 @@ def sandbox_policy_from_config_snapshot(
     requirements_network: Mapping[str, Any] | None = None,
     allowed_sandbox_modes: Iterable[str] = (),
     shell_environment_policy: Mapping[str, Any] | ShellEnvironmentPolicy | None = None,
+    read_only_network_access: bool = False,
 ) -> SandboxPolicy:
     """Compile one turn's config stack into a canonical launch policy.
 
@@ -766,6 +799,7 @@ def sandbox_policy_from_config_snapshot(
     )
     mode = str(sandbox_mode or "workspace-write").strip().lower()
     limitations: list[str] = []
+    downgraded = False
     if allowed_modes and mode not in allowed_modes:
         # Fail closed, but never silently: the requested sandbox mode was
         # narrowed by the allowed-modes policy and the user must be able to
@@ -775,11 +809,14 @@ def sandbox_policy_from_config_snapshot(
             f"({', '.join(allowed_modes)}); downgraded to 'read-only'."
         )
         mode = "read-only"
+        downgraded = True
 
     network = NetworkSandboxPolicy.RESTRICTED
     if mode == "danger-full-access" and allow_unsandboxed:
         network = NetworkSandboxPolicy.ENABLED
     elif mode == "workspace-write" and _mapping_bool(workspace_write, "network_access", default=False):
+        network = NetworkSandboxPolicy.ENABLED
+    elif mode == "read-only" and read_only_network_access and not downgraded:
         network = NetworkSandboxPolicy.ENABLED
     elif mode == "external-sandbox":
         external_network = managed.get("network_access", settings.get("network_access"))

@@ -90,6 +90,7 @@ class PermissionContext:
     pre_plan_mode: PermissionMode | None = None
     approval_policy: str = "on-request"
     sandbox_mode: str = ""
+    sandbox_policy_override: dict[str, Any] | None = None
     requirements_source: str = ""
     allow_unsandboxed_commands: bool = True
     sandbox_fail_if_unavailable: bool = True
@@ -118,6 +119,8 @@ class PermissionContext:
         object.__setattr__(self, "session_overrides", deepcopy(self.session_overrides))
         object.__setattr__(self, "tool_deny_rules", deepcopy(self.tool_deny_rules))
         object.__setattr__(self, "filesystem_constraints", deepcopy(self.filesystem_constraints))
+        if self.sandbox_policy_override is not None:
+            object.__setattr__(self, "sandbox_policy_override", deepcopy(self.sandbox_policy_override))
         object.__setattr__(self, "granular_approval", deepcopy(self.granular_approval))
         if self.approval_policy == "granular":
             object.__setattr__(self, "granular_approval", GranularApprovalConfig.parse(self.granular_approval).to_dict())

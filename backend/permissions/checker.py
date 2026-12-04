@@ -18,6 +18,7 @@ import logging
 import re
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -1129,6 +1130,7 @@ class PermissionChecker:
         approval_policy: Any = "",
         granular_approval: dict[str, bool] | None = None,
         sandbox_mode: str = "",
+        sandbox_policy_override: Mapping[str, Any] | None = None,
         requirements_source: str = "",
         denied_write_paths: set[str] | None = None,
     ) -> PermissionContext:
@@ -1168,6 +1170,7 @@ class PermissionChecker:
             approval_policy=resolved.kind,
             granular_approval=resolved.granular.to_dict() if resolved.granular is not None else None,
             sandbox_mode=sandbox_mode,
+            sandbox_policy_override=dict(sandbox_policy_override) if isinstance(sandbox_policy_override, Mapping) else None,
             requirements_source=requirements_source,
         )
 

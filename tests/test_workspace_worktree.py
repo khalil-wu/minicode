@@ -125,11 +125,14 @@ def test_worktree_manager_create_and_remove_use_isolated_branch_commands(tmp_pat
     with patch.object(WorktreeManager, "_is_git_repo", return_value=True):
         manager = WorktreeManager(repo)
 
+    from backend.runtime_env import worktree_safe_git_prefix
+
+    safe_prefix = list(worktree_safe_git_prefix())
     with patch("backend.workspace.worktree.subprocess.run") as run:
         run.return_value.stdout = ""
         assert manager.create_worktree(target, branch="minicode/conv_123", new_branch=True) is True
         run.assert_called_with(
-            ["git", "worktree", "add", "-b", "minicode/conv_123", str(target.resolve())],
+            [*safe_prefix, "worktree", "add", "-b", "minicode/conv_123", str(target.resolve())],
             stdin=subprocess.DEVNULL,
             cwd=repo.resolve(),
             env=ANY,
@@ -146,7 +149,7 @@ def test_worktree_manager_create_and_remove_use_isolated_branch_commands(tmp_pat
         run.return_value.stdout = ""
         assert manager.remove_worktree(target, force=True) is True
         run.assert_called_with(
-            ["git", "worktree", "remove", "--force", str(target.resolve())],
+            [*safe_prefix, "worktree", "remove", "--force", str(target.resolve())],
             stdin=subprocess.DEVNULL,
             cwd=repo.resolve(),
             env=ANY,

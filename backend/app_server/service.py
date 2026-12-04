@@ -84,9 +84,11 @@ from .turn_bridge import (
     _parse_turn_input,
     build_restored_context_builder,
     build_v2_tool_item,
+    normalize_dynamic_tools,
     resolve_model_override_params,
     resolve_thread_instruction_overrides,
     resolve_thread_policy,
+    resolve_thread_sandbox_policy,
     run_thread_turn,
 )
 
@@ -2273,6 +2275,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
     ) -> None:
         self.repository = repository or ConversationRepository()
         self.mcp_manager = mcp_manager
+        if self.mcp_manager is not None and getattr(self.mcp_manager, "_elicitation_handler", None) is None:
+            self.mcp_manager._elicitation_handler = self._handle_mcp_elicitation
         self.runtime_skill_roots = runtime_skill_roots
         self.default_workspace = (default_workspace or Path.cwd()).resolve()
         self.llm_factory = llm_factory
@@ -2328,6 +2332,117 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._environment_manager: Any | None = None
         self._environment_manager_lease: Any | None = None
         self._started_monotonic = time.monotonic()
+
+    async def _handle_mcp_elicitation(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Bridge MCP server `elicitation/create` requests to Codex `mcpServer/elicitation/request`."""
+        server_name = str(params.get("_mcp_server_name") or params.get("serverName") or "").strip() or "mcp"
+        thread_id = str(params.get("conversation_id") or params.get("thread_id") or params.get("threadId") or "").strip()
+        turn_id: str | None = str(params.get("turn_id") or params.get("turnId") or "").strip() or None
+        target_session: JsonRpcSession | None = None
+        if thread_id:
+            for (active_tid, active_turn_id), active in list(self._active_turns.items()):
+                if active_tid == thread_id:
+                    if turn_id is None:
+                        turn_id = active_turn_id
+                    if active.session is not None:
+                        target_session = active.session
+                    break
+            if target_session is None:
+                subscribers = self._thread_subscribers.get(thread_id) or set()
+                for sub in subscribers:
+                    target_session = sub
+                    break
+        if target_session is None:
+            for (active_tid, active_turn_id), active in list(self._active_turns.items()):
+                if active.session is not None:
+                    target_session = active.session
+                    if not thread_id:
+                        thread_id = active_tid
+                    if turn_id is None:
+                        turn_id = active_turn_id
+                    break
+        if target_session is None and self._sessions:
+            target_session = next(iter(self._sessions))
+        if target_session is None:
+            return {"action": "cancel", "error": "MCP elicitation has no active app-server client session"}
+
+        mode = str(params.get("mode") or "form").strip() or "form"
+        message = str(params.get("message") or params.get("prompt") or "")
+        meta = params.get("_meta") if isinstance(params.get("_meta"), Mapping) else None
+        req_payload: dict[str, Any] = {
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "serverName": server_name,
+            "mode": mode,
+            "message": message,
+        }
+        if meta is not None:
+            req_payload["_meta"] = copy.deepcopy(dict(meta))
+        if mode == "url":
+            req_payload["url"] = str(params.get("url") or "")
+            req_payload["elicitationId"] = str(
+                params.get("elicitationId") or params.get("elicitation_id") or f"elicit_{uuid.uuid4().hex}"
+            )
+        else:
+            raw_schema = params.get("requestedSchema")
+            if raw_schema is None:
+                raw_schema = params.get("schema")
+            if not isinstance(raw_schema, Mapping):
+                raw_schema = {"type": "object", "properties": {}}
+            from backend.mcp.elicitation import ElicitationFormSchema
+            from pydantic import ValidationError
+
+            computer_use_approval = (
+                mode == "form"
+                and isinstance(meta, Mapping)
+                and meta.get("codex_approval_kind") == "mcp_tool_call"
+                and meta.get("connector_id") == "computer-use"
+            )
+            if not computer_use_approval and mode == "form":
+                try:
+                    validated = ElicitationFormSchema.model_validate(dict(raw_schema)).model_dump(
+                        by_alias=True, exclude_none=True
+                    )
+                except ValidationError:
+                    return {"action": "cancel", "error": f"Invalid MCP elicitation form schema from {server_name}"}
+                req_payload["requestedSchema"] = validated
+            else:
+                req_payload["requestedSchema"] = copy.deepcopy(dict(raw_schema))
+
+        next_req_id = getattr(target_session, "next_request_id", None)
+        if callable(next_req_id):
+            rpc_request_id = str(next_req_id())
+            coro = target_session.send_request(
+                "mcpServer/elicitation/request",
+                req_payload,
+                request_id=rpc_request_id,
+            )
+        else:
+            rpc_request_id = f"elicit_{uuid.uuid4().hex[:12]}"
+            coro = target_session.send_request("mcpServer/elicitation/request", req_payload)
+        try:
+            response = await coro
+        except Exception:
+            return {"action": "cancel"}
+        finally:
+            try:
+                await target_session.notify(
+                    "serverRequest/resolved",
+                    {"threadId": thread_id, "requestId": rpc_request_id},
+                )
+            except Exception:
+                pass
+        if not isinstance(response, Mapping):
+            return {"action": "cancel"}
+        action = str(response.get("action") or "cancel").strip().lower()
+        if action not in {"accept", "decline", "cancel"}:
+            action = "cancel"
+        result: dict[str, Any] = {"action": action}
+        if action == "accept" and mode != "url" and "content" in response and response.get("content") is not None:
+            result["content"] = copy.deepcopy(response["content"])
+        if isinstance(response.get("_meta"), Mapping):
+            result["_meta"] = copy.deepcopy(dict(response["_meta"]))
+        return result
 
     def get_or_create_thread_cloud_skill_state(
         self,
@@ -3443,21 +3558,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
         cwd = str(params.get("cwd") or self.default_workspace)
         try:
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params)
+            sandbox_policy = resolve_thread_sandbox_policy(params)
             model_selection = resolve_model_override_params(params)
             instruction_overrides = resolve_thread_instruction_overrides(params)
+            dynamic_tools = normalize_dynamic_tools(params.get("dynamicTools"))
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         try:
             cfg = await to_thread_cancel_safe(load_config, cwd=Path(cwd))
         except SettingsError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        initial_snapshot: dict[str, Any] = {
-            "app_server_policy": {
-                "approval_policy": approval_policy,
-                "sandbox_mode": sandbox_mode,
-                **instruction_overrides,
-            }
+        initial_policy: dict[str, Any] = {
+            "approval_policy": approval_policy,
+            "sandbox_mode": sandbox_mode,
+            **instruction_overrides,
         }
+        if sandbox_policy is not None:
+            initial_policy["sandbox_policy"] = sandbox_policy
+        initial_snapshot: dict[str, Any] = {
+            "app_server_policy": initial_policy,
+        }
+        if dynamic_tools:
+            initial_snapshot["app_server_dynamic_tools"] = dynamic_tools
         raw_disabled_plugins = params.get("disabledPluginIds")
         if raw_disabled_plugins is not None:
             if not isinstance(raw_disabled_plugins, list) or not all(
@@ -3546,6 +3668,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
+            sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -3580,16 +3703,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
             else None
         )
         if raw_cwd or model_updates or has_policy_change:
+            resume_policy: dict[str, Any] = {
+                "approval_policy": approval_policy,
+                "sandbox_mode": sandbox_mode,
+                **instruction_overrides,
+            }
+            if sandbox_policy is not None:
+                resume_policy["sandbox_policy"] = sandbox_policy
             updated = await to_thread_cancel_safe(
                 self.repository.update_thread_overrides,
                 tid,
                 cwd=raw_cwd or None,
                 permission_mode=mode,
-                app_server_policy={
-                    "approval_policy": approval_policy,
-                    "sandbox_mode": sandbox_mode,
-                    **instruction_overrides,
-                },
+                app_server_policy=resume_policy,
                 model_selection=merged_selection,
             )
             if updated is not None:
@@ -3615,6 +3741,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=source)
+            sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=source)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=source)
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -3675,6 +3802,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if model_updates
             else None
         )
+        fork_policy: dict[str, Any] = {
+            "approval_policy": approval_policy,
+            "sandbox_mode": sandbox_mode,
+            **instruction_overrides,
+        }
+        if sandbox_policy is not None:
+            fork_policy["sandbox_policy"] = sandbox_policy
         cloned = await to_thread_cancel_safe(
             self.repository.clone_conversation,
             tid,
@@ -3684,11 +3818,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             clear_compaction=clear_compaction,
             cwd_override=raw_cwd or None,
             permission_mode_override=mode,
-            app_server_policy_override={
-                "approval_policy": approval_policy,
-                "sandbox_mode": sandbox_mode,
-                **instruction_overrides,
-            },
+            app_server_policy_override=fork_policy,
             model_selection_override=merged_selection,
         )
         if cloned is None:
@@ -5217,6 +5347,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             _parse_turn_input(params.get("input"), cwd=turn_cwd)
             resolve_thread_policy(params, existing_record=record)
+            resolve_thread_sandbox_policy(params, existing_record=record)
             resolve_model_override_params(params)
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -6251,6 +6382,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
+            sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -6268,12 +6400,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if isinstance(updated.context_snapshot.get("app_server_policy"), Mapping)
             else {}
         )
-        updated.context_snapshot["app_server_policy"] = {
+        next_policy = {
             **existing_policy,
             "approval_policy": approval_policy,
             "sandbox_mode": sandbox_mode,
             **instruction_overrides,
         }
+        if sandbox_policy is not None:
+            next_policy["sandbox_policy"] = sandbox_policy
+        elif "sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "":
+            next_policy.pop("sandbox_policy", None)
+        updated.context_snapshot["app_server_policy"] = next_policy
 
         existing_settings = (
             copy.deepcopy(dict(updated.context_snapshot.get("app_server_settings") or {}))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -556,6 +557,98 @@ def sanitized_git_env(cwd: str | Path | None = None) -> dict[str, str]:
         env["GIT_CEILING_DIRECTORIES"] = str(Path.home())
     except OSError:
         pass
+    return env
+
+
+def worktree_safe_git_prefix() -> tuple[str, ...]:
+    """Git CLI flags that disable untrusted repo hooks, fsmonitor, attributes, and bare auto-discovery."""
+    hooks_path = "NUL" if sys.platform == "win32" else "/dev/null"
+    return (
+        "git",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={hooks_path}",
+        "-c",
+        "core.fsmonitor=",
+        "-c",
+        "attr.tree=",
+        "-c",
+        "core.attributesFile=",
+        "-c",
+        "submodule.recurse=false",
+    )
+
+
+def _git_config_param_entry(key: str, value: str) -> str:
+    escaped_key = key.replace("'", "'\\''")
+    escaped_value = value.replace("'", "'\\''")
+    return f"'{escaped_key}={escaped_value}'"
+
+
+def _configured_git_filter_names(cwd: str | Path | None) -> tuple[str, ...]:
+    if not cwd:
+        return ()
+    repo_dir = Path(cwd)
+    if not repo_dir.exists():
+        return ()
+    env = sanitized_git_env(repo_dir)
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        completed = subprocess.run(
+            [*worktree_safe_git_prefix(), "config", "--name-only", "--get-regexp", r"^filter\."],
+            cwd=str(repo_dir),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if completed.returncode != 0 or not completed.stdout:
+        return ()
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw_line in completed.stdout.splitlines():
+        line = raw_line.strip()
+        if not line.lower().startswith("filter."):
+            continue
+        rest = line[len("filter.") :]
+        filter_name, sep, _ = rest.rpartition(".")
+        if not sep or not filter_name:
+            continue
+        if filter_name not in seen:
+            seen.add(filter_name)
+            names.append(filter_name)
+    return tuple(names)
+
+
+def worktree_safe_git_env(
+    cwd: str | Path | None = None,
+    *,
+    disable_filters: bool = False,
+) -> dict[str, str]:
+    """Return hardened Git subprocess env for worktree creation and checkout."""
+    env = sanitized_git_env(cwd)
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if disable_filters:
+        filter_names = _configured_git_filter_names(cwd)
+        if filter_names:
+            entries: list[str] = []
+            for name in filter_names:
+                entries.append(_git_config_param_entry(f"filter.{name}.process", ""))
+                entries.append(_git_config_param_entry(f"filter.{name}.clean", ""))
+                entries.append(_git_config_param_entry(f"filter.{name}.smudge", ""))
+                entries.append(_git_config_param_entry(f"filter.{name}.required", "false"))
+            existing = env.get("GIT_CONFIG_PARAMETERS", "").strip()
+            combined = " ".join(part for part in (existing, " ".join(entries)) if part)
+            if combined:
+                env["GIT_CONFIG_PARAMETERS"] = combined
     return env
 
 

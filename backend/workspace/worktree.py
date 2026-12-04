@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import sanitized_git_env, worktree_safe_git_env, worktree_safe_git_prefix
 from backend.workspace.worktree_snapshot_git import IN_PROGRESS_GIT_STATE, RAW_ATTRIBUTES, index_entries, object_alternate, recovery_mode
 
 if TYPE_CHECKING:
@@ -122,12 +122,41 @@ class WorktreeManager:
 
         logger.info(f"Initialized worktree manager for {repo_root}")
 
-    def _run_git(self, *args: Any, index_file: Path | None = None, **kwargs: Any) -> Any:
+    def _run_git(
+        self,
+        *args: Any,
+        index_file: Path | None = None,
+        disable_filters: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        call_args = list(args)
+        if call_args and isinstance(call_args[0], (list, tuple)) and call_args[0] and call_args[0][0] == "git":
+            raw_cmd = list(call_args[0])
+            if "core.hooksPath=/dev/null" not in raw_cmd and "core.hooksPath=NUL" not in raw_cmd:
+                call_args[0] = [*worktree_safe_git_prefix(), *raw_cmd[1:]]
+        cwd_arg = kwargs.get("cwd") or self.repo_root
+        env = kwargs.get("env")
+        if env is None:
+            kwargs["env"] = worktree_safe_git_env(cwd_arg, disable_filters=disable_filters)
+        else:
+            hardened = dict(env)
+            hardened.setdefault("GIT_LFS_SKIP_SMUDGE", "1")
+            hardened.setdefault("GIT_TERMINAL_PROMPT", "0")
+            if disable_filters:
+                extra_env = worktree_safe_git_env(cwd_arg, disable_filters=True)
+                if "GIT_CONFIG_PARAMETERS" in extra_env:
+                    existing_params = hardened.get("GIT_CONFIG_PARAMETERS", "").strip()
+                    hardened["GIT_CONFIG_PARAMETERS"] = (
+                        f"{existing_params} {extra_env['GIT_CONFIG_PARAMETERS']}".strip()
+                        if existing_params
+                        else extra_env["GIT_CONFIG_PARAMETERS"]
+                    )
+            kwargs["env"] = hardened
         if self._git_runner is not None:
-            return self._git_runner(*args, index_file=index_file, **kwargs)
+            return self._git_runner(*call_args, index_file=index_file, **kwargs)
         # Desktop stdin belongs to the parent-lifetime watcher. Git control
         # commands have no interactive input and must not inherit that pipe.
-        return subprocess.run(*args, stdin=subprocess.DEVNULL, **kwargs)
+        return subprocess.run(*call_args, stdin=subprocess.DEVNULL, **kwargs)
 
     def list_worktrees(self) -> list[WorktreeInfo]:
         """
@@ -208,6 +237,8 @@ class WorktreeManager:
 
         cmd = ["git", "worktree", "add"]
 
+        if not checkout:
+            cmd.append("--no-checkout")
         if new_branch and branch:
             cmd.extend(["-b", branch])
 
@@ -217,8 +248,6 @@ class WorktreeManager:
             cmd.append(branch)
         elif commit:
             cmd.append(commit)
-        if not checkout:
-            cmd.append("--no-checkout")
 
         try:
             from backend.services.worktree_settings_service import refresh_worktree_upstream
@@ -226,7 +255,8 @@ class WorktreeManager:
             result = self._run_git(
                 cmd,
                 cwd=self.repo_root,
-                env=sanitized_git_env(),
+                env=worktree_safe_git_env(self.repo_root, disable_filters=True),
+                disable_filters=True,
                 capture_output=True,
                 text=True, encoding="utf-8",
                 check=True,

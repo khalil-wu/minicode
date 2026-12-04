@@ -63,6 +63,7 @@ class ActiveTurn:
     accepting_steer: bool = True
     termination_reason: str = ""
     cwd: Path | None = None
+    session: JsonRpcSession | None = None
     interrupt_dispatched: bool = False
     finalizing: bool = False
 
@@ -109,19 +110,96 @@ def _resolve_tool_result_visibility(
 
 def normalize_sandbox_mode(raw: Any) -> str:
     """Normalize Codex v2 sandbox string/object tokens to canonical sandbox modes."""
+    mode, _ = normalize_sandbox_policy(raw)
+    return mode
+
+
+def normalize_sandbox_policy(raw: Any) -> tuple[str, dict[str, Any] | None]:
+    """Validate and normalize Codex v2 sandboxPolicy object or string into `(mode, structured_policy)`."""
     if raw is None or raw == "":
-        return ""
-    if isinstance(raw, dict):
-        raw = raw.get("type") if raw.get("type") is not None else raw.get("mode")
-        if raw is None or raw == "":
+        return "", None
+    structured: dict[str, Any] | None = None
+    raw_mode = raw
+    if isinstance(raw, Mapping):
+        raw_mode = raw.get("type") if raw.get("type") is not None else raw.get("mode")
+        if raw_mode is None or raw_mode == "":
             raise ValueError("sandboxPolicy object must define 'type'")
-    if not isinstance(raw, str):
-        raise ValueError(f"Unsupported sandbox mode: {raw!r}")
-    token = raw.strip().lower().replace("_", "-")
+    if not isinstance(raw_mode, str):
+        raise ValueError(f"Unsupported sandbox mode: {raw_mode!r}")
+    token = raw_mode.strip().lower().replace("_", "-")
     normalized = _SANDBOX_ALIASES.get(token)
     if normalized is None:
-        raise ValueError(f"Unsupported sandbox mode: {raw!r}")
-    return normalized
+        raise ValueError(f"Unsupported sandbox mode: {raw_mode!r}")
+    if isinstance(raw, Mapping):
+        structured = {"mode": normalized}
+        raw_type = str(raw.get("type") or "").strip()
+        if raw_type:
+            structured["type"] = raw_type
+        if normalized == "workspace-write":
+            raw_roots = raw.get("writableRoots") if "writableRoots" in raw else raw.get("writable_roots")
+            if raw_roots is not None:
+                if not isinstance(raw_roots, list) or not all(isinstance(item, str) and item.strip() for item in raw_roots):
+                    raise ValueError("sandboxPolicy.writableRoots must be an array of non-empty strings")
+                structured["writable_roots"] = [item.strip() for item in raw_roots]
+            for camel, snake in (
+                ("networkAccess", "network_access"),
+                ("excludeTmpdirEnvVar", "exclude_tmpdir_env_var"),
+                ("excludeSlashTmp", "exclude_slash_tmp"),
+            ):
+                if camel in raw or snake in raw:
+                    val = raw[camel] if camel in raw else raw[snake]
+                    if val is not None:
+                        if not isinstance(val, bool):
+                            raise ValueError(f"sandboxPolicy.{camel} must be a boolean")
+                        structured[snake] = val
+            raw_ro = raw.get("readOnlyAccess") if "readOnlyAccess" in raw else raw.get("read_only_access")
+            if raw_ro is not None:
+                structured["read_only_access"] = copy.deepcopy(raw_ro)
+        elif normalized == "read-only":
+            if "networkAccess" in raw or "network_access" in raw:
+                val = raw["networkAccess"] if "networkAccess" in raw else raw["network_access"]
+                if val is not None:
+                    if not isinstance(val, bool):
+                        raise ValueError("sandboxPolicy.networkAccess must be a boolean for readOnly")
+                    structured["network_access"] = val
+            raw_ro = (
+                raw.get("access")
+                if "access" in raw
+                else (raw.get("readOnlyAccess") if "readOnlyAccess" in raw else raw.get("read_only_access"))
+            )
+            if raw_ro is not None:
+                structured["read_only_access"] = copy.deepcopy(raw_ro)
+        elif normalized == "external-sandbox":
+            if "networkAccess" in raw or "network_access" in raw:
+                val = raw["networkAccess"] if "networkAccess" in raw else raw["network_access"]
+                if val is not None:
+                    if isinstance(val, bool):
+                        structured["network_access"] = "enabled" if val else "restricted"
+                    elif isinstance(val, str) and val.strip().lower() in {"enabled", "restricted"}:
+                        structured["network_access"] = val.strip().lower()
+                    else:
+                        raise ValueError("sandboxPolicy.networkAccess must be 'enabled' or 'restricted'")
+    return normalized, structured
+
+
+def resolve_thread_sandbox_policy(
+    params: dict[str, Any] | None = None,
+    *,
+    existing_record: Any | None = None,
+) -> dict[str, Any] | None:
+    """Resolve and validate structured sandboxPolicy override from params or persisted policy."""
+    params = params or {}
+    if "sandboxPolicy" in params and params["sandboxPolicy"] is not None:
+        _, structured = normalize_sandbox_policy(params["sandboxPolicy"])
+        return structured
+    if "sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "":
+        _, structured = normalize_sandbox_policy(params["sandbox"])
+        return structured
+    snapshot = getattr(existing_record, "context_snapshot", None) if existing_record is not None else None
+    stored = snapshot.get("app_server_policy") if isinstance(snapshot, Mapping) else None
+    if isinstance(stored, Mapping) and isinstance(stored.get("sandbox_policy"), Mapping):
+        return copy.deepcopy(dict(stored["sandbox_policy"]))
+    return None
 
 
 def normalize_approval_policy(raw: Any) -> str | dict[str, Any]:
@@ -293,10 +371,15 @@ def build_thread_permission_context(
         params,
         existing_record=record,
     )
+    sandbox_policy_override = resolve_thread_sandbox_policy(
+        params,
+        existing_record=record,
+    )
     context = permission_checker.build_context(
         mode=mode,
         approval_policy=approval_policy,
         sandbox_mode=sandbox_mode,
+        sandbox_policy_override=sandbox_policy_override,
     )
     return replace(context, conversation_id=thread_id, workspace_root=cwd)
 
@@ -830,11 +913,70 @@ def _format_turn_input(raw_input: Any) -> tuple[str, list[dict[str, Any]]]:
     return prompt, attachments
 
 
+def _parse_mcp_tool_identity(tool_name: str, args: Mapping[str, Any]) -> tuple[str, str]:
+    server_name = str(args.get("mcp_server") or args.get("server_name") or args.get("serverName") or "").strip()
+    leaf_name = str(args.get("mcp_tool_name") or args.get("mcp_tool") or "").strip()
+    if tool_name.startswith("mcp__"):
+        parts = tool_name.split("__", 2)
+        if len(parts) >= 3:
+            if not server_name:
+                server_name = parts[1]
+            if not leaf_name:
+                leaf_name = parts[2]
+        elif len(parts) == 2 and not leaf_name:
+            leaf_name = parts[1]
+    return server_name or "mcp", leaf_name or tool_name
+
+
 def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]:
     if not isinstance(response, dict):
         return {"action": "reject"}
     if method == "item/tool/requestUserInput":
         return {"action": "approve", "answers": dict(response.get("answers") or {})}
+    if method == "mcpServer/elicitation/request":
+        action = str(response.get("action") or "").strip().lower()
+        if action == "accept":
+            result: dict[str, Any] = {"action": "approve"}
+            content = response.get("content")
+            if content is not None:
+                result["content"] = content
+            meta = response.get("_meta") if isinstance(response.get("_meta"), Mapping) else {}
+            content_map = content if isinstance(content, Mapping) else {}
+            remember_token = str(
+                meta.get("persist")
+                or meta.get("remember")
+                or content_map.get("persist")
+                or content_map.get("remember")
+                or response.get("persist")
+                or ""
+            ).strip().lower()
+            remember_session = (
+                response.get("remember_for_session") is True
+                or response.get("rememberForSession") is True
+                or meta.get("remember_for_session") is True
+                or meta.get("rememberForSession") is True
+                or content_map.get("remember_for_session") is True
+                or content_map.get("rememberForSession") is True
+                or remember_token in {"session", "accept_for_session", "acceptforsession"}
+            )
+            remember_future = (
+                response.get("remember_for_future") is True
+                or response.get("rememberForFuture") is True
+                or meta.get("remember_for_future") is True
+                or meta.get("rememberForFuture") is True
+                or content_map.get("remember_for_future") is True
+                or content_map.get("rememberForFuture") is True
+                or remember_token in {"always", "future", "forever", "persistent", "permanent"}
+            )
+            if remember_session:
+                result["remember_for_session"] = True
+            if remember_future:
+                result["remember_for_future"] = True
+                result["remember_for_session"] = True
+            return result
+        if action == "cancel":
+            return {"action": "reject", "abort_turn": True}
+        return {"action": "reject"}
     if method == "item/permissions/requestApproval":
         perms = response.get("permissions")
         if isinstance(perms, dict) and perms:
@@ -853,7 +995,44 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
                 result["strict_auto_review"] = strict
             return result
         return {"action": "reject"}
-    decision = str(response.get("decision") or "").strip()
+    raw_decision = response.get("decision")
+    if isinstance(raw_decision, Mapping):
+        if "acceptWithExecpolicyAmendment" in raw_decision or "accept_with_execpolicy_amendment" in raw_decision:
+            inner = raw_decision.get("acceptWithExecpolicyAmendment")
+            if inner is None:
+                inner = raw_decision.get("accept_with_execpolicy_amendment")
+            amendment = (
+                inner.get("execpolicy_amendment")
+                if isinstance(inner, Mapping) and "execpolicy_amendment" in inner
+                else (
+                    inner.get("execpolicyAmendment")
+                    if isinstance(inner, Mapping) and "execpolicyAmendment" in inner
+                    else inner
+                )
+            )
+            return {
+                "action": "approve",
+                "execpolicy_amendment": amendment,
+            }
+        if "applyNetworkPolicyAmendment" in raw_decision or "apply_network_policy_amendment" in raw_decision:
+            inner = raw_decision.get("applyNetworkPolicyAmendment")
+            if inner is None:
+                inner = raw_decision.get("apply_network_policy_amendment")
+            amendment = (
+                inner.get("network_policy_amendment")
+                if isinstance(inner, Mapping) and "network_policy_amendment" in inner
+                else (
+                    inner.get("networkPolicyAmendment")
+                    if isinstance(inner, Mapping) and "networkPolicyAmendment" in inner
+                    else inner
+                )
+            )
+            return {
+                "action": "approve",
+                "network_policy_amendment": amendment,
+            }
+        return {"action": "reject"}
+    decision = str(raw_decision or "").strip()
     if decision in {"accept", "acceptForSession"}:
         return {
             "action": "approve",
@@ -862,8 +1041,19 @@ def _approval_decision_to_minicode(method: str, response: Any) -> dict[str, Any]
     if decision == "acceptWithExecpolicyAmendment":
         return {
             "action": "approve",
-            "execpolicy_amendment": response.get("execpolicy_amendment"),
+            "execpolicy_amendment": response.get("execpolicy_amendment")
+            if "execpolicy_amendment" in response
+            else response.get("execpolicyAmendment"),
         }
+    if decision == "applyNetworkPolicyAmendment":
+        return {
+            "action": "approve",
+            "network_policy_amendment": response.get("network_policy_amendment")
+            if "network_policy_amendment" in response
+            else response.get("networkPolicyAmendment"),
+        }
+    if decision == "cancel":
+        return {"action": "reject", "abort_turn": True}
     return {"action": "reject"}
 
 
@@ -874,21 +1064,34 @@ def _minicode_approval_to_codex_request(
     tool_name: str,
     args: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
+    raw_started = args.get("started_at_ms")
+    started_at_ms = (
+        int(raw_started)
+        if raw_started is not None and not isinstance(raw_started, bool)
+        else int(time.time() * 1000)
+    )
     if tool_name == "request_user_input":
+        raw_blocking = args.get("isBlocking") if "isBlocking" in args else args.get("is_blocking")
+        is_blocking = True if raw_blocking is None else bool(raw_blocking)
         return "item/tool/requestUserInput", {
             "threadId": thread_id,
             "turnId": turn_id,
             "itemId": request_id,
             "questions": list(args.get("questions") or []),
+            "isBlocking": is_blocking,
         }
     if tool_name in {"apply_patch", "write_file", "edit_file", "file_change"}:
-        return "item/fileChange/requestApproval", {
+        payload: dict[str, Any] = {
             "threadId": thread_id,
             "turnId": turn_id,
             "itemId": request_id,
-            "reason": args.get("reason") or "",
-            "changes": args.get("changes") or args.get("files") or [],
+            "startedAtMs": started_at_ms,
+            "reason": str(args.get("reason") or "") or None,
+            "grantRoot": str(args["grant_root"]) if args.get("grant_root") else (
+                str(args["grantRoot"]) if args.get("grantRoot") else None
+            ),
         }
+        return "item/fileChange/requestApproval", payload
     if tool_name == "request_permissions":
         payload: dict[str, Any] = {
             "threadId": thread_id,
@@ -896,15 +1099,35 @@ def _minicode_approval_to_codex_request(
             "itemId": request_id,
             "reason": args.get("reason") or "",
             "permissions": args.get("permissions") or {},
+            "startedAtMs": started_at_ms,
         }
         if args.get("cwd"):
             payload["cwd"] = str(args["cwd"])
         if args.get("environment_id"):
             payload["environmentId"] = str(args["environment_id"])
-        started_at_ms = args.get("started_at_ms")
-        if started_at_ms is not None and not isinstance(started_at_ms, bool):
-            payload["startedAtMs"] = int(started_at_ms)
         return "item/permissions/requestApproval", payload
+    if tool_name.startswith("mcp__") or args.get("mcp_server") or args.get("server_name"):
+        server_name, leaf_tool = _parse_mcp_tool_identity(tool_name, args)
+        reason = str(args.get("reason") or f"Allow MCP tool '{leaf_tool}' on server '{server_name}'?").strip()
+        requested_schema = args.get("requested_schema")
+        if not isinstance(requested_schema, Mapping):
+            requested_schema = {"type": "object", "properties": {}}
+        meta: dict[str, Any] = {
+            "codex_approval_kind": "mcp_tool_call",
+            "tool_name": leaf_tool,
+            "tool_call_id": request_id,
+        }
+        if isinstance(args.get("_meta"), Mapping):
+            meta = {**dict(args["_meta"]), **meta}
+        return "mcpServer/elicitation/request", {
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "serverName": server_name,
+            "mode": "form",
+            "message": reason,
+            "requestedSchema": copy.deepcopy(dict(requested_schema)),
+            "_meta": meta,
+        }
     raw_command = args.get("display_command") if args.get("display_command") is not None else args.get("command")
     if isinstance(raw_command, list):
         command_str = " ".join(str(part) for part in raw_command)
@@ -914,15 +1137,246 @@ def _minicode_approval_to_codex_request(
         "threadId": thread_id,
         "turnId": turn_id,
         "itemId": request_id,
+        "startedAtMs": started_at_ms,
         "command": command_str,
         "cwd": str(args.get("cwd") or ""),
         "reason": str(args.get("reason") or ""),
     }
     if args.get("proposed_execpolicy_amendment") is not None:
         payload["proposedExecpolicyAmendment"] = args["proposed_execpolicy_amendment"]
+    if args.get("proposed_network_policy_amendments") is not None:
+        payload["proposedNetworkPolicyAmendments"] = args["proposed_network_policy_amendments"]
     if args.get("available_decisions") is not None:
         payload["availableDecisions"] = args["available_decisions"]
     return "item/commandExecution/requestApproval", payload
+
+
+def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
+    """Validate Codex v2 thread/start dynamicTools declarations."""
+    if raw_tools is None:
+        return []
+    if not isinstance(raw_tools, list):
+        raise ValueError("dynamicTools must be an array")
+    normalized: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for entry in raw_tools:
+        if not isinstance(entry, Mapping):
+            raise ValueError("Each dynamicTools entry must be an object")
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            raise ValueError("Each dynamicTools entry must define a non-empty name")
+        namespace = str(entry.get("namespace") or "").strip() or None
+        full_key = f"{namespace}__{name}" if namespace else name
+        if full_key in seen_names:
+            raise ValueError(f"Duplicate dynamic tool declaration: {full_key}")
+        seen_names.add(full_key)
+        description = str(entry.get("description") or "")
+        input_schema = entry.get("inputSchema") if "inputSchema" in entry else entry.get("input_schema")
+        if input_schema is None:
+            input_schema = {"type": "object", "properties": {}}
+        if not isinstance(input_schema, Mapping):
+            raise ValueError(f"dynamicTools[{name}].inputSchema must be a JSON Schema object")
+        spec_entry: dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "inputSchema": copy.deepcopy(dict(input_schema)),
+        }
+        if namespace is not None:
+            spec_entry["namespace"] = namespace
+        normalized.append(spec_entry)
+    return normalized
+
+
+def _normalize_turn_diff_updated_payload(
+    event_data: Mapping[str, Any],
+    *,
+    thread_id: str,
+    turn_id: str,
+) -> dict[str, Any] | None:
+    event_tid = str(event_data.get("thread_id") or event_data.get("threadId") or "").strip()
+    if event_tid and event_tid != thread_id:
+        return None
+    diff = event_data.get("diff")
+    if not isinstance(diff, str):
+        return None
+    return {
+        "threadId": thread_id,
+        "turnId": turn_id,
+        "diff": diff,
+    }
+
+
+def _build_token_usage_breakdown(usage: Mapping[str, Any] | None) -> dict[str, int]:
+    data = usage if isinstance(usage, Mapping) else {}
+    input_tokens = int(data.get("inputTokens") if "inputTokens" in data else (data.get("input_tokens") or 0))
+    cached_input_tokens = int(
+        data.get("cachedInputTokens")
+        if "cachedInputTokens" in data
+        else (data.get("cache_read_input_tokens") or data.get("cached_input_tokens") or 0)
+    )
+    cache_write_input_tokens = int(
+        data.get("cacheWriteInputTokens")
+        if "cacheWriteInputTokens" in data
+        else (data.get("cache_creation_input_tokens") or data.get("cache_write_input_tokens") or 0)
+    )
+    output_tokens = int(data.get("outputTokens") if "outputTokens" in data else (data.get("output_tokens") or 0))
+    reasoning_output_tokens = int(
+        data.get("reasoningOutputTokens")
+        if "reasoningOutputTokens" in data
+        else (data.get("reasoning_output_tokens") or data.get("reasoning_tokens") or 0)
+    )
+    raw_total = data.get("totalTokens") if "totalTokens" in data else data.get("total_tokens")
+    total_tokens = int(raw_total) if raw_total is not None else (input_tokens + output_tokens)
+    return {
+        "totalTokens": total_tokens,
+        "inputTokens": input_tokens,
+        "cachedInputTokens": cached_input_tokens,
+        "cacheWriteInputTokens": cache_write_input_tokens,
+        "outputTokens": output_tokens,
+        "reasoningOutputTokens": reasoning_output_tokens,
+    }
+
+
+def _accumulate_token_usage(
+    prior: Mapping[str, Any] | None,
+    delta: Mapping[str, int],
+) -> dict[str, int]:
+    base = _build_token_usage_breakdown(prior)
+    return {
+        key: int(base.get(key, 0)) + int(delta.get(key, 0))
+        for key in (
+            "totalTokens",
+            "inputTokens",
+            "cachedInputTokens",
+            "cacheWriteInputTokens",
+            "outputTokens",
+            "reasoningOutputTokens",
+        )
+    }
+
+
+def _create_app_server_dynamic_tool(
+    spec: Mapping[str, Any],
+    *,
+    session: JsonRpcSession,
+    thread_id: str,
+    turn_id: str,
+    active_turn: ActiveTurn,
+    safe_notify: Callable[[str, dict[str, Any]], Any],
+) -> Any:
+    from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
+    from backend.tools.contracts import ToolSpec
+
+    raw_name = str(spec["name"])
+    namespace = str(spec.get("namespace") or "").strip() or None
+    reg_name = f"{namespace}__{raw_name}" if namespace else raw_name
+    tool_description = str(spec.get("description") or "")
+    input_schema = copy.deepcopy(dict(spec.get("inputSchema") or {"type": "object", "properties": {}}))
+
+    class _DynamicClientTool(BaseTool):
+        name = reg_name
+        description = tool_description
+        permission = PermissionLevel.AUTO
+        read_only = False
+
+        def get_spec(self) -> ToolSpec:
+            return ToolSpec(
+                name=self.name,
+                exposure="core",
+                toolset="extension",
+                namespace=namespace or "",
+            )
+
+        def get_schema(self) -> ToolSchema:
+            return ToolSchema(
+                name=self.name,
+                description=self.description,
+                parameters=input_schema,
+                namespace=namespace or "",
+                namespace_tool_name=raw_name if namespace else "",
+            )
+
+        async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
+            if active_turn.cancel_event.is_set():
+                return ToolResult("Dynamic tool call cancelled.", is_error=True, status="cancelled")
+            call_id = str(getattr(context, "tool_call_id", "") or f"dyn_{uuid.uuid4().hex[:12]}")
+            req_params: dict[str, Any] = {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "callId": call_id,
+                "namespace": namespace,
+                "tool": raw_name,
+                "arguments": copy.deepcopy(args or {}),
+            }
+            next_req_id = getattr(session, "next_request_id", None)
+            if callable(next_req_id):
+                rpc_request_id = str(next_req_id())
+                req_coro = session.send_request("item/tool/call", req_params, request_id=rpc_request_id)
+            else:
+                rpc_request_id = call_id
+                req_coro = session.send_request("item/tool/call", req_params)
+            req_task = asyncio.create_task(req_coro)
+            cancel_task = asyncio.create_task(active_turn.cancel_event.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {req_task, cancel_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if cancel_task in done and req_task not in done:
+                    req_task.cancel()
+                    await asyncio.gather(req_task, return_exceptions=True)
+                    return ToolResult("Dynamic tool call cancelled.", is_error=True, status="cancelled")
+                response = req_task.result()
+            except asyncio.CancelledError:
+                req_task.cancel()
+                await asyncio.gather(req_task, return_exceptions=True)
+                raise
+            except Exception as exc:
+                return ToolResult(f"Dynamic tool call failed: {exc}", is_error=True, status="failed")
+            finally:
+                if not cancel_task.done():
+                    cancel_task.cancel()
+                    await asyncio.gather(cancel_task, return_exceptions=True)
+                await safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
+
+            if not isinstance(response, Mapping):
+                return ToolResult("Dynamic tool returned invalid response.", is_error=True, status="failed")
+            success = bool(response.get("success", False))
+            raw_items = response.get("contentItems")
+            if raw_items is None:
+                raw_items = response.get("content_items")
+            items = list(raw_items) if isinstance(raw_items, list) else []
+            text_parts: list[str] = []
+            images: list[dict[str, Any]] = []
+            audios: list[dict[str, Any]] = []
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                itype = str(item.get("type") or "")
+                if itype in {"inputText", "input_text", "text"}:
+                    text_parts.append(str(item.get("text") or ""))
+                elif itype in {"inputImage", "input_image"}:
+                    url = str(item.get("imageUrl") or item.get("image_url") or "")
+                    if url.startswith("data:") and "," in url:
+                        meta_part, b64 = url[5:].split(",", 1)
+                        media_type = meta_part.split(";", 1)[0].lower() or "image/png"
+                        images.append({"media_type": media_type, "data": b64})
+                elif itype in {"inputAudio", "input_audio"}:
+                    url = str(item.get("audioUrl") or item.get("audio_url") or "")
+                    if url.startswith("data:") and "," in url:
+                        meta_part, b64 = url[5:].split(",", 1)
+                        media_type = meta_part.split(";", 1)[0].lower() or "audio/wav"
+                        audios.append({"media_type": media_type, "data": b64})
+            content = "\n".join(text_parts) if text_parts else ("" if success else "Dynamic tool call failed.")
+            return ToolResult(
+                content=content,
+                images=images,
+                audios=audios,
+                is_error=not success,
+                status="success" if success else "failed",
+            )
+
+    return _DynamicClientTool()
 
 
 def _pop_steer_mirror(queue: list[str], text: str) -> None:
@@ -1091,7 +1545,10 @@ async def run_thread_turn(
     completed_emitted = False
     last_notified_goal_key: tuple[Any, ...] | None = None
     emitted_plan_event_ids: set[int] = set()
+    emitted_diff_event_ids: set[int] = set()
     turn_compaction_checkpoints: list[dict[str, Any]] = []
+    thread_total_usage: dict[str, int] | None = None
+    active_turn.session = session
 
     started_messages: set[str] = set()
     completed_messages: set[str] = set()
@@ -1244,6 +1701,8 @@ async def run_thread_turn(
                                 ]
                                 merged_cps.append(copy.deepcopy(cp))
                             exported["app_server_compaction_checkpoints"] = merged_cps[-20:]
+                        if thread_total_usage is not None:
+                            exported["app_server_token_usage"] = copy.deepcopy(thread_total_usage)
                         await to_thread_cancel_safe(repo.save_context_snapshot, thread_id, exported)
                 except Exception:
                     pass
@@ -1368,6 +1827,26 @@ async def run_thread_turn(
             llm_provider=llm_adapter,
             mcp_manager=service.mcp_manager,
         )
+        raw_snap_for_init = getattr(record, "context_snapshot", None)
+        if isinstance(raw_snap_for_init, Mapping):
+            raw_prior_usage = raw_snap_for_init.get("app_server_token_usage")
+            if isinstance(raw_prior_usage, Mapping):
+                thread_total_usage = _build_token_usage_breakdown(raw_prior_usage)
+            raw_dynamic_tools = raw_snap_for_init.get("app_server_dynamic_tools")
+            if isinstance(raw_dynamic_tools, list):
+                for dyn_spec in raw_dynamic_tools:
+                    if not isinstance(dyn_spec, Mapping):
+                        continue
+                    dyn_tool = _create_app_server_dynamic_tool(
+                        dyn_spec,
+                        session=session,
+                        thread_id=thread_id,
+                        turn_id=turn_id,
+                        active_turn=active_turn,
+                        safe_notify=_safe_notify,
+                    )
+                    if tool_registry.get_tool(dyn_tool.name) is None:
+                        tool_registry.register(dyn_tool)
         permission_checker = PermissionChecker(config.permissions, cwd)
         permission_context = build_thread_permission_context(
             record,
@@ -1376,6 +1855,29 @@ async def run_thread_turn(
             cwd=cwd,
             thread_id=thread_id,
         )
+        if "sandboxPolicy" in params and params["sandboxPolicy"] is not None:
+            resolved_mode, resolved_approval, resolved_sandbox = resolve_thread_policy(
+                params,
+                existing_record=record,
+            )
+            resolved_sandbox_policy = resolve_thread_sandbox_policy(
+                params,
+                existing_record=record,
+            )
+            if not isinstance(record.context_snapshot, dict):
+                record.context_snapshot = {}
+            existing_app_policy = (
+                dict(record.context_snapshot.get("app_server_policy") or {})
+                if isinstance(record.context_snapshot.get("app_server_policy"), Mapping)
+                else {}
+            )
+            existing_app_policy["approval_policy"] = resolved_approval
+            existing_app_policy["sandbox_mode"] = resolved_sandbox
+            if resolved_sandbox_policy is not None:
+                existing_app_policy["sandbox_policy"] = copy.deepcopy(resolved_sandbox_policy)
+            record.context_snapshot["app_server_policy"] = existing_app_policy
+            record.permission_mode = resolved_mode
+            await to_thread_cancel_safe(repo.save_conversation, record)
         raw_collab = params.get("collaborationMode")
         stored_snapshot = getattr(record, "context_snapshot", None)
         stored_settings = (
@@ -1610,6 +2112,9 @@ async def run_thread_turn(
                     cancel_task.cancel()
                     await asyncio.gather(cancel_task, return_exceptions=True)
                 await _safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
+            if decision.get("abort_turn") is True:
+                active_turn.termination_reason = active_turn.termination_reason or "cancelled"
+                active_turn.cancel_event.set()
             digest = spec[1].get("request_digest")
             if digest and "request_digest" not in decision:
                 decision["request_digest"] = str(digest)
@@ -2022,19 +2527,34 @@ async def run_thread_turn(
                 "reason",
                 "request_digest",
                 "proposed_execpolicy_amendment",
+                "proposed_network_policy_amendments",
                 "available_decisions",
                 "questions",
+                "isBlocking",
+                "is_blocking",
                 "changes",
                 "files",
+                "grant_root",
+                "grantRoot",
                 "permissions",
                 "environment_id",
                 "started_at_ms",
+                "mcp_server",
+                "server_name",
+                "serverName",
+                "mcp_tool_name",
+                "mcp_tool",
+                "requested_schema",
+                "_meta",
             ):
                 if key not in data or data[key] is None:
                     continue
                 if key == "permissions":
                     if isinstance(data[key], Mapping) and data[key]:
                         merged_spec[key] = dict(data[key])
+                elif key in {"isBlocking", "is_blocking"}:
+                    if isinstance(data[key], bool):
+                        merged_spec[key] = data[key]
                 elif key == "started_at_ms":
                     if not isinstance(data[key], bool):
                         merged_spec[key] = data[key]
@@ -2063,6 +2583,22 @@ async def run_thread_turn(
             emitted_plan_event_ids.add(event_identity)
             await session.notify("turn/plan/updated", payload)
 
+        async def _notify_turn_diff_updated(event_data: Mapping[str, Any]) -> None:
+            if completed_emitted or active_turn.termination_reason == "deleted" or active_turn.cancel_event.is_set():
+                return
+            event_identity = id(event_data)
+            if event_identity in emitted_diff_event_ids:
+                return
+            payload = _normalize_turn_diff_updated_payload(
+                event_data,
+                thread_id=thread_id,
+                turn_id=turn_id,
+            )
+            if payload is None:
+                return
+            emitted_diff_event_ids.add(event_identity)
+            await session.notify("turn/diff/updated", payload)
+
         async def _on_runtime_emit(event_type: str, event_data: Mapping[str, Any]) -> None:
             if not isinstance(event_data, Mapping):
                 return
@@ -2071,6 +2607,9 @@ async def run_thread_turn(
                 return
             if event_type == "turn.plan.updated":
                 await _notify_turn_plan_updated(event_data)
+                return
+            if event_type == "turn.diff.updated":
+                await _notify_turn_diff_updated(event_data)
                 return
             if event_type == "goal.updated":
                 raw_goal = event_data.get("goal")
@@ -2428,11 +2967,7 @@ async def run_thread_turn(
                         })
                     await _persist_turn_progress("in_progress")
                 elif etype == "turn.diff.updated":
-                    await session.notify("turn/diff/updated", {
-                        "threadId": thread_id,
-                        "turnId": turn_id,
-                        **data,
-                    })
+                    await _notify_turn_diff_updated(data)
                 elif etype == "turn.plan.updated":
                     await _notify_turn_plan_updated(data)
                 elif etype == "goal.updated":
@@ -2448,15 +2983,24 @@ async def run_thread_turn(
                 elif etype == "done":
                     usage = data.get("usage")
                     if isinstance(usage, dict):
+                        last_breakdown = _build_token_usage_breakdown(usage)
+                        thread_total_usage = _accumulate_token_usage(thread_total_usage, last_breakdown)
+                        model_ctx_window: int | None = None
+                        live_cb_for_window = getattr(sdk_session, "context_builder", None) if sdk_session is not None else context_builder
+                        cw_cfg = getattr(live_cb_for_window, "context_window_config", None)
+                        if cw_cfg is not None and getattr(cw_cfg, "model_context_window", None):
+                            model_ctx_window = int(cw_cfg.model_context_window)
+                        elif getattr(live_cb_for_window, "token_budget", None) is not None and getattr(live_cb_for_window.token_budget, "total", None):
+                            model_ctx_window = int(live_cb_for_window.token_budget.total)
+                        elif getattr(model_execution, "model_info", None) is not None and getattr(model_execution.model_info, "context_window", None):
+                            model_ctx_window = int(model_execution.model_info.context_window)
                         await session.notify("thread/tokenUsage/updated", {
                             "threadId": thread_id,
                             "turnId": turn_id,
                             "tokenUsage": {
-                                "last": {
-                                    "inputTokens": int(usage.get("input_tokens") or 0),
-                                    "outputTokens": int(usage.get("output_tokens") or 0),
-                                    "cachedInputTokens": int(usage.get("cache_read_input_tokens") or 0),
-                                }
+                                "total": copy.deepcopy(thread_total_usage),
+                                "last": last_breakdown,
+                                "modelContextWindow": model_ctx_window,
                             },
                         })
                     done_status = str(data.get("status") or "").strip().lower()

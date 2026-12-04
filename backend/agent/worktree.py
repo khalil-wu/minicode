@@ -50,12 +50,14 @@ class AgentWorktree:
     temporary_branch: str
 
 
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+def _git(cwd: Path, *args: str, disable_filters: bool = False) -> subprocess.CompletedProcess[str] | None:
+    from backend.runtime_env import worktree_safe_git_env, worktree_safe_git_prefix
+
     try:
         return subprocess.run(
-            ["git", *args],
+            [*worktree_safe_git_prefix(), *args],
             cwd=str(cwd),
-            env=sanitized_git_env(),
+            env=worktree_safe_git_env(cwd, disable_filters=disable_filters),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -123,7 +125,8 @@ def create_agent_worktree(slug: str, base: Path) -> tuple[AgentWorktree | None, 
 
     refresh_worktree_upstream(git_root)
     result = _git(
-        git_root, "worktree", "add", "-b", branch, str(worktree_path), head
+        git_root, "worktree", "add", "-b", branch, str(worktree_path), head,
+        disable_filters=True,
     )
     if result is None or result.returncode != 0:
         stderr = (result.stderr or "").strip() if result is not None else "git unavailable"
