@@ -18,16 +18,19 @@ from backend.async_cleanup import to_thread_cancel_safe
 import base64
 import hashlib
 import json
+import logging
 import math
 import os
 import time
 import asyncio
 from collections.abc import Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
+import httpx
 from filelock import AsyncFileLock, FileLock
 from mcp.client.auth import OAuthClientProvider as SDKOAuthClientProvider
 from mcp.client.auth.utils import extract_field_from_www_auth
@@ -35,6 +38,8 @@ from mcp.shared._httpx_utils import _AUTH_REDIRECT_LIMIT, next_request_within_or
 
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.security.credential_backend import load_credential_backend
+
+logger = logging.getLogger(__name__)
 
 
 class MCPTokenStoreError(RuntimeError):
@@ -409,12 +414,21 @@ class SDKTokenStorage:
 class CredentialOAuthProvider(SDKOAuthClientProvider):
     """Keep the SDK flow inside its shared credential's refresh transaction."""
 
+    # Process-wide coalesced detached refresh tasks keyed by credential lock path.
+    # Matches Codex `rmcp-client/src/oauth/refresh_transaction.rs:61-88`:
+    # once a rotating refresh token POST is dispatched, caller cancellation
+    # (`asyncio.CancelledError`) must NOT abort receiving or persisting the
+    # rotated refresh token.
+    _ACTIVE_REFRESH_TASKS: dict[tuple[int, str], asyncio.Task[bool]] = {}
+    _REFRESH_REQUEST_TIMEOUT_SECONDS: float = 45.0
+
     def __init__(
         self,
         *args: Any,
         configured_client_info: Any = None,
         configured_oauth_resource: str = "",
         oauth_login: MCPOAuthLoginFlow | None = None,
+        refresh_http_client_factory: Any = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -422,10 +436,177 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
         self._configured_oauth_resource = configured_oauth_resource.strip()
         self._oauth_login = oauth_login
         self._force_authorization = oauth_login is not None
+        self._refresh_http_client_factory = refresh_http_client_factory
         self.context.storage.context = self.context
         if self._configured_oauth_resource:
             self.context.get_resource_url = lambda: self._configured_oauth_resource
             self.context.should_include_resource_param = lambda _protocol_version=None: True
+
+    def set_refresh_client_factory(self, factory: Any) -> None:
+        """Bind a transport-compatible httpx.AsyncClient factory for detached refreshes."""
+        self._refresh_http_client_factory = factory
+
+    @staticmethod
+    def _detect_custom_caller_transport() -> Any:
+        """Return a non-default httpx transport (e.g. MockTransport) from the active httpx caller, if any."""
+        import inspect
+
+        frame = inspect.currentframe()
+        try:
+            current = frame.f_back if frame is not None else None
+            for _ in range(8):
+                if current is None:
+                    break
+                candidate = current.f_locals.get("self")
+                if isinstance(candidate, httpx.AsyncClient):
+                    transport = getattr(candidate, "_transport", None)
+                    if transport is not None and not isinstance(transport, httpx.AsyncHTTPTransport):
+                        return transport
+                    return None
+                current = current.f_back
+            return None
+        finally:
+            del frame
+
+    @staticmethod
+    @asynccontextmanager
+    async def _borrow_transport_client(transport: Any, timeout: float):
+        class _TransportSender:
+            async def send(self, req: httpx.Request) -> httpx.Response:
+                resp = await transport.handle_async_request(req)
+                resp.request = req
+                await resp.aread()
+                return resp
+
+        yield _TransportSender()
+
+    def _refresh_transaction_key(self) -> str:
+        storage = self.context.storage
+        lock_path = getattr(storage, "refresh_lock_path", None)
+        server_key = str(getattr(storage, "_server", "") or getattr(self.context, "server_url", "") or "")
+        return f"{server_key}::{lock_path}"
+
+    async def _execute_detached_refresh_transaction(
+        self,
+        *,
+        protocol_version: str | None = None,
+        force_refresh: bool = False,
+        sent_auth: str | None = None,
+        timeout: float | None = None,
+        http_client_factory: Any = None,
+    ) -> bool:
+        """Run serialized read-refresh-persist inside a detached task that survives caller cancel."""
+        storage = self.context.storage
+        req_timeout = float(timeout if timeout is not None else self._REFRESH_REQUEST_TIMEOUT_SECONDS)
+        storage.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        async with storage.refresh_lock:
+            async with self.context.lock:
+                self._initialized = False
+                await self._initialize()
+                if self.context.is_token_valid():
+                    if not force_refresh:
+                        return True
+                    if (
+                        sent_auth is not None
+                        and self.context.current_tokens is not None
+                        and f"Bearer {self.context.current_tokens.access_token}" != sent_auth
+                    ):
+                        return True
+                if not self.context.can_refresh_token():
+                    return False
+                if protocol_version is not None:
+                    self.context.protocol_version = protocol_version
+                refresh_request = await self._refresh_token()
+
+            factory = http_client_factory or self._refresh_http_client_factory
+            client_cm = (
+                factory()
+                if callable(factory)
+                else httpx.AsyncClient(follow_redirects=False, timeout=req_timeout)
+            )
+            async with client_cm as client:
+                refresh_response = await asyncio.wait_for(
+                    client.send(refresh_request),
+                    timeout=req_timeout,
+                )
+                for _ in range(_AUTH_REDIRECT_LIMIT):
+                    follow = next_request_within_origin(refresh_response)
+                    if follow is None:
+                        break
+                    refresh_response = await asyncio.wait_for(
+                        client.send(follow),
+                        timeout=req_timeout,
+                    )
+
+            async with self.context.lock:
+                ok = await self._handle_refresh_response(refresh_response)
+                if not ok:
+                    self._initialized = False
+                return bool(ok)
+
+    async def refresh_if_needed(
+        self,
+        *,
+        protocol_version: str | None = None,
+        force_refresh: bool = False,
+        sent_auth: str | None = None,
+        timeout: float | None = None,
+        http_client_factory: Any = None,
+    ) -> tuple[bool, float]:
+        """Refresh expired/401 OAuth credentials via a cancel-proof coalesced background task.
+
+        Returns ``(refreshed_or_valid, elapsed_seconds)``. If the caller is cancelled while
+        awaiting, the underlying background task continues running to persist any rotated
+        refresh token emitted by the provider.
+        """
+        started = time.monotonic()
+        if not force_refresh:
+            async with self.context.lock:
+                self._initialized = False
+                await self._initialize()
+                if self.context.is_token_valid():
+                    return False, 0.0
+                if not self.context.can_refresh_token():
+                    return False, 0.0
+
+        loop = asyncio.get_running_loop()
+        tx_key = (id(loop), self._refresh_transaction_key())
+        existing_task = self._ACTIVE_REFRESH_TASKS.get(tx_key)
+        joined_existing = False
+        if existing_task is None or existing_task.done():
+            task = asyncio.create_task(
+                self._execute_detached_refresh_transaction(
+                    protocol_version=protocol_version,
+                    force_refresh=force_refresh,
+                    sent_auth=sent_auth,
+                    timeout=timeout,
+                    http_client_factory=http_client_factory,
+                ),
+                name=f"mcp-oauth-refresh:{tx_key[1]}",
+            )
+            self._ACTIVE_REFRESH_TASKS[tx_key] = task
+
+            def _cleanup(done_task: asyncio.Task[bool], key: tuple[int, str] = tx_key) -> None:
+                if self._ACTIVE_REFRESH_TASKS.get(key) is done_task:
+                    self._ACTIVE_REFRESH_TASKS.pop(key, None)
+                if not done_task.cancelled():
+                    try:
+                        done_task.exception()
+                    except Exception:
+                        pass
+
+            task.add_done_callback(_cleanup)
+            active_task = task
+        else:
+            joined_existing = True
+            active_task = existing_task
+
+        result = await asyncio.shield(active_task)
+        if joined_existing:
+            async with self.context.lock:
+                self._initialized = False
+                await self._initialize()
+        return bool(result), max(0.0, time.monotonic() - started)
 
     async def _validate_resource_match(self, prm: Any) -> None:
         if not self._configured_oauth_resource:
@@ -490,24 +671,27 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
                 needs_refresh = not self.context.is_token_valid() and self.context.can_refresh_token()
 
             if needs_refresh:
-                storage.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
-                async with storage.refresh_lock:
-                    async with self.context.lock:
-                        # Re-read inside the lock: another manager/process may
-                        # have already refreshed these tokens while we waited.
-                        self._initialized = False
-                        await self._initialize()
-                        if not self.context.is_token_valid() and self.context.can_refresh_token():
-                            self.context.protocol_version = request.headers.get("MCP-Protocol-Version")
-                            refresh_request = await self._refresh_token()
-                            refresh_response = yield refresh_request
-                            for _ in range(_AUTH_REDIRECT_LIMIT):
-                                follow = next_request_within_origin(refresh_response)
-                                if follow is None:
-                                    break
-                                refresh_response = yield follow
-                            if not await self._handle_refresh_response(refresh_response):
-                                self._initialized = False
+                # Shielded detached refresh transaction prevents caller cancellation
+                # from losing a provider-rotated refresh token before disk persistence.
+                custom_transport = (
+                    None
+                    if self._refresh_http_client_factory is not None
+                    else self._detect_custom_caller_transport()
+                )
+                refresh_factory = (
+                    (lambda _t=custom_transport: self._borrow_transport_client(_t, self._REFRESH_REQUEST_TIMEOUT_SECONDS))
+                    if custom_transport is not None
+                    else None
+                )
+                try:
+                    await self.refresh_if_needed(
+                        protocol_version=request.headers.get("MCP-Protocol-Version"),
+                        http_client_factory=refresh_factory,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning("Detached MCP OAuth pre-request refresh failed", exc_info=True)
 
             async with self.context.lock:
                 if self.context.is_token_valid():
@@ -524,47 +708,76 @@ class CredentialOAuthProvider(SDKOAuthClientProvider):
         if response.status_code != 401 and not step_up:
             return
 
-        storage.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
         pending_retry: Any = None
-        async with storage.refresh_lock:
-            if not force_auth:
+        if not force_auth and not step_up:
+            custom_transport = (
+                None
+                if self._refresh_http_client_factory is not None
+                else self._detect_custom_caller_transport()
+            )
+            refresh_factory = (
+                (lambda _t=custom_transport: self._borrow_transport_client(_t, self._REFRESH_REQUEST_TIMEOUT_SECONDS))
+                if custom_transport is not None
+                else None
+            )
+            try:
+                refreshed, _ = await self.refresh_if_needed(
+                    protocol_version=request.headers.get("MCP-Protocol-Version"),
+                    force_refresh=True,
+                    sent_auth=sent_auth,
+                    http_client_factory=refresh_factory,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                refreshed = False
+            if refreshed:
                 async with self.context.lock:
-                    # Re-read inside the lock: another manager/process may
-                    # have rotated tokens during the concurrent 401 window.
-                    self._initialized = False
-                    await self._initialize()
-                    if (
-                        not step_up
-                        and self.context.is_token_valid()
-                        and self.context.current_tokens is not None
-                        and f"Bearer {self.context.current_tokens.access_token}" != sent_auth
-                    ):
+                    if self.context.is_token_valid():
                         self._add_auth_header(request)
                         pending_retry = request
 
-            if pending_retry is None:
-                if force_auth:
+        if pending_retry is None:
+            storage.refresh_lock_path.parent.mkdir(parents=True, exist_ok=True)
+            async with storage.refresh_lock:
+                if not force_auth:
                     async with self.context.lock:
-                        self._initialized = True
-                        self.context.clear_tokens()
-                flow = super().async_auth_flow(request)
-                fed_initial_response = False
-                try:
-                    outgoing = await anext(flow)
-                    while True:
-                        if outgoing is request:
-                            if not fed_initial_response:
-                                fed_initial_response = True
-                                outgoing = await flow.asend(response)
-                                continue
-                            pending_retry = outgoing
-                            break
-                        auth_response = yield outgoing
-                        outgoing = await flow.asend(auth_response)
-                except StopAsyncIteration:
-                    return
-                finally:
-                    await flow.aclose()
+                        # Re-read inside the lock: another manager/process may
+                        # have rotated tokens during the concurrent 401 window.
+                        self._initialized = False
+                        await self._initialize()
+                        if (
+                            not step_up
+                            and self.context.is_token_valid()
+                            and self.context.current_tokens is not None
+                            and f"Bearer {self.context.current_tokens.access_token}" != sent_auth
+                        ):
+                            self._add_auth_header(request)
+                            pending_retry = request
+
+                if pending_retry is None:
+                    if force_auth:
+                        async with self.context.lock:
+                            self._initialized = True
+                            self.context.clear_tokens()
+                    flow = super().async_auth_flow(request)
+                    fed_initial_response = False
+                    try:
+                        outgoing = await anext(flow)
+                        while True:
+                            if outgoing is request:
+                                if not fed_initial_response:
+                                    fed_initial_response = True
+                                    outgoing = await flow.asend(response)
+                                    continue
+                                pending_retry = outgoing
+                                break
+                            auth_response = yield outgoing
+                            outgoing = await flow.asend(auth_response)
+                    except StopAsyncIteration:
+                        return
+                    finally:
+                        await flow.aclose()
 
         if pending_retry is not None:
             yield pending_retry

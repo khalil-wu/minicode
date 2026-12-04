@@ -172,6 +172,9 @@ def has_force_delete_cmdlet(tokens: Sequence[str]) -> bool:
         if piece:
             segments[-1].append(piece)
 
+    any_rebinding = False
+    any_delete = False
+    any_force = False
     for seg in segments:
         has_delete = False
         has_force = False
@@ -181,45 +184,77 @@ def has_force_delete_cmdlet(tokens: Sequence[str]) -> bool:
                 if not cleaned:
                     continue
                 low = cleaned.lower()
-                if low in _DELETE_CMDLETS:
+                base = executable_basename(low) or low
+                if base in _REBINDING_CMDLETS:
+                    any_rebinding = True
+                if base in _DELETE_CMDLETS:
                     has_delete = True
+                    any_delete = True
                 if low == "-force" or low.startswith("-force:"):
                     has_force = True
+                    any_force = True
         if has_delete and has_force:
             return True
+    if any_rebinding and any_delete and any_force:
+        return True
     return False
 
 
 def _classify_powershell_words_reason(words: Sequence[str], *, opaque: bool) -> str:
     tokens_lc = [t.strip("'\"").lower() for t in words]
+    if not tokens_lc:
+        return ""
+    first = executable_basename(tokens_lc[0]) or tokens_lc[0]
     has_url = args_have_url(words)
 
     if has_url:
-        for index, tok in enumerate(tokens_lc):
-            if (index == 0 or opaque) and tok in _PS_URL_LAUNCHERS:
+        if opaque:
+            for tok in tokens_lc:
+                if (
+                    tok in _PS_URL_LAUNCHERS
+                    or "start-process" in tok
+                    or "invoke-item" in tok
+                ):
+                    return "Windows PowerShell URL ShellExecute launch"
+            if any("shellexecute" in tok or "shell.application" in tok for tok in tokens_lc):
+                return "Windows PowerShell Shell.Application/ShellExecute URL launch"
+        else:
+            # Independent literal command: only words[0] is the command verb.
+            # Never false-positive on prose/commit messages like
+            # `git commit -m "fix Start-Process https://example.com"`.
+            if (
+                first in _PS_URL_LAUNCHERS
+                or "start-process" in first
+                or "invoke-item" in first
+            ):
                 return "Windows PowerShell URL ShellExecute launch"
-            if "start-process" in tok or "invoke-item" in tok:
-                return "Windows PowerShell URL ShellExecute launch"
-        if any("shellexecute" in tok or "shell.application" in tok for tok in tokens_lc):
-            return "Windows PowerShell Shell.Application/ShellExecute URL launch"
+            if "shellexecute" in first or "shell.application" in first:
+                return "Windows PowerShell Shell.Application/ShellExecute URL launch"
 
-    if tokens_lc:
-        first = executable_basename(tokens_lc[0]) or tokens_lc[0]
-        if (
-            first in {"rundll32", "rundll32.exe"}
-            and any("url.dll,fileprotocolhandler" in tok for tok in tokens_lc)
-            and has_url
+    # Direct GUI/ShellExecute launcher verbs at position 0.
+    if (
+        first in {"rundll32", "rundll32.exe"}
+        and any("url.dll,fileprotocolhandler" in tok for tok in tokens_lc[1:])
+        and has_url
+    ):
+        return "Windows rundll32 FileProtocolHandler URL launch"
+    if first in {"mshta", "mshta.exe"} and has_url:
+        return "Windows mshta URL launch"
+    if is_browser_executable(first) and has_url:
+        return "Windows browser URL launch"
+    if first in {"explorer", "explorer.exe"} and has_url:
+        return "Windows explorer URL launch"
+
+    if opaque:
+        if has_force_delete_cmdlet(tokens_lc):
+            return "Windows PowerShell force-delete cmdlet (-Force)"
+    else:
+        # Independent literal command: require verb in _DELETE_CMDLETS AND an actual
+        # -Force / -Force:... flag token in arguments (never match `echo rm -force`).
+        if first in _DELETE_CMDLETS and any(
+            tok == "-force" or tok.startswith("-force:") for tok in tokens_lc[1:]
         ):
-            return "Windows rundll32 FileProtocolHandler URL launch"
-        if first in {"mshta", "mshta.exe"} and has_url:
-            return "Windows mshta URL launch"
-        if is_browser_executable(first) and has_url:
-            return "Windows browser URL launch"
-        if first in {"explorer", "explorer.exe"} and has_url:
-            return "Windows explorer URL launch"
-
-    if has_force_delete_cmdlet(tokens_lc):
-        return "Windows PowerShell force-delete cmdlet (-Force)"
+            return "Windows PowerShell force-delete cmdlet (-Force)"
     return ""
 
 
@@ -417,6 +452,40 @@ def _direct_gui_launch_reason(command: Sequence[str]) -> str:
     return ""
 
 
+def _split_unquoted_cmd_segments(command: str) -> list[str]:
+    """Split a command on unquoted ``&``/``&&``/``|``/``||`` preserving quoted strings intact."""
+    parts: list[str] = []
+    cur: list[str] = []
+    quote = ""
+    idx = 0
+    length = len(command)
+    while idx < length:
+        ch = command[idx]
+        if ch in {"'", '"'}:
+            if not quote:
+                quote = ch
+            elif quote == ch:
+                quote = ""
+            cur.append(ch)
+            idx += 1
+            continue
+        if not quote and ch in {"&", "|"}:
+            seg = "".join(cur).strip()
+            if seg:
+                parts.append(seg)
+            cur.clear()
+            op = ch * 2 if (idx + 1 < length and command[idx + 1] == ch) else ch
+            parts.append(op)
+            idx += len(op)
+            continue
+        cur.append(ch)
+        idx += 1
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def is_dangerous_command_windows(command: Sequence[str]) -> bool:
     """Return True if argv *command* matches Codex's Windows dangerous-command policy."""
     return bool(windows_dangerous_command_reason(command))
@@ -435,57 +504,94 @@ def windows_dangerous_command_reason(command: str | Sequence[str]) -> str:
         if reason:
             return reason
         # Also evaluate bare PowerShell / CMD script strings passed directly to run_command.
-        # Guard bare `start <url>` to Windows hosts or explicit powershell/cmd wrappers so
-        # unrelated POSIX commands are never false-positived.
+        # Only engage opaque scanning on a bare string when it actually invokes a
+        # PowerShell/Windows command, rebinding cmdlet, or ShellExecute expression
+        # (so unrelated POSIX/git commands like `git commit -m "Start-Process https://..."`
+        # or `echo rm -force` are never false-positived).
         first_base = executable_basename(tokens[0]) or tokens[0].lower()
-        if first_base in _PS_URL_LAUNCHERS and first_base == "start" and sys.platform != "win32":
-            # Only treat bare `start <url>` on non-Windows if wrapped in cmd/powershell;
-            # Start-Process / saps / Invoke-Item / ii are always checked below.
-            pass
-        else:
-            from backend.permissions import powershell_ast
-            from backend.permissions.shell_ast import DYNAMIC_WORD
+        from backend.permissions import powershell_ast
+        from backend.permissions.shell_ast import DYNAMIC_WORD
 
-            ps_reason = ""
-            ast_parsed = powershell_ast.parse_literal_commands(
-                powershell_ast.powershell_equivalent(stripped)
-            )
-            strictly_literal = (
-                ast_parsed is not None
-                and bool(ast_parsed.commands)
-                and ast_parsed.dynamic_command_names == 0
-                and all(DYNAMIC_WORD not in words for words in ast_parsed.commands)
-                and powershell_commands_are_independent(stripped, ast_parsed.commands)
-            )
-            if strictly_literal:
-                for words in ast_parsed.commands:
-                    w_base = executable_basename(words[0]) if words else None
-                    if w_base == "start" and sys.platform != "win32":
-                        continue
-                    opaque = bool(
-                        words
-                        and (
-                            is_powershell_executable(words[0])
-                            or w_base in _OPAQUE_WRAPPERS
-                        )
+        ps_reason = ""
+        ast_parsed = powershell_ast.parse_literal_commands(
+            powershell_ast.powershell_equivalent(stripped)
+        )
+        strictly_literal = (
+            ast_parsed is not None
+            and bool(ast_parsed.commands)
+            and ast_parsed.dynamic_command_names == 0
+            and all(DYNAMIC_WORD not in words for words in ast_parsed.commands)
+            and powershell_commands_are_independent(stripped, ast_parsed.commands)
+        )
+        if strictly_literal:
+            for words in ast_parsed.commands:
+                w_base = executable_basename(words[0]) if words else None
+                if w_base == "start" and sys.platform != "win32":
+                    continue
+                opaque = bool(
+                    words
+                    and (
+                        is_powershell_executable(words[0])
+                        or w_base in _OPAQUE_WRAPPERS
                     )
-                    ps_reason = _classify_powershell_words_reason(words, opaque=opaque)
-                    if ps_reason:
-                        break
-            else:
-                if first_base != "start" or sys.platform == "win32":
-                    ps_reason = _classify_powershell_words_reason(tokens, opaque=True)
-            if ps_reason:
-                return ps_reason
+                )
+                ps_reason = _classify_powershell_words_reason(words, opaque=opaque)
+                if ps_reason:
+                    break
+        else:
+            # Non-independent or non-literal script: only run opaque PowerShell
+            # classification when the script actually looks like PowerShell / Windows
+            # execution (not a POSIX/git command carrying arbitrary quoted text).
+            bare_ps_verbs = (
+                _PS_URL_LAUNCHERS
+                | _DELETE_CMDLETS
+                | _REBINDING_CMDLETS
+                | _POWERSHELL_EXECUTABLES
+                | {"new-object", "invoke-expression", "iex", "rundll32", "rundll32.exe", "mshta", "mshta.exe", "explorer", "explorer.exe"}
+                | _BROWSER_EXECUTABLES
+            )
+            has_ps_head = (
+                first_base in bare_ps_verbs
+                or any(first_base.startswith(p) for p in ("start-process(", "invoke-item("))
+                or (
+                    ast_parsed is not None
+                    and any(
+                        (executable_basename(w[0]) or "") in bare_ps_verbs
+                        for w in ast_parsed.commands
+                        if w
+                    )
+                )
+                or (
+                    stripped.startswith("(")
+                    and ("shell.application" in stripped.lower() or "shellexecute" in stripped.lower())
+                )
+            )
+            if has_ps_head and (first_base != "start" or sys.platform == "win32"):
+                ps_reason = _classify_powershell_words_reason(tokens, opaque=True)
+        if ps_reason:
+            return ps_reason
         # Check bare Windows CMD destructive patterns (del /f, erase /f, rd /s /q, rmdir /s /q)
         # including unspaced operators like `echo hi&del /f file.txt`.
-        cmd_seg_tokens = [tok for tok in tokens]
-        cmd_reason = _dangerous_cmd_segments_reason(cmd_seg_tokens)
-        if cmd_reason:
-            # Don't trigger bare `start <url>` on non-Windows outside `cmd /c`.
-            if "cmd start URL" in cmd_reason and sys.platform != "win32":
-                return ""
-            return cmd_reason
+        # Guard against quoted strings inside non-cmd commands (e.g. `git commit -m "a&del /f x"`)
+        # by only splitting unquoted tokens or checking tokens when command head/separator is outside quotes.
+        if first_base in {"cmd", "cmd.exe", "del", "erase", "rd", "rmdir"} or (
+            sys.platform == "win32" and first_base == "start"
+        ):
+            cmd_reason = _dangerous_cmd_segments_reason(tokens)
+            if cmd_reason:
+                if "cmd start URL" in cmd_reason and sys.platform != "win32":
+                    return ""
+                return cmd_reason
+        else:
+            # Check top-level unquoted `&` / `&&` / `|` / `||` compound tail segments
+            # like `echo hi&del /f file.txt` without splitting inside quoted arguments.
+            unquoted_segments = _split_unquoted_cmd_segments(stripped)
+            if len(unquoted_segments) >= 2:
+                cmd_reason = _dangerous_cmd_segments_reason(unquoted_segments)
+                if cmd_reason:
+                    if "cmd start URL" in cmd_reason and sys.platform != "win32":
+                        return ""
+                    return cmd_reason
         return ""
 
     argv = [str(part) for part in command]

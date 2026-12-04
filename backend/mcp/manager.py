@@ -20,7 +20,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Awaitable, Callable
 
 from backend.config import DATA_ROOT, PROJECT_ROOT
-from backend.mcp.client import MCPClient, MCPToolDef, MCPTransport
+from backend.mcp.client import (
+    CODEX_MCP_PROTOCOL_VERSION,
+    MCPClient,
+    MCPProtocolMode,
+    MCPToolDef,
+    MCPTransport,
+)
 from backend.mcp.oauth import MCPTokenStoreError, MCPOAuthLoginFlow
 from backend.mcp.project_settings import (
     PROJECT_MCP_APPROVED,
@@ -781,10 +787,32 @@ class MCPServerManager:
             if view is not None:
                 self._handle_tool_list_changed(name, view.client)
 
-        return runtime.connection_pool.acquire(name=config.name, identity=key, catalog_identity=catalog_key,
-            capture=capture, on_disconnect=on_disconnect, on_tools_changed=on_tools_changed,
+        share_key = None
+        if (
+            config.transport == "stdio"
+            and config.environment_id == "local"
+            and not self._is_companion(config)
+            and oauth_login is None
+            and (
+                config.env.get("CODEX_MCP_PROTOCOL_VERSION") == CODEX_MCP_PROTOCOL_VERSION
+                or self._feature_flags.enabled("mcp_discover_local_stdio")
+            )
+        ):
+            # Process-wide sharing key excludes per-runtime weakref environment objects
+            # while preserving cwd fallback + full normalized config/capability fingerprint.
+            share_key = (config.name, key[1], key[2])
+
+        return runtime.connection_pool.acquire(
+            name=config.name,
+            identity=key,
+            catalog_identity=catalog_key,
+            capture=capture,
+            on_disconnect=on_disconnect,
+            on_tools_changed=on_tools_changed,
             refresh_tool_list=self._tool_list_notifications_enabled(config),
-            refresh_timeout=_mcp_connection_timeout_seconds(config))
+            refresh_timeout=_mcp_connection_timeout_seconds(config),
+            share_key=share_key,
+        )
 
     @property
     def workspace_root(self) -> Path | None:
@@ -2918,6 +2946,11 @@ class MCPServerManager:
             execution_binding=execution_binding, bearer_token_env_var=config.bearer_token_env_var,
             oauth_credential_name=config.oauth_credential_name(),
             feature_flags=self._feature_flags, requires_read_only_tools=self._requires_read_only_tools,
+            protocol_mode=(
+                MCPProtocolMode.DISCOVER_LOCAL_STDIO
+                if self._feature_flags.enabled("mcp_discover_local_stdio")
+                else MCPProtocolMode.V20260728
+            ),
         )
         if connection_events is None:
             self._standalone_tool_catalogs[config.name] = MCPToolCatalog(client)
