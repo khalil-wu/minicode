@@ -107,7 +107,9 @@ const notifyControlRequest = (event: ControlRequestEvent, conversationId: string
     ...(event.turn_id ? { turnId: event.turn_id } : {}),
     focusPrompt: true,
   };
-  void desktop()?.notify({
+  const api = desktop();
+  if (!api?.notify) return;
+  const primaryResult = api.notify({
     kind,
     title,
     body,
@@ -118,21 +120,34 @@ const notifyControlRequest = (event: ControlRequestEvent, conversationId: string
     target: target as unknown as { kind: "conversation"; conversationId: string },
     conversationVisible,
   });
-  if (isDotNotificationsEnabled()) {
-    const windowHidden = typeof document !== "undefined" && (document.hidden || !document.hasFocus());
-    if (!conversationVisible || windowHidden) {
-      notifyDotAlert({
-        conversationId,
-        title,
-        body,
-        dotId: [conversationId, "control", event.request_id].join(":"),
-        requestId: event.request_id,
-        turnId: event.turn_id,
-        messageId: event.message_id,
-        taskId: event.task_id,
-        conversationVisible,
-      });
-    }
+  // Only fall back to kind="dot" when the primary permission/question notification
+  // explicitly did not deliver (delivered === false) for a non-visible conversation,
+  // and omit colliding top-level requestId so desktop/main.js:1148 does not drop it.
+  if (isDotNotificationsEnabled() && !conversationVisible) {
+    void Promise.resolve(primaryResult as unknown).then((delivered) => {
+      if (delivered === false && isDotNotificationsEnabled()) {
+        const latest = useAppStore.getState();
+        const stillVisible = desktopNotificationConversationVisible(
+          conversationId,
+          latest.conversationId,
+          latest.settingsOpen || latest.modelsOpen,
+          latest.pendingConversationSwitchId,
+        );
+        if (!stillVisible) {
+          notifyDotAlert({
+            conversationId,
+            title,
+            body,
+            dotId: `dot-req-${event.request_id}`,
+            targetRequestId: event.request_id,
+            turnId: event.turn_id,
+            messageId: event.message_id,
+            taskId: event.task_id,
+            conversationVisible: false,
+          });
+        }
+      }
+    }).catch(() => {});
   }
 };
 

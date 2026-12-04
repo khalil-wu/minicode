@@ -38,7 +38,8 @@ function isComposerObscuredBySurface(state: ReturnType<typeof useAppStore.getSta
     || state.projectEditTarget
     || state.agentEditorOpen
     || getAutomationsPageState().open
-    || hasOpenModalDialogInDom(),
+    || hasOpenModalDialogInDom()
+    || (typeof document !== "undefined" && Boolean(document.querySelector('[data-testid="plugin-editor-page"], [data-testid="code-review-page"]'))),
   );
 }
 

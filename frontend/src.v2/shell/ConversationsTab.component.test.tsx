@@ -1064,4 +1064,34 @@ describe('ConversationsTab project navigation', () => {
       resetQueuedMessageHistoryForTests()
     }
   })
+
+  it('W9FDR-16 (W10FW9B-01): renders and clears sidebar unread dot on desktop dot notification delivered/cleared events', async () => {
+    const { applyDesktopDotNotificationEvent, resetDotUnreadForTests } = await import('../chat/completionNotifications')
+    resetDotUnreadForTests()
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-active',
+      conversations: [
+        { id: 'conv-active', title: 'Active chat', updatedAt: today, hasUnreadTurn: false },
+        { id: 'conv-bg-dot', title: 'Background dot chat', updatedAt: today, hasUnreadTurn: false },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-active" onSetConfirmDialog={vi.fn()} />)
+      const bgRow = screen.getByRole('button', { name: 'Background dot chat' }).closest('[data-session-row="true"]') as HTMLElement
+      expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
+
+      act(() => {
+        applyDesktopDotNotificationEvent({ status: 'delivered', dotId: 'dot-bg-1', conversationId: 'conv-bg-dot' }, { isWindowFocused: true })
+      })
+      expect(bgRow.querySelector('.mc-session-unread-dot[data-dot-notification="true"]')).toBeTruthy()
+
+      act(() => {
+        applyDesktopDotNotificationEvent({ status: 'cleared', dotId: 'dot-bg-1', conversationId: 'conv-bg-dot' }, { isWindowFocused: true })
+      })
+      expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
+    } finally {
+      resetDotUnreadForTests()
+    }
+  })
 })

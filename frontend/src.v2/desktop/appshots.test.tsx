@@ -260,6 +260,21 @@ it("AUDIT261204-W7FE4-03: blocks hidden Composer from publishing canAccept=true 
 
   act(() => openAutomations());
   await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  act(() => closeAutomations());
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  // Wave 8 full-page surfaces (plugin-editor-page / code-review-page) also gate canAccept via DOM guard
+  const pluginPage = document.createElement("div");
+  pluginPage.setAttribute("data-testid", "plugin-editor-page");
+  document.body.appendChild(pluginPage);
+  act(() => useAppStore.setState({ workingDirectory: "/workspace/trigger-route-check" }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  pluginPage.remove();
+  act(() => useAppStore.setState({ workingDirectory: "/workspace/trigger-route-check-2" }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  act(() => openAutomations());
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
 
   // Dispatching custom minicode:capture-appshot while on automations dismisses it and routes to a fresh composer
   act(() => {

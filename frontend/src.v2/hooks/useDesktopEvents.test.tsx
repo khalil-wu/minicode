@@ -1425,12 +1425,18 @@ describe("useDesktopEvents open actions", () => {
     }
   });
 
-  it("W10UX-11 & W9FDR-16: notification conversation deep-link dismisses modals, focuses target prompt card, and syncs dotNotifications preference", async () => {
-    const { isDotNotificationsEnabled, setDotNotificationsEnabled } = await import("../chat/completionNotifications");
+  it("W10UX-11 & W9FDR-16 (W10FW9B-01): notification conversation deep-link dismisses modals, focuses target prompt card, syncs dotNotifications preference, and drives frontend unread dot state", async () => {
+    const {
+      hasDotUnreadForConversation,
+      isDotNotificationsEnabled,
+      resetDotUnreadForTests,
+      setDotNotificationsEnabled,
+    } = await import("../chat/completionNotifications");
     const { openAutomations, useAutomationsPageState } = await import("../lib/automations-navigation");
+    resetDotUnreadForTests();
     let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => void) | null = null;
     let emitPrefs: ((prefs: { dotNotifications?: boolean }) => void) | null = null;
-    let emitDot: ((payload: unknown) => void) | null = null;
+    let emitDot: ((payload: Record<string, unknown>) => void) | null = null;
     const setMenuState = vi.fn(async () => undefined);
     const ackDeepLink = vi.fn(async () => true);
     const switchChat = vi.fn();
@@ -1457,7 +1463,7 @@ describe("useDesktopEvents open actions", () => {
             return () => { emitPrefs = null; };
           },
         },
-        onDotNotification: (cb: (payload: unknown) => void) => {
+        onDotNotification: (cb: (payload: Record<string, unknown>) => void) => {
           emitDot = cb;
           return () => { emitDot = null; };
         },
@@ -1488,9 +1494,17 @@ describe("useDesktopEvents open actions", () => {
       expect(isDotNotificationsEnabled()).toBe(true);
       act(() => emitPrefs?.({ dotNotifications: false }));
       expect(isDotNotificationsEnabled()).toBe(false);
-      act(() => emitDot?.({ dotId: "dot-1", conversationId: "conv-target" }));
-      expect(dotEvents.at(-1)?.detail).toEqual({ dotId: "dot-1", conversationId: "conv-target" });
 
+      // onDotNotification delivered -> marks background conversation unread dot; cleared -> removes unread dot
+      act(() => emitDot?.({ status: "delivered", dotId: "dot-1", conversationId: "conv-target" }));
+      expect(dotEvents.at(-1)?.detail).toEqual({ status: "delivered", dotId: "dot-1", conversationId: "conv-target" });
+      expect(hasDotUnreadForConversation("conv-target")).toBe(true);
+      act(() => emitDot?.({ status: "cleared", dotId: "dot-1", conversationId: "conv-target" }));
+      expect(hasDotUnreadForConversation("conv-target")).toBe(false);
+
+      // Re-deliver dot, then verify notification deep-link dismisses modals, switches chat, clears dot, and focuses card
+      act(() => emitDot?.({ status: "delivered", dotId: "dot-2", conversationId: "conv-target" }));
+      expect(hasDotUnreadForConversation("conv-target")).toBe(true);
       await act(async () => {
         await emitDeepLink!({
           id: "dl-notify-approval",
@@ -1502,6 +1516,7 @@ describe("useDesktopEvents open actions", () => {
       act(() => {
         useAppStore.setState({ conversationId: "conv-target", pendingConversationSwitchId: null });
       });
+      expect(hasDotUnreadForConversation("conv-target")).toBe(false);
       expect(focusEvents.at(-1)?.detail).toEqual({
         conversationId: "conv-target",
         requestId: "req-approval-9",
@@ -1510,7 +1525,8 @@ describe("useDesktopEvents open actions", () => {
       expect(ackDeepLink).toHaveBeenCalledWith("dl-notify-approval");
       view.unmount();
     } finally {
-      setDotNotificationsEnabled(false);
+      resetDotUnreadForTests();
+      setDotNotificationsEnabled(true);
       useAppStore.setState({ requestConversationSwitch: originalSwitch });
       window.removeEventListener("inline-prompt:focus", onPromptFocus);
       window.removeEventListener("desktop:dot-notification", onDot);

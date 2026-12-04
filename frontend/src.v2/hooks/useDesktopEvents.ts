@@ -19,7 +19,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDesktopVoiceControlState } from "../desktop/voice-control";
 import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
-import { setDotNotificationsEnabled } from "../chat/completionNotifications";
+import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, setDotNotificationsEnabled, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
 import { latestConversationAttentionTarget } from "../chat/controlEvents";
 import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
@@ -423,6 +423,7 @@ export const useDesktopEvents = () => {
       const conversationId = state.conversationId;
       if (conversationId && desktopNotificationConversationVisible(conversationId, conversationId, state.settingsOpen || state.modelsOpen, state.pendingConversationSwitchId)) {
         void desktopRuntime?.hideNotifications({ conversationId, onlyIfFocused: true });
+        if (isNativeWindowFocused) clearDotUnreadForConversation(conversationId);
         markViewedConversationRead(() => isNativeWindowFocused, pendingReads.current);
       }
     };
@@ -456,9 +457,10 @@ export const useDesktopEvents = () => {
     const removeDotPrefsListener = desktopPrefsExt?.onChanged?.(applyDotPref);
     void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
     const desktopDotExt = desktopRuntime as (NonNullable<typeof desktopRuntime> & {
-      onDotNotification?: (listener: (payload: unknown) => void) => () => void;
+      onDotNotification?: (listener: (payload: DesktopDotNotificationEvent) => void) => () => void;
     }) | undefined;
     const removeDotNotificationListener = desktopDotExt?.onDotNotification?.((payload) => {
+      applyDesktopDotNotificationEvent(payload, { isWindowFocused: isNativeWindowFocused });
       window.dispatchEvent(new CustomEvent("desktop:dot-notification", { detail: payload }));
     });
     document.addEventListener("visibilitychange", hideViewedNotifications);
@@ -722,6 +724,7 @@ export const useDesktopEvents = () => {
         };
         dismissObscuringModals();
         const applyConversationDeepLinkActions = () => {
+          clearDotUnreadForConversation(target.conversationId);
           if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) {
             openWebInBrowser(target.browserUrl, {
               conversationId: target.conversationId,

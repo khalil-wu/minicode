@@ -36,6 +36,7 @@ import { projectExecutionRoot, projectOwnsWorkspace } from "../lib/project-regis
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archiveConversation";
+import { useDotUnreadConversationIds } from "../chat/completionNotifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
 import { EraserBadge } from "../lib/codex-source-icons";
@@ -333,6 +334,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   const [selectedRow, setSelectedRow] = useState<{ conversationId: string; rowId: string } | null>(null);
   const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement } | null>(null);
   const { sections, mutate: mutateSections } = useSidebarSections();
+  const dotUnreadConversationIds = useDotUnreadConversationIds();
   const sectionByThread = useMemo(() => new Map(sections.flatMap(section => section.item_keys.filter(key => key.startsWith("thread:")).map(key => [key.slice(7), section.id] as const))), [sections]);
   const sectionProjectKeys = useMemo(() => new Set(sections.flatMap(section => section.item_keys.filter(key => key.startsWith("project:")).map(key => workspaceGroupIdentity(key.slice(8))))), [sections]);
   const sectionAction = useCallback(async (path: string, body?: unknown, method?: string) => {
@@ -1176,6 +1178,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       waitingKind={conversation.waitingKind}
       waitingProgress={conversation.waitingProgress}
       hasError={conversation.hasError}
+      hasDotUnread={dotUnreadConversationIds.has(conversation.id)}
       onSwitch={handleSwitch}
       onSetMenuFor={setMenuFor}
       onStartRename={startRename}
@@ -1214,7 +1217,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     renameConversationFromMenu,
     startRename,
     setPinned, setReadState, setProject, projectOptions, projectMemberships, sections, sectionByThread, pullRequestStatuses,
-    moveToSection, createSectionForThread,
+    moveToSection, createSectionForThread, dotUnreadConversationIds,
   ]);
 
   const selectSortMode = async (mode: SidebarSortMode) => {

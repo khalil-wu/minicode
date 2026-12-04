@@ -31,6 +31,7 @@ export type SessionRowProps = {
   waitingKind?: SessionRowWaitingKind | null;
   waitingProgress?: number | null;
   hasError?: boolean;
+  hasDotUnread?: boolean;
   onSwitch: (id: string, rowId: string) => void;
   onSetMenuFor: (id: string | null) => void;
   onStartRename: (id: string, title: string, rowId?: string) => void;
@@ -71,6 +72,7 @@ const SessionRowComponent = ({
   waitingKind,
   waitingProgress,
   hasError,
+  hasDotUnread,
   onSwitch,
   onSetMenuFor,
   onStartRename,
@@ -250,7 +252,13 @@ const SessionRowComponent = ({
         />
       )}
 
-      {c.hasUnreadTurn && !active && !deleting && <span className="mc-session-unread-dot" aria-label={tr("未读")} />}
+      {(c.hasUnreadTurn || hasDotUnread) && !active && !deleting && (
+        <span
+          className="mc-session-unread-dot"
+          data-dot-notification={hasDotUnread && !c.hasUnreadTurn ? "true" : undefined}
+          aria-label={tr("未读")}
+        />
+      )}
       {!deleting && <span className="session-row-archive">
         <IconAction
           hasPopup={false}
