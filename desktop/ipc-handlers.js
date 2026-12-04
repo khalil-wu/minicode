@@ -7,7 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
 const { Worker } = require("node:worker_threads");
 const { ipcMain, dialog, shell, app, Menu, nativeImage } = require("electron");
-const { NATIVE_MENU_KEYS, popupImageContextMenu } = require("./menu-popup");
+const { NATIVE_MENU_KEYS, popupImageContextMenu, showContextMenu } = require("./menu-popup");
 const { openInTarget } = require("./open-targets");
 const windowAppearance = require("./window-appearance");
 const nativeFileExtensions = require("./native-open-file-extensions.json");
@@ -245,7 +245,9 @@ async function searchAbsoluteWorkspacePath(workspaceRoot, rawQuery, searchKind) 
 function resolveWorkerScriptPath(workerFilename) {
   const basePath = typeof __dirname === "string"
     ? path.join(__dirname, workerFilename)
-    : require.resolve(`./${workerFilename}`);
+    : (typeof require.resolve === "function"
+      ? require.resolve(`./${workerFilename}`)
+      : path.resolve(process.cwd(), workerFilename));
   const asarSegment = `${path.sep}app.asar${path.sep}`;
   if (basePath.includes(asarSegment)) {
     const unpackedPath = basePath.replace(asarSegment, `${path.sep}app.asar.unpacked${path.sep}`);
@@ -340,32 +342,37 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
     const requestId = `req_${++seq}`;
     activeByOwner.set(ownerKey, requestId);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!pending.has(requestId)) return;
-        pending.delete(requestId);
-        if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
-        updateRefState();
-        const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
-        // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
-        // terminating the shared worker and killing unrelated windows' active searches.
-        // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
-        consecutiveTimeouts += 1;
-        try {
-          if (worker === instance) instance.postMessage({ type: "cancel", requestId });
-        } catch { /* ignore */ }
-        if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
-          recycleWorker(null);
-        }
-        reject(timeoutErr);
-      }, timeoutMs);
-      timer.unref?.();
-      pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
-      updateRefState();
+      let timer = null;
       try {
+        const scheduleFn = typeof setTimeout === "function" ? setTimeout : globalThis.setTimeout;
+        const clearFn = typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout;
+        timer = scheduleFn(() => {
+          if (!pending.has(requestId)) return;
+          pending.delete(requestId);
+          if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+          updateRefState();
+          const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
+          // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
+          // terminating the shared worker and killing unrelated windows' active searches.
+          // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
+          consecutiveTimeouts += 1;
+          try {
+            if (worker === instance) instance.postMessage({ type: "cancel", requestId });
+          } catch { /* ignore */ }
+          if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
+            recycleWorker(null);
+          }
+          reject(timeoutErr);
+        }, timeoutMs);
+        timer?.unref?.();
+        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
+        updateRefState();
         instance.postMessage({ type: "search", requestId, payload });
       } catch (err) {
         pending.delete(requestId);
-        clearTimeout(timer);
+        if (timer !== null) {
+          try { (typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout)(timer); } catch {}
+        }
         if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
         recycleWorker(err);
         reject(err);
@@ -400,9 +407,46 @@ const chatSearchWorker = createResidentSearchWorker("chat-search-worker.js", {
   }),
 });
 
+const linkDragTempDirs = [];
+const linkDragCleanupTimers = new Map();
+const MAX_LINK_DRAG_TEMP_DIRS = 16;
+
+function removeLinkDragTempDir(dragDir) {
+  if (!dragDir) return;
+  const timer = linkDragCleanupTimers.get(dragDir);
+  if (timer) {
+    clearTimeout(timer);
+    linkDragCleanupTimers.delete(dragDir);
+  }
+  const idx = linkDragTempDirs.indexOf(dragDir);
+  if (idx >= 0) linkDragTempDirs.splice(idx, 1);
+  try {
+    fs.rmSync(dragDir, { recursive: true, force: true });
+  } catch {
+    void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function cleanupLinkDragTempDirs() {
+  const dirs = linkDragTempDirs.splice(0, linkDragTempDirs.length);
+  for (const timer of linkDragCleanupTimers.values()) {
+    clearTimeout(timer);
+  }
+  linkDragCleanupTimers.clear();
+  for (const dir of dirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      void fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  return dirs.length;
+}
+
 function disposeSearchWorkers() {
   workspaceSearchWorker.dispose();
   chatSearchWorker.dispose();
+  cleanupLinkDragTempDirs();
 }
 
 async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file", ownerKey = "default") {
@@ -678,6 +722,9 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:screenshot:triggerSelection", withMainSender("minicode:screenshot:triggerSelection", (_event, payload = {}) => {
     if (!ctx.regionScreenshot) throw new Error("Region screenshot controller is unavailable.");
     return ctx.regionScreenshot.triggerSelection(payload?.destination, payload);
+  }));
+  ipcMain.handle("minicode:regionScreenshot:consumePendingSelection", withMainSender("minicode:regionScreenshot:consumePendingSelection", (event) => {
+    return ctx.regionScreenshot?.consumePendingSelection?.(event.sender.id) ?? null;
   }));
 
   ipcMain.handle("minicode:settings:listHosts", withMainSender("minicode:settings:listHosts", () =>
@@ -1127,6 +1174,9 @@ function registerIpcHandlers() {
     if ("localeOverride" in patch) ctx.onLocaleChanged();
     if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
     if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
+    if ("localHistoryCompression" in patch || "autoArchiveAfterDays" in patch) {
+      ctx.getGeneralMaintenance?.()?.syncPreferences?.(patch);
+    }
     if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
       const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
       if (typeof ctx.miniQuickChat?.registerGlobalHotkeyAsync === "function") {
@@ -1185,6 +1235,7 @@ function registerIpcHandlers() {
   if (typeof ipcMain.removeAllListeners === "function") {
     ipcMain.removeAllListeners("minicode:browserAnnotation:getPolicy");
     ipcMain.removeAllListeners("minicode:browserWebMcp:getPolicy");
+    ipcMain.removeAllListeners("minicode:browserWebMcp:toolChange");
   }
   ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => {
     try {
@@ -1204,6 +1255,9 @@ function registerIpcHandlers() {
     } catch {
       event.returnValue = { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } };
     }
+  });
+  ipcMain.on("minicode:browserWebMcp:toolChange", (event, request) => {
+    try { ctx.embeddedBrowserManager?.handleWebMcpToolChange?.(event, request); } catch {}
   });
   ipcMain.handle("minicode:embeddedBrowser:removeSitePermissions", withMainSender("minicode:embeddedBrowser:removeSitePermissions", (_event, request) => ctx.embeddedBrowserManager.removeSitePermissions(request)));
   ipcMain.handle("minicode:mcpApp:prepare", withMainSender("minicode:mcpApp:prepare", (event, frameUrl, options) => {
@@ -1908,9 +1962,6 @@ function registerIpcHandlers() {
     }
   }));
 
-  const linkDragTempDirs = [];
-  const MAX_LINK_DRAG_TEMP_DIRS = 16;
-
   function escapeXmlText(value) {
     return String(value || "")
       .replace(/&/g, "&amp;")
@@ -1970,14 +2021,13 @@ function registerIpcHandlers() {
     linkDragTempDirs.push(dragDir);
     while (linkDragTempDirs.length > MAX_LINK_DRAG_TEMP_DIRS) {
       const oldest = linkDragTempDirs.shift();
-      if (oldest) void fs.promises.rm(oldest, { recursive: true, force: true }).catch(() => {});
+      if (oldest) removeLinkDragTempDir(oldest);
     }
     const cleanupTimer = setTimeout(() => {
-      const idx = linkDragTempDirs.indexOf(dragDir);
-      if (idx >= 0) linkDragTempDirs.splice(idx, 1);
-      void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+      removeLinkDragTempDir(dragDir);
     }, 5 * 60_000);
     cleanupTimer.unref?.();
+    linkDragCleanupTimers.set(dragDir, cleanupTimer);
     return { dragDir, filePath };
   }
 
@@ -2014,7 +2064,7 @@ function registerIpcHandlers() {
       event.sender.startDrag({ file: filePath, icon });
       event.returnValue = true;
     } catch (error) {
-      void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+      removeLinkDragTempDir(dragDir);
       throw error;
     }
   }));
@@ -2026,6 +2076,14 @@ function registerIpcHandlers() {
     }
     const image = ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
     event.returnValue = image;
+  }));
+
+  ipcMain.handle("minicode:fs:readDraggedImageAsync", withMainSender("minicode:fs:readDraggedImageAsync", async (event, rawUrl) => {
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+    if (typeof ctx.embeddedBrowserManager?.readDraggedImageForOwnerAsync === "function") {
+      return ctx.embeddedBrowserManager.readDraggedImageForOwnerAsync(event.sender.id, rawUrl.trim());
+    }
+    return ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
   }));
 
   ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath) => {
@@ -2118,7 +2176,13 @@ function registerIpcHandlers() {
     return ptyManager.clearSession(sessionId, conversationId, getWindowInstanceId(_event));
   }));
 
-  ipcMain.handle("minicode:deepLink:pending", withMainSender("minicode:deepLink:pending", (event) => ctx.getPendingDeepLink(getWin(event))));
+  ipcMain.handle("minicode:deepLink:pending", withMainSender("minicode:deepLink:pending", (event) => {
+    const win = getWin(event);
+    if (typeof ctx.getPendingDeepLinks === "function") {
+      return ctx.getPendingDeepLinks(win);
+    }
+    return ctx.getPendingDeepLink(win);
+  }));
 
   ipcMain.handle("minicode:deepLink:ack", withMainSender("minicode:deepLink:ack", (_event, id) => {
     return typeof ctx.acknowledgeDeepLink === "function" ? ctx.acknowledgeDeepLink(id, getWin(_event)) : false;
@@ -2133,6 +2197,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle("minicode:pty:ackExit", withMainSender("minicode:pty:ackExit", (_event, sessionId, conversationId) => {
     return ptyManager.acknowledgeExitedSession(sessionId, conversationId, getWindowInstanceId(_event));
+  }));
+
+  ipcMain.handle("minicode:pty:ackOutput", withMainSender("minicode:pty:ackOutput", (_event, sessionId, ack, conversationId) => {
+    return ptyManager.ackOutput(sessionId, ack, conversationId, getWindowInstanceId(_event));
   }));
 
   // -----------------------------------------------------------------------
@@ -2163,6 +2231,36 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:image:contextMenu", withMainSender("minicode:image:contextMenu", (event, items, position) => {
     return popupImageContextMenu(Menu, items, position, getWin(event));
+  }));
+  ipcMain.handle("minicode:menu:showContextMenu", withMainSender("minicode:menu:showContextMenu", (event, items, position) => {
+    return showContextMenu(Menu, items, position, getWin(event));
+  }));
+  ipcMain.handle("minicode:host:tabDragPreview", withMainSender("minicode:host:tabDragPreview", (_event, payload) => {
+    return ctx.updateTabDragPreview?.(payload) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:host:getKeyboardLayout", withMainSender("minicode:host:getKeyboardLayout", () => {
+    return ctx.getKeyboardLayoutInfo?.() ?? { platform: process.platform, locale: app.getLocale?.() || "en-US", layout: "default", revision: 0 };
+  }));
+  ipcMain.handle("minicode:host:openConfigToml", withMainSender("minicode:host:openConfigToml", async (event) => {
+    const win = getWin(event);
+    const record = win ? getWindowRecord(win) : null;
+    if (record?.remoteHostId) {
+      throw new Error("Opening local config.toml is only supported on local windows.");
+    }
+    const configRoot = process.env.MINICODE_CONFIG_DIR || path.join(app.getPath("home"), ".minicode");
+    const configPath = path.join(configRoot, "config.toml");
+    fs.mkdirSync(configRoot, { recursive: true });
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, "# MiniCode configuration\n", { encoding: "utf8", mode: 0o600 });
+    }
+    const openedError = await shell.openPath(configPath);
+    if (openedError) {
+      throw new Error(openedError);
+    }
+    return { ok: true, path: configPath };
+  }));
+  ipcMain.handle("minicode:host:setUnsentReviewComments", withMainSender("minicode:host:setUnsentReviewComments", (event, payload) => {
+    return ctx.setUnsentReviewComments?.(getWin(event), payload) ?? { count: 0, conversationId: "", summary: "" };
   }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
     const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
@@ -2208,4 +2306,5 @@ module.exports = {
   init,
   registerIpcHandlers,
   disposeSearchWorkers,
+  cleanupLinkDragTempDirs,
 };

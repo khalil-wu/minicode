@@ -93,15 +93,50 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
   return { totalChecked: visited.size, missing };
 }
 
+function isWindowsOnlyResource(resource) {
+  const from = typeof resource === "string" ? resource : String(resource?.from || "");
+  const to = typeof resource === "string" ? "" : String(resource?.to || "");
+  const normalizedFrom = from.replace(/\\/g, "/");
+  const normalizedTo = to.replace(/\\/g, "/");
+  return (
+    normalizedFrom.startsWith("windows-sandbox-runtime")
+    || normalizedTo.startsWith("windows-sandbox")
+    || normalizedFrom.endsWith(".ps1")
+    || normalizedFrom.endsWith(".cs")
+    || normalizedTo.endsWith(".ps1")
+    || normalizedTo.endsWith(".cs")
+  );
+}
+
+function resolveMacTargetArch(arch, ArchEnum) {
+  if (typeof arch === "string" && arch.trim()) {
+    const normalized = arch.trim().toLowerCase();
+    if (normalized === "universal" || normalized === "arm64" || normalized === "x64" || normalized === "x86_64") {
+      return normalized === "x86_64" ? "x64" : normalized;
+    }
+  }
+  if (ArchEnum) {
+    if (arch === ArchEnum.universal) return "universal";
+    if (arch === ArchEnum.arm64) return "arm64";
+    if (arch === ArchEnum.x64) return "x64";
+    const mapped = ArchEnum[arch];
+    if (typeof mapped === "string" && mapped) return mapped;
+  }
+  return process.arch;
+}
+
 module.exports = async context => {
   verifyPackagedRuntimeClosure();
   if (context.electronPlatformName === "darwin") {
     const { Arch } = require("builder-util");
-    require("./prepare-appshot-runtime").prepareAppshotRuntime(Arch[context.arch]);
-    require("./prepare-dictation-runtime").prepareDictationRuntime(Arch[context.arch]);
-    require("./prepare-native-cua-runtime").prepareNativeCuaRuntime(Arch[context.arch]);
+    const targetArch = resolveMacTargetArch(context.arch, Arch);
+    require("./prepare-appshot-runtime").prepareAppshotRuntime(targetArch);
+    require("./prepare-dictation-runtime").prepareDictationRuntime(targetArch);
+    require("./prepare-native-cua-runtime").prepareNativeCuaRuntime(targetArch);
   }
   require("./prepare-official-agents").prepareOfficialAgents({ install: false });
   await require("./release-identity").beforePack(context);
 };
 module.exports.verifyPackagedRuntimeClosure = verifyPackagedRuntimeClosure;
+module.exports.resolveMacTargetArch = resolveMacTargetArch;
+module.exports.isWindowsOnlyResource = isWindowsOnlyResource;

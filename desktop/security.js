@@ -348,13 +348,14 @@ const IPC_CAPABILITIES = new Set([
   "minicode:pets:getState", "minicode:pets:refresh", "minicode:pets:update",
   "minicode:pets:toggleMini", "minicode:pets:openFolder", "minicode:pets:getSprite", "minicode:pets:publishActivity",
   "minicode:pets:completeAction", "minicode:pets:setNotificationMuted",
-  "minicode:menu:popup", "minicode:menu:setState", "minicode:menu:execute", "minicode:image:contextMenu",
+  "minicode:menu:popup", "minicode:menu:setState", "minicode:menu:execute", "minicode:menu:showContextMenu", "minicode:image:contextMenu",
+  "minicode:host:tabDragPreview", "minicode:host:getKeyboardLayout", "minicode:host:openConfigToml", "minicode:host:setUnsentReviewComments",
   "minicode:fs:listTree", "minicode:fs:readFile",
   "minicode:fs:deletePath",
-  "minicode:fs:searchFiles", "minicode:fs:prepareDrag", "minicode:fs:startDrag", "minicode:fs:startLinkDrag", "minicode:fs:readDraggedImage", "minicode:notify", "minicode:notifications:hide",
+  "minicode:fs:searchFiles", "minicode:fs:prepareDrag", "minicode:fs:startDrag", "minicode:fs:startLinkDrag", "minicode:fs:readDraggedImage", "minicode:fs:readDraggedImageAsync", "minicode:notify", "minicode:notifications:hide",
   "minicode:notifications:getPermissionStatus", "minicode:notifications:openSettings",
   "minicode:openExternal", "minicode:openPath", "minicode:pickDirectory",
-  "minicode:pty:ackExit", "minicode:pty:clear", "minicode:pty:kill", "minicode:pty:killConversation", "minicode:pty:list", "minicode:pty:restart",
+  "minicode:pty:ackExit", "minicode:pty:ackOutput", "minicode:pty:clear", "minicode:pty:kill", "minicode:pty:killConversation", "minicode:pty:list", "minicode:pty:restart",
   "minicode:pty:resize", "minicode:pty:snapshot", "minicode:pty:spawn",
   "minicode:pty:write", "minicode:revealPath", "minicode:startup:getState",
   "minicode:skills:reveal",
@@ -405,6 +406,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:cuaPip:togglePosition", "minicode:cuaPip:control",
   "minicode:window:initialAppearance", "minicode:startup:dismissed",
   "minicode:screenshot:getHotkeys", "minicode:screenshot:setHotkeys", "minicode:screenshot:triggerSelection",
+  "minicode:regionScreenshot:consumePendingSelection",
   "minicode:workspace:pickDirectory", "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:attachments:importRemoteFile", "minicode:attachments:pickFiles", "minicode:attachments:countFolderFiles",
 ]);
 
@@ -516,6 +518,20 @@ function assertMutableTrustedPath(targetPath, label = "Path") {
 }
 
 // ---------------------------------------------------------------------------
+// Managed network policy helpers (W8DT1-07 / W10DW5-03)
+// ---------------------------------------------------------------------------
+
+const {
+  normalizeHostnameForPolicy,
+  isLoopbackHost,
+  hostMatchesManagedDenyRule,
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+  isManagedNetworkSession,
+} = require("./managed-network-policy");
+
+// ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
 
@@ -541,4 +557,11 @@ module.exports = {
   PROTECTED_WRITE_FILE_NAMES,
   PROTECTED_WRITE_PATH_PARTS,
   SAFE_USER_OUTPUT_EXTENSIONS,
+  normalizeHostnameForPolicy,
+  isLoopbackHost,
+  hostMatchesManagedDenyRule,
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+  isManagedNetworkSession,
 };

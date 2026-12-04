@@ -26,6 +26,8 @@ const PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS = 2;
 const PTY_OUTPUT_IMMEDIATE_MAX_CHARS = 16 * 1024;
 const PTY_BACKPRESSURE_HIGH_WATER_CHARS = 256 * 1024;
 const PTY_BACKPRESSURE_LOW_WATER_CHARS = 64 * 1024;
+const PTY_BACKPRESSURE_ACK_TIMEOUT_MS = 2000;
+const PTY_BACKPRESSURE_LEGACY_ACK_TIMEOUT_MS = 400;
 const PTY_EXITED_SESSION_TTL_MS = 30 * 60 * 1000;
 const PTY_EXITED_SESSION_MAX = 24;
 const PTY_WRITE_CHUNK_CHARS = 8192;
@@ -45,6 +47,8 @@ let sanitizedPtyEnv = () => ({});
 let appendDesktopLog = () => {};
 let getWindowByInstanceId = () => null;
 let assertTrustedPath = null;
+let onExecSpawned = null;
+let onExecExited = null;
 let killExitTimeoutMs = PTY_KILL_EXIT_TIMEOUT_MS;
 let forceKillExitTimeoutMs = PTY_FORCE_KILL_EXIT_TIMEOUT_MS;
 let outputBatchMs = PTY_OUTPUT_BATCH_MS;
@@ -52,6 +56,8 @@ let outputBatchFlushChars = PTY_OUTPUT_BATCH_FLUSH_CHARS;
 let immediateBurstChunks = PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS;
 let backpressureHighWaterChars = PTY_BACKPRESSURE_HIGH_WATER_CHARS;
 let backpressureLowWaterChars = PTY_BACKPRESSURE_LOW_WATER_CHARS;
+let backpressureAckTimeoutMs = PTY_BACKPRESSURE_ACK_TIMEOUT_MS;
+let legacyAckTimeoutMs = PTY_BACKPRESSURE_LEGACY_ACK_TIMEOUT_MS;
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -73,6 +79,8 @@ function init(deps) {
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.getWindowByInstanceId === "function") getWindowByInstanceId = deps.getWindowByInstanceId;
   if (typeof deps.assertTrustedPath === "function") assertTrustedPath = deps.assertTrustedPath;
+  if (typeof deps.onExecSpawned === "function") onExecSpawned = deps.onExecSpawned;
+  if (typeof deps.onExecExited === "function") onExecExited = deps.onExecExited;
   killExitTimeoutMs = Number.isFinite(deps.killExitTimeoutMs)
     ? Math.max(1, Math.floor(deps.killExitTimeoutMs))
     : PTY_KILL_EXIT_TIMEOUT_MS;
@@ -94,6 +102,12 @@ function init(deps) {
   backpressureLowWaterChars = Number.isFinite(deps.backpressureLowWaterChars)
     ? Math.max(0, Math.min(backpressureHighWaterChars, Math.floor(deps.backpressureLowWaterChars)))
     : Math.min(PTY_BACKPRESSURE_LOW_WATER_CHARS, backpressureHighWaterChars);
+  backpressureAckTimeoutMs = Number.isFinite(deps.backpressureAckTimeoutMs)
+    ? Math.max(10, Math.floor(deps.backpressureAckTimeoutMs))
+    : PTY_BACKPRESSURE_ACK_TIMEOUT_MS;
+  legacyAckTimeoutMs = Number.isFinite(deps.legacyAckTimeoutMs)
+    ? Math.max(10, Math.floor(deps.legacyAckTimeoutMs))
+    : PTY_BACKPRESSURE_LEGACY_ACK_TIMEOUT_MS;
 }
 
 // ---------------------------------------------------------------------------
@@ -176,10 +190,78 @@ function clearSessionTimers(session) {
     clearTimeout(session.burstResetTimer);
     session.burstResetTimer = null;
   }
+  if (session.ackResumeTimer) {
+    clearTimeout(session.ackResumeTimer);
+    session.ackResumeTimer = null;
+  }
+  session.unackedChars = 0;
+  session.ackedCursor = session.sentCursor || 0;
   if (session.pausedForBackpressure) {
     session.pausedForBackpressure = false;
     try { session.process?.resume?.(); } catch {}
   }
+}
+
+function clearAckResumeTimer(session) {
+  if (session?.ackResumeTimer) {
+    clearTimeout(session.ackResumeTimer);
+    session.ackResumeTimer = null;
+  }
+}
+
+function scheduleAckSafetyResume(session) {
+  if (!session || !session.pausedForBackpressure || session.ackResumeTimer || session.isAlive === false) return;
+  const timeoutMs = session.ackFlowEnabled ? backpressureAckTimeoutMs : legacyAckTimeoutMs;
+  session.ackResumeTimer = setTimeout(() => {
+    session.ackResumeTimer = null;
+    if (!session || session.isAlive === false) return;
+    // Older renderers (or stalled tabs) that do not emit ackOutput must never deadlock PTY output.
+    session.unackedChars = 0;
+    session.ackedCursor = session.sentCursor || session.ackedCursor || 0;
+    if (session.pausedForBackpressure && session.pendingChars <= backpressureLowWaterChars) {
+      session.pausedForBackpressure = false;
+      try { session.process?.resume?.(); } catch {}
+    }
+  }, timeoutMs);
+  session.ackResumeTimer.unref?.();
+}
+
+function maybePauseForBackpressure(session) {
+  if (!session || session.isAlive === false) return;
+  const inflight = (session.pendingChars || 0) + (session.unackedChars || 0);
+  if (
+    inflight >= backpressureHighWaterChars
+    && !session.pausedForBackpressure
+    && typeof session.process?.pause === "function"
+  ) {
+    session.pausedForBackpressure = true;
+    try { session.process.pause(); } catch {}
+  }
+  if (session.pausedForBackpressure && (session.pendingChars || 0) <= backpressureLowWaterChars) {
+    scheduleAckSafetyResume(session);
+  }
+}
+
+function maybeResumeAfterBackpressure(session) {
+  if (!session || !session.pausedForBackpressure) return;
+  const pending = session.pendingChars || 0;
+  const unacked = session.unackedChars || 0;
+  if (pending + unacked <= backpressureLowWaterChars) {
+    clearAckResumeTimer(session);
+    session.pausedForBackpressure = false;
+    try { session.process?.resume?.(); } catch {}
+    return;
+  }
+  if (pending <= backpressureLowWaterChars) {
+    scheduleAckSafetyResume(session);
+  }
+}
+
+function recordDispatchedOutput(session, length, endCursor) {
+  if (!session || !length) return;
+  session.sentCursor = Math.max(session.sentCursor || 0, Number(endCursor) || 0);
+  session.unackedChars = (session.unackedChars || 0) + length;
+  maybePauseForBackpressure(session);
 }
 
 function dequeuePendingBatch(session, maxChars) {
@@ -232,10 +314,7 @@ function flushSessionOutput(sessionId, session, { drainAll = false } = {}) {
     session.flushTimer = null;
   }
   if (!session.pendingChunks || session.pendingChunks.length === 0) {
-    if (session.pausedForBackpressure) {
-      session.pausedForBackpressure = false;
-      try { session.process?.resume?.(); } catch {}
-    }
+    maybeResumeAfterBackpressure(session);
     return false;
   }
   const batch = dequeuePendingBatch(session, drainAll || outputBatchMs === 0 ? null : outputBatchFlushChars);
@@ -248,10 +327,18 @@ function flushSessionOutput(sessionId, session, { drainAll = false } = {}) {
       startCursor: batch.startCursor,
       endCursor: batch.endCursor,
     });
+    if (!drainAll) {
+      recordDispatchedOutput(session, batch.data.length, batch.endCursor);
+    }
   }
-  if (session.pausedForBackpressure && session.pendingChars <= backpressureLowWaterChars) {
-    session.pausedForBackpressure = false;
-    try { session.process?.resume?.(); } catch {}
+  if (drainAll) {
+    clearAckResumeTimer(session);
+    if (session.pausedForBackpressure) {
+      session.pausedForBackpressure = false;
+      try { session.process?.resume?.(); } catch {}
+    }
+  } else {
+    maybeResumeAfterBackpressure(session);
   }
   if (!drainAll && session.pendingChars > 0) {
     scheduleSessionFlush(sessionId, session);
@@ -272,6 +359,7 @@ function appendSessionOutput(sessionId, session, data, emit = true, { immediate 
       session.pendingChunks.length === 0
       && session.burstSentInWindow < immediateBurstChunks
       && text.length <= PTY_OUTPUT_IMMEDIATE_MAX_CHARS
+      && (session.unackedChars || 0) < backpressureHighWaterChars
     );
   if (canSendImmediately) {
     if (session.pendingChunks.length > 0) flushSessionOutput(sessionId, session, { drainAll: true });
@@ -284,6 +372,9 @@ function appendSessionOutput(sessionId, session, data, emit = true, { immediate 
         startCursor,
         endCursor: session.outputCursor,
       });
+      if (!immediate) {
+        recordDispatchedOutput(session, text.length, session.outputCursor);
+      }
     }
     if (!immediate && outputBatchMs > 0) {
       session.burstSentInWindow += 1;
@@ -302,14 +393,7 @@ function appendSessionOutput(sessionId, session, data, emit = true, { immediate 
   }
   session.pendingChunks.push(text);
   session.pendingChars += text.length;
-  if (
-    session.pendingChars >= backpressureHighWaterChars
-    && !session.pausedForBackpressure
-    && typeof session.process?.pause === "function"
-  ) {
-    session.pausedForBackpressure = true;
-    try { session.process.pause(); } catch {}
-  }
+  maybePauseForBackpressure(session);
   scheduleSessionFlush(sessionId, session);
 }
 
@@ -422,6 +506,11 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     burstSentInWindow: 0,
     burstResetTimer: null,
     pausedForBackpressure: false,
+    unackedChars: 0,
+    sentCursor: 0,
+    ackedCursor: 0,
+    ackFlowEnabled: false,
+    ackResumeTimer: null,
     outputCursor: 0,
     isAlive: true,
     exitCode: null,
@@ -433,6 +522,11 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     killPromise: null,
   };
   ptySessions.set(sessionId, session);
+  try {
+    if (typeof onExecSpawned === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
+      onExecSpawned({ pid: ptyProcess.pid, kind: "active_exec", commandHint: shellStr });
+    }
+  } catch {}
 
   ptyProcess.onData((data) => {
     if (session.isAlive) appendSessionOutput(sessionId, session, data);
@@ -454,6 +548,11 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     session.exitSignal = hasRealExitCode ? null : (signal || "unknown");
     session.exitedAt = Date.now();
     session.exitSettled = true;
+    try {
+      if (typeof onExecExited === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
+        onExecExited(ptyProcess.pid);
+      }
+    } catch {}
     session.resolveExit();
     const wc = getSendTarget(session);
     if (wc) {
@@ -700,6 +799,50 @@ function acknowledgeExitedSession(sessionId, conversationId, windowInstanceId) {
   return true;
 }
 
+function ackOutput(sessionId, ack, conversationId, windowInstanceId) {
+  const session = ptySessions.get(sessionId);
+  if (!isOwnedBy(session, conversationId, windowInstanceId) || session.isAlive === false) {
+    return { ok: false, unackedChars: 0, paused: false, ackedCursor: 0 };
+  }
+  session.ackFlowEnabled = true;
+  const sentCursor = Number.isFinite(session.sentCursor) ? session.sentCursor : 0;
+  if (typeof ack === "number" && Number.isFinite(ack) && ack > 0) {
+    const consumed = Math.floor(ack);
+    session.unackedChars = Math.max(0, (session.unackedChars || 0) - consumed);
+    session.ackedCursor = Math.min(sentCursor, (session.ackedCursor || 0) + consumed);
+  } else if (ack && typeof ack === "object") {
+    const rawCursor = ack.endCursor ?? ack.cursor;
+    if (typeof rawCursor === "number" && Number.isFinite(rawCursor) && rawCursor >= 0) {
+      const clamped = Math.min(sentCursor, Math.floor(rawCursor));
+      if (clamped > (session.ackedCursor || 0)) {
+        session.ackedCursor = clamped;
+      }
+      session.unackedChars = Math.max(0, sentCursor - (session.ackedCursor || 0));
+    } else if (typeof ack.chars === "number" && Number.isFinite(ack.chars) && ack.chars > 0) {
+      const consumed = Math.floor(ack.chars);
+      session.unackedChars = Math.max(0, (session.unackedChars || 0) - consumed);
+      session.ackedCursor = Math.min(sentCursor, (session.ackedCursor || 0) + consumed);
+    }
+  }
+  if (session.pausedForBackpressure) {
+    if ((session.pendingChars || 0) + (session.unackedChars || 0) <= backpressureLowWaterChars) {
+      clearAckResumeTimer(session);
+      session.pausedForBackpressure = false;
+      try { session.process?.resume?.(); } catch {}
+    } else if ((session.pendingChars || 0) <= backpressureLowWaterChars) {
+      // Refresh the safety timer while the renderer is actively acknowledging chunks.
+      clearAckResumeTimer(session);
+      scheduleAckSafetyResume(session);
+    }
+  }
+  return {
+    ok: true,
+    unackedChars: session.unackedChars || 0,
+    paused: Boolean(session.pausedForBackpressure),
+    ackedCursor: session.ackedCursor || 0,
+  };
+}
+
 function _snapshotEntry(sessionId, session, maxChars) {
   const limit = Math.max(1, Math.min(Number(maxChars) || PTY_SNAPSHOT_DEFAULT_CHARS, PTY_SCROLLBACK_MAX_CHARS));
   const full = readSessionScrollback(session);
@@ -814,6 +957,7 @@ module.exports = {
   listActiveSessions,
   snapshotSession,
   clearSession,
+  ackOutput,
   acknowledgeExitedSession,
   pruneExitedSessions,
   killAllSessions,

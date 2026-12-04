@@ -373,7 +373,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     pendingProviderSettings: settingsTab === "provider",
     popout: Boolean(popout),
     deferShow: Boolean(deferShow), readyToShow: false,
-    nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
+    nativeCloseAttempt: false, requestedReload: null, unloadIntent: null,
+    closeDialogPending: false,
+    unsentReviewComments: { count: 0, conversationId: "", summary: "" } };
   mainWindows.set(record.webContents, record);
 
   if (onMainWindowCreated) onMainWindowCreated(mainWindow, record);
@@ -394,19 +396,47 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   mainWindow.on("close", (event) => {
     const source = record.closeSource ?? "native";
     record.closeSource = undefined;
-    if (!record.closeConfirmed && desktopPreferences.needsCloseConfirmation(source)) {
+    if (record.closeDialogPending) {
       event.preventDefault();
+      return;
+    }
+    const unsentCount = Number(record.unsentReviewComments?.count) || 0;
+    const needsClosePref = desktopPreferences.needsCloseConfirmation(source);
+    if (!record.closeConfirmed && (unsentCount > 0 || needsClosePref)) {
+      event.preventDefault();
+      record.closeDialogPending = true;
       const locale = desktopPreferences.getPreferences().localeOverride ?? require("electron").app.getLocale();
       const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
-      void dialog.showMessageBox(mainWindow, {
-        type: "question", title: chinese ? "关闭窗口" : "Close window", message: chinese ? "关闭这个 MiniCode 窗口？" : "Close this MiniCode window?", buttons: chinese ? ["取消", "关闭"] : ["Cancel", "Close"], defaultId: 0, cancelId: 0,
-      }).then(({ response }) => {
+      const summary = typeof record.unsentReviewComments?.summary === "string" ? record.unsentReviewComments.summary.trim() : "";
+      const boxOptions = unsentCount > 0
+        ? {
+            type: "warning",
+            title: chinese ? "存在未发送的本地评审评论" : "Unsent local review comments",
+            message: chinese
+              ? `当前窗口还有 ${unsentCount} 条未发送的本地 Git 评审评论。确认关闭并丢弃吗？`
+              : `This window has ${unsentCount} unsent local Git review comment${unsentCount === 1 ? "" : "s"}. Close anyway?`,
+            ...(summary ? { detail: summary.slice(0, 300) } : {}),
+            buttons: chinese ? ["取消", "仍要关闭"] : ["Cancel", "Close Anyway"],
+            defaultId: 0,
+            cancelId: 0,
+          }
+        : {
+            type: "question",
+            title: chinese ? "关闭窗口" : "Close window",
+            message: chinese ? "关闭这个 MiniCode 窗口？" : "Close this MiniCode window?",
+            buttons: chinese ? ["取消", "关闭"] : ["Cancel", "Close"],
+            defaultId: 0,
+            cancelId: 0,
+          };
+      void dialog.showMessageBox(mainWindow, boxOptions).then(({ response }) => {
+        record.closeDialogPending = false;
         if (response === 1) { record.closeConfirmed = true; mainWindow.close(); }
         else {
           if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
           onMainWindowCloseCancelled(mainWindow);
         }
       }, () => {
+        record.closeDialogPending = false;
         if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
         onMainWindowCloseCancelled(mainWindow);
       });
@@ -435,7 +465,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.requestedReload = null;
     record.unloadIntent = null;
     record.closeConfirmed = false;
+    record.closeDialogPending = false;
     record.closeSource = undefined;
+    record.unsentReviewComments = { count: 0, conversationId: "", summary: "" };
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -611,6 +643,17 @@ function resumeUnload(window, intentId) {
   return true;
 }
 
+function setUnsentReviewComments(window, payload = {}) {
+  const record = getWindowRecord(window);
+  if (!record) return { count: 0, conversationId: "", summary: "" };
+  const rawCount = typeof payload === "number" ? payload : payload?.count;
+  const count = Number.isFinite(Number(rawCount)) ? Math.max(0, Math.min(10_000, Math.floor(Number(rawCount)))) : 0;
+  const conversationId = typeof payload?.conversationId === "string" ? payload.conversationId.trim().slice(0, 128) : "";
+  const summary = typeof payload?.summary === "string" ? payload.summary.trim().slice(0, 300) : "";
+  record.unsentReviewComments = { count, conversationId, summary };
+  return { ...record.unsentReviewComments };
+}
+
 function readWindowStatePublic() {
   return readWindowState();
 }
@@ -654,6 +697,7 @@ module.exports = {
   resumeUnload,
   reloadWindow,
   setMainWindow,
+  setUnsentReviewComments,
   requestCloseWindow,
 
   // Frontend target

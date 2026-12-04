@@ -173,6 +173,8 @@
       "browser-personal-data.js",
       "browser-autofill.js",
       "general-maintenance.js",
+      "orphan-reaper.js",
+      "managed-network-policy.js",
       "notification-sounds.js",
       "system-settings.js",
       "system-fonts.js",

@@ -766,3 +766,84 @@ test("restartSession accepts an optional cwd override, validates directory exist
   assert.match(preloadSrc, /restart:\s*\(sessionId,\s*conversationId,\s*options\)\s*=>/);
   assert.match(ipcSrc, /ipcMain\.handle\("minicode:pty:restart",[\s\S]*?\(_event,\s*sessionId,\s*conversationId,\s*options\)\s*=>/);
 });
+
+test("PERF-12: ackOutput enforces renderer-driven backpressure with immediate low-water resume and auto-timeout safety fallback", async (t) => {
+  let onData;
+  let onExit;
+  let pausedCount = 0;
+  let resumedCount = 0;
+  const sent = [];
+
+  manager.init({
+    pty: {
+      spawn: () => ({
+        pid: 0,
+        process: "sh",
+        write: () => true,
+        resize: () => {},
+        pause: () => { pausedCount += 1; },
+        resume: () => { resumedCount += 1; },
+        kill: () => { onExit?.({ exitCode: 0 }); },
+        onData: (cb) => { onData = cb; },
+        onExit: (cb) => { onExit = cb; },
+      }),
+    },
+    assertTrustedPath: (target) => path.resolve(target),
+    getWindowByInstanceId: () => ({
+      isDestroyed: () => false,
+      webContents: { send: (channel, payload) => sent.push({ channel, payload }) },
+    }),
+    outputBatchMs: 0,
+    outputBatchFlushChars: 16 * 1024,
+    backpressureHighWaterChars: 32 * 1024,
+    backpressureLowWaterChars: 8 * 1024,
+    backpressureAckTimeoutMs: 120,
+    legacyAckTimeoutMs: 80,
+  });
+
+  const conv = "conv_perf12_ack";
+  const win = "win_perf12_ack";
+  const spawned = manager.spawnSession(process.cwd(), conv, win);
+  t.after(async () => {
+    await manager.killSession(spawned.session_id, conv, win);
+  });
+
+  // Activate explicit renderer ack flow and verify cross-owner rejection
+  assert.equal(manager.ackOutput(spawned.session_id, 10, "wrong-conv", win).ok, false);
+  assert.equal(manager.ackOutput(spawned.session_id, 10, conv, "wrong-win").ok, false);
+  const initialAck = manager.ackOutput(spawned.session_id, 0, conv, win);
+  assert.equal(initialAck.ok, true);
+  assert.equal(initialAck.paused, false);
+
+  // Send 40KB directly to renderer (exceeding 32KB high water even with pendingChars=0)
+  onData("A".repeat(40 * 1024));
+  assert.equal(pausedCount, 1, "unackedChars >= highWater must pause PTY");
+  assert.equal(resumedCount, 0);
+
+  // Partial ack (16KB) leaves 24KB unacked (> 8KB lowWater), so PTY stays paused
+  const partial = manager.ackOutput(spawned.session_id, 16 * 1024, conv, win);
+  assert.equal(partial.ok, true);
+  assert.equal(partial.paused, true);
+  assert.equal(partial.unackedChars, 24 * 1024);
+  assert.equal(resumedCount, 0);
+
+  // Cursor ack up to 36KB leaves 4KB unacked (<= 8KB lowWater), resuming immediately
+  const resumed = manager.ackOutput(spawned.session_id, { endCursor: 36 * 1024 }, conv, win);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.paused, false);
+  assert.equal(resumed.unackedChars, 4 * 1024);
+  assert.equal(resumedCount, 1);
+
+  // Second burst without any ack must auto-resume after backpressureAckTimeoutMs (no deadlock)
+  onData("B".repeat(40 * 1024));
+  assert.equal(pausedCount, 2);
+  assert.equal(resumedCount, 1);
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(resumedCount, 2, "stalled renderer must auto-resume via safety timer without deadlocking");
+
+  // Verify IPC + preload + security wiring
+  const preloadSrc = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
+  const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  assert.match(preloadSrc, /ackOutput:\s*\(sessionId,\s*ack,\s*conversationId\)\s*=>\s*ipcRenderer\.invoke\("minicode:pty:ackOutput"/);
+  assert.match(ipcSrc, /ipcMain\.handle\("minicode:pty:ackOutput"/);
+});
