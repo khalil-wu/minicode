@@ -1,225 +1,350 @@
 "use strict";
 
 /**
- * Local SQLite cross-host thread catalog and cold-start sidebar bootstrap store
- * (Codex parity: sqlite-writer.js local_thread_catalog / local_thread_catalog_hosts /
- * thread_turn_summaries + preload getInitialSidebarBootstrap).
+ * Worker-backed cross-host thread catalog and cold-start sidebar bootstrap store
+ * (Codex parity: sqlite-writer.js persistent worker + preload getInitialSidebarBootstrap).
+ *
+ * All SQLite opens, migrations, corruption recovery, and writes run off the Electron
+ * main thread inside `thread-catalog-worker.js`. Synchronous sidebar bootstrap reads
+ * serve an in-memory snapshot kept warm by the worker so the main event loop never
+ * executes blocking SQLite writes.
  */
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { DatabaseSync } = require("node:sqlite");
+const { Worker } = require("node:worker_threads");
+const {
+  BUSY_TIMEOUT_MS,
+  LATEST_SCHEMA_VERSION,
+  SCHEMA_MIGRATIONS,
+  stripMarkdownSnippet,
+} = require("./thread-catalog-worker");
 
-function stripMarkdownSnippet(text, maxChars = 180) {
-  const cleaned = String(text || "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^>+\s?/gm, "")
-    .replace(/[#*_~]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1).trimEnd()}…`;
+function resolveCatalogWorkerPath() {
+  const basePath = path.join(__dirname, "thread-catalog-worker.js");
+  const asarSegment = `${path.sep}app.asar${path.sep}`;
+  if (basePath.includes(asarSegment)) {
+    const unpackedPath = basePath.replace(asarSegment, `${path.sep}app.asar.unpacked${path.sep}`);
+    if (fs.existsSync(unpackedPath)) return unpackedPath;
+  }
+  return basePath;
 }
 
-function createThreadCatalogStore({ userData }) {
+function createThreadCatalogStore({
+  userData,
+  appVersion = "",
+  busyTimeoutMs = BUSY_TIMEOUT_MS,
+  journalMode = "WAL",
+  requestTimeoutMs = 10_000,
+  logger = () => {},
+} = {}) {
   const dbPath = path.join(userData, "thread-catalog.sqlite");
-  let db = null;
+  let worker = null;
+  let nextRequestId = 1;
+  let closed = false;
+  let bootstrapCache = { hosts: [], threads: [], dbPath };
+  let initPromise = null;
+  const pending = new Map();
 
-  function ensureDb() {
-    if (db) return db;
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    db = new DatabaseSync(dbPath);
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      CREATE TABLE IF NOT EXISTS local_thread_catalog_hosts (
-        host_id TEXT PRIMARY KEY,
-        host_kind TEXT NOT NULL DEFAULT 'local',
-        display_name TEXT NOT NULL DEFAULT 'Local',
-        last_synced_at INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS local_thread_catalog (
-        host_id TEXT NOT NULL,
-        thread_id TEXT NOT NULL,
-        title TEXT NOT NULL DEFAULT '',
-        preview TEXT NOT NULL DEFAULT '',
-        workspace_root TEXT NOT NULL DEFAULT '',
-        project_id TEXT NOT NULL DEFAULT '',
-        branch TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL DEFAULT 0,
-        archived INTEGER NOT NULL DEFAULT 0,
-        pinned INTEGER NOT NULL DEFAULT 0,
-        unread INTEGER NOT NULL DEFAULT 0,
-        metadata_json TEXT NOT NULL DEFAULT '{}',
-        PRIMARY KEY (host_id, thread_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_catalog_updated ON local_thread_catalog(archived, updated_at DESC);
-      CREATE TABLE IF NOT EXISTS thread_turn_summaries (
-        host_id TEXT NOT NULL,
-        thread_id TEXT NOT NULL,
-        turn_id TEXT NOT NULL,
-        summary_text TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (host_id, thread_id, turn_id)
-      );
-    `);
-    return db;
-  }
-
-  function upsertHost({ hostId = "local", hostKind = "local", displayName = "Local" } = {}) {
-    const conn = ensureDb();
-    const now = Date.now();
-    conn.prepare(`
-      INSERT INTO local_thread_catalog_hosts (host_id, host_kind, display_name, last_synced_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(host_id) DO UPDATE SET
-        host_kind = excluded.host_kind,
-        display_name = excluded.display_name,
-        last_synced_at = excluded.last_synced_at
-    `).run(String(hostId || "local"), String(hostKind || "local"), String(displayName || hostId || "Local"), now);
-  }
-
-  function upsertThreads(hostId, entries = [], { hostKind = "local", displayName } = {}) {
-    if (!Array.isArray(entries)) return 0;
-    const conn = ensureDb();
-    const resolvedHostId = String(hostId || "local");
-    upsertHost({ hostId: resolvedHostId, hostKind, displayName: displayName || (resolvedHostId === "local" ? "Local" : resolvedHostId) });
-    const stmt = conn.prepare(`
-      INSERT INTO local_thread_catalog (
-        host_id, thread_id, title, preview, workspace_root, project_id, branch,
-        updated_at, created_at, archived, pinned, unread, metadata_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(host_id, thread_id) DO UPDATE SET
-        title = excluded.title,
-        preview = excluded.preview,
-        workspace_root = excluded.workspace_root,
-        project_id = excluded.project_id,
-        branch = excluded.branch,
-        updated_at = excluded.updated_at,
-        created_at = CASE WHEN excluded.created_at > 0 THEN excluded.created_at ELSE local_thread_catalog.created_at END,
-        archived = excluded.archived,
-        pinned = excluded.pinned,
-        unread = excluded.unread,
-        metadata_json = excluded.metadata_json
-    `);
-    let count = 0;
-    conn.exec("BEGIN");
-    try {
-      for (const item of entries) {
-        if (!item || typeof item !== "object") continue;
-        const threadId = String(item.threadId || item.id || item.conversationId || "").trim();
-        if (!threadId) continue;
-        const title = stripMarkdownSnippet(item.title || "", 160);
-        const preview = stripMarkdownSnippet(item.preview || item.lastMessage || "", 240);
-        const workspaceRoot = String(item.workspaceRoot || item.workspace_root || "").trim();
-        const projectId = String(item.projectId || item.project_id || "").trim();
-        const branch = String(item.branch || "").trim();
-        const updatedAt = Number(item.updatedAt || item.updated_at || Date.now()) || 0;
-        const createdAt = Number(item.createdAt || item.created_at || updatedAt) || 0;
-        const archived = item.archived ? 1 : 0;
-        const pinned = item.pinned ? 1 : 0;
-        const unread = item.unread ? 1 : 0;
-        const metadataJson = JSON.stringify(item.metadata && typeof item.metadata === "object" ? item.metadata : {});
-        stmt.run(
-          resolvedHostId, threadId, title, preview, workspaceRoot, projectId, branch,
-          updatedAt, createdAt, archived, pinned, unread, metadataJson,
-        );
-        count += 1;
-      }
-      conn.exec("COMMIT");
-    } catch (error) {
-      conn.exec("ROLLBACK");
-      throw error;
+  function rejectAllPending(error) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
     }
-    return count;
+    pending.clear();
   }
 
-  function upsertTurnSummary({ hostId = "local", threadId, turnId, summaryText }) {
+  function ensureWorker() {
+    if (closed) {
+      throw new Error("Thread catalog store is closed.");
+    }
+    if (worker) return worker;
+    const workerPath = resolveCatalogWorkerPath();
+    const instance = new Worker(workerPath, {
+      workerData: { dbPath, appVersion, busyTimeoutMs, journalMode },
+    });
+    instance.unref?.();
+    instance.on("message", (message) => {
+      if (!message || typeof message !== "object") return;
+      const entry = pending.get(message.id);
+      if (!entry) return;
+      pending.delete(message.id);
+      clearTimeout(entry.timer);
+      if (message.ok) {
+        entry.resolve(message.result);
+      } else {
+        const err = new Error(message.error || "Thread catalog worker operation failed");
+        if (message.code) err.code = message.code;
+        entry.reject(err);
+      }
+    });
+    instance.on("error", (error) => {
+      logger(`[thread-catalog] worker error: ${error?.message || String(error)}`);
+      if (worker === instance) {
+        worker = null;
+        initPromise = null;
+      }
+      rejectAllPending(error);
+    });
+    instance.on("exit", (code) => {
+      if (worker === instance) {
+        worker = null;
+        initPromise = null;
+      }
+      if (pending.size > 0) {
+        rejectAllPending(new Error(`Thread catalog worker exited unexpectedly (code ${code})`));
+      }
+    });
+    worker = instance;
+    return worker;
+  }
+
+  function callWorker(op, payload = {}, timeoutMs = requestTimeoutMs) {
+    return new Promise((resolve, reject) => {
+      let instance;
+      try {
+        instance = ensureWorker();
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      const id = nextRequestId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Thread catalog worker op "${op}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      pending.set(id, { resolve, reject, timer });
+      try {
+        instance.postMessage({ id, op, payload });
+      } catch (error) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(error);
+      }
+    });
+  }
+
+  async function refreshBootstrapCache(limit = 120) {
+    try {
+      const snapshot = await callWorker("getBootstrap", { limit });
+      if (snapshot && Array.isArray(snapshot.hosts) && Array.isArray(snapshot.threads)) {
+        bootstrapCache = snapshot;
+      }
+      return bootstrapCache;
+    } catch (error) {
+      logger(`[thread-catalog] bootstrap refresh failed: ${error?.message || String(error)}`);
+      return bootstrapCache;
+    }
+  }
+
+  function ready() {
+    if (closed) return Promise.reject(new Error("Thread catalog store is closed."));
+    if (!initPromise) {
+      initPromise = callWorker("init", {})
+        .then(async (status) => {
+          if (status?.recoveredFromCorruption) {
+            logger(`[thread-catalog] recovered corrupt sqlite database; quarantined at ${status.quarantinedPath}`);
+          }
+          await refreshBootstrapCache();
+          return status;
+        })
+        .catch((error) => {
+          initPromise = null;
+          throw error;
+        });
+    }
+    return initPromise;
+  }
+
+  async function getStatus() {
+    return callWorker("getStatus", {});
+  }
+
+  async function upsertHost({ hostId = "local", hostKind = "local", displayName = "Local" } = {}) {
+    const result = await callWorker("upsertHost", { hostId, hostKind, displayName });
+    void refreshBootstrapCache();
+    return result;
+  }
+
+  async function upsertThreads(hostId, entries = [], { hostKind = "local", displayName, syncWatermark } = {}) {
+    if (!Array.isArray(entries)) return 0;
+    const result = await callWorker("upsertThreads", {
+      hostId: String(hostId || "local"),
+      entries,
+      hostKind,
+      displayName,
+      syncWatermark,
+    });
+    await refreshBootstrapCache();
+    return Number(result?.upserted || 0);
+  }
+
+  async function upsertTurnSummary({ hostId = "local", threadId, turnId, summaryText } = {}) {
     if (!threadId || !turnId) return false;
-    const conn = ensureDb();
-    conn.prepare(`
-      INSERT INTO thread_turn_summaries (host_id, thread_id, turn_id, summary_text, updated_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(host_id, thread_id, turn_id) DO UPDATE SET
-        summary_text = excluded.summary_text,
-        updated_at = excluded.updated_at
-    `).run(String(hostId || "local"), String(threadId), String(turnId), stripMarkdownSnippet(summaryText || "", 320), Date.now());
-    return true;
+    return Boolean(await callWorker("upsertTurnSummary", { hostId, threadId, turnId, summaryText }));
   }
 
-  function listCatalog({ hostId = null, includeArchived = false, limit = 200 } = {}) {
-    const conn = ensureDb();
-    const bounded = Math.max(1, Math.min(Number(limit) || 200, 1000));
-    const where = [];
-    const params = [];
-    if (hostId) { where.push("host_id = ?"); params.push(String(hostId)); }
-    if (!includeArchived) where.push("archived = 0");
-    const sql = `
-      SELECT host_id, thread_id, title, preview, workspace_root, project_id, branch,
-             updated_at, created_at, archived, pinned, unread, metadata_json
-      FROM local_thread_catalog
-      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY pinned DESC, updated_at DESC
-      LIMIT ?
-    `;
-    params.push(bounded);
-    return conn.prepare(sql).all(...params).map((row) => ({
-      hostId: row.host_id,
-      threadId: row.thread_id,
-      title: row.title,
-      preview: row.preview,
-      workspaceRoot: row.workspace_root,
-      projectId: row.project_id,
-      branch: row.branch,
-      updatedAt: row.updated_at,
-      createdAt: row.created_at,
-      archived: Boolean(row.archived),
-      pinned: Boolean(row.pinned),
-      unread: Boolean(row.unread),
-      metadata: (() => { try { return JSON.parse(row.metadata_json || "{}"); } catch { return {}; } })(),
-    }));
+  async function removeThread(hostId, threadId) {
+    const payload = typeof hostId === "object" && hostId !== null
+      ? hostId
+      : { hostId: String(hostId || "local"), threadId: String(threadId || "") };
+    const result = await callWorker("removeThread", payload);
+    await refreshBootstrapCache();
+    return Number(result?.removed || 0);
+  }
+
+  async function getSyncState(hostId = "local") {
+    return callWorker("getSyncState", { hostId: String(hostId || "local") });
+  }
+
+  async function upsertActiveTurn(payload = {}) {
+    return Boolean(await callWorker("upsertActiveTurn", payload));
+  }
+
+  async function clearActiveTurn(payload = {}) {
+    return Boolean(await callWorker("clearActiveTurn", payload));
+  }
+
+  async function listCatalog(options = {}) {
+    return callWorker("listCatalog", options || {});
   }
 
   function getInitialSidebarBootstrap({ limit = 120 } = {}) {
+    if (!closed && !initPromise) {
+      void ready().catch(() => {});
+    }
+    return {
+      hosts: bootstrapCache.hosts.slice(),
+      threads: bootstrapCache.threads.slice(0, Math.max(1, Math.min(Number(limit) || 120, 1000))),
+      dbPath,
+    };
+  }
+
+  async function getInitialSidebarBootstrapAsync({ limit = 120 } = {}) {
+    return refreshBootstrapCache(limit);
+  }
+
+  async function syncFromBackend({
+    apiBaseUrl,
+    runtimeToken = "",
+    hostId = "local",
+    hostKind = "local",
+    displayName = "Local",
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 5_000,
+  } = {}) {
+    if (!apiBaseUrl || typeof fetchImpl !== "function") return { upserted: 0, skipped: true };
+    const normalizedBase = String(apiBaseUrl).replace(/\/+$/, "");
+    const headers = { Accept: "application/json" };
+    if (runtimeToken) headers["X-MiniCode-Token"] = runtimeToken;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    timer?.unref?.();
     try {
-      const conn = ensureDb();
-      const hosts = conn.prepare(`
-        SELECT host_id, host_kind, display_name, last_synced_at
-        FROM local_thread_catalog_hosts
-        ORDER BY CASE WHEN host_id = 'local' THEN 0 ELSE 1 END, last_synced_at DESC
-      `).all().map((row) => ({
-        hostId: row.host_id,
-        hostKind: row.host_kind,
-        displayName: row.display_name,
-        lastSyncedAt: row.last_synced_at,
-      }));
-      const threads = listCatalog({ includeArchived: false, limit });
-      return { hosts, threads, dbPath };
-    } catch {
-      return { hosts: [], threads: [], dbPath };
+      const response = await fetchImpl(`${normalizedBase}/api/conversations`, {
+        method: "GET",
+        headers,
+        signal: controller?.signal,
+      });
+      if (!response || !response.ok) {
+        return { upserted: 0, status: response?.status || 0 };
+      }
+      const data = await response.json();
+      const rawItems = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.conversations)
+          ? data.conversations
+          : Array.isArray(data?.items)
+            ? data.items
+            : [];
+      const entries = rawItems
+        .filter((item) => item && typeof item === "object")
+        .map((item) => ({
+          threadId: item.id || item.conversation_id || item.conversationId || item.thread_id || item.threadId,
+          title: item.title || item.name || "",
+          preview: item.preview || item.last_message || item.lastMessage || "",
+          workspaceRoot: item.workspace_root || item.workspaceRoot || item.cwd || "",
+          projectId: item.project_id || item.projectId || "",
+          branch: item.branch || item.git_branch || "",
+          updatedAt: item.updated_at || item.updatedAt,
+          createdAt: item.created_at || item.createdAt,
+          archived: Boolean(item.archived),
+          pinned: Boolean(item.pinned),
+          unread: Boolean(item.unread),
+          metadata: item.metadata && typeof item.metadata === "object" ? item.metadata : {},
+        }))
+        .filter((item) => item.threadId);
+      const upserted = await upsertThreads(hostId, entries, { hostKind, displayName });
+      return { upserted, fetched: entries.length };
+    } catch (error) {
+      logger(`[thread-catalog] backend sync skipped (${hostId}): ${error?.message || String(error)}`);
+      return { upserted: 0, error: error?.message || String(error) };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
-  function close() {
-    if (db) {
-      try { db.close(); } catch {}
-      db = null;
+  async function close() {
+    if (closed) return;
+    closed = true;
+    const activeWorker = worker;
+    worker = null;
+    initPromise = null;
+    if (!activeWorker) {
+      rejectAllPending(new Error("Thread catalog store closed."));
+      return;
+    }
+    try {
+      await new Promise((resolve) => {
+        const id = nextRequestId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          resolve();
+        }, 1500);
+        timer.unref?.();
+        pending.set(id, {
+          resolve: () => resolve(),
+          reject: () => resolve(),
+          timer,
+        });
+        try {
+          activeWorker.postMessage({ id, op: "close", payload: {} });
+        } catch {
+          clearTimeout(timer);
+          pending.delete(id);
+          resolve();
+        }
+      });
+    } finally {
+      rejectAllPending(new Error("Thread catalog store closed."));
+      try { await activeWorker.terminate(); } catch {}
     }
   }
 
   return {
     dbPath,
+    ready,
+    getStatus,
     upsertHost,
     upsertThreads,
     upsertTurnSummary,
+    removeThread,
+    getSyncState,
+    upsertActiveTurn,
+    clearActiveTurn,
     listCatalog,
     getInitialSidebarBootstrap,
+    getInitialSidebarBootstrapAsync,
+    syncFromBackend,
     close,
   };
 }
 
-module.exports = { createThreadCatalogStore, stripMarkdownSnippet };
+module.exports = {
+  BUSY_TIMEOUT_MS,
+  LATEST_SCHEMA_VERSION,
+  SCHEMA_MIGRATIONS,
+  createThreadCatalogStore,
+  stripMarkdownSnippet,
+};

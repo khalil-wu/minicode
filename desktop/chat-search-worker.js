@@ -17,6 +17,7 @@ function runChatSearch({ dbPath, query, hostIds = null, includeArchived = false,
   const bounded = Math.max(1, Math.min(Number(limit) || 50, 200));
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    db.exec("PRAGMA busy_timeout = 3000;");
     const where = [];
     const params = [];
     if (!includeArchived) where.push("c.archived = 0");

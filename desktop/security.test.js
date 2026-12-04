@@ -893,3 +893,134 @@ test("DESKTOP-02: minicode:fs:startDrag enforces trusted paths, blocks remote wi
   assert.equal(remotePayloadEvent.returnValue, false);
   assert.equal(startedDrags.length, 1);
 });
+
+test("W11DESK-06: deep-link.js parses all 6 Codex local protocol route families and strictly rejects invalid or duplicate query parameters", () => {
+  const { normalizeDeepLinkTarget, isConnectorOAuthCallbackUrl } = require("./deep-link");
+
+  // 1. threads/wake/:conversationId
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc-123"), {
+    kind: "wake_thread",
+    conversationId: "conv_abc-123",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc?extra=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc/extra"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/"), null);
+
+  // 2. codex-app/apply-config & minicode-app/apply-config
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://codex-app/apply-config"), { kind: "apply_config" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://minicode-app/apply-config"), { kind: "apply_config" });
+  assert.equal(normalizeDeepLinkTarget("minicode://codex-app/apply-config?bad=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://codex-app/unknown"), null);
+
+  // 3. connector/oauth_callback?returnTo=...
+  const oauthUrl = "minicode://connector/oauth_callback?code=auth123&state=st456&returnTo=%2Fsettings%2Fconnectors";
+  assert.equal(isConnectorOAuthCallbackUrl(oauthUrl), true);
+  assert.deepEqual(normalizeDeepLinkTarget(oauthUrl), {
+    kind: "connector_oauth_callback",
+    fullRedirectUrl: oauthUrl,
+    returnTo: "/settings/connectors",
+    code: "auth123",
+    state: "st456",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?returnTo=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?returnTo=//evil.example"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?code=1&code=2"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?unknown=1"), null);
+
+  // 4. mcp-app/:server/:toolName + settings/mcp-app/... + settings/plugins/...
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?hostId=ssh-1"), {
+    kind: "mcp_app",
+    server: "github",
+    toolName: "list_prs",
+    hostId: "ssh-1",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/mcp-app/linear/search_issues"), {
+    kind: "mcp_app",
+    server: "linear",
+    toolName: "search_issues",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/plugins/install/my-plugin?marketplace=official"), {
+    kind: "plugins",
+    action: "install",
+    pluginId: "my-plugin",
+    marketplace: "official",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/plugins/my-plugin/mcp-app/srv/tool"), {
+    kind: "mcp_app",
+    pluginId: "my-plugin",
+    server: "srv",
+    toolName: "tool",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?injected=1"), null);
+
+  // 5. settings/personal-vault, settings/computer-use/:app, settings/connections/ssh & devices with strict allowlists
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&name=OPENAI_KEY"), {
+    kind: "settings",
+    section: "local-environments",
+    params: { view: "personal-vault", type: "env", name: "OPENAI_KEY" },
+    search: "?view=personal-vault&type=env&name=OPENAI_KEY",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personal-vault"), {
+    kind: "settings",
+    section: "local-environments",
+    params: { view: "personal-vault" },
+    search: "?view=personal-vault",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&unknown=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&type=dup&name=k"), null);
+
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/computer-use/google-chrome"), {
+    kind: "settings",
+    section: "computer-use",
+    subpath: "chrome",
+    sectionPath: "computer-use/chrome",
+    app: "chrome",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/computer-use/chrome/extra"), null);
+
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod-box&projectPath=%2Fsrv%2Fapp&enabled=true&activate=false"),
+    {
+      kind: "settings",
+      section: "connections",
+      subpath: "ssh",
+      sectionPath: "connections/ssh",
+      params: { name: "prod-box", projectPath: "/srv/app", enabled: "true", activate: "false" },
+      search: "?name=prod-box&projectPath=%2Fsrv%2Fapp&enabled=true&activate=false",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&enabled=yes"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&name=dup"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&evil=1"), null);
+
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&projectPath=%2Frepo&activate=true"),
+    {
+      kind: "settings",
+      section: "connections",
+      subpath: "devices",
+      sectionPath: "connections/devices",
+      params: { pairingCode: "PAIR-99", projectPath: "/repo", activate: "true" },
+      search: "?pairingCode=PAIR-99&projectPath=%2Frepo&activate=true",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&activate=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&extra=foo"), null);
+
+  // 6. threads/:id with strictly validated browserTabId, browserActive, threadAccess
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com%2Fdocs&browserTabId=tab_42&browserActive=true&threadAccess=shared"),
+    {
+      kind: "conversation",
+      conversationId: "conv-9",
+      browserUrl: "https://example.com/docs",
+      browserTabId: "tab_42",
+      browserActive: true,
+      threadAccess: "shared",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserTabId=tab_42"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserActive=true"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserTabId=bad%20id"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?threadAccess=root_admin"), null);
+});

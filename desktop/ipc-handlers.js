@@ -726,7 +726,7 @@ function registerIpcHandlers() {
   ipcMain.on("minicode:sidebar:bootstrap", withMainSyncSender("minicode:sidebar:bootstrap", () => ({ hosts: [], threads: [] }), (event) => {
     event.returnValue = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
   }));
-  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", (event, payload) => {
+  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", async (event, payload) => {
     const store = ctx.threadCatalogStore;
     if (!store || !payload || typeof payload !== "object") return { upserted: 0 };
     const record = getWindowRecord(getWin(event));
@@ -736,23 +736,27 @@ function registerIpcHandlers() {
     const hostKind = payload.hostKind || (record?.remoteHostId ? (record.runtime?.remoteHost?.kind || "ssh") : "local");
     const displayName = payload.displayName || record?.runtime?.remoteHost?.displayName || (hostId === "local" ? "Local" : hostId);
     const upserted = Array.isArray(payload.threads)
-      ? store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
+      ? await store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
       : 0;
     if (Array.isArray(payload.turnSummaries)) {
       for (const summary of payload.turnSummaries) {
         if (summary && typeof summary === "object") {
-          store.upsertTurnSummary({ hostId, ...summary });
+          await store.upsertTurnSummary({ hostId, ...summary });
         }
       }
     }
     return { upserted };
   }));
-  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", (_event, options) => {
-    return ctx.threadCatalogStore?.listCatalog?.(options || {}) ?? [];
+  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", async (_event, options) => {
+    return (await ctx.threadCatalogStore?.listCatalog?.(options || {})) ?? [];
   }));
   ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (_event, payload) => {
-    const dbPath = ctx.threadCatalogStore?.dbPath;
+    const store = ctx.threadCatalogStore;
+    const dbPath = store?.dbPath;
     if (!dbPath) return { query: String(payload?.query || ""), results: [] };
+    if (typeof store.ready === "function") {
+      await store.ready().catch(() => {});
+    }
     const searchArgs = {
       dbPath,
       query: String(payload?.query || ""),
@@ -828,6 +832,16 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:taskPresence:update", withMainSender("minicode:taskPresence:update", (event, snapshot) => {
     const record = getWindowRecord(getWin(event));
     ctx.taskPresence.update(event.sender, snapshot, record.remoteHostId);
+  }));
+  ipcMain.handle("minicode:taskPresence:updateThreadTitle", withMainSender("minicode:taskPresence:updateThreadTitle", (event, conversationIdOrPayload, maybeTitle) => {
+    const record = getWindowRecord(getWin(event));
+    const conversationId = typeof conversationIdOrPayload === "object" && conversationIdOrPayload !== null
+      ? conversationIdOrPayload.conversationId
+      : conversationIdOrPayload;
+    const title = typeof conversationIdOrPayload === "object" && conversationIdOrPayload !== null
+      ? conversationIdOrPayload.title
+      : maybeTitle;
+    return Boolean(ctx.taskPresence.updateThreadTitle(record.remoteHostId ?? null, conversationId, title));
   }));
   ipcMain.handle("minicode:taskPresence:clear", withMainSender("minicode:taskPresence:clear", event => ctx.taskPresence.releaseOwner(event.sender.id)));
   ipcMain.handle("minicode:preferences:getTargets", withMainSender("minicode:preferences:getTargets", () => preferenceTargets()));

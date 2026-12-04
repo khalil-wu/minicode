@@ -289,7 +289,14 @@ desktopPreferences.init(path.join(app.getPath("userData"), "desktop-preferences.
 });
 browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"), { logger: appendDesktopLog });
 browserBookmarks.init(path.join(app.getPath("userData"), "browser-bookmarks.json"), { logger: appendDesktopLog });
-const threadCatalogStore = createThreadCatalogStore({ userData: app.getPath("userData") });
+const threadCatalogStore = createThreadCatalogStore({
+  userData: app.getPath("userData"),
+  appVersion: typeof app.getVersion === "function" ? app.getVersion() : "",
+  logger: message => appendDesktopLog(message),
+});
+void threadCatalogStore.ready().catch(error => {
+  appendDesktopLog(`[thread-catalog] initial warmup failed: ${error?.message || String(error)}`);
+});
 const browserPersonalData = createBrowserPersonalData({ filePath: path.join(app.getPath("userData"), "browser-personal-data.enc"), safeStorage });
 crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
 
@@ -315,15 +322,25 @@ function resolveDesktopIconPath() {
 }
 
 const DESKTOP_ICON_PATH = resolveDesktopIconPath();
-const taskPresence = createTaskPresence({ app, Tray, Menu, nativeImage, powerSaveBlocker,
+const taskPresence = createTaskPresence({ app, Tray, Menu, nativeImage, nativeTheme, powerSaveBlocker,
   getPreferences: desktopPreferences.getPreferences,
   iconPath: path.join(__dirname, "build", "trayTemplate.png"),
+  lightIconPath: path.join(__dirname, "build", "dock-icon-light.png"),
+  darkIconPath: path.join(__dirname, "build", "dock-icon-dark.png"),
+  linuxIconPath: path.join(__dirname, "build", "icon.png"),
   onOpenApp: windowManager.createMainWindow,
   onNewChat: async () => {
     const window = windowManager.getMainWindow();
     if (!window) return windowManager.createNewWindow();
     windowManager.focusMainWindow(window);
     window.webContents.send("minicode:menu:new-chat");
+  },
+  onSendFeedback: async () => {
+    const window = windowManager.getMainWindow() || await windowManager.createMainWindow();
+    if (window) {
+      windowManager.focusMainWindow(window);
+      dispatchDeepLink({ kind: "settings", section: "feedback" }, window);
+    }
   },
   onOpenThread: async thread => {
     const existing = windowManager.getMainWindows().find(window =>
@@ -1471,6 +1488,7 @@ embeddedBrowserManager.init({
   assessBrowserNavigationPolicy: cdpBridge.assessBrowserNavigationPolicy,
   browserHistory,
   browserPersonalData,
+  onDeepLink: (url, win) => dispatchDeepLink(url, win),
   onMenuStateChanged: (window) => {
     if (window === windowManager.getFocusedMainWindow()) buildApplicationMenu(window);
   },
@@ -1675,6 +1693,15 @@ async function attemptAppStartup(source = "startup") {
     catch (error) { dialog.showErrorBox("Popout Window shortcut", error.message); }
     try { taskPresence.syncPreferences(); }
     catch (error) { appendDesktopLog(`[tray] ${error.message}`); dialog.showErrorBox("MiniCode", error.message); }
+    if (typeof threadCatalogStore !== "undefined" && threadCatalogStore?.syncFromBackend && typeof resolvedApiBaseUrl === "string" && resolvedApiBaseUrl) {
+      void threadCatalogStore.syncFromBackend({
+        apiBaseUrl: resolvedApiBaseUrl,
+        runtimeToken: RUNTIME_TOKEN,
+        hostId: "local",
+        hostKind: "local",
+        displayName: "Local",
+      });
+    }
     closeStartupFailureWindow();
     appendDesktopLog(`[desktop] startup attempt succeeded (${source})`);
     return true;
@@ -1750,7 +1777,7 @@ async function drainDesktopResources() {
     petManager = null;
     petInitialization = null;
     if (remoteDesktop) await remoteDesktop.close();
-    if (typeof threadCatalogStore !== "undefined" && threadCatalogStore) threadCatalogStore.close();
+    if (typeof threadCatalogStore !== "undefined" && threadCatalogStore) await threadCatalogStore.close();
     await backendSidecar.stopBackendSidecar();
     if (backendSidecar.getBackendProcess()) throw new Error("The backend is still running; rollback data cannot be prepared.");
     const bridgeStop = embeddedBrowserBridge.stop();

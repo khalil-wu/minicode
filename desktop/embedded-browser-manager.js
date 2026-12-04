@@ -17,6 +17,7 @@ const {
   DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
+const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 
 const DEFAULT_PARTITION = "persist:minicode-browser";
 const GUEST_WEB_PREFERENCES = {
@@ -33,6 +34,7 @@ const OCCLUSION_CAPTURE_TIMEOUT_MS = 250;
 let getWindowByInstanceId = () => null;
 let getMainWindows = () => [];
 let getLocale = () => app.getLocale();
+let onDeepLink = null;
 let getShortcutPreferences = require("./preferences").getPreferences;
 let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
@@ -68,6 +70,8 @@ const LEGACY_SITE_CATEGORIES = { media: ["camera", "microphone"], geolocation: [
 const sessionDeviceGrants = new Map();
 let browserSettingsPath = "";
 let browserSettingsLoaded = false;
+let sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} };
+let sitePolicyMetaLoaded = false;
 let browserGuestMode = false;
 const DEFAULT_BROWSER_SETTINGS = { downloadDirectory: null, promptForDownloadLocation: false,
   browserEnabled: true, deviceToolbarAlwaysOnNewTabs: false, sitePermissions: {} };
@@ -225,6 +229,7 @@ function init(deps = {}) {
   if (typeof deps.getShortcutPreferences === "function") getShortcutPreferences = deps.getShortcutPreferences;
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.onMenuStateChanged === "function") onMenuStateChanged = deps.onMenuStateChanged;
+  if (typeof deps.onDeepLink === "function") onDeepLink = deps.onDeepLink;
   if (typeof deps.assessBrowserNavigationPolicy === "function") {
     assessBrowserNavigationPolicy = deps.assessBrowserNavigationPolicy;
   }
@@ -237,6 +242,8 @@ function init(deps = {}) {
     browserSettingsPath = deps.browserSettingsPath;
     browserSettingsLoaded = false;
     browserSettings = { ...DEFAULT_BROWSER_SETTINGS };
+    sitePolicyMetaLoaded = false;
+    sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} };
     downloadRecords = null;
     sessionDeviceGrants.clear();
     browserUseSessionGrants.clear();
@@ -277,6 +284,90 @@ function normalizeBrowserSettings(raw) {
     browserEnabled: raw.browserEnabled ?? true, deviceToolbarAlwaysOnNewTabs: raw.deviceToolbarAlwaysOnNewTabs ?? false,
     ...(typeof raw.alwaysOpenPdfExternally === "boolean" ? { alwaysOpenPdfExternally: raw.alwaysOpenPdfExternally } : {}),
     sitePermissions, ...(raw.sitePolicy ? { sitePolicy: raw.sitePolicy } : {}), browserUse };
+}
+
+function sitePolicyMetaPath() {
+  const file = settingsPath();
+  return file ? path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.policy-meta.json`) : "";
+}
+
+function loadSitePolicyMeta() {
+  if (sitePolicyMetaLoaded) return sitePolicyMeta;
+  sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} };
+  const file = sitePolicyMetaPath();
+  if (file && fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        if (parsed.originUpdatedAt && typeof parsed.originUpdatedAt === "object") {
+          for (const [origin, ts] of Object.entries(parsed.originUpdatedAt)) {
+            if (normalizeOrigin(origin) === origin && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.originUpdatedAt[origin] = Number(ts);
+            }
+          }
+        }
+        if (parsed.defaultsUpdatedAt && typeof parsed.defaultsUpdatedAt === "object") {
+          for (const [category, ts] of Object.entries(parsed.defaultsUpdatedAt)) {
+            if (SITE_CATEGORIES.some(item => item.id === category) && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.defaultsUpdatedAt[category] = Number(ts);
+            }
+          }
+        }
+        if (parsed.deviceGrantedAt && typeof parsed.deviceGrantedAt === "object") {
+          for (const [id, ts] of Object.entries(parsed.deviceGrantedAt)) {
+            if (typeof id === "string" && id && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.deviceGrantedAt[id] = Number(ts);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  sitePolicyMetaLoaded = true;
+  return sitePolicyMeta;
+}
+
+function saveSitePolicyMeta(nextMeta) {
+  sitePolicyMeta = {
+    originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
+    defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
+    deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
+  };
+  sitePolicyMetaLoaded = true;
+  const file = sitePolicyMetaPath();
+  if (!file) return;
+  try {
+    atomicWriteTextSync(file, `${JSON.stringify(sitePolicyMeta, null, 2)}\n`);
+  } catch {}
+}
+
+function effectiveSitePolicyMeta() {
+  loadBrowserSettings();
+  const meta = loadSitePolicyMeta();
+  const originUpdatedAt = { ...meta.originUpdatedAt };
+  const defaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
+  const deviceGrantedAt = { ...meta.deviceGrantedAt };
+  const raw = browserSettings.sitePolicy;
+  if (raw?.originUpdatedAt && typeof raw.originUpdatedAt === "object") {
+    for (const [origin, ts] of Object.entries(raw.originUpdatedAt)) {
+      if (originUpdatedAt[origin] === undefined && normalizeOrigin(origin) === origin && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+        originUpdatedAt[origin] = Number(ts);
+      }
+    }
+  }
+  if (raw?.defaultsUpdatedAt && typeof raw.defaultsUpdatedAt === "object") {
+    for (const [category, ts] of Object.entries(raw.defaultsUpdatedAt)) {
+      if (defaultsUpdatedAt[category] === undefined && SITE_CATEGORIES.some(item => item.id === category) && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+        defaultsUpdatedAt[category] = Number(ts);
+      }
+    }
+  }
+  for (const device of raw?.devices || []) {
+    if (device?.id && deviceGrantedAt[device.id] === undefined && Number.isFinite(Number(device.grantedAt)) && Number(device.grantedAt) > 0) {
+      deviceGrantedAt[device.id] = Number(device.grantedAt);
+    }
+  }
+  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt };
 }
 
 function readSitePolicy() {
@@ -348,11 +439,21 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
   }
   if (setting !== "default") validateSiteDecision(category, setting, origin === undefined);
   const policy = readSitePolicy();
-  if (origin === undefined) policy.defaults[category] = setting === "default" ? definition.defaultSetting : setting;
-  else {
+  const meta = effectiveSitePolicyMeta();
+  const now = Date.now();
+  if (origin === undefined) {
+    policy.defaults[category] = setting === "default" ? definition.defaultSetting : setting;
+    if (setting === "default") delete meta.defaultsUpdatedAt[category];
+    else meta.defaultsUpdatedAt[category] = now;
+  } else {
     policy.origins[origin] ??= {};
     if (setting === "default") delete policy.origins[origin][category]; else policy.origins[origin][category] = setting;
-    if (!Object.keys(policy.origins[origin]).length) delete policy.origins[origin];
+    if (!Object.keys(policy.origins[origin]).length) {
+      delete policy.origins[origin];
+      delete meta.originUpdatedAt[origin];
+    } else {
+      meta.originUpdatedAt[origin] = now;
+    }
   }
   const legacy = { ...browserSettings.sitePermissions };
   if (origin) {
@@ -366,6 +467,7 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
     alwaysOpenPdfExternally: policy.defaults.pdfDocuments === "download",
     sitePolicy: policy,
   });
+  saveSitePolicyMeta(meta);
   for (const entry of views.values()) {
     if (origin && setting === "default") entry.documentGrants.get(origin)?.delete(category);
     applyAudioPolicy(entry);
@@ -451,6 +553,12 @@ function setBrowserSettings(payload = {}) {
     policy.origins[origin] ??= {};
     for (const category of LEGACY_SITE_CATEGORIES[permission]) policy.origins[origin][category] = payload.allowed ? "allow" : "block";
     next.sitePolicy = policy;
+    const meta = effectiveSitePolicyMeta();
+    meta.originUpdatedAt[origin] = Date.now();
+    saveBrowserSettings(next);
+    saveSitePolicyMeta(meta);
+    for (const entry of views.values()) void presentGuestPermission(entry);
+    return getBrowserSettings(origin);
   }
   saveBrowserSettings(next);
   if (origin && permission) for (const entry of views.values()) void presentGuestPermission(entry);
@@ -571,12 +679,16 @@ async function selectUsbDevice(event, details, callback) {
       buttons: [...details.deviceList.map(device => device.productName || device.manufacturerName || "USB device"), "Cancel"], defaultId: details.deviceList.length, cancelId: details.deviceList.length, noLink: true });
     const device = details.deviceList[response];
     if (!device || entry.window.isDestroyed() || entry.view.webContents.isDestroyed() || navigation !== entry.navigationVersion) { callback(""); return; }
+    const grantedAt = Date.now();
     const grant = { id: randomUUID(), origin, name: device.productName || device.manufacturerName || "USB device", deviceKey: usbIdentity(device) };
     if (device.serialNumber) {
       const policy = readSitePolicy();
       policy.devices = [...policy.devices.filter(item => item.origin !== origin || item.deviceKey !== grant.deviceKey), grant];
       saveBrowserSettings({ ...browserSettings, sitePolicy: policy });
-    } else sessionDeviceGrants.set(grant.id, grant);
+      const meta = effectiveSitePolicyMeta();
+      meta.deviceGrantedAt[grant.id] = grantedAt;
+      saveSitePolicyMeta(meta);
+    } else sessionDeviceGrants.set(grant.id, { ...grant, grantedAt });
     callback(device.deviceId);
   } catch (error) { callback(""); emit(entry, "error", { error: error instanceof Error ? error.message : String(error) }); }
 }
@@ -811,6 +923,9 @@ function removeSitePermissions({ origin: rawOrigin }) {
   policy.devices = policy.devices.filter(item => item.origin !== origin);
   next.sitePolicy = policy;
   saveBrowserSettings(next);
+  const meta = effectiveSitePolicyMeta();
+  delete meta.originUpdatedAt[origin];
+  saveSitePolicyMeta(meta);
   for (const [id, device] of sessionDeviceGrants) if (device.origin === origin) sessionDeviceGrants.delete(id);
   for (const entry of views.values()) {
     entry.documentGrants.delete(origin);
@@ -1890,14 +2005,22 @@ function attachViewEvents(entry) {
   });
 
   webContents.on("will-navigate", (event, url) => {
-    const decision = assessNavigationTarget(url, entry.conversationId, entry);
+    const targetUrl = typeof url === "string" ? url : event?.url || "";
+    if (event?.isMainFrame !== false && isConnectorOAuthCallbackUrl(targetUrl)) {
+      event.preventDefault();
+      if (typeof onDeepLink === "function") {
+        onDeepLink(targetUrl, entry.window);
+      }
+      return;
+    }
+    const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry);
     if (!decision.allowed && !decision.requiresPrivateNetworkApproval) {
       event.preventDefault();
       emit(entry, "error", { error: decision.reason || "已阻止不安全的页面跳转。" });
       return;
     }
     const sourceOrigin = normalizeOrigin(webContents.getURL() || entry.url);
-    const targetOrigin = normalizeOrigin(url);
+    const targetOrigin = normalizeOrigin(targetUrl);
     if (
       entry.pageLoaded
       && !entry.manualNavigation
@@ -1913,8 +2036,17 @@ function attachViewEvents(entry) {
     }
   });
   webContents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
-    if (!isMainFrame) return;
-    const decision = assessNavigationTarget(url, entry.conversationId, entry);
+    const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event?.isMainFrame !== false;
+    if (!mainFrame) return;
+    const targetUrl = typeof url === "string" ? url : event?.url || "";
+    if (isConnectorOAuthCallbackUrl(targetUrl)) {
+      event.preventDefault();
+      if (typeof onDeepLink === "function") {
+        onDeepLink(targetUrl, entry.window);
+      }
+      return;
+    }
+    const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry);
     if (decision.allowed || decision.requiresPrivateNetworkApproval) return;
     event.preventDefault();
     emit(entry, "error", { error: decision.reason || "已阻止不安全的重定向。" });
@@ -2279,6 +2411,64 @@ async function getBrowsingDataSummary(timeRange = "lastHour") {
   };
 }
 
+function collectRecentBrowsingOrigins(cutoff) {
+  const origins = new Set();
+  if (browserHistory?.search) {
+    try {
+      const visits = browserHistory.search({ text: "", source: "all" }) || [];
+      for (const visit of visits) {
+        if (cutoff > 0 && Number(visit?.visitTime || 0) < cutoff) continue;
+        const origin = normalizeOrigin(visit?.url);
+        if (origin) origins.add(origin);
+      }
+    } catch {}
+  }
+  try {
+    for (const record of listDownloads()) {
+      if (cutoff > 0 && Number(record?.startedAt || 0) < cutoff) continue;
+      const origin = normalizeOrigin(record?.url);
+      if (origin) origins.add(origin);
+    }
+  } catch {}
+  for (const entry of views.values()) {
+    const navAt = Number(entry?.lastNavigatedAt || entry?.lastUserActivationAt || 0);
+    if (cutoff > 0 && navAt > 0 && navAt < cutoff) continue;
+    if (cutoff > 0 && navAt === 0) continue;
+    const origin = normalizeOrigin(entry?.url || entry?.view?.webContents?.getURL?.());
+    if (origin) origins.add(origin);
+  }
+  try {
+    const meta = effectiveSitePolicyMeta();
+    for (const [origin, ts] of Object.entries(meta.originUpdatedAt || {})) {
+      if (cutoff <= 0 || Number(ts || 0) >= cutoff) origins.add(origin);
+    }
+  } catch {}
+  return Array.from(origins);
+}
+
+function cookieTimestampMs(cookie) {
+  const raw = Number(cookie?.lastAccessTime ?? cookie?.creationTime ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw < 1e12 ? raw * 1000 : raw;
+}
+
+function cookieMatchesHostnames(cookie, hostnames) {
+  const rawDomain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "").toLowerCase() : "";
+  if (!rawDomain || !hostnames.size) return false;
+  for (const host of hostnames) {
+    if (host === rawDomain || host.endsWith(`.${rawDomain}`)) return true;
+  }
+  return false;
+}
+
+function cookieRemovalUrl(cookie) {
+  const domain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "") : "";
+  if (!domain) return null;
+  const scheme = cookie?.secure ? "https" : "http";
+  const cookiePath = typeof cookie?.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${scheme}://${domain}${cookiePath}`;
+}
+
 async function clearBrowsingData(request = ["cookies", "siteData", "cache", "downloads", "history"]) {
   const normalized = Array.isArray(request)
     ? { dataTypes: request, timeRange: "allTime" }
@@ -2291,13 +2481,109 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
   }
   const cutoff = browsingDataCutoff(normalized.timeRange);
   const types = Array.from(new Set(normalized.dataTypes));
-  const storages = [];
-  if (types.includes("cookies")) storages.push("cookies");
-  if (types.includes("siteData")) storages.push("filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage");
-  if (storages.length || types.includes("cache")) {
+  const recentOrigins = cutoff > 0 ? collectRecentBrowsingOrigins(cutoff) : [];
+  const recentOriginSet = new Set(recentOrigins);
+  const recentHostnames = new Set(recentOrigins.map(origin => {
+    try { return new URL(origin).hostname.toLowerCase(); } catch { return ""; }
+  }).filter(Boolean));
+
+  const wantsCookies = types.includes("cookies");
+  const wantsSiteData = types.includes("siteData");
+  const wantsCache = types.includes("cache");
+  if (wantsCookies || wantsSiteData || wantsCache) {
     const browserSession = session.fromPartition(DEFAULT_PARTITION);
-    if (storages.length) await browserSession.clearStorageData({ storages });
-    if (types.includes("cache")) await browserSession.clearCache();
+    const hasNativeClearData = typeof browserSession?.clearData === "function";
+    if (cutoff === 0) {
+      if (hasNativeClearData) {
+        const clearDataTypes = [];
+        if (wantsCookies) clearDataTypes.push("cookies");
+        if (wantsSiteData) clearDataTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
+        if (wantsCache) clearDataTypes.push("cache");
+        if (clearDataTypes.length) {
+          await browserSession.clearData({ dataTypes: clearDataTypes });
+        }
+        if (wantsSiteData && typeof browserSession.clearStorageData === "function") {
+          await browserSession.clearStorageData({ storages: ["cachestorage"] });
+        }
+      } else {
+        const storages = [];
+        if (wantsCookies) storages.push("cookies");
+        if (wantsSiteData) storages.push("filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage");
+        if (storages.length) await browserSession.clearStorageData({ storages });
+        if (wantsCache) await browserSession.clearCache();
+      }
+    } else {
+      // Strictly honor non-allTime timeRange: never issue an unscoped wipe of
+      // all-time cookies, site storage, or cache when the user picked a bounded window.
+      if (hasNativeClearData) {
+        const clearDataTypes = [];
+        if (wantsCookies) clearDataTypes.push("cookies");
+        if (wantsSiteData) clearDataTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
+        if (wantsCache) clearDataTypes.push("cache");
+        if (clearDataTypes.length && recentOrigins.length > 0) {
+          await browserSession.clearData({
+            dataTypes: clearDataTypes,
+            origins: recentOrigins,
+            timeRange: normalized.timeRange,
+          });
+        }
+        if (wantsSiteData && recentOrigins.length > 0 && typeof browserSession.clearStorageData === "function") {
+          for (const origin of recentOrigins) {
+            await browserSession.clearStorageData({ origin, storages: ["cachestorage"] });
+          }
+        }
+        if (wantsCookies && browserSession?.cookies?.get && browserSession?.cookies?.remove) {
+          const allCookies = await browserSession.cookies.get({});
+          let removedAny = false;
+          for (const cookie of allCookies || []) {
+            const ts = cookieTimestampMs(cookie);
+            if (ts >= cutoff) {
+              const url = cookieRemovalUrl(cookie);
+              if (url && cookie.name) {
+                await browserSession.cookies.remove(url, cookie.name);
+                removedAny = true;
+              }
+            }
+          }
+          if (removedAny) await browserSession.cookies.flushStore?.();
+        }
+      } else {
+        if (wantsCookies) {
+          if (browserSession?.cookies?.get && browserSession?.cookies?.remove) {
+            const allCookies = await browserSession.cookies.get({});
+            let removedAny = false;
+            for (const cookie of allCookies || []) {
+              const ts = cookieTimestampMs(cookie);
+              const inRange = ts > 0
+                ? ts >= cutoff
+                : cookieMatchesHostnames(cookie, recentHostnames);
+              if (!inRange) continue;
+              const url = cookieRemovalUrl(cookie);
+              if (url && cookie.name) {
+                await browserSession.cookies.remove(url, cookie.name);
+                removedAny = true;
+              }
+            }
+            if (removedAny) await browserSession.cookies.flushStore?.();
+          } else if (typeof browserSession?.clearStorageData === "function") {
+            for (const origin of recentOrigins) {
+              await browserSession.clearStorageData({ origin, storages: ["cookies"] });
+            }
+          }
+        }
+        if (wantsSiteData && typeof browserSession?.clearStorageData === "function") {
+          for (const origin of recentOrigins) {
+            await browserSession.clearStorageData({
+              origin,
+              storages: ["filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage"],
+            });
+          }
+        }
+        if (wantsCache && recentOrigins.length > 0 && typeof browserSession?.clearCache === "function") {
+          await browserSession.clearCache();
+        }
+      }
+    }
   }
   if (types.includes("history") && browserHistory) {
     await browserHistory.clear(cutoff > 0 ? { since: cutoff } : undefined);
@@ -2315,26 +2601,87 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
     if (!browserPersonalData || typeof browserPersonalData.clearContacts !== "function") {
       throw new Error("Autofill form data storage is unavailable.");
     }
-    browserPersonalData.clearContacts();
+    browserPersonalData.clearContacts(cutoff > 0 ? { since: cutoff } : undefined);
   }
   if (types.includes("siteSettings")) {
     loadBrowserSettings();
-    const next = {
-      ...browserSettings,
-      sitePermissions: {},
-      alwaysOpenPdfExternally: false,
-      sitePolicy: {
-        defaults: Object.fromEntries(SITE_CATEGORIES.map(category => [category.id, category.defaultSetting])),
-        origins: {},
-        devices: [],
-      },
-    };
-    saveBrowserSettings(next);
-    sessionDeviceGrants.clear();
-    for (const entry of views.values()) {
-      entry.documentGrants.clear();
-      applyAudioPolicy(entry);
-      void presentGuestPermission(entry);
+    if (cutoff === 0) {
+      const next = {
+        ...browserSettings,
+        sitePermissions: {},
+        alwaysOpenPdfExternally: false,
+        sitePolicy: {
+          defaults: Object.fromEntries(SITE_CATEGORIES.map(category => [category.id, category.defaultSetting])),
+          origins: {},
+          devices: [],
+        },
+      };
+      saveBrowserSettings(next);
+      saveSitePolicyMeta({ originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} });
+      sessionDeviceGrants.clear();
+      for (const entry of views.values()) {
+        entry.documentGrants.clear();
+        applyAudioPolicy(entry);
+        void presentGuestPermission(entry);
+      }
+    } else {
+      const policy = readSitePolicy();
+      const meta = effectiveSitePolicyMeta();
+      const nextDefaults = { ...policy.defaults };
+      const nextDefaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
+      for (const category of SITE_CATEGORIES) {
+        if (Number(nextDefaultsUpdatedAt[category.id] || 0) >= cutoff) {
+          nextDefaults[category.id] = category.defaultSetting;
+          delete nextDefaultsUpdatedAt[category.id];
+        }
+      }
+      const nextOrigins = { ...policy.origins };
+      const nextOriginUpdatedAt = { ...meta.originUpdatedAt };
+      const nextSitePermissions = { ...browserSettings.sitePermissions };
+      const clearedOrigins = new Set();
+      for (const origin of new Set([...Object.keys(nextOrigins), ...Object.keys(nextSitePermissions)])) {
+        const updatedAt = Number(nextOriginUpdatedAt[origin] || 0);
+        const shouldClear = updatedAt > 0 ? updatedAt >= cutoff : recentOriginSet.has(origin);
+        if (shouldClear) {
+          delete nextOrigins[origin];
+          delete nextOriginUpdatedAt[origin];
+          delete nextSitePermissions[origin];
+          clearedOrigins.add(origin);
+        }
+      }
+      const nextDeviceGrantedAt = { ...meta.deviceGrantedAt };
+      const nextDevices = policy.devices.filter(device => {
+        const grantedAt = Number(nextDeviceGrantedAt[device.id] ?? device?.grantedAt ?? 0);
+        const keep = grantedAt > 0 ? grantedAt < cutoff : !recentOriginSet.has(device.origin);
+        if (!keep) delete nextDeviceGrantedAt[device.id];
+        return keep;
+      });
+      for (const [id, grant] of sessionDeviceGrants) {
+        const grantedAt = Number(grant?.grantedAt || 0);
+        if ((grantedAt > 0 && grantedAt >= cutoff) || (grantedAt === 0 && recentOriginSet.has(grant.origin))) {
+          sessionDeviceGrants.delete(id);
+        }
+      }
+      saveBrowserSettings({
+        ...browserSettings,
+        sitePermissions: nextSitePermissions,
+        alwaysOpenPdfExternally: nextDefaults.pdfDocuments === "download",
+        sitePolicy: {
+          defaults: nextDefaults,
+          origins: nextOrigins,
+          devices: nextDevices,
+        },
+      });
+      saveSitePolicyMeta({
+        originUpdatedAt: nextOriginUpdatedAt,
+        defaultsUpdatedAt: nextDefaultsUpdatedAt,
+        deviceGrantedAt: nextDeviceGrantedAt,
+      });
+      for (const entry of views.values()) {
+        for (const origin of clearedOrigins) entry.documentGrants.delete(origin);
+        applyAudioPolicy(entry);
+        void presentGuestPermission(entry);
+      }
     }
   }
   return true;
