@@ -177,13 +177,13 @@ html[data-native-window-opaque="false"] .mc-desktop-workspace {
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]) {
-  --native-shell-background: light-dark(color-mix(in srgb, var(--desktop-shell-background) 85%, transparent), color-mix(in srgb, var(--app-color-background-editor-opaque) 80%, transparent));
-  --native-titlebar-background: var(--codex-titlebar-tint, transparent);
+  --native-shell-background: var(--desktop-shell-background);
+  --native-titlebar-background: transparent;
 }
 
 .mc-desktop-shell[data-app-shell-page-surface="true"] {
   --native-workspace-background: transparent;
-  --native-sidebar-background: color-mix(in oklab, var(--surface-base) 65%, transparent);
+  --native-sidebar-background: transparent;
 }
 
 html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]),
@@ -546,18 +546,26 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   min-height: 20px;
   padding: 0;
   border-radius: 6px;
-  margin-right: 5px !important;
+  margin-right: 0;
   color: var(--text-muted) !important;
   pointer-events: auto;
+  transition: width var(--transition-fast), opacity var(--transition-fast);
 }
 
 .mc-sidebar-right-tab-frame[data-active="false"] .mc-sidebar-right-tab-close {
+  width: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
 }
 
 .mc-sidebar-right-tab-frame[data-active="false"]:hover .mc-sidebar-right-tab-close,
 .mc-sidebar-right-tab-frame[data-active="false"]:focus-within .mc-sidebar-right-tab-close {
+  width: 20px;
+  min-width: 20px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -989,15 +997,21 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: transparent !important;
   position: fixed;
   z-index: var(--z-modal);
-  inset: var(--header-height) var(--shell-page-inset-end) var(--shell-page-inset-bottom) var(--desktop-rail-width);
+  inset: var(--height-toolbar-sm) var(--shell-page-inset-end) var(--shell-page-inset-bottom) var(--desktop-rail-width);
   border: 0;
   border-radius: var(--shell-page-radius);
   box-shadow: var(--shell-page-shadow);
 }
 
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.settings-center {
+  inset: 0 0 0 var(--desktop-rail-width);
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .settings-workspace-sidebar {
-  background: color-mix(in oklab, var(--surface-base) 65%, transparent) !important;
-  border-right-color: var(--border-subtle) !important;
+  background: var(--native-shell-background, var(--desktop-shell-background)) !important;
+  border-right-color: transparent;
 }
 
 .settings-center-main {
@@ -1519,4 +1533,7 @@ kbd {
 
 html[data-full-width-pages="true"] {
   --mc-chat-width: 100%;
+  --input-max-width: 100%;
+  --chat-axis-width: calc(100% - 32px);
+  --chat-composer-axis-width: calc(100% - 32px);
 }

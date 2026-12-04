@@ -172,10 +172,10 @@ export const HeaderBar = ({
             <SquarePen />
           </IconButton>
         )}
-        <span className="mc-header-nav-group">
+        {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
           <button type="button" className="mc-titlebar-navigation" aria-label={tr("后退")} title={tr("后退")} disabled={!canGoBack} onClick={() => navigatePageHistory(-1)}><ChevronLeft size={16} /></button>
           <button type="button" className="mc-titlebar-navigation" aria-label={tr("前进")} title={tr("前进")} disabled={!canGoForward} onClick={() => navigatePageHistory(1)}><ChevronRight size={16} /></button>
-        </span>
+        </span>}
       </div>
 
       <div className="mc-header-center">

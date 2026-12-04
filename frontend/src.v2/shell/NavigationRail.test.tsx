@@ -57,13 +57,13 @@ it("routes every global rail destination without borrowing the owner, expanding 
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, modelsOpen: false, settingsTab: "general" });
   expect(getAutomationsPageState().open).toBe(true);
   expect(within(rail).getByRole("button", { name: "定时任务" }).getAttribute("aria-current")).toBe("page");
-  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("clock-fill-light-20");
+  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("calendar-check-fill-light-20");
   expect(within(rail).getByRole("button", { name: "首页" }).getAttribute("aria-current")).toBeNull();
   expect(within(rail).getByRole("button", { name: "首页" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("home-light-20");
   fireEvent.click(within(rail).getByRole("button", { name: "插件" }));
   expect(getAutomationsPageState().open).toBe(false);
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins" });
-  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("clock-light-20");
+  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("calendar-check-light-20");
   expect(within(rail).getByRole("button", { name: "插件" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("plugin-fill-light-20");
   act(() => useAppStore.setState({ skillsMarketplaceTab: "skills", skillsMarketplaceReturnTarget: "settings" }));
   fireEvent.click(within(rail).getByRole("button", { name: "插件" }));
@@ -167,15 +167,21 @@ it("keeps activeRailDestinationId on settings or settings-entered plugins and on
   const rail = screen.getByRole("navigation", { name: "应用导航" });
   const home = within(rail).getByRole("button", { name: "首页" });
   const plugins = within(rail).getByRole("button", { name: "插件" });
+  const settings = within(rail).getByRole("button", { name: "打开个人资料菜单" });
   expect(home.getAttribute("aria-current")).toBe("page");
   expect(plugins.getAttribute("aria-current")).toBeNull();
+  expect(settings.querySelector('[data-menu-source-icon="settings"]')).toBeTruthy();
 
   act(() => useAppStore.setState({ settingsOpen: true }));
-  expect(home.getAttribute("aria-current")).toBe("page");
+  expect(home.getAttribute("aria-current")).toBeNull();
+  expect(home.querySelector("svg")?.getAttribute("data-source-icon")).toBe("home-light-20");
+  expect(settings.getAttribute("aria-current")).toBe("page");
+  expect(settings.getAttribute("data-active")).toBe("true");
   expect(plugins.getAttribute("aria-current")).toBeNull();
 
   act(() => useAppStore.setState({ settingsOpen: false, skillsMarketplaceOpen: true, skillsMarketplaceReturnTarget: "settings" }));
   expect(home.getAttribute("aria-current")).toBe("page");
+  expect(settings.getAttribute("aria-current")).toBeNull();
   expect(plugins.getAttribute("aria-current")).toBeNull();
 
   fireEvent.click(plugins);

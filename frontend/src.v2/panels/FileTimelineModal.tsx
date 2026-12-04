@@ -129,7 +129,7 @@ export function FileTimelineModal({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 60,
+        zIndex: "var(--z-modal)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

@@ -1,7 +1,7 @@
 .mc-image-preview-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-modal);
   display: flex;
   flex-direction: column;
   padding: 12px 16px 16px;
@@ -446,7 +446,7 @@
 
 .mc-image-preview-menu {
   position: fixed;
-  z-index: 1400;
+  z-index: var(--z-context-menu);
   min-width: 196px;
   max-width: 280px;
   padding: 5px;
@@ -894,7 +894,7 @@
 .mc-image-discard-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1500;
+  z-index: var(--z-dialog);
   display: flex;
   align-items: center;
   justify-content: center;

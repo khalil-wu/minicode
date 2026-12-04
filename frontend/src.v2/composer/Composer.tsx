@@ -37,6 +37,7 @@ import {
   syncRuntimeSlashPanelForDraft,
 } from "../lib/runtime-commands";
 import { buildInterruptCommand, hasInterruptFence } from "../lib/interrupt-command";
+import { dictationController } from "./dictation-controller";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
@@ -509,6 +510,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   );
 
   const escapeInterrupt = useCallback((): boolean => {
+    if (dictationController.cancelActive()) return true;
     if (useAppStore.getState().retainedInputEdit) { cancelRetainedInputEdit(); return true; }
     if (useAppStore.getState().queuedEdit) { void cancelQueuedMessageEdit(); return true; }
     if (!useAppStore.getState().isStreaming) return false;

@@ -397,7 +397,9 @@ describe("MessageList cell UI", () => {
 
     render(<MessageList />);
 
-    expect(screen.getByRole("heading", { name: "你想让我们在 MiniCode 中构建什么？" })).toBeTruthy();
+    const heading = screen.getByRole("heading", { name: "你想让我们在 MiniCode 中构建什么？" });
+    expect(heading).toBeTruthy();
+    expect(heading.textContent).toBe("你想让我们在 MiniCode 中构建什么？");
     expect(document.body.textContent).not.toContain("C:/repo/MiniCode");
     expect(document.body.textContent).not.toContain("gpt-5");
   });

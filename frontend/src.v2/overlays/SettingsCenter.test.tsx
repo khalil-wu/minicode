@@ -670,7 +670,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(shortcutSearch).toHaveProperty("value", "终端");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 345, conversationId: "conv-shared-resize", draft: "未保存的共享拖动草稿" });
     fireEvent.click(handle, { detail: 2 });
-    expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 340, leftSidebarExpandedWidth: 340 });
+    expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 275, leftSidebarExpandedWidth: 275 });
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
@@ -684,7 +684,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     try {
       settingsSidebarPointer(handle, "pointerdown", 290);
       settingsSidebarPointer(window, "pointermove", 0);
-      expect(useAppStore.getState().leftSidebarWidth).toBe(290);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(240);
       expect(aside.hidden).toBe(false);
       settingsSidebarPointer(window, "pointermove", 900);
       expect(useAppStore.getState().leftSidebarWidth).toBe(520);
@@ -692,7 +692,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       settingsSidebarPointer(window, "pointerup", 900);
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 600 });
       fireEvent(window, new Event("resize"));
-      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(360px - var(--desktop-rail-width))");
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(280px - var(--desktop-rail-width))");
       expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
       expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
       window.innerWidth = 1280;
