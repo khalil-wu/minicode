@@ -292,13 +292,57 @@ if (parentPort) {
       .then((result) => parentPort.postMessage({ ok: true, result }))
       .catch((error) => parentPort.postMessage({ ok: false, error: error?.message || String(error) }));
   } else {
-    // Resident reusable worker mode with cooperative request cancellation
-    const cancelledRequests = new Set();
+    // Resident reusable worker mode with cooperative request cancellation and bounded tracking
+    const MAX_COMPLETED_TRACKED = 512;
+    const MAX_CANCELLED_TRACKED = 256;
+    const CANCEL_TTL_MS = 30_000;
+    const inFlightRequests = new Set();
+    const completedRequests = new Set();
+    const cancelledRequests = new Map();
     let chain = Promise.resolve();
+
+    const rememberCompleted = (requestId) => {
+      completedRequests.add(requestId);
+      while (completedRequests.size > MAX_COMPLETED_TRACKED) {
+        const oldest = completedRequests.values().next().value;
+        if (oldest === undefined) break;
+        completedRequests.delete(oldest);
+      }
+    };
+
+    const pruneCancelled = (now = Date.now()) => {
+      for (const [id, ts] of cancelledRequests.entries()) {
+        if (now - ts > CANCEL_TTL_MS && !inFlightRequests.has(id)) {
+          cancelledRequests.delete(id);
+        }
+      }
+      while (cancelledRequests.size > MAX_CANCELLED_TRACKED) {
+        const oldest = cancelledRequests.keys().next().value;
+        if (oldest === undefined) break;
+        cancelledRequests.delete(oldest);
+      }
+    };
+
     parentPort.on("message", (msg) => {
       if (!msg || typeof msg !== "object") return;
+      if (msg.type === "stats" && msg.requestId) {
+        pruneCancelled();
+        parentPort.postMessage({
+          requestId: msg.requestId,
+          ok: true,
+          result: {
+            inFlightCount: inFlightRequests.size,
+            cancelledTrackedCount: cancelledRequests.size,
+            completedTrackedCount: completedRequests.size,
+          },
+        });
+        return;
+      }
       if (msg.type === "cancel" && msg.requestId) {
-        cancelledRequests.add(msg.requestId);
+        // W10DW4-05: Ignore late cancels for already-completed requests (zero Set memory leak).
+        if (completedRequests.has(msg.requestId)) return;
+        pruneCancelled();
+        cancelledRequests.set(msg.requestId, Date.now());
         return;
       }
       if (msg.type === "shutdown") {
@@ -306,8 +350,11 @@ if (parentPort) {
       }
       if (msg.type !== "search" || !msg.requestId) return;
       const { requestId, payload } = msg;
+      inFlightRequests.add(requestId);
       chain = chain.then(async () => {
         if (cancelledRequests.delete(requestId)) {
+          inFlightRequests.delete(requestId);
+          rememberCompleted(requestId);
           parentPort.postMessage({ requestId, ok: true, cancelled: true, result: { query: String(payload?.query || ""), results: [], truncated: false, cancelled: true, visited_entries: 0 } });
           return;
         }
@@ -316,11 +363,13 @@ if (parentPort) {
             ...payload,
             isCancelled: () => cancelledRequests.has(requestId),
           });
-          cancelledRequests.delete(requestId);
           parentPort.postMessage({ requestId, ok: true, cancelled: Boolean(result.cancelled), result });
         } catch (error) {
-          cancelledRequests.delete(requestId);
           parentPort.postMessage({ requestId, ok: false, error: error?.message || String(error) });
+        } finally {
+          inFlightRequests.delete(requestId);
+          cancelledRequests.delete(requestId);
+          rememberCompleted(requestId);
         }
       });
     });

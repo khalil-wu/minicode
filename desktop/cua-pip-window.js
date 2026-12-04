@@ -166,6 +166,11 @@ function createCuaPipWindowController({
   let ipcRegistered = false;
   let displayListenersAttached = false;
   let disposed = false;
+  let rendererReady = false;
+  let pendingFrame = null;
+  let pendingState = null;
+  let saveTimer = null;
+  let dirtyPersisted = false;
   let activeConversationId = null;
   let lastFrame = null;
 
@@ -209,6 +214,11 @@ function createCuaPipWindowController({
   };
 
   const savePersisted = () => {
+    dirtyPersisted = false;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
     const file = resolvePrefsPath();
     if (!file) return;
     try {
@@ -216,6 +226,24 @@ function createCuaPipWindowController({
     } catch (error) {
       logger(`[cua-pip] failed to persist PiP state: ${error?.message || error}`);
     }
+  };
+
+  const scheduleSavePersisted = () => {
+    dirtyPersisted = true;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      if (dirtyPersisted) savePersisted();
+    }, 250);
+    saveTimer.unref?.();
+  };
+
+  const flushPersisted = () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (dirtyPersisted) savePersisted();
   };
 
   loadPersisted();
@@ -283,10 +311,24 @@ function createCuaPipWindowController({
     hasFrame: Boolean(lastFrame),
   });
 
+  const sendFrameToPip = (frame) => {
+    if (!frame || !pipWin || pipWin.isDestroyed?.()) return false;
+    if (!rendererReady) {
+      pendingFrame = frame;
+      return false;
+    }
+    pipWin.webContents?.send?.(CUA_PIP_FRAME_CHANNEL, frame);
+    return true;
+  };
+
   const publishState = () => {
     const state = getState();
     if (pipWin && !pipWin.isDestroyed?.()) {
-      pipWin.webContents?.send?.(CUA_PIP_STATE_CHANNEL, state);
+      if (rendererReady) {
+        pipWin.webContents?.send?.(CUA_PIP_STATE_CHANNEL, state);
+      } else {
+        pendingState = state;
+      }
     }
     try { onStateChanged(state); } catch { /* ignore */ }
     return state;
@@ -443,15 +485,37 @@ function createCuaPipWindowController({
       if (b && Number.isFinite(b.width) && Number.isFinite(b.height)) {
         persisted.width = Math.max(MIN_PIP_WIDTH, Math.min(MAX_PIP_WIDTH, Math.round(b.width)));
         persisted.height = Math.max(MIN_PIP_HEIGHT, Math.min(MAX_PIP_HEIGHT, Math.round(b.height)));
-        savePersisted();
+        scheduleSavePersisted();
       }
     });
     win.on("closed", () => {
-      if (pipWin === win) pipWin = null;
+      flushPersisted();
+      if (pipWin === win) {
+        pipWin = null;
+        rendererReady = false;
+        pendingFrame = null;
+        pendingState = null;
+      }
       removeIpcHandlers();
       publishState();
     });
     attachDisplayListeners();
+    const supportsFinishLoad = typeof win.webContents?.once === "function";
+    rendererReady = !supportsFinishLoad;
+    if (supportsFinishLoad) {
+      win.webContents.once("did-finish-load", () => {
+        if (pipWin !== win || win.isDestroyed?.()) return;
+        rendererReady = true;
+        const replayState = pendingState || getState();
+        pendingState = null;
+        win.webContents?.send?.(CUA_PIP_STATE_CHANNEL, replayState);
+        const replayFrame = pendingFrame || lastFrame;
+        pendingFrame = null;
+        if (replayFrame) {
+          win.webContents?.send?.(CUA_PIP_FRAME_CHANNEL, replayFrame);
+        }
+      });
+    }
     const html = buildCuaPipHtml({
       darkMode: nativeTheme?.shouldUseDarkColors !== false,
       locale: getLocale(),
@@ -482,7 +546,7 @@ function createCuaPipWindowController({
     else win.show?.();
     const state = publishState();
     if (lastFrame && (!cid || lastFrame.conversationId === cid)) {
-      win.webContents?.send?.(CUA_PIP_FRAME_CHANNEL, lastFrame);
+      sendFrameToPip(lastFrame);
     }
     return state;
   };
@@ -517,16 +581,20 @@ function createCuaPipWindowController({
       show({ conversationId: cid, force: false });
     }
     if (pipWin && !pipWin.isDestroyed?.() && pipWin.isVisible?.()) {
-      pipWin.webContents?.send?.(CUA_PIP_FRAME_CHANNEL, normalized);
-      return { delivered: true, state: getState() };
+      const delivered = sendFrameToPip(normalized);
+      return { delivered, queued: !delivered, state: getState() };
     }
-    return { delivered: false, state: getState() };
+    return { delivered: false, queued: false, state: getState() };
   };
 
   const dispose = () => {
     disposed = true;
+    flushPersisted();
     detachDisplayListeners();
     removeIpcHandlers();
+    rendererReady = false;
+    pendingFrame = null;
+    pendingState = null;
     if (pipWin && !pipWin.isDestroyed?.()) {
       pipWin.destroy?.();
     }

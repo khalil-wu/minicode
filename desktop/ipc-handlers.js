@@ -254,11 +254,16 @@ function resolveWorkerScriptPath(workerFilename) {
   return basePath;
 }
 
-function createResidentSearchWorker(workerFilename) {
+function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {}) {
   let worker = null;
   let seq = 0;
+  let consecutiveTimeouts = 0;
+  const MAX_CONSECUTIVE_TIMEOUTS = 3;
   const pending = new Map();
   const activeByOwner = new Map();
+  const makeCancelled = typeof buildCancelledResult === "function"
+    ? buildCancelledResult
+    : (query) => ({ query: String(query || ""), results: [], truncated: false, cancelled: true });
 
   const updateRefState = () => {
     if (!worker) return;
@@ -279,6 +284,7 @@ function createResidentSearchWorker(workerFilename) {
   };
 
   const recycleWorker = (reasonError) => {
+    consecutiveTimeouts = 0;
     const stale = worker;
     worker = null;
     if (stale) {
@@ -295,6 +301,7 @@ function createResidentSearchWorker(workerFilename) {
     instance.unref?.();
     instance.on("message", (msg) => {
       if (!msg || typeof msg !== "object" || !msg.requestId) return;
+      consecutiveTimeouts = 0;
       const entry = pending.get(msg.requestId);
       if (!entry) return;
       pending.delete(msg.requestId);
@@ -328,12 +335,7 @@ function createResidentSearchWorker(workerFilename) {
       try {
         instance.postMessage({ type: "cancel", requestId: prevId });
       } catch { /* ignore */ }
-      prev.resolve({
-        query: String(prev.query || ""),
-        results: [],
-        truncated: false,
-        cancelled: true,
-      });
+      prev.resolve(makeCancelled(prev.query));
     }
     const requestId = `req_${++seq}`;
     activeByOwner.set(ownerKey, requestId);
@@ -342,8 +344,18 @@ function createResidentSearchWorker(workerFilename) {
         if (!pending.has(requestId)) return;
         pending.delete(requestId);
         if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+        updateRefState();
         const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
-        recycleWorker(timeoutErr);
+        // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
+        // terminating the shared worker and killing unrelated windows' active searches.
+        // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
+        consecutiveTimeouts += 1;
+        try {
+          if (worker === instance) instance.postMessage({ type: "cancel", requestId });
+        } catch { /* ignore */ }
+        if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
+          recycleWorker(null);
+        }
         reject(timeoutErr);
       }, timeoutMs);
       timer.unref?.();
@@ -368,8 +380,25 @@ function createResidentSearchWorker(workerFilename) {
   return { query, dispose };
 }
 
-const workspaceSearchWorker = createResidentSearchWorker("workspace-search-worker.js");
-const chatSearchWorker = createResidentSearchWorker("chat-search-worker.js");
+const workspaceSearchWorker = createResidentSearchWorker("workspace-search-worker.js", {
+  buildCancelledResult: (query) => ({
+    query: String(query || ""),
+    results: [],
+    truncated: false,
+    cancelled: true,
+    visited_entries: 0,
+  }),
+});
+const chatSearchWorker = createResidentSearchWorker("chat-search-worker.js", {
+  buildCancelledResult: (query) => ({
+    query: String(query || ""),
+    results: [],
+    total: 0,
+    hasMore: false,
+    nextOffset: null,
+    cancelled: true,
+  }),
+});
 
 function disposeSearchWorkers() {
   workspaceSearchWorker.dispose();
@@ -1704,7 +1733,10 @@ function registerIpcHandlers() {
     return embeddedBrowser?.listExtensions?.() ?? { supported: false, toolbarVisible: true, extensions: [] };
   }));
   ipcMain.handle("minicode:embeddedBrowser:loadExtension", withMainSender("minicode:embeddedBrowser:loadExtension", (_event, payload) => {
-    return embeddedBrowser?.loadExtension?.(payload);
+    if (payload?.allowFileAccess === true) {
+      throw new Error("Enabling file:// access for browser extensions is not permitted.");
+    }
+    return embeddedBrowser?.loadExtension?.({ path: payload?.path ?? payload?.extensionPath });
   }));
   ipcMain.handle("minicode:embeddedBrowser:removeExtension", withMainSender("minicode:embeddedBrowser:removeExtension", (_event, payload) => {
     return embeddedBrowser?.removeExtension?.(payload);

@@ -79,6 +79,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let pets = BUILTIN_PETS;
   let customSpritePaths = new Map();
   let issues = [];
+  let recoveryIssues = [];
   const activityFlags = ["running", "waiting", "failed", "review"];
   let activity = { running: false, waiting: false, failed: false, review: false, tasks: [] };
   const activityOwners = new Map();
@@ -159,7 +160,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       } catch (error) { nextIssues.push(`${path.join(petDirectory, entry.name, "pet.json")}: ${error.message}`); }
     }
     pets = [...custom.sort((left, right) => right.updatedAt - left.updatedAt), ...BUILTIN_PETS];
-    customSpritePaths = paths; issues = nextIssues;
+    customSpritePaths = paths; issues = [...recoveryIssues, ...nextIssues];
     return notify();
   };
   const positionMini = () => {
@@ -369,9 +370,11 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
           if (typeof next.miniOpen !== "boolean") next.miniOpen = false;
           if (next.selectedPetId !== null && typeof next.selectedPetId !== "string") next.selectedPetId = "codex";
           preferences = next;
+          recoveryIssues = [];
         } catch (error) {
           // DTX-09: Recover gracefully from corrupt pets-settings.json so all minicode:pets:* IPCs remain functional.
-          issues = [`${preferencesFile}: recovered from corrupt settings (${error?.message || error})`];
+          recoveryIssues = [`${preferencesFile}: recovered from corrupt settings (${error?.message || error})`];
+          issues = [...recoveryIssues];
           try {
             fs.renameSync(preferencesFile, `${preferencesFile}.corrupt-${Date.now()}`);
           } catch { /* ignore quarantine error */ }
@@ -379,6 +382,22 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
         }
       }
       return refresh();
+    },
+    openMini: async (context = null) => {
+      const state = await showMini(preferences);
+      if (context?.conversationId && miniWindow && !miniWindow.isDestroyed()) {
+        miniWindow.webContents.send(MINI_STATE, {
+          ...state,
+          locale: getLocale(),
+          animations,
+          layout: miniLayout(),
+          pipContext: {
+            conversationId: context.conversationId,
+            title: typeof context.frame?.title === "string" ? context.frame.title : "",
+          },
+        });
+      }
+      return state;
     },
     restoreMini: () => preferences.miniOpen ? showMini() : Promise.resolve(getState()),
     toggleMini: () => getState().miniOpen ? Promise.resolve(hideMini()) : showMini(),

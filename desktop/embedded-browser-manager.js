@@ -48,6 +48,7 @@ const activeViewIds = new Map();
 const pendingNavigations = new Map();
 const configuredSessions = new WeakSet();
 const cookieTrackedSessions = new WeakSet();
+let extensionsRestoredSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
 const activeDraggedImagesByOwnerWebContentsId = new Map();
 const MAX_DRAGGED_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -372,11 +373,78 @@ function setBrowserUseCursorState(payload = {}) {
   return { ok: Boolean(state), id: entry.id, conversationId: entry.conversationId, cursor: state };
 }
 
+function applyBrowserUseViewportToPage(entry, containerBounds = null) {
+  if (!entry || !entry.view?.webContents || entry.view.webContents.isDestroyed?.()) return;
+  const webContents = entry.view.webContents;
+  if (entry.aiViewport?.locked) {
+    const { width, height } = entry.aiViewport;
+    const curBounds = containerBounds || entry.lastRequestedBounds?.bounds || entry.view.getBounds?.() || { x: 0, y: 0, width: 0, height: 0 };
+    if (typeof webContents.enableDeviceEmulation === "function") {
+      const panelW = Number(curBounds.width) || 0;
+      const panelH = Number(curBounds.height) || 0;
+      const scale = panelW > 0 && panelH > 0 ? Math.min(1, panelW / width, panelH / height) : 1;
+      const key = JSON.stringify(["ai", width, height, scale]);
+      if (entry.deviceViewport !== key || !entry.aiViewportEmulated) {
+        webContents.enableDeviceEmulation({
+          screenPosition: "desktop",
+          screenSize: { width, height },
+          viewPosition: { x: 0, y: 0 },
+          viewSize: { width, height },
+          deviceScaleFactor: 1,
+          scale,
+        });
+        entry.deviceViewport = key;
+        entry.aiViewportEmulated = true;
+      }
+      if (!entry.layoutBound && typeof entry.view.setBounds === "function") {
+        entry.view.setBounds({ x: curBounds.x || 0, y: curBounds.y || 0, width, height });
+      }
+    } else if (webContents.debugger && typeof webContents.debugger.sendCommand === "function") {
+      try {
+        const dbg = browserDebugger(entry);
+        void dbg.sendCommand("Emulation.setDeviceMetricsOverride", {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        }).catch(() => {});
+        entry.aiViewportCdpOverride = true;
+      } catch { /* fallback to view bounds */ }
+      if (typeof entry.view.setBounds === "function") {
+        entry.view.setBounds({ x: curBounds.x || 0, y: curBounds.y || 0, width, height });
+      }
+    } else if (typeof entry.view.setBounds === "function") {
+      entry.view.setBounds({ x: curBounds.x || 0, y: curBounds.y || 0, width, height });
+    }
+    return;
+  }
+
+  // Unlock / restore viewport
+  if (entry.aiViewportEmulated) {
+    entry.aiViewportEmulated = false;
+    entry.deviceViewport = null;
+    if (typeof webContents.disableDeviceEmulation === "function") {
+      try { webContents.disableDeviceEmulation(); } catch { /* ignore */ }
+    }
+  }
+  if (entry.aiViewportCdpOverride) {
+    entry.aiViewportCdpOverride = false;
+    if (entry.browserDebugger?.debugger && typeof entry.browserDebugger.debugger.sendCommand === "function") {
+      void entry.browserDebugger.debugger.sendCommand("Emulation.clearDeviceMetricsOverride", {}).catch(() => {});
+    }
+  }
+  if (entry.lastRequestedBounds) {
+    const { payload: savedPayload, bounds: savedBounds, zoomFactor: savedZoom } = entry.lastRequestedBounds;
+    applyBoundsAndViewport(entry, savedPayload, savedBounds, savedZoom);
+  }
+}
+
 function setBrowserUseViewport(payload = {}) {
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const locked = payload.locked !== false;
   if (!locked) {
     entry.aiViewport = null;
+    applyBrowserUseViewportToPage(entry);
     emit(entry, "browser-use-viewport", { viewport: null, captureSurface: null });
     return { ok: true, id: entry.id, conversationId: entry.conversationId, viewport: null };
   }
@@ -385,6 +453,7 @@ function setBrowserUseViewport(payload = {}) {
   const captureWidth = Math.max(240, Math.min(4096, Math.round(Number(payload.captureWidth) || width)));
   const captureHeight = Math.max(160, Math.min(4096, Math.round(Number(payload.captureHeight) || height)));
   entry.aiViewport = { width, height, locked: true, captureWidth, captureHeight };
+  applyBrowserUseViewportToPage(entry);
   emit(entry, "browser-use-viewport", {
     viewport: { width, height, locked: true },
     captureSurface: { width: captureWidth, height: captureHeight },
@@ -400,6 +469,7 @@ function pushAgentFramePreviewIfAvailable(entry, dataUrl = "", width = 0, height
       conversationId: entry.conversationId,
       title: entry.title || entry.url || "Browser",
       dataUrl,
+      autoShow: true,
       width: width || entry.aiViewport?.width || entry.view?.getBounds?.()?.width || 1280,
       height: height || entry.aiViewport?.height || entry.view?.getBounds?.()?.height || 720,
       cursor: entry.aiCursor ? { ...entry.aiCursor } : { visible: false, x: 0, y: 0 },
@@ -431,15 +501,16 @@ function releaseAgentControl({ conversation_id, window_instance_id, control }) {
     }
     if (entry.agentControls.size === 0) {
       entry.manualNavigation = true;
-      closeBrowserDebugger(entry);
       clearPendingCursorArrivalsForEntry(entry.key);
       if (entry.aiCursor?.visible) {
         publishBrowserUseCursorState(entry, { visible: false, action: null });
       }
       if (entry.aiViewport) {
         entry.aiViewport = null;
+        applyBrowserUseViewportToPage(entry);
         emit(entry, "browser-use-viewport", { viewport: null, captureSurface: null });
       }
+      closeBrowserDebugger(entry);
       emit(entry, "browser-use-page-released", {
         releasedControlId: controlId || null,
         turnId: controlTurnId ?? null,
@@ -561,6 +632,7 @@ function init(deps = {}) {
     downloadRecords = null;
     sessionDeviceGrants.clear();
     browserUseSessionGrants.clear();
+    extensionsRestoredSessions = new WeakSet();
     browserGuestMode = false;
   }
   if (typeof deps.isGuestSession === "function") {
@@ -570,7 +642,9 @@ function init(deps = {}) {
   }
   try {
     if (session && typeof session.fromPartition === "function") {
-      attachCookieChangeTracker(session.fromPartition(DEFAULT_PARTITION));
+      const defaultBrowserSession = session.fromPartition(DEFAULT_PARTITION);
+      attachCookieChangeTracker(defaultBrowserSession);
+      void restoreManagedExtensions(defaultBrowserSession).catch(() => {});
     }
   } catch {}
 }
@@ -942,18 +1016,21 @@ function getBrowserSettings(url = "") {
     deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: browserUseState(permissionDocument(browserSettings), getBrowserUseRequirements()), extensions: { enabled: extensionsEnabled }, origin, permissions: allowed };
 }
 
-function resolveBrowserExtensionApi() {
-  let browserSession = null;
-  try {
-    if (session && typeof session.fromPartition === "function") {
-      browserSession = session.fromPartition(DEFAULT_PARTITION);
+function resolveBrowserExtensionApi(explicitSession = null) {
+  let browserSession = explicitSession;
+  if (!browserSession) {
+    try {
+      if (session && typeof session.fromPartition === "function") {
+        browserSession = session.fromPartition(DEFAULT_PARTITION);
+      }
+    } catch {
+      browserSession = null;
     }
-  } catch {
-    browserSession = null;
   }
   if (browserSession?.extensions && typeof browserSession.extensions.loadExtension === "function") {
     return {
       supported: true,
+      session: browserSession,
       load: (dirPath, opts) => browserSession.extensions.loadExtension(dirPath, opts),
       remove: (id) => browserSession.extensions.removeExtension?.(id),
       getAll: () => (typeof browserSession.extensions.getAllExtensions === "function" ? browserSession.extensions.getAllExtensions() : []),
@@ -962,6 +1039,7 @@ function resolveBrowserExtensionApi() {
   if (browserSession && typeof browserSession.loadExtension === "function") {
     return {
       supported: true,
+      session: browserSession,
       load: (dirPath, opts) => browserSession.loadExtension(dirPath, opts),
       remove: (id) => browserSession.removeExtension?.(id),
       getAll: () => (typeof browserSession.getAllExtensions === "function" ? browserSession.getAllExtensions() : []),
@@ -969,10 +1047,19 @@ function resolveBrowserExtensionApi() {
   }
   return {
     supported: false,
+    session: browserSession,
     load: null,
     remove: null,
     getAll: () => [],
   };
+}
+
+function isPathInsideBase(targetPath, baseDir) {
+  const isWin = platform === "win32";
+  const a = isWin ? targetPath.toLowerCase() : targetPath;
+  const b = isWin ? baseDir.toLowerCase() : baseDir;
+  const prefix = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
+  return a === b || a.startsWith(prefix);
 }
 
 function validateExtensionDirectory(rawPath) {
@@ -999,18 +1086,23 @@ function validateExtensionDirectory(rawPath) {
   }
   const canonicalPath = fs.realpathSync(resolved);
   const manifestPath = path.join(canonicalPath, "manifest.json");
+  let manifestRealPath;
   let manifestStat;
   try {
-    manifestStat = fs.statSync(manifestPath);
+    manifestRealPath = fs.realpathSync(manifestPath);
+    manifestStat = fs.statSync(manifestRealPath);
   } catch {
     throw new Error("Extension directory is missing manifest.json.");
+  }
+  if (!isPathInsideBase(manifestRealPath, canonicalPath)) {
+    throw new Error("Extension manifest.json must resolve inside the extension directory (symlink escape rejected).");
   }
   if (!manifestStat.isFile()) {
     throw new Error("Extension manifest.json must be a regular file.");
   }
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest = JSON.parse(fs.readFileSync(manifestRealPath, "utf8"));
   } catch {
     throw new Error("Extension manifest.json is not valid JSON.");
   }
@@ -1039,6 +1131,77 @@ function validateExtensionDirectory(rawPath) {
     manifestVersion,
     permissions: Array.from(new Set([...permissions, ...hostPermissions])),
   };
+}
+
+async function restoreManagedExtensions(explicitSession = null, { force = false } = {}) {
+  loadBrowserSettings();
+  const api = resolveBrowserExtensionApi(explicitSession);
+  if (!api.supported || typeof api.load !== "function" || !api.session) {
+    return { restored: 0, failed: 0 };
+  }
+  if (!force && extensionsRestoredSessions.has(api.session)) {
+    return { restored: 0, failed: 0, skipped: true };
+  }
+  extensionsRestoredSessions.add(api.session);
+  const existing = Array.isArray(browserSettings.managedExtensions) ? browserSettings.managedExtensions : [];
+  if (existing.length === 0) return { restored: 0, failed: 0 };
+
+  const liveList = Array.isArray(api.getAll()) ? api.getAll() : [];
+  const liveById = new Map();
+  const liveByPath = new Map();
+  for (const ext of liveList) {
+    if (ext?.id) liveById.set(ext.id, ext);
+    if (ext?.path) liveByPath.set(ext.path, ext);
+  }
+
+  let restored = 0;
+  let failed = 0;
+  let changed = false;
+  const nextExtensions = [];
+  for (const record of existing) {
+    if (record.enabled === false) {
+      nextExtensions.push(record);
+      continue;
+    }
+    try {
+      const meta = validateExtensionDirectory(record.path);
+      const alreadyLive = liveById.get(record.id) || liveByPath.get(meta.path);
+      let nextId = record.id;
+      if (alreadyLive) {
+        if (typeof alreadyLive.id === "string" && alreadyLive.id.trim() && alreadyLive.id !== record.id) {
+          nextId = alreadyLive.id.trim();
+          changed = true;
+        }
+      } else {
+        const loaded = await api.load(meta.path, { allowFileAccess: false });
+        restored += 1;
+        if (typeof loaded?.id === "string" && loaded.id.trim() && loaded.id !== record.id) {
+          nextId = loaded.id.trim();
+          changed = true;
+        }
+      }
+      nextExtensions.push({
+        ...record,
+        id: nextId,
+        name: meta.name,
+        version: meta.version,
+        description: meta.description,
+        path: meta.path,
+        permissions: meta.permissions,
+      });
+    } catch (error) {
+      failed += 1;
+      appendDesktopLog(`[desktop] failed to restore managed extension ${record.id || record.path}: ${error?.message || error}`);
+      nextExtensions.push(record);
+    }
+  }
+  if (changed) {
+    saveBrowserSettings({ ...browserSettings, managedExtensions: nextExtensions });
+  }
+  if (restored > 0 || changed) {
+    publishExtensionsChanged();
+  }
+  return { restored, failed };
 }
 
 function listExtensions() {
@@ -1099,13 +1262,17 @@ function publishExtensionsChanged() {
 
 async function loadExtension(payload = {}) {
   loadBrowserSettings();
+  if (payload?.allowFileAccess === true) {
+    throw new Error("Enabling file:// access for browser extensions is not permitted.");
+  }
   const meta = validateExtensionDirectory(payload.path ?? payload.extensionPath);
   const api = resolveBrowserExtensionApi();
   let extensionId = "";
   let runtimeLoaded = false;
   let loadWarning = "";
   if (api.supported && typeof api.load === "function") {
-    const loaded = await api.load(meta.path, { allowFileAccess: Boolean(payload.allowFileAccess) });
+    // W10DW4-03: Always force allowFileAccess: false to prevent renderer privilege escalation.
+    const loaded = await api.load(meta.path, { allowFileAccess: false });
     extensionId = typeof loaded?.id === "string" && loaded.id.trim() ? loaded.id.trim() : "";
     runtimeLoaded = true;
   } else {
@@ -1166,18 +1333,32 @@ async function setExtensionEnabled(payload = {}) {
   const target = existing.find(item => item.id === id);
   if (!target) throw new Error(`Extension not found: ${id}`);
   const api = resolveBrowserExtensionApi();
+  let nextId = id;
+  let meta = null;
   if (payload.enabled) {
-    validateExtensionDirectory(target.path);
+    meta = validateExtensionDirectory(target.path);
     if (api.supported && typeof api.load === "function") {
-      await api.load(target.path, { allowFileAccess: false });
+      const loaded = await api.load(meta.path, { allowFileAccess: false });
+      if (typeof loaded?.id === "string" && loaded.id.trim()) {
+        nextId = loaded.id.trim();
+      }
     }
   } else if (api.supported && typeof api.remove === "function") {
     try { await api.remove(id); } catch { /* ignore if not loaded */ }
   }
-  const nextExtensions = existing.map(item => (item.id === id ? { ...item, enabled: payload.enabled } : item));
+  const nextExtensions = existing
+    .filter(item => item.id === id || item.id !== nextId)
+    .map(item => (item.id === id
+      ? {
+          ...item,
+          id: nextId,
+          ...(meta ? { name: meta.name, version: meta.version, description: meta.description, path: meta.path, permissions: meta.permissions } : {}),
+          enabled: payload.enabled,
+        }
+      : item));
   saveBrowserSettings({ ...browserSettings, managedExtensions: nextExtensions });
   const snapshot = publishExtensionsChanged();
-  return { ok: true, id, enabled: payload.enabled, ...snapshot };
+  return { ok: true, id: nextId, previousId: id, enabled: payload.enabled, ...snapshot };
 }
 
 function setExtensionsToolbarVisible(payload = {}) {
@@ -2119,6 +2300,7 @@ function configureGuestSession(session) {
   if (!session || configuredSessions.has(session)) return;
   configuredSessions.add(session);
   attachCookieChangeTracker(session);
+  void restoreManagedExtensions(session).catch(() => {});
   if (ipcMain && typeof ipcMain.on === "function") {
     if (ipcMain.listenerCount("minicode:browserWebMcp:getPolicy") === 0) {
       ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => {
@@ -3452,6 +3634,23 @@ function validateViewportPayload(payload) {
 }
 
 function applyBoundsAndViewport(entry, payload, bounds, zoomFactor) {
+  entry.lastRequestedBounds = { payload, bounds, zoomFactor };
+  if (entry.aiViewport?.locked) {
+    const hiding = bounds.width <= 0 || bounds.height <= 0;
+    if (hiding) {
+      entry.view.setBounds(bounds);
+      entry.layoutBound = false;
+    } else if (typeof entry.view.webContents.enableDeviceEmulation === "function") {
+      entry.view.setBounds(bounds);
+      entry.layoutBound = true;
+      applyBrowserUseViewportToPage(entry, bounds);
+    } else {
+      entry.view.setBounds({ x: bounds.x, y: bounds.y, width: entry.aiViewport.width, height: entry.aiViewport.height });
+      entry.layoutBound = true;
+    }
+    syncViewPresentation(entry);
+    return;
+  }
   entry.view.setBounds(bounds);
   entry.layoutBound = bounds.width > 0 && bounds.height > 0;
   if ("viewport" in payload) {
@@ -4495,11 +4694,19 @@ async function dispatchControlCommand(payload = {}, control = {}) {
   if (action === "click") {
     const selector = String(payload.selector || "").trim();
     if (selector) {
-      const result = await evaluateInEntry(entry, `(() => { const el = document.querySelector(${scriptValue(selector)}); if (!el) return { ok: false }; el.scrollIntoView({ block: 'center', inline: 'center' }); const r = el.getBoundingClientRect(); el.click(); return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`, control);
-      if (!result?.ok) throw new Error(`Element not found: ${selector}`);
-      if (control.agentControl && Number.isFinite(result.x) && Number.isFinite(result.y)) {
-        publishBrowserUseCursorState(entry, { visible: true, x: result.x, y: result.y, action: "click", bumpSequence: true });
+      // W10DW4-02: First locate target bounds, animate AI cursor & wait for arrival, THEN execute click.
+      const located = await evaluateInEntry(entry, `(() => { const el = document.querySelector(${scriptValue(selector)}); if (!el) return { ok: false }; el.scrollIntoView({ block: 'center', inline: 'center' }); const r = el.getBoundingClientRect(); return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`, control);
+      if (!located?.ok) throw new Error(`Element not found: ${selector}`);
+      if (control.agentControl && Number.isFinite(located.x) && Number.isFinite(located.y)) {
+        const cursorState = publishBrowserUseCursorState(entry, { visible: true, x: located.x, y: located.y, action: "click", bumpSequence: true });
+        if (cursorState?.animateMovement) {
+          await waitForBrowserUseCursorArrival(entry, cursorState.moveSequence, 180);
+        }
+        control.signal?.throwIfAborted();
       }
+      submit();
+      const clicked = await evaluateInEntry(entry, `(() => { const el = document.querySelector(${scriptValue(selector)}); if (!el) return { ok: false }; el.click(); return { ok: true }; })()`, control);
+      if (!clicked?.ok) throw new Error(`Element not found: ${selector}`);
     } else {
       const clickX = Number(payload.x);
       const clickY = Number(payload.y);
@@ -4508,6 +4715,7 @@ async function dispatchControlCommand(payload = {}, control = {}) {
         if (cursorState?.animateMovement) {
           await waitForBrowserUseCursorArrival(entry, cursorState.moveSequence, 180);
         }
+        control.signal?.throwIfAborted();
       }
       submit();
       webContents.sendInputEvent({ type: "mouseDown", x: clickX, y: clickY, button: "left", clickCount: 1 });
@@ -5565,6 +5773,7 @@ module.exports = {
   setBrowserUseCursorState,
   setBrowserUseViewport,
   validateExtensionDirectory,
+  restoreManagedExtensions,
   listExtensions,
   loadExtension,
   removeExtension,

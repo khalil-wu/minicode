@@ -989,4 +989,24 @@ test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network lay
   guest.emit("destroyed");
   assert.equal(dbgAttached, false, "lazy CDP lifecycle debugger must detach on guest destroy");
   services.visualizations.release(owner.id, viz.id);
+
+  // W10DW4-08: widget-runtime buildDocumentCsp blocks IPv4-mapped IPv6, 0.0.0.0, and trailing-dot localhost
+  const mappedCsp = widgetRuntime.buildDocumentCsp({
+    connectDomains: [
+      "http://[::ffff:127.0.0.1]:8080",
+      "http://[::ffff:7f00:1]:8080",
+      "http://[::ffff:192.168.1.5]:3000",
+      "http://[::ffff:10.0.0.1]:9000",
+      "http://[::ffff:172.16.0.5]:9000",
+      "http://[::ffff:169.254.169.254]",
+      "http://0.0.0.0:8000",
+      "http://localhost.:8000",
+      "https://api.example.com",
+    ],
+    includeDefaultDomains: false,
+  });
+  assert.equal(mappedCsp.includes("ffff"), false, "IPv4-mapped IPv6 local/private hosts must be stripped from CSP");
+  assert.equal(mappedCsp.includes("0.0.0.0"), false, "0.0.0.0 must be stripped from CSP");
+  assert.equal(mappedCsp.includes("localhost"), false, "trailing-dot localhost. must be stripped from CSP");
+  assert.match(mappedCsp, /connect-src blob: data: https:\/\/api\.example\.com/);
 });

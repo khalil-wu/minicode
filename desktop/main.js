@@ -1618,9 +1618,12 @@ const cuaPipWindow = createCuaPipWindowController({
     sendWorkbenchMenuEvent("minicode:menu:open-browser-tab", target);
     windowManager.focusMainWindow(target);
   },
-  onSendToPet: async () => {
-    if (petManager && typeof petManager.restoreMini === "function") {
-      await petManager.restoreMini();
+  onSendToPet: async ({ conversationId, frame } = {}) => {
+    if (!petManager) return;
+    if (typeof petManager.openMini === "function") {
+      await petManager.openMini({ conversationId, frame });
+    } else if (typeof petManager.update === "function") {
+      await petManager.update({ miniOpen: true, petVisible: true });
     }
   },
   onStateChanged: (state) => {
@@ -1636,7 +1639,7 @@ const cuaPipWindow = createCuaPipWindowController({
 const regionScreenshot = createRegionScreenshotController({
   app,
   globalShortcut,
-  clipboard,
+  nativeImage,
   getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow,
   createPrimaryWindow: (options) => windowManager.createMainWindow(options),
@@ -1755,7 +1758,7 @@ embeddedBrowserManager.init({
     if (window === windowManager.getFocusedMainWindow()) buildApplicationMenu(window);
   },
   onAgentFramePreview: (frame) => {
-    cuaPipWindow.pushFrame(frame);
+    cuaPipWindow.pushFrame({ ...frame, autoShow: frame?.autoShow !== false });
   },
 });
 

@@ -336,3 +336,101 @@ test("W11DESK-15: region screenshot controller avoids macOS Cmd+Shift+4, cold-st
   assert.equal(registered.size, 0);
   assert.ok(unregistered.includes("Control+Shift+5"));
 });
+
+test("W10DW4-01: cancelled region capture creates zero hidden windows, cold start waits for did-finish-load, and macOS screencapture uses temp PNG without touching clipboard", async t => {
+  const { createRegionScreenshotController } = require("./appshots");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw4-01-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const spawnedArgs = [];
+  let spawnMode = "cancel";
+  // Valid 1x1 PNG bytes (width=1, height=1)
+  const samplePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+  let createdWindowCount = 0;
+  let windows = [];
+  const sent = [];
+  const focused = [];
+
+  const controller = createRegionScreenshotController({
+    preferencesPath: path.join(tmpDir, "hotkeys.json"),
+    tempDir: tmpDir,
+    platform: "darwin",
+    getMainWindows: () => windows,
+    getFocusedMainWindow: () => windows[0] ?? null,
+    spawnCapture: (cmd, args) => {
+      spawnedArgs.push({ cmd, args });
+      const child = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => {
+        if (spawnMode === "cancel") {
+          child.emit("exit", 1);
+          return;
+        }
+        if (spawnMode === "empty") {
+          child.emit("exit", 0);
+          return;
+        }
+        // Write real PNG to the temp file passed to screencapture -i -x <file>
+        fs.writeFileSync(args[2], samplePng);
+        child.emit("exit", 0);
+      });
+      return child;
+    },
+    createPrimaryWindow: async () => {
+      createdWindowCount += 1;
+      let loading = true;
+      const wc = Object.assign(new EventEmitter(), {
+        id: 500 + createdWindowCount,
+        isDestroyed: () => false,
+        isLoading: () => loading,
+        isLoadingMainFrame: () => loading,
+        send: (ch, payload) => sent.push({ ch, payload, loadingAtSend: loading }),
+      });
+      const win = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        webContents: wc,
+      });
+      windows.push(win);
+      // Simulate async renderer load finishing 25ms later
+      setTimeout(() => {
+        loading = false;
+        wc.emit("did-finish-load");
+      }, 25);
+      return win;
+    },
+    focusMainWindow: (win) => focused.push(win),
+  });
+  t.after(() => controller.dispose());
+
+  // 1) User cancels capture (exit 1) when no main window exists -> ZERO windows created/leaked!
+  const cancelled = await controller.triggerSelection("new");
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.createdHiddenWindow, false);
+  assert.equal(createdWindowCount, 0, "cancelled capture must NOT spawn or leak a hidden window");
+  assert.equal(spawnedArgs[0].cmd, "screencapture");
+  assert.equal(spawnedArgs[0].args[0], "-i");
+  assert.equal(spawnedArgs[0].args[1], "-x");
+  assert.equal(fs.existsSync(spawnedArgs[0].args[2]), false, "temp path must not remain on disk");
+
+  // 2) Exit 0 with missing/0-byte file also detected as cancelled without spawning window
+  spawnMode = "empty";
+  const emptyCancel = await controller.triggerSelection("current");
+  assert.equal(emptyCancel.cancelled, true);
+  assert.equal(createdWindowCount, 0);
+
+  // 3) Successful capture spawns hidden primary window, WAITS for did-finish-load, sends PNG + dimensions, and unlinks temp file
+  spawnMode = "ok";
+  const ok = await controller.triggerSelection("new");
+  assert.equal(ok.ok, true);
+  assert.equal(ok.cancelled, false);
+  assert.equal(ok.createdHiddenWindow, true);
+  assert.equal(createdWindowCount, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].loadingAtSend, false, "must wait for did-finish-load before sending selectionShortcut");
+  assert.equal(sent[0].payload.width, 1);
+  assert.equal(sent[0].payload.height, 1);
+  assert.ok(sent[0].payload.imageDataUrl.startsWith("data:image/png;base64,"));
+  assert.equal(fs.existsSync(spawnedArgs[2].args[2]), false, "temp screenshot PNG must be unlinked in finally");
+  assert.equal(focused.length, 1);
+});

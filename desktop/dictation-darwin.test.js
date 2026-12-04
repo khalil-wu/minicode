@@ -327,3 +327,104 @@ test("NAT-12 & NAT-13: macOS side-specific modifiers, DOM->Electron accelerator 
   assert.equal(createdOpts[0].backgroundColor, "#111317");
   setupWin.dispose();
 });
+
+test("W10DW4-06: macOS dictation stopped auto-recovery uses exponential backoff, stops after maxRecoveryAttempts, and resets on external recheck", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw4-06-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const scheduledDelays = [];
+  let now = 1000;
+  let nextId = 0;
+  const pending = new Map();
+  const timers = {
+    setTimeout(fn, delay) {
+      const token = ++nextId;
+      scheduledDelays.push(delay);
+      pending.set(token, { fn, at: now + delay });
+      return token;
+    },
+    clearTimeout(token) { pending.delete(token); },
+  };
+  const advance = (ms) => {
+    now += ms;
+    for (const [token, item] of [...pending]) {
+      if (item.at <= now) {
+        pending.delete(token);
+        item.fn();
+      }
+    }
+  };
+  let worker;
+  let forceStoppedOnConfigure = false;
+  const spawnWorker = () => {
+    worker = new EventEmitter();
+    Object.assign(worker, {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      commands: [],
+      kill() { setImmediate(() => this.emit("exit", 0)); },
+    });
+    worker.stdin = new Writable({
+      write(chunk, _enc, cb) {
+        const cmd = JSON.parse(String(chunk));
+        worker.commands.push(cmd);
+        if (cmd.op === "permissions") {
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: { inputMonitoring: "granted", accessibility: true, listenerStatus: forceStoppedOnConfigure ? "stopped" : "ready" } }) + "\n");
+        } else if (cmd.op === "configure") {
+          const status = forceStoppedOnConfigure ? "stopped" : "ready";
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: { listenerStatus: status } }) + "\n");
+          if (forceStoppedOnConfigure) {
+            setImmediate(() => worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "Secure Event Input active" }) + "\n"));
+          }
+        } else {
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: true }) + "\n");
+          if (cmd.op === "shutdown") setImmediate(() => worker.emit("exit", 0));
+        }
+        cb();
+      },
+    });
+    queueMicrotask(() => worker.stdout.write(JSON.stringify({ kind: "ready", listenerStatus: "disabled" }) + "\n"));
+    return worker;
+  };
+  const manager = createDictationHotkeys({
+    app: { isPackaged: false, getPath: () => directory },
+    platform: "darwin",
+    helperPath: "/fixture/dictation-macos",
+    ownerProcessId: 99,
+    globalShortcut: { register: () => true, unregister: () => {} },
+    systemPreferences: { getMediaAccessStatus: () => "granted", askForMediaAccess: async () => true },
+    shell: { openExternal: async () => {} },
+    getMainWindows: () => [],
+    getFocusedMainWindow: () => null,
+    getFocusedWebContents: () => null,
+    spawnWorker,
+    timers,
+    now: () => now,
+  });
+  t.after(async () => { await manager.dispose(); });
+
+  await manager.configure({ holdHotkey: "Fn", toggleHotkey: "" });
+  scheduledDelays.length = 0;
+
+  // Simulate persistent Secure Event Input stopping the listener repeatedly
+  forceStoppedOnConfigure = true;
+  worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "Secure Event Input active" }) + "\n");
+  await drain();
+
+  const expectedBackoff = [500, 1000, 2000, 4000, 8000, 15000];
+  for (const stepMs of expectedBackoff) {
+    advance(stepMs);
+    for (let i = 0; i < 6; i++) await drain();
+  }
+  const recoveryDelays = scheduledDelays.filter(d => d !== 5000);
+  assert.deepEqual(recoveryDelays, expectedBackoff, "auto-recovery must apply exponential backoff and cap at 6 attempts");
+
+  // One more stopped event after exhausting budget must NOT schedule another timer
+  worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "still blocked" }) + "\n");
+  await drain();
+  assert.equal(scheduledDelays.filter(d => d !== 5000).length, 6, "must not spin indefinitely after exhausting maxRecoveryAttempts");
+
+  // External recheck (e.g. app activate/focus) resets backoff budget cleanly
+  forceStoppedOnConfigure = false;
+  await manager.recheck();
+  assert.equal((await manager.get()).listenerStatus, "ready");
+});

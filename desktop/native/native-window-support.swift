@@ -206,21 +206,33 @@ struct AccessibilityReadOutcome {
     let formattedText: String
 }
 
+final class AtomicCancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 func readAccessibilityTreeOffMain(_ window: AXUIElement,
                                   maxDepth: Int = AccessibilityTree.defaultMaxDepth,
                                   maxNodes: Int = AccessibilityTree.defaultMaxNodes) async throws -> AccessibilityReadOutcome {
     let boxedWindow = UncheckedSendableBox(window)
-    let cancelledFlag = UncheckedSendableBox(UnsafeMutablePointer<Bool>.allocate(capacity: 1))
-    cancelledFlag.value.initialize(to: false)
-    defer {
-        cancelledFlag.value.deinitialize(count: 1)
-        cancelledFlag.value.deallocate()
-    }
+    let cancelFlag = AtomicCancelFlag()
     return try await withTaskCancellationHandler {
         let boxedResult: UncheckedSendableBox<AccessibilityReadOutcome> = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let reader = AccessibilityTree(maxDepth: maxDepth, maxNodes: maxNodes, checkCancelled: {
-                    cancelledFlag.value.pointee
+                    cancelFlag.isCancelled
                 })
                 do {
                     let parsed = try reader.read(boxedWindow.value)
@@ -239,7 +251,7 @@ func readAccessibilityTreeOffMain(_ window: AXUIElement,
         }
         return boxedResult.value
     } onCancel: {
-        cancelledFlag.value.pointee = true
+        cancelFlag.cancel()
     }
 }
 

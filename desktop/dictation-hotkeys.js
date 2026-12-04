@@ -205,7 +205,8 @@ class DictationGestures {
 }
 
 function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows, getFocusedMainWindow, getFocusedWebContents,
-  openSetupWindow, onDictationActiveChanged = null, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath }) {
+  openSetupWindow, onDictationActiveChanged = null, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath,
+  recoveryBaseDelayMs = 500, recoveryMaxDelayMs = 15_000, maxRecoveryAttempts = 6 }) {
   const file = () => path.join(app.getPath("userData"), "dictation-hotkeys.json");
   const parse = value => parseDictationShortcut(value, platform);
   let configuration = { holdHotkey: "", toggleHotkey: "" };
@@ -351,20 +352,36 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (session?.generation === generation && session.recording) send("confirm");
   }, stop: generation => { if (session?.generation === generation) finish(false); }, cancel: () => finish(true) }, timers, now);
   let recoveryTimer = null;
+  let recoveryAttempts = 0;
+  const resetAutoRecovery = () => {
+    recoveryAttempts = 0;
+    if (recoveryTimer) {
+      timers.clearTimeout(recoveryTimer);
+      recoveryTimer = null;
+    }
+  };
   const onInput = event => {
     if (event.kind === "listener") {
       listenerStatus = event.status;
       error = event.error || "";
-      if (event.status !== "ready") gestures.cancel();
+      if (event.status === "ready") {
+        resetAutoRecovery();
+      } else {
+        gestures.cancel();
+      }
       publish();
-      // NAT-12: If macOS stopped the listener unexpectedly (not permission revoked),
-      // schedule an automatic recheck() recovery so dictation hotkeys do not stay dead.
+      // NAT-12 / W10DW4-06: If macOS stopped the listener unexpectedly (not permission revoked),
+      // schedule bounded exponential-backoff recheck() recovery (500ms -> 1s -> 2s -> 4s -> 8s -> 15s,
+      // capped at maxRecoveryAttempts) so Secure Event Input never spins at 2x/sec forever.
       if (event.status === "stopped" && platform === "darwin" && !disposed
-        && (configuration.holdHotkey || configuration.toggleHotkey) && !recoveryTimer) {
+        && (configuration.holdHotkey || configuration.toggleHotkey)
+        && !recoveryTimer && recoveryAttempts < maxRecoveryAttempts) {
+        const delay = Math.min(recoveryMaxDelayMs, Math.max(10, recoveryBaseDelayMs) * (2 ** recoveryAttempts));
+        recoveryAttempts += 1;
         recoveryTimer = timers.setTimeout(() => {
           recoveryTimer = null;
-          if (!disposed) void api.recheck().catch(() => {});
-        }, 500);
+          if (!disposed) void api.recheck({ fromAutoRecovery: true }).catch(() => {});
+        }, delay);
         recoveryTimer?.unref?.();
       }
       return;
@@ -542,11 +559,15 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
           catch (rollback) { reason.message += " Restoring the previous dictation registration also failed: " + rollback.message; }
           error = reason.message; publish(); throw reason;
         }
-        configuration = next; error = ""; publish(); return snapshot();
+        configuration = next; error = ""; resetAutoRecovery(); publish(); return snapshot();
       });
     },
-    async recheck() {
+    async recheck(options = {}) {
       if (platform !== "darwin" || disposed || !configuration.holdHotkey && !configuration.toggleHotkey) return snapshot();
+      if (!options?.fromAutoRecovery) {
+        // Explicit user/window activation resets backoff budget for a fresh recovery attempt.
+        resetAutoRecovery();
+      }
       if (recovery) return recovery;
       recovery = (async () => {
         await initialize(); if (!available) return snapshot();
@@ -554,6 +575,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
           if (disposed) return snapshot();
           const native = await command("permissions"); listenerStatus = native.listenerStatus;
           if (listenerStatus !== "ready") await applyRegistration(configuration);
+          if (listenerStatus === "ready") resetAutoRecovery();
           error = ""; publish(); return snapshot();
         });
       })()

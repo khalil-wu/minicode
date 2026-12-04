@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
@@ -371,7 +372,7 @@ function validateRegionScreenshotHotkey(accelerator, platform = process.platform
 function createRegionScreenshotController({
   app = null,
   globalShortcut = null,
-  clipboard = null,
+  nativeImage = null,
   getMainWindows = () => [],
   getFocusedMainWindow = () => null,
   createPrimaryWindow = null,
@@ -381,11 +382,13 @@ function createRegionScreenshotController({
   logger = () => {},
   platform = process.platform,
   preferencesPath = "",
+  tempDir = os.tmpdir(),
 } = {}) {
   let disposed = false;
   let captureInFlight = false;
   let saved = { ...DEFAULT_REGION_SCREENSHOT_HOTKEYS };
   const registeredAccelerators = new Map();
+  const pendingSelections = new Map();
   const status = {
     screenshotToCurrentChat: { accelerator: saved.screenshotToCurrentChat, registered: false, error: "" },
     screenshotToNewChat: { accelerator: saved.screenshotToNewChat, registered: false, error: "" },
@@ -470,73 +473,135 @@ function createRegionScreenshotController({
     return snapshot;
   };
 
-  const captureMacRegionViaClipboard = async () => {
+  const readPngDimensions = (png) => {
+    if (nativeImage && typeof nativeImage.createFromBuffer === "function") {
+      try {
+        const img = nativeImage.createFromBuffer(png);
+        if (img && !img.isEmpty?.() && typeof img.getSize === "function") {
+          const size = img.getSize();
+          if (size && Number(size.width) > 0 && Number(size.height) > 0) {
+            return { width: Number(size.width), height: Number(size.height) };
+          }
+        }
+      } catch { /* fall back to PNG header parse */ }
+    }
+    if (
+      Buffer.isBuffer(png)
+      && png.length >= 24
+      && png[0] === 0x89 && png[1] === 0x50 && png[2] === 0x4e && png[3] === 0x47
+    ) {
+      return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+    }
+    return { width: 0, height: 0 };
+  };
+
+  const captureMacRegionToTempFile = async () => {
     if (platform !== "darwin") {
       return { cancelled: false, captureMode: "overlay" };
     }
-    const prevText = typeof clipboard?.readText === "function" ? clipboard.readText() : "";
-    const prevImage = typeof clipboard?.readImage === "function" ? clipboard.readImage() : null;
-    const prevImageEmpty = !prevImage || prevImage.isEmpty?.();
-    const prevPngHex = !prevImageEmpty && typeof prevImage.toPNG === "function"
-      ? prevImage.toPNG().toString("hex")
-      : "";
-    const exitCode = await new Promise((resolve) => {
+    // W10DW4-01: Write interactive region capture to a unique temp PNG in os.tmpdir()
+    // instead of touching the user's system clipboard; async-read & unlink in finally.
+    const tempFile = path.join(tempDir || os.tmpdir(), `minicode-shot-${process.pid}-${randomUUID()}.png`);
+    try {
+      const exitCode = await new Promise((resolve) => {
+        let settled = false;
+        const done = (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(code);
+        };
+        let child;
+        try {
+          child = spawnCapture("screencapture", ["-i", "-x", tempFile], { stdio: "ignore" });
+        } catch {
+          done(-1);
+          return;
+        }
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch { /* ignore */ }
+          done(-1);
+        }, 120_000);
+        timer.unref?.();
+        child.once("error", () => done(-1));
+        child.once("exit", (code) => done(code ?? -1));
+      });
+      if (exitCode !== 0) {
+        return { cancelled: true, captureMode: "native-region" };
+      }
+      let png = null;
+      try {
+        png = await fs.promises.readFile(tempFile);
+      } catch {
+        png = null;
+      }
+      if (!png || png.length === 0) {
+        return { cancelled: true, captureMode: "native-region" };
+      }
+      const size = readPngDimensions(png);
+      return {
+        cancelled: false,
+        captureMode: "native-region",
+        mimeType: "image/png",
+        dataUrl: `data:image/png;base64,${png.toString("base64")}`,
+        width: size.width,
+        height: size.height,
+      };
+    } finally {
+      await fs.promises.unlink(tempFile).catch(() => {});
+    }
+  };
+
+  const waitForWindowReady = (win, { waitIfLoading = true, timeoutMs = 15_000 } = {}) => {
+    const wc = win?.webContents;
+    if (!wc || win.isDestroyed?.() || wc.isDestroyed?.()) return Promise.resolve(false);
+    const isLoading = Boolean(
+      (typeof wc.isLoadingMainFrame === "function" && wc.isLoadingMainFrame())
+      || (typeof wc.isLoading === "function" && wc.isLoading()),
+    );
+    if (!waitIfLoading || !isLoading || typeof wc.once !== "function") {
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
       let settled = false;
-      const done = (code) => {
+      const finish = (ready) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(code);
+        wc.removeListener?.("did-finish-load", onLoaded);
+        wc.removeListener?.("destroyed", onDestroyed);
+        win.removeListener?.("closed", onDestroyed);
+        resolve(ready);
       };
-      let child;
-      try {
-        // `-i -c` interactively selects a screen region directly to the clipboard
-        // without creating or deleting any temporary files on disk.
-        child = spawnCapture("screencapture", ["-i", "-c"], { stdio: "ignore" });
-      } catch {
-        done(-1);
-        return;
-      }
-      const timer = setTimeout(() => {
-        try { child.kill(); } catch { /* ignore */ }
-        done(-1);
-      }, 120_000);
+      const onLoaded = () => finish(true);
+      const onDestroyed = () => finish(false);
+      const timer = setTimeout(() => finish(!win.isDestroyed?.() && !wc.isDestroyed?.()), timeoutMs);
       timer.unref?.();
-      child.once("error", () => done(-1));
-      child.once("exit", (code) => done(code ?? -1));
+      wc.once("did-finish-load", onLoaded);
+      wc.once("destroyed", onDestroyed);
+      win.once?.("closed", onDestroyed);
     });
-    if (exitCode !== 0) {
-      return { cancelled: true, captureMode: "native-region" };
-    }
-    const captured = typeof clipboard?.readImage === "function" ? clipboard.readImage() : null;
-    if (!captured || captured.isEmpty?.()) {
-      return { cancelled: true, captureMode: "native-region" };
-    }
-    const png = typeof captured.toPNG === "function" ? captured.toPNG() : Buffer.alloc(0);
-    if (!png.length) {
-      return { cancelled: true, captureMode: "native-region" };
-    }
-    // If clipboard image did not change from prior image (e.g. user pressed Esc in some macOS builds), treat as cancelled.
-    if (prevPngHex && png.toString("hex") === prevPngHex) {
-      return { cancelled: true, captureMode: "native-region" };
-    }
-    const size = typeof captured.getSize === "function" ? captured.getSize() : { width: 0, height: 0 };
-    // Best-effort restore of previous clipboard content.
-    try {
-      if (!prevImageEmpty && typeof clipboard?.writeImage === "function") {
-        clipboard.writeImage(prevImage);
-      } else if (prevText && typeof clipboard?.writeText === "function") {
-        clipboard.writeText(prevText);
+  };
+
+  const rememberPendingSelection = (senderId, payload) => {
+    if (senderId === undefined || senderId === null) return;
+    const prev = pendingSelections.get(senderId);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const timer = setTimeout(() => {
+      if (pendingSelections.get(senderId)?.payload === payload) {
+        pendingSelections.delete(senderId);
       }
-    } catch { /* ignore clipboard restore error */ }
-    return {
-      cancelled: false,
-      captureMode: "native-region",
-      mimeType: "image/png",
-      dataUrl: `data:image/png;base64,${png.toString("base64")}`,
-      width: Number(size.width) || 0,
-      height: Number(size.height) || 0,
-    };
+    }, 30_000);
+    timer.unref?.();
+    pendingSelections.set(senderId, { payload, timer });
+  };
+
+  const consumePendingSelection = (senderId) => {
+    const entry = pendingSelections.get(senderId);
+    if (!entry) return null;
+    clearTimeout(entry.timer);
+    pendingSelections.delete(senderId);
+    return entry.payload;
   };
 
   const triggerSelection = async (destination = "current", options = {}) => {
@@ -547,10 +612,21 @@ function createRegionScreenshotController({
     }
     captureInFlight = true;
     try {
+      // W10DW4-01: Execute capture BEFORE creating/revealing any primary window so
+      // cancelling (Esc) never spawns or leaks a hidden BrowserWindow.
+      let captureResult = { cancelled: false, captureMode: "overlay" };
+      if (typeof captureRegionImage === "function" && options.skipNativeCapture !== true) {
+        captureResult = await captureRegionImage({ destination: normalizedDest, platform });
+      } else if (options.skipNativeCapture !== true && platform === "darwin") {
+        captureResult = await captureMacRegionToTempFile();
+      }
+      if (captureResult?.cancelled) {
+        return { ok: true, cancelled: true, destination: normalizedDest, createdHiddenWindow: false };
+      }
+
       let targetWindow = getFocusedMainWindow?.() || getMainWindows()[0] || null;
       let createdHiddenWindow = false;
       if (!targetWindow && typeof createPrimaryWindow === "function") {
-        // Silently spin up a hidden primary window when no main window is open.
         targetWindow = await createPrimaryWindow({ deferShow: true, show: false });
         createdHiddenWindow = Boolean(targetWindow);
       }
@@ -559,16 +635,8 @@ function createRegionScreenshotController({
         return { ok: false, cancelled: true, reason: "no_window", destination: normalizedDest };
       }
 
-      let captureResult = { cancelled: false, captureMode: "overlay" };
-      if (typeof captureRegionImage === "function" && options.skipNativeCapture !== true) {
-        captureResult = await captureRegionImage({ destination: normalizedDest, platform });
-      } else if (options.skipNativeCapture !== true && platform === "darwin") {
-        captureResult = await captureMacRegionViaClipboard();
-      }
-      if (captureResult?.cancelled) {
-        return { ok: true, cancelled: true, destination: normalizedDest, createdHiddenWindow };
-      }
-      if (targetWindow.isDestroyed?.()) {
+      const ready = await waitForWindowReady(targetWindow, { waitIfLoading: true });
+      if (!ready || targetWindow.isDestroyed?.() || targetWindow.webContents?.isDestroyed?.()) {
         return { ok: false, cancelled: true, reason: "window_closed", destination: normalizedDest };
       }
 
@@ -586,6 +654,7 @@ function createRegionScreenshotController({
             }
           : {}),
       };
+      rememberPendingSelection(targetWindow.webContents?.id, payload);
       targetWindow.webContents?.send?.("minicode:screenshot:selectionShortcut", payload);
       focusMainWindow?.(targetWindow);
       return {
@@ -653,6 +722,8 @@ function createRegionScreenshotController({
 
   const dispose = () => {
     disposed = true;
+    for (const entry of pendingSelections.values()) clearTimeout(entry.timer);
+    pendingSelections.clear();
     unregisterAll();
   };
 
@@ -661,6 +732,7 @@ function createRegionScreenshotController({
     getHotkeys,
     setHotkeys,
     triggerSelection,
+    consumePendingSelection,
     dispose,
   };
 }

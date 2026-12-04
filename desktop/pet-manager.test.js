@@ -450,3 +450,25 @@ test("NAT-13, SKL-08 & DTX-09: macOS panel/all-workspaces, Win32 borderless opti
   win32.mgr.dispose();
   assert.equal(screenEmitter.listenerCount("display-metrics-changed"), 0);
 });
+
+test("W10DW4-07 & W10DW4-04: corrupt pets-settings recovery preserves diagnostic issues across refresh() and openMini opens pet even when miniOpen was false", async t => {
+  const h = harness(t);
+  fs.writeFileSync(path.join(h.root, "pets-settings.json"), "{corrupt-json", "utf8");
+
+  const afterInit = await h.manager.initialize();
+  assert.equal(afterInit.issues.length, 1, "recovery diagnostic must survive initialize() -> refresh()");
+  assert.match(afterInit.issues[0], /recovered from corrupt settings/i);
+  const afterSecondRefresh = await h.manager.refresh();
+  assert.equal(afterSecondRefresh.issues.length, 1, "recovery diagnostic must not be wiped by subsequent refresh()");
+  assert.match(afterSecondRefresh.issues[0], /recovered from corrupt settings/i);
+
+  // When miniOpen is false, restoreMini stays closed whereas openMini (used by PiP 'Send to Pet') genuinely shows Mini
+  assert.equal(h.manager.getState().miniOpen, false);
+  await h.manager.restoreMini();
+  assert.equal(h.manager.getState().miniOpen, false);
+  const opened = await h.manager.openMini({ conversationId: "conv-pip-1", frame: { title: "Live Browser" } });
+  assert.equal(opened.miniOpen, true, "openMini must visibly open the desktop pet from PiP Send-to-Pet");
+  const lastStateMsg = h.windows[0].webContents.sent.at(-1);
+  assert.equal(lastStateMsg[0], "minicode:pets:mini-state");
+  assert.equal(lastStateMsg[1].pipContext?.conversationId, "conv-pip-1");
+});

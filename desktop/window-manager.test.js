@@ -136,11 +136,10 @@ test("W11DESK-14: CUA PiP floating window loads HTML shell once, pushes incremen
       this.loadedUrls = [];
       this.sent = [];
       this.workspaceCalls = [];
-      this.webContents = {
+      this.webContents = Object.assign(new EventEmitter(), {
         setWindowOpenHandler() {},
-        on() {},
         send: (ch, payload) => this.sent.push({ ch, payload }),
-      };
+      });
       createdWindows.push(this);
     }
     isDestroyed() { return this.destroyed; }
@@ -182,13 +181,30 @@ test("W11DESK-14: CUA PiP floating window loads HTML shell once, pushes incremen
   assert.deepEqual(win.workspaceCalls[0], [true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
   assert.equal(win.loadedUrls.length, 1);
 
-  // Multiple frame pushes must stream incrementally via IPC without reloading loadURL
+  // W10DW4-04: Frames pushed BEFORE did-finish-load are queued and replayed on did-finish-load (0 dropped first frames)
   const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-  pip.pushFrame({ conversationId: "conv-1", title: "Frame 1", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 40, y: 50 } });
+  const earlyPush = pip.pushFrame({ conversationId: "conv-1", title: "Frame 1", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 40, y: 50 } });
+  assert.equal(earlyPush.queued, true);
+  assert.equal(win.sent.length, 0, "must queue initial state/frame until did-finish-load");
+  win.webContents.emit("did-finish-load");
+  assert.equal(win.sent.filter(m => m.ch === CUA_PIP_FRAME_CHANNEL).length, 1, "must replay queued first frame on did-finish-load");
+  assert.equal(win.sent.filter(m => m.ch === "minicode:cuaPip:state").length, 1, "must replay queued state on did-finish-load");
+
+  // Subsequent frame pushes stream immediately via IPC without reloading loadURL
   pip.pushFrame({ conversationId: "conv-1", title: "Frame 2", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 80, y: 90 } });
   assert.equal(win.loadedUrls.length, 1, "pushFrame must NEVER reload HTML via loadURL");
   assert.equal(win.sent.filter(m => m.ch === CUA_PIP_FRAME_CHANNEL).length, 2);
   assert.throws(() => pip.pushFrame({ dataUrl: "https://evil.example/x.png" }), TypeError);
+
+  // W10DW4-04: Resize burst debounces disk writes and flushes on dispose
+  const writeSpy = t.mock.method(fs, "writeFileSync");
+  const writesBeforeResize = writeSpy.mock.callCount();
+  win.bounds = { x: 0, y: 0, width: 400, height: 260 };
+  win.emit("resize");
+  win.bounds = { x: 0, y: 0, width: 420, height: 280 };
+  win.emit("resize");
+  assert.equal(writeSpy.mock.callCount(), writesBeforeResize, "rapid resize events must be debounced rather than writing synchronously per pixel");
+  writeSpy.mock.restore();
 
   // Sender-authenticated IPC control handler
   const handler = ipcHandlers.get(CUA_PIP_CONTROL_CHANNEL);
