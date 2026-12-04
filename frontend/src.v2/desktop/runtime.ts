@@ -754,6 +754,8 @@ export interface DesktopWindowState {
   isFocused: boolean;
   isFullScreen: boolean;
   zoomFactor: number;
+  isAlwaysOnTop?: boolean;
+  isPopout?: boolean;
 }
 
 export interface WindowAppearanceState {
@@ -1151,7 +1153,9 @@ export interface MiniCodeDesktop {
       | { kind: "conversation"; conversationId: string }
     ): Promise<{ windowOwnerId: string; windowInstanceId: string }>;
     getState(): Promise<DesktopWindowState>;
+    setTitle?(title: string): Promise<string>;
     setAlwaysOnTop?(flag: boolean): Promise<boolean>;
+    returnToMain?(payload?: string | { conversationId?: string | null }): Promise<boolean>;
     getAppearance(): Promise<WindowAppearanceState>;
     setAppearance(options: { themeMode: "system" | "light" | "dark"; opaqueWindows: boolean }): Promise<WindowAppearanceState>;
     onAppearanceChanged(callback: (state: WindowAppearanceState) => void): () => void;
@@ -1225,7 +1229,11 @@ export interface MiniCodeDesktop {
     reveal(request: { path: string; workspaceRoot: string }): Promise<boolean>;
   };
   diagnostics: { export(): Promise<unknown> };
+  webUtils?: {
+    getPathForFile(file: File): string;
+  };
   fs: {
+    getPathForFile?(file: File): string;
     listTree(path: string): Promise<FsEntry[] | {
       workspace_root?: string;
       workspaceRoot?: string;
@@ -1448,7 +1456,7 @@ declare global {
       windowOwnerId?: string;
       windowInstanceId?: string;
       windowBindingToken?: string;
-      initialNavigation?: { conversationId: string | null; popout?: boolean; workspaceRoot?: string; restoreLastConversation?: boolean;
+      initialNavigation?: { conversationId: string | null; popout?: boolean; detached?: boolean; detachedKind?: string; workspaceRoot?: string; restoreLastConversation?: boolean;
         settingsTarget?: InitialSettingsTarget } | null;
       apiBaseUrl?: string;
       wsBaseUrl?: string;

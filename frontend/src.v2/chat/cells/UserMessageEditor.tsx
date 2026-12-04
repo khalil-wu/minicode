@@ -160,13 +160,13 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
     if (fileMatch) {
       const [, refKind, targetPath] = fileMatch;
       const name = targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath;
-      insertInlineReference({ kind: refKind === "folder" ? "folder" : "file", name, path: targetPath });
+      insertInlineReference({ kind: refKind === "folder" ? "folder" : "file", name, path: targetPath, workspaceRoot: workingDirectory });
       return;
     }
     const cleaned = value.replace(/^@/, "").trim();
     if (cleaned) {
       const name = cleaned.split(/[\\/]/).filter(Boolean).pop() || cleaned;
-      insertInlineReference({ kind: "file", name, path: cleaned });
+      insertInlineReference({ kind: "file", name, path: cleaned, workspaceRoot: workingDirectory });
       return;
     }
     closeMenu();
@@ -216,7 +216,13 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   };
 
   const handlePaste = (event: ClipboardEvent) => {
-    const files = Array.from(event.clipboardData?.files ?? []);
+    const directFiles = Array.from(event.clipboardData?.files ?? []);
+    const files = directFiles.length > 0
+      ? directFiles
+      : Array.from(event.clipboardData?.items ?? [])
+          .filter((item) => item.kind === "file")
+          .map((item) => item.getAsFile())
+          .filter((file): file is File => file !== null);
     if (files.length > 0) {
       event.preventDefault();
       attachInlineFiles(files);
@@ -281,7 +287,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
       if (!event.repeat) void submit();
     }
   };
-  return <div className="user-cell-editor-shell">
+  return <div className="user-cell-editor-shell" data-completion-menu-owner={`inline-edit:${conversationId}:${messageId}`}>
     <form className="user-cell-editor" data-user-message-edit onSubmit={event => { event.preventDefault(); void submit(); }}>
       {draftAttachments.length > 0 && (
         <div className="user-cell-editor-attachments" data-user-edit-attachments>

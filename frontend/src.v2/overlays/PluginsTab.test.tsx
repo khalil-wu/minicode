@@ -8,6 +8,16 @@ import { pushToast } from "./ToastContainer";
 import { hasActiveFocusTrap, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { PluginMarketplaceDialog } from "./PluginMarketplaceDialog";
 import { PluginsTab, PluginSettingsToolbar } from "./PluginsTab";
+import { PluginEditorPage } from "./PluginEditorPage";
+import {
+  closePluginEditor,
+  getPluginEditorRoute,
+  parsePluginEditorRoute,
+  PLUGIN_MAX_ARCHIVE_FILES,
+  PLUGIN_MAX_FILE_BYTES,
+  validatePluginContentSize,
+  validatePluginRelativePath,
+} from "../lib/plugin-editor-navigation";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import type { DraftModelSelection } from "../protocol/api";
@@ -29,6 +39,13 @@ vi.mock("./ToastContainer", () => ({
 }));
 
 vi.mock("../protocol/api", () => ({
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  },
   apiBase: () => "http://test.local",
   authHeaders: (headers?: HeadersInit) => headers ?? {},
   fetchWithTimeout: (url: string, init?: RequestInit) => new URL(url).pathname === "/api/skills/settings"
@@ -49,6 +66,7 @@ vi.mock("../desktop/runtime", () => ({
   desktop: () => undefined,
   isDesktop: () => false,
   pickDirectory: vi.fn(),
+  revealPath: vi.fn(),
 }));
 vi.mock("../chat/messages/MarkdownRenderer", () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }));
 
@@ -996,5 +1014,236 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByText("No plugins found")).toBeNull();
     expect(screen.getByText("Alpha Helper")).toBeTruthy();
     expect(screen.getByText("Beta Helper")).toBeTruthy();
+  });
+
+  it("W8FE1-02: validates plugin file paths, size limits, and parses /plugins/:id/edit and /skills/manage/plugins/:id routes", () => {
+    expect(validatePluginRelativePath("../escape.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("/abs/path.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("C:/bad.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("CON", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("skills/dup.md", ["skills/dup.md"], false).ok).toBe(false);
+    expect(validatePluginRelativePath("skills/new-skill/SKILL.md", ["plugin.json"], false)).toMatchObject({
+      ok: true,
+      normalized: "skills/new-skill/SKILL.md",
+    });
+
+    expect(validatePluginContentSize("x".repeat(PLUGIN_MAX_FILE_BYTES + 1), { currentFileCount: 1, currentTotalBytes: 0 }).ok).toBe(false);
+    expect(validatePluginContentSize("hello", { currentFileCount: PLUGIN_MAX_ARCHIVE_FILES, currentTotalBytes: 0, isNewFile: true }).ok).toBe(false);
+    expect(validatePluginContentSize("hello", { currentFileCount: 10, currentTotalBytes: 4096 }).ok).toBe(true);
+
+    expect(parsePluginEditorRoute("/plugins/demo%40local/edit")).toEqual({ pluginId: "demo@local", mode: "edit" });
+    expect(parsePluginEditorRoute("/skills/manage/plugins/demo%40local")).toEqual({ pluginId: "demo@local", mode: "manage" });
+    expect(parsePluginEditorRoute("/", "#/plugins/hash-plugin/edit")).toEqual({ pluginId: "hash-plugin", mode: "edit" });
+    expect(parsePluginEditorRoute("/other/page")).toBeNull();
+    // W10FW8-08: malformed percent-encoding returns null without throwing URIError
+    expect(() => parsePluginEditorRoute("/plugins/%E0%A4%A/edit")).not.toThrow();
+    expect(parsePluginEditorRoute("/plugins/%E0%A4%A/edit")).toBeNull();
+    expect(parsePluginEditorRoute("/skills/manage/plugins/%E0%A4%A")).toBeNull();
+  });
+
+  it("W8FE1-02: opens PluginEditorPage from installed plugin detail and completes manifest edit, save, validate, package, and agent handoff", async () => {
+    closePluginEditor();
+    const installed = {
+      id: "demo@local",
+      name: "demo",
+      displayName: "Demo Plugin",
+      version: "1.0.0",
+      description: "Initial description",
+      path: "/workspace/plugins/demo",
+      enabled: true,
+    };
+    const manifestJson = JSON.stringify({
+      name: "demo",
+      version: "1.0.0",
+      description: "Initial description",
+      interface: {
+        displayName: "Demo Plugin",
+        shortDescription: "Short",
+        category: "Developer Tools",
+        capabilities: ["Interactive"],
+        defaultPrompt: ["Run demo"],
+      },
+    }, null, 2);
+
+    const compareWrites: Array<{ path: string; expected_hash: string; content: string }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({ marketplaces: [] });
+      }
+      if (url.pathname === "/api/plugins") {
+        return Response.json({ plugins: [installed] });
+      }
+      if (url.pathname === "/api/workspace/tree") {
+        const rel = url.searchParams.get("path") || "";
+        if (rel === "skills") {
+          return Response.json({
+            name: "skills",
+            path: "skills",
+            is_dir: true,
+            children: [{ name: "SKILL.md", path: "skills/SKILL.md", is_dir: false, size_bytes: 42 }],
+          });
+        }
+        return Response.json({
+          name: "demo",
+          path: installed.path,
+          is_dir: true,
+          children: [
+            { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestJson.length },
+            { name: "skills", path: "skills", is_dir: true, has_children: true },
+          ],
+        });
+      }
+      if (url.pathname === "/api/workspace/file" && (!init?.method || init.method === "GET")) {
+        return Response.json({ path: "plugin.json", content: manifestJson, content_hash: "sha-initial-1", mtime: 100 });
+      }
+      if (url.pathname === "/api/workspace/file/compare-write" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body || "{}")) as { path: string; expected_hash: string; content: string };
+        compareWrites.push(body);
+        return Response.json({ path: body.path, content: body.content, content_hash: "sha-updated-2", mtime: 200 });
+      }
+      if (url.pathname === "/api/workspace/file" && init?.method === "PUT") {
+        return new Response(JSON.stringify({ detail: "File already exists" }), { status: 409 });
+      }
+      if (url.pathname === "/api/plugins/validate" && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          plugin: { name: "demo", version: "1.2.0", file_count: 2, total_bytes: 512, skill_count: 1, mcp_server_count: 0 },
+          warnings: [],
+          errors: [],
+          excluded: [],
+        });
+      }
+      if (url.pathname === "/api/plugins/package" && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          package: { name: "demo-1.2.0.zip", path: "/tmp/demo-1.2.0.zip", file_count: 2, total_bytes: 1024 },
+        });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useAppStore.setState({ workingDirectory: "/workspace", draft: "" });
+
+    // 1. Entry from PluginsTab installed detail opens PluginEditorRoute
+    const tabView = render(<LanguageProvider locale="zh-CN"><PluginsTab active /></LanguageProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 demo@local" }));
+    fireEvent.click(screen.getByTestId("plugin-detail-edit"));
+    expect(getPluginEditorRoute()).toMatchObject({ pluginId: "demo@local", pluginPath: installed.path, mode: "edit" });
+    tabView.unmount();
+
+    // 2. Render PluginEditorPage and run full visual manifest edit -> save -> validate -> package -> Agent handoff
+    render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: installed.path, pluginName: "Demo Plugin", mode: "edit" }} />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
+
+    const versionInput = screen.getByDisplayValue("1.0.0") as HTMLInputElement;
+    fireEvent.change(versionInput, { target: { value: "1.2.0" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    await waitFor(() => expect(compareWrites).toHaveLength(1));
+    expect(compareWrites[0].path).toBe("plugin.json");
+    expect(compareWrites[0].expected_hash).toBe("sha-initial-1");
+    expect(JSON.parse(compareWrites[0].content)).toMatchObject({ name: "demo", version: "1.2.0" });
+
+    fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
+    expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
+    expect(screen.getByTestId("plugin-validation-report").textContent).toContain("校验通过");
+
+    fireEvent.click(screen.getByRole("button", { name: /导出 ZIP/ }));
+    expect(await screen.findByTestId("plugin-package-report")).toBeTruthy();
+    expect(screen.getByTestId("plugin-package-report").textContent).toContain("/tmp/demo-1.2.0.zip");
+
+    fireEvent.click(screen.getByRole("button", { name: /用智能体编辑/ }));
+    expect(useAppStore.getState().draft).toContain("/workspace/plugins/demo");
+    expect(useAppStore.getState().draft).toContain("plugin.json");
+    closePluginEditor();
+  });
+
+  it("W10FW8-06 + W10FW8-07: handles 409 compare-write conflict with reload and switches protected 403 system plugin dirs to read-only", async () => {
+    const manifestV1 = JSON.stringify({ name: "demo", version: "1.0.0" }, null, 2);
+    const manifestV2 = JSON.stringify({ name: "demo", version: "2.0.0" }, null, 2);
+    let readCount = 0;
+
+    // Part A: W10FW8-06 409 conflict + reload from disk
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins") return Response.json({ plugins: [] });
+      if (url.pathname === "/api/workspace/tree") {
+        return Response.json({
+          name: "demo",
+          path: "/workspace/plugins/demo",
+          is_dir: true,
+          children: [{ name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestV1.length }],
+        });
+      }
+      if (url.pathname === "/api/workspace/file" && (!init?.method || init.method === "GET")) {
+        const reqPath = url.searchParams.get("path") || "";
+        if (reqPath !== "plugin.json") {
+          return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
+        }
+        readCount += 1;
+        return Response.json({
+          path: "plugin.json",
+          content: readCount === 1 ? manifestV1 : manifestV2,
+          content_hash: readCount === 1 ? "hash-v1" : "hash-v2",
+        });
+      }
+      if (url.pathname === "/api/workspace/file/compare-write" && init?.method === "PUT") {
+        return new Response(
+          JSON.stringify({ detail: { message: "Disk file modified externally", actual_hash: "hash-v2" } }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        );
+      }
+      return Response.json({});
+    }));
+
+    const conflictView = render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: "/workspace/plugins/demo", pluginName: "Demo", mode: "edit" }} />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue("1.0.0"), { target: { value: "1.1.0" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    expect(await screen.findByTestId("plugin-save-conflict")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("plugin-conflict-reload"));
+    expect(await screen.findByDisplayValue("2.0.0")).toBeTruthy();
+    conflictView.unmount();
+
+    // Part B: W10FW8-07 HTTP 403 on protected STATE_ROOT/extensions/plugins/installed switches to read-only banner and disables writes
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins") return Response.json({ plugins: [] });
+      if (url.pathname.startsWith("/api/workspace/")) {
+        return new Response(JSON.stringify({ detail: "403 Forbidden: workspace not trusted" }), { status: 403 });
+      }
+      if (url.pathname === "/api/plugins/validate") {
+        return Response.json({ ok: true, warnings: [], errors: [], excluded: [], plugin: { name: "sys", file_count: 1, total_bytes: 100 } });
+      }
+      return Response.json({});
+    }));
+
+    render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage
+          target={{
+            pluginId: "sys@bundled",
+            pluginPath: "/Users/me/.minicode/extensions/plugins/installed/sys",
+            pluginName: "Sys Plugin",
+            mode: "edit",
+          }}
+        />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-readonly-banner")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "新建文件" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "新建文件夹" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /保存/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
+    expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
   });
 });

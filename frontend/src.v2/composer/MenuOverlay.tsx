@@ -492,7 +492,22 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       if (!open || composing || e.isComposing || e.keyCode === 229) return;
       const owner = listRef.current?.closest(".composer-container, .user-cell-editor-shell, [data-completion-menu-owner]");
       const target = e.target instanceof Node ? e.target : null;
-      if (owner && (!target || !owner.contains(target))) return;
+      if (owner) {
+        if (!target || !owner.contains(target)) return;
+      } else if (
+        target instanceof Element
+        && target !== document.body
+        && target !== document.documentElement
+        && !listRef.current?.contains(target)
+        && !(
+          listRef.current?.parentElement
+          && listRef.current.parentElement !== document.body
+          && listRef.current.parentElement !== document.documentElement
+          && listRef.current.parentElement.contains(target)
+        )
+      ) {
+        return;
+      }
       if (e.key !== "Escape" && target && listRef.current?.contains(target)) return;
       if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       // E9M9 → R2HH → OOvA leaves selectOnTab at its false default.

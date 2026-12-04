@@ -15,7 +15,7 @@ import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } from "../lib/keyboard-shortcuts";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchDraftModelSelection, fetchWithTimeout } from "../protocol/api";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
-import { reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 
@@ -209,24 +209,28 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
   const models = useAppStore(state => state.availableModelOptions);
   const { preferences, update } = useDesktopPreferences();
   const [saving, setSaving] = useState(false);
-  const supported = new Set(models.flatMap(model => model.reasoningEffortLevels));
-  const available = [...reasoningEffortOptions.levels.filter(level => supported.has(level)),
-    ...[...supported].filter(level => !reasoningEffortOptions.levels.includes(level))];
+  const available = orderReasoningEfforts(models.flatMap(model => model.reasoningEffortLevels));
   if (!preferences || available.length === 0) return null;
   const enabled = preferences.enabledReasoningEfforts;
+  const displayedSelected = available.filter(level => reasoningEffortEnabled(enabled, level));
   const save = async (next: string[], reset = false) => {
     setSaving(true);
     try {
+      const normalizedNext = reset
+        ? next
+        : available.includes("none") && !available.includes("off") && !next.includes("none")
+          ? next.filter(item => item !== "off")
+          : next;
       if (!reset) for (const level of ["max", "ultra"]) {
-        if (enabled.includes(level) && !next.includes(level)) await resetHiddenGlobalEffort(level);
+        if (enabled.includes(level) && !normalizedNext.includes(level)) await resetHiddenGlobalEffort(level);
       }
-      await update({ enabledReasoningEfforts: next });
+      await update({ enabledReasoningEfforts: normalizedNext });
     } catch (reason) { pushToast(reason instanceof Error ? reason.message : String(reason), "error"); }
     finally { setSaving(false); }
   };
   return <SettingsRow title={t("可用推理强度")} description={t("选择在模型控件中显示哪些推理强度级别。可用性因模型而异。")}>
     <SelectMenu multiple ariaLabel={t("可用推理强度")} className="settings-select settings-select-regular" align="end" menuWidth={240}
-      disabled={!active || saving} value={enabled} selectedLabel={t("已选择 {count} 个", { count: available.filter(level => enabled.includes(level)).length })}
+      disabled={!active || saving} value={displayedSelected} selectedLabel={t("已选择 {count} 个", { count: displayedSelected.length })}
       onValueChange={next => void save(next)} optionActions={{ default: () => void save([...reasoningEffortOptions.default], true) }}>
       <option value="default" disabled={saving}>{t("默认")}</option>
       {available.map(level => <option key={level} value={level} disabled={saving || level === "persistent"}>{reasoningEffortLabel(level, t)}</option>)}
@@ -276,7 +280,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title={t("常规")}>
-      <SettingsRow title={t("项目外聊天文件夹")} description={t("在项目外发起的聊天，其数据的默认存储位置。")}>
+      <SettingsRow title={t("项目外聊天文件夹")} description={locale === "en-US" ? "Choose where files are stored for new chats outside a project" : "选择项目外新建聊天的文件存储位置"}>
         <TaskDirectoryPath text={preferences.defaultTaskDirectory} />
         <div className="settings-general-task-actions">
           <button type="button" className="settings-action-button" disabled={changingTaskDirectory} aria-busy={changingTaskDirectory} onClick={() => {

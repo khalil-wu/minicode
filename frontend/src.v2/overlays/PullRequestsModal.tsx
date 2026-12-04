@@ -27,6 +27,7 @@ import {
 } from "../protocol/workspace-prs";
 import { useAppStore } from "../stores";
 import { consumePendingPullRequestCreate, consumePendingPullRequestSelection } from "../lib/changes-panel";
+import { openCodeReview, parsePullRequestUrl } from "../lib/code-review-navigation";
 import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 import "./PullRequestsModal.css";
@@ -390,6 +391,19 @@ export function PullRequestsModal({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
+          <button
+            type="button"
+            className="mc-pr-create-toggle"
+            data-testid="pr-open-code-review"
+            onClick={() => {
+              const prRef = activeSummary?.url ? parsePullRequestUrl(activeSummary.url) : null;
+              openCodeReview({ prRef, initialNumber: selectedNumber });
+              onClose();
+            }}
+          >
+            <GitPullRequest size={13} aria-hidden="true" />
+            <span>{isEn ? "Code Review" : "代码审查工作区"}</span>
+          </button>
           <button
             type="button"
             className="mc-pr-create-toggle"

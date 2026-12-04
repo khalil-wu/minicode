@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect } from "react";
 import type { CodeMainChatVisibility } from "./code-main-chat";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {
@@ -59,6 +60,7 @@ vi.mock("../overlays/GeneralTab", () => ({ GeneralTab: () => <div>General settin
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchLLMSettings: vi.fn(async () => ({ provider: "custom", custom: {} })) }));
 
 import { useAppStore } from "../stores";
+import { HeaderBar } from "./HeaderBar";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
 import { SettingsCenter } from "../overlays/SettingsCenter";
@@ -82,9 +84,21 @@ const chooseMode = (name: "代码" | "协作") => {
   fireEvent.click(screen.getByRole("menuitem", { name, exact: true }));
 };
 
-var runtimeState: { runtimeToken: string } | null = { runtimeToken: "test-token" };
-var nativeDesktop: { platformInfo: { platform: "darwin" }; windowControls: { minimize: () => void; maximize: () => void; close: () => void;
-  getState: () => Promise<{ isMaximized: boolean }>; onStateChanged: () => () => void } } | null = null;
+var runtimeState: { runtimeToken: string; windowOwnerId?: string } | null = { runtimeToken: "test-token" };
+var nativeDesktop: {
+  platformInfo: { isDesktop?: boolean; platform: "darwin" };
+  windowControls: {
+    minimize: () => void;
+    maximize: () => void;
+    close: () => void;
+    getState: () => Promise<{ isMaximized: boolean; isFocused?: boolean; isFullScreen?: boolean; zoomFactor?: number; isAlwaysOnTop?: boolean }>;
+    onStateChanged: () => () => void;
+    setTitle?: (title: string) => Promise<string>;
+    setAlwaysOnTop?: (flag: boolean) => Promise<boolean>;
+    returnToMain?: (payload?: { conversationId?: string | null }) => Promise<boolean>;
+    detachTarget?: (payload: { kind: "conversation"; conversationId: string }) => Promise<{ windowOwnerId: string; windowInstanceId: string }>;
+  };
+} | null = null;
 
 describe("WorkbenchShell narrow navigation", () => {
   beforeEach(() => {
@@ -906,6 +920,102 @@ describe("WorkbenchShell narrow navigation", () => {
     act(() => useAppStore.setState({ settingsOpen: true }));
     expect(container.querySelector(".mc-header-nav-group")).toBeNull();
     expect(container.querySelector("header.mc-header")?.getAttribute("data-settings-open")).toBe("true");
+  });
+
+  it("UI13-10: syncs dynamic window title and wires popout launch, always-on-top pin, and return-to-main controls", async () => {
+    const setTitle = vi.fn(async (title: string) => title);
+    const setAlwaysOnTop = vi.fn(async (flag: boolean) => flag);
+    const returnToMain = vi.fn(async () => true);
+    const detachTarget = vi.fn(async () => ({ windowOwnerId: "popout", windowInstanceId: "popout-1" }));
+    useAppStore.setState({
+      conversationId: "conv-pop",
+      workingDirectory: "/repo/minicode",
+      conversations: [{ id: "conv-pop", title: "Popout Spec", workspaceRoot: "/repo/minicode" }],
+      settingsOpen: false,
+    });
+    nativeDesktop = {
+      platformInfo: { isDesktop: true, platform: "darwin" },
+      windowControls: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1, isAlwaysOnTop: false })),
+        onStateChanged: () => () => {},
+        setTitle,
+        setAlwaysOnTop,
+        returnToMain,
+        detachTarget,
+      },
+    };
+    runtimeState = { runtimeToken: "test-token", windowOwnerId: "main" };
+    const mainView = render(
+      <HeaderBar leftPanelAvailable={false} leftPanelOpen={false} rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />,
+    );
+    expect(document.title).toBe("Popout Spec — minicode — MiniCode");
+    expect(setTitle).toHaveBeenCalledWith("Popout Spec — minicode — MiniCode");
+    fireEvent.click(screen.getByTestId("header-popout-conversation"));
+    expect(detachTarget).toHaveBeenCalledWith({ kind: "conversation", conversationId: "conv-pop" });
+    mainView.unmount();
+
+    runtimeState = { runtimeToken: "test-token", windowOwnerId: "popout" };
+    render(
+      <HeaderBar leftPanelAvailable={false} leftPanelOpen={false} rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />,
+    );
+    const pinButton = screen.getByTestId("popout-always-on-top");
+    expect(pinButton.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => { fireEvent.click(pinButton); await Promise.resolve(); });
+    expect(setAlwaysOnTop).toHaveBeenCalledWith(true);
+    expect(pinButton.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { fireEvent.click(screen.getByTestId("popout-return-to-main")); await Promise.resolve(); });
+    expect(returnToMain).toHaveBeenCalledWith({ conversationId: "conv-pop" });
+  });
+
+  it("W10FW8-01: recognizes detached conversation windows created via detachTarget without popout flag and hides duplicate popout button", async () => {
+    const setAlwaysOnTop = vi.fn(async (flag: boolean) => flag);
+    const returnToMain = vi.fn(async () => true);
+    const detachTarget = vi.fn(async () => ({ windowOwnerId: "window-2", windowInstanceId: "win-2" }));
+    useAppStore.setState({
+      conversationId: "conv-detached",
+      workingDirectory: "/repo/minicode",
+      conversations: [{ id: "conv-detached", title: "Detached Chat", workspaceRoot: "/repo/minicode" }],
+      settingsOpen: false,
+    });
+    nativeDesktop = {
+      platformInfo: { isDesktop: true, platform: "darwin" },
+      windowControls: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1, isAlwaysOnTop: false })),
+        onStateChanged: () => () => {},
+        setTitle: vi.fn(async (t: string) => t),
+        setAlwaysOnTop,
+        returnToMain,
+        detachTarget,
+      },
+    };
+    runtimeState = {
+      runtimeToken: "test-token",
+      windowOwnerId: "window-2",
+      initialNavigation: { conversationId: "conv-detached", detached: true, detachedKind: "conversation" },
+    };
+    render(
+      <HeaderBar leftPanelAvailable={false} leftPanelOpen={false} rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />,
+    );
+    expect(screen.queryByTestId("header-popout-conversation")).toBeNull();
+    expect(screen.getByTestId("popout-always-on-top")).toBeTruthy();
+    expect(screen.getByTestId("popout-return-to-main")).toBeTruthy();
+  });
+
+  it("W10FW8-02: falls back to real favicon.svg instead of nonexistent apps/minicode.svg", () => {
+    const { container } = render(<FileOpenTargetIcon target={{ id: "minicode", label: "MiniCode" }} />);
+    const img = container.querySelector("img");
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute("src")).toMatch(/favicon\.svg$/);
+    expect(img?.getAttribute("src")).not.toContain("apps/minicode.svg");
   });
 
 });

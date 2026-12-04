@@ -247,15 +247,26 @@ const hmacSha256Bytes = (key: Uint8Array, message: Uint8Array): Uint8Array => {
   return hmac(sha256, key, message);
 };
 
+export const canonicalAssetHmac = (
+  kind: string,
+  fields: ReadonlyArray<string | number>,
+  secret: string,
+): string => {
+  const payload = JSON.stringify([kind, ...fields]);
+  return bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(secret), toUtf8Bytes(payload)));
+};
+
 type WorkspaceRawOwner = { session_id: string; conversation_id: string; environment_id?: string };
 
 const workspaceRawToken = (path: string, workspaceRoot: string, owner?: WorkspaceRawOwner): string => {
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = owner ? `workspace_raw:v3:${owner.session_id}:${owner.conversation_id}:${owner.environment_id ?? ""}:${workspaceRoot}:${path}:${expiresAt}`
-    : `workspace_raw:v2:${workspaceRoot}:${path}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac(
+    "workspace_raw:v4",
+    [owner?.session_id ?? "", owner?.conversation_id ?? "", owner?.environment_id ?? "", workspaceRoot, path, expiresAt],
+    token,
+  );
   return `${expiresAt}.${signature}`;
 };
 
@@ -263,8 +274,7 @@ const skillAssetToken = (skillPath: string, variant: "small" | "large"): string 
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `skill_asset:v1:${skillPath}:${variant}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac("skill_asset:v2", [skillPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -272,8 +282,7 @@ const pluginAssetToken = (pluginPath: string, variant: "composer" | "logo" | "lo
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `plugin_asset:v1:${pluginPath}:${variant}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac("plugin_asset:v2", [pluginPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -285,8 +294,7 @@ const attachmentAssetToken = (
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `attachment_raw:v2:${sessionId}:${conversationId}:${artifactId}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac("attachment_raw:v3", [sessionId, conversationId, artifactId, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -298,8 +306,7 @@ const artifactAssetToken = (
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `artifact_raw:v1:${sessionId}:${conversationId}:${artifactId}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac("artifact_raw:v2", [sessionId, conversationId, artifactId, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
