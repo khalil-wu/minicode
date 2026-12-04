@@ -52,7 +52,23 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { closeThreadAutomationEditor, useThreadAutomationEditors } from "../lib/automations-navigation";
 import { markPlanSidePanelClosed, registerPlanSidePanelCloseHandler, usePlanSidePanels } from "../lib/plan-side-panel";
 import { ProposedPlanSidePanel } from "../panels/ProposedPlanSidePanel";
-import { clearSideChatComposerFocus, discardSideChatThread, findOwnedSideChatId, isSideChatUnsentDraftOnly, requestSideChatComposerFocus } from "../chat/openSideChat";
+import {
+  clearSideChatComposerFocus,
+  discardSideChatThread,
+  findOwnedSideChatId,
+  isSideChatUnsentDraftOnly,
+  listOwnedSideChatThreads,
+  requestSideChatComposerFocus,
+  setSkipSideChatCloseConfirm,
+  shouldConfirmSideChatClose,
+  SIDE_CHAT_TAB_PREFIX,
+  sideChatHasActiveTurn,
+  sideChatHasRetainableState,
+  sideChatNeedsCloseConfirmation,
+  sideChatTabKey,
+} from "../chat/openSideChat";
+import { showConfirm } from "../overlays/DialogService";
+import type { SideChatThread } from "../stores/types";
 import { projectAgentViews } from "../lib/agent-view-model";
 import { mcpServerNeedsAttention } from "../lib/mcp-status";
 import { PanelSkeleton } from "./PanelSkeleton";
@@ -201,13 +217,28 @@ function removeScopedTabOrderKeys(
   return setScopedTabOrder(previous, scope, current.filter((key) => !removed.has(key)));
 }
 
+function completedSideChatAssistantCount(thread: SideChatThread): number {
+  let count = 0;
+  for (const message of thread.messages) {
+    if (message.role !== "assistant" || message.isStreaming) continue;
+    if (message.content.trim().length > 0 || (message.blocks?.length ?? 0) > 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export const SidebarRight = ({ embedded = false, visible = true, initialTab, closeInTitlebar = false, titlebar }: SidebarRightProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const mainConversationTitle = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId)?.title || tr("主聊天"));
   const rightStackTab = useAppStore((s) => s.rightStackTab);
   const appMode = useAppStore((s) => s.appMode);
   const reuseCodeExplorer = useAppStore(shouldReuseCodeExplorerForFiles);
   const conversationId = useAppStore((s) => s.conversationId);
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const sideChats = useAppStore((s) => s.sideChats);
+  const activeSideChatId = useAppStore((s) => s.activeSideChatId);
   const chatMessages = useAppStore((s) => s.messages);
   const inspectorEntries = useAppStore((s) => s.inspectorEntries);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
@@ -365,6 +396,39 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     ...(debugAllowed || focusedRecordAvailable ? [{ id: "inspector" as const, label: tr(debugAllowed ? "运行详情" : "详情"), icon: <FileSearch {...sidebarIconProps} /> }] : []),
     ...(debugAllowed ? [{ id: "diagnostics" as const, label: tr("运行状态"), badge: mcpErrors ? String(mcpErrors) : undefined, icon: <HeartPulse {...sidebarIconProps} /> }] : []),
   ];
+  const ownedSideChats = useMemo(
+    () => listOwnedSideChatThreads({ sideChats }, workingDirectory, conversationId ?? undefined),
+    [sideChats, workingDirectory, conversationId],
+  );
+  const resolvedActiveSideChatId = useMemo(() => {
+    if (activeSideChatId && ownedSideChats.some((thread) => thread.id === activeSideChatId)) {
+      return activeSideChatId;
+    }
+    return ownedSideChats[0]?.id ?? null;
+  }, [activeSideChatId, ownedSideChats]);
+  const seenSideChatAssistantCountsRef = useRef<Record<string, number>>({});
+  const sideChatUnreadCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const seen = seenSideChatAssistantCountsRef.current;
+    for (const thread of ownedSideChats) {
+      const assistantCount = completedSideChatAssistantCount(thread);
+      const isViewingThread = ownerVisible && activeTab === "sidechat" && resolvedActiveSideChatId === thread.id;
+      if (isViewingThread || seen[thread.id] === undefined) {
+        seen[thread.id] = assistantCount;
+      } else if (assistantCount > seen[thread.id]) {
+        counts[thread.id] = assistantCount - seen[thread.id];
+      }
+    }
+    return counts;
+  }, [ownedSideChats, ownerVisible, activeTab, resolvedActiveSideChatId]);
+  useEffect(() => {
+    const liveIds = new Set(Object.keys(sideChats));
+    for (const id of Object.keys(seenSideChatAssistantCountsRef.current)) {
+      if (!liveIds.has(id)) {
+        delete seenSideChatAssistantCountsRef.current[id];
+      }
+    }
+  }, [sideChats]);
   const [browserTabs, setBrowserTabs] = useState<BrowserTabSummary[]>([]);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTabSummary[]>([]);
   const terminalPanelRef = useRef<TerminalPanelHandle>(null);
@@ -383,10 +447,21 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     ? browserTabs.map(tab => ({ key: `browser:${tab.id}`, label: tab.title, panel, nativeId: tab.id }))
     : panel.id === "terminal" && terminalTabs.length
       ? terminalTabs.map(tab => ({ key: `terminal:${tab.id}`, label: tab.title, panel, nativeId: tab.id }))
+    : panel.id === "sidechat" && ownedSideChats.length
+      ? ownedSideChats.map((thread, index) => ({
+          key: sideChatTabKey(thread.id),
+          label: index === 0 ? tr("侧边聊天") : `${tr("侧边聊天")} ${index + 1}`,
+          panel,
+          nativeId: thread.id,
+        }))
     : [{ key: panel.id, label: panel.label, panel }]);
   const nativeTabActive = (tab: SharedTab) => tab.panel.id === "browser"
     ? browserTabs.find(value => value.id === tab.nativeId)?.active
-    : terminalTabs.find(value => value.id === tab.nativeId)?.active;
+    : tab.panel.id === "terminal"
+      ? terminalTabs.find(value => value.id === tab.nativeId)?.active
+      : tab.panel.id === "sidechat"
+        ? tab.nativeId === resolvedActiveSideChatId
+        : undefined;
   const orderedTabs = [...sharedTabs].sort((left, right) => {
     const position = (tab: SharedTab) => tabOrder.includes(tab.key) ? tabOrder.indexOf(tab.key) : tabOrder.length + sharedTabs.indexOf(tab);
     return position(left) - position(right);
@@ -397,12 +472,14 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     const live = new Set(sharedTabKeys ? sharedTabKeys.split("\n") : []);
     const hasBrowserPanel = openTabIds.includes("browser");
     const hasTerminalPanel = openTabIds.includes("terminal");
+    const hasSideChatPanel = openTabIds.includes("sidechat");
     setTabOrderByScope((previous) => {
       const current = previous[tabScopeKey] ?? [];
       const next = current.filter((key) =>
         live.has(key)
         || (hasBrowserPanel && key.startsWith("browser:"))
-        || (hasTerminalPanel && key.startsWith("terminal:")),
+        || (hasTerminalPanel && key.startsWith("terminal:"))
+        || (hasSideChatPanel && key.startsWith(SIDE_CHAT_TAB_PREFIX)),
       );
       return setScopedTabOrder(previous, tabScopeKey, next);
     });
@@ -417,7 +494,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     const button = frame?.querySelector<HTMLButtonElement>('button[role="tab"]');
     if (!button?.isConnected || button.disabled) return;
     clearSideChatComposerFocus();
-    if (key === "sidechat") suppressSideChatOpenFocusRef.current = true;
+    if (key === "sidechat" || key.startsWith(SIDE_CHAT_TAB_PREFIX)) suppressSideChatOpenFocusRef.current = true;
     button.click(); button.focus();
   };
   const scheduleTabActivation = (key: string) => {
@@ -494,39 +571,135 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const addOpenTab = useCallback((tab: StackTab) => {
     setOpenTabIds((current) => current.includes(tab) ? current : [...current, tab]);
   }, [setOpenTabIds]);
-  const discardActiveSideChat = useCallback(async (): Promise<boolean> => {
+  const confirmCloseSideChat = useCallback(async (targetId: string, options?: { unsentDraft?: boolean }): Promise<boolean> => {
     const state = useAppStore.getState();
-    const ownedId = findOwnedSideChatId(state, state.workingDirectory, state.conversationId ?? undefined);
-    if (!ownedId) return true;
-    return discardSideChatThread(ownedId);
-  }, []);
+    const unsentDraft = Boolean(options?.unsentDraft);
+    if (!unsentDraft && !sideChatNeedsCloseConfirmation(targetId, state)) return true;
+    const hasActiveTurn = !unsentDraft && sideChatHasActiveTurn(targetId, state);
+    if (!hasActiveTurn && !unsentDraft && !shouldConfirmSideChatClose()) return true;
+    const skipNext = { current: false };
+    const confirmed = await showConfirm({
+      title: unsentDraft
+        ? (isEn ? "Discard side chat draft?" : "关闭并丢弃侧边聊天草稿？")
+        : hasActiveTurn
+          ? (isEn ? "Stop and close side chat?" : "停止并关闭侧边聊天？")
+          : (isEn ? "Close side chat?" : "关闭侧边聊天？"),
+      message: (
+        <div>
+          <p style={{ margin: 0 }}>
+            {unsentDraft
+              ? (isEn
+                ? "Closing this tab permanently discards its unsent draft. Collapse the right sidebar to keep it."
+                : "关闭此侧边聊天标签页将永久丢弃未发送的草稿。如需暂时隐藏并保留，可收起右侧栏。")
+              : hasActiveTurn
+                ? (isEn
+                  ? "This side chat has an active response or pending action. Closing it interrupts the run and permanently deletes this side chat. Collapse the right sidebar to keep it."
+                  : "此侧边聊天仍有正在进行的回复或待处理确认。关闭标签页会立即中断并永久删除聊天记录；如需保留，可收起右侧栏。")
+                : (isEn
+                  ? "Closing this side chat tab permanently deletes its conversation history. Collapse the right sidebar to keep it."
+                  : "关闭此侧边聊天标签页将永久删除聊天记录。如需暂时隐藏并保留，可收起右侧栏。")}
+          </p>
+          {!hasActiveTurn && !unsentDraft && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, cursor: "pointer", fontSize: "var(--text-xs)" }}>
+              <input
+                type="checkbox"
+                onChange={(event) => { skipNext.current = event.target.checked; }}
+              />
+              <span>{isEn ? "Don't ask again" : "不再询问"}</span>
+            </label>
+          )}
+        </div>
+      ),
+      confirmLabel: isEn ? "Close side chat" : "关闭侧边聊天",
+      cancelLabel: isEn ? "Cancel" : "取消",
+      danger: true,
+      initialFocus: "cancel",
+    });
+    if (confirmed && skipNext.current && !hasActiveTurn && !unsentDraft) {
+      setSkipSideChatCloseConfirm(true);
+    }
+    return confirmed;
+  }, [isEn]);
   const closeOpenTabRef = useRef<(tab: StackTab, dispose?: boolean) => void>(() => {});
+  const closeSideChatTab = useCallback(async (targetId?: string, options?: { fromBatch?: boolean }): Promise<boolean> => {
+    setTabMenu(null);
+    const state = useAppStore.getState();
+    const id = targetId ?? findOwnedSideChatId(state, state.workingDirectory, state.conversationId ?? undefined);
+    if (!id) {
+      if (!options?.fromBatch) closeOpenTabRef.current("sidechat", false);
+      return true;
+    }
+    const owned = listOwnedSideChatThreads(state, state.workingDirectory, state.conversationId ?? undefined);
+    if (isSideChatUnsentDraftOnly(id, state)) {
+      if (owned.length <= 1) {
+        if (!options?.fromBatch) closeOpenTabRef.current("sidechat", false);
+        return true;
+      }
+      const confirmed = await confirmCloseSideChat(id, { unsentDraft: true });
+      if (!confirmed) return false;
+      useAppStore.setState((current) => {
+        const thread = current.sideChats[id];
+        if (!thread) return current;
+        return {
+          sideChats: {
+            ...current.sideChats,
+            [id]: { ...thread, draft: "", richDraft: undefined, selectedContext: undefined, contextRefs: [], attachments: [] },
+          },
+        };
+      });
+    } else {
+      const confirmed = await confirmCloseSideChat(id);
+      if (!confirmed) return false;
+    }
+    const scope = tabScopeKeyRef.current;
+    const key = sideChatTabKey(id);
+    const siblingIdsBefore = new Set(
+      listOwnedSideChatThreads(useAppStore.getState(), useAppStore.getState().workingDirectory, useAppStore.getState().conversationId ?? undefined)
+        .filter((thread) => thread.id !== id)
+        .map((thread) => thread.id),
+    );
+    const closed = await discardSideChatThread(id);
+    if (!closed) return false;
+    setTabOrderByScope((previous) => removeScopedTabOrderKeys(previous, scope, [key]));
+    const latest = useAppStore.getState();
+    const remainingOwned = listOwnedSideChatThreads(latest, latest.workingDirectory, latest.conversationId ?? undefined)
+      .filter((thread) => siblingIdsBefore.has(thread.id) || sideChatHasRetainableState(thread));
+    if (tabScopeKeyRef.current !== scope) {
+      if (remainingOwned.length === 0) {
+        setTabsByScope((previous) => {
+          const current = previous[scope];
+          return current?.includes("sidechat")
+            ? { ...previous, [scope]: current.filter((tabId) => tabId !== "sidechat") }
+            : previous;
+        });
+        setTabOrderByScope((previous) => removeScopedTabOrderKeys(previous, scope, ["sidechat", key]));
+      }
+      return true;
+    }
+    if (remainingOwned.length > 0) {
+      const nextId = latest.activeSideChatId && remainingOwned.some((thread) => thread.id === latest.activeSideChatId)
+        ? latest.activeSideChatId
+        : remainingOwned[0].id;
+      if (latest.activeSideChatId !== nextId) {
+        useAppStore.setState({ activeSideChatId: nextId });
+      }
+      if (!options?.fromBatch && (initialTab === undefined ? latest.rightStackTab : activeTab) === "sidechat") {
+        scheduleTabActivation(sideChatTabKey(nextId));
+      }
+      return true;
+    }
+    if (!options?.fromBatch) {
+      closeOpenTabRef.current("sidechat", false);
+    }
+    return true;
+  }, [activeTab, confirmCloseSideChat, initialTab]);
   const closeOpenTab = useCallback((tab: StackTab, dispose = true) => {
     setTabMenu(null);
     const tabIndex = openTabIds.indexOf(tab);
     if (tabIndex < 0) return;
     if (tab === "sidechat" && dispose) {
-      const state = useAppStore.getState();
-      const ownedId = findOwnedSideChatId(state, state.workingDirectory, state.conversationId ?? undefined);
-      if (ownedId && !isSideChatUnsentDraftOnly(ownedId, state)) {
-        const scope = tabScopeKeyRef.current;
-        void (async () => {
-          const closed = await discardSideChatThread(ownedId);
-          if (!closed) return;
-          if (tabScopeKeyRef.current !== scope) {
-            setTabsByScope((previous) => {
-              const current = previous[scope];
-              return current?.includes("sidechat")
-                ? { ...previous, [scope]: current.filter((id) => id !== "sidechat") }
-                : previous;
-            });
-            setTabOrderByScope(previous => removeScopedTabOrderKeys(previous, scope, ["sidechat"]));
-            return;
-          }
-          closeOpenTabRef.current("sidechat", false);
-        })();
-        return;
-      }
+      void closeSideChatTab();
+      return;
     }
     if (tab.startsWith("mcp-app:")) closeMcpAppPanel(tab.slice("mcp-app:".length));
     if (tab.startsWith("automation:")) closeThreadAutomationEditor(tab.slice("automation:".length));
@@ -556,45 +729,49 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     setActiveTab(fallbackTab);
     if (initialTab === undefined && !panelWasOpen && useAppStore.getState().rightPanelOpen) toggleRightPanel();
     if (adjacent) scheduleTabActivation(adjacent.key);
-  }, [activeTab, setActiveTab, setOpenTabIds, openTabIds, orderedTabs, tabById, closeSideChat, rightPanelOpen, toggleRightPanel, initialTab]);
+  }, [activeTab, closeSideChatTab, setActiveTab, setOpenTabIds, openTabIds, orderedTabs, tabById, closeSideChat, rightPanelOpen, toggleRightPanel, initialTab]);
   closeOpenTabRef.current = closeOpenTab;
   const closeSharedTabs = async (keys: string[]) => {
     setTabMenu(null);
     const scope = tabScopeKey;
     const closing = orderedTabs.filter(tab => keys.includes(tab.key));
     const closedKeys = new Set<string>();
+    let closedAllSideChats = false;
     for (const tab of closing) {
-      if (tab.nativeId) {
+      if (tab.nativeId && tab.panel.id === "sidechat") {
+        const closed = await closeSideChatTab(tab.nativeId, { fromBatch: true });
+        if (tabScopeKeyRef.current !== scope) return;
+        if (!closed) continue;
+        const latest = useAppStore.getState();
+        const remainingOwned = listOwnedSideChatThreads(latest, latest.workingDirectory, latest.conversationId ?? undefined);
+        if (remainingOwned.length === 0 || (remainingOwned.length === 1 && isSideChatUnsentDraftOnly(remainingOwned[0].id, latest) && closing.some((item) => item.nativeId === remainingOwned[0].id))) {
+          closedAllSideChats = true;
+        }
+      } else if (tab.nativeId) {
         const panel = tab.panel.id === "terminal" ? terminalPanelRef : browserPanelRef;
         const closed = await panel.current!.close(tab.nativeId);
         if (tabScopeKeyRef.current !== scope) return;
         if (!closed) continue;
-      }
-      else {
+      } else {
         if (tab.panel.id.startsWith("file:")) useAppStore.getState().closeWorkspaceFileTab(tab.panel.id.slice(5));
         if (tab.panel.id.startsWith("mcp-app:")) closeMcpAppPanel(tab.panel.id.slice(8));
         if (tab.panel.id.startsWith("automation:")) closeThreadAutomationEditor(tab.panel.id.slice(11));
         if (tab.panel.id.startsWith("plan:")) markPlanSidePanelClosed(tab.panel.id.slice(5));
         if (tab.panel.id === "sidechat") {
-          const closed = await discardActiveSideChat();
+          const closed = await closeSideChatTab(undefined, { fromBatch: true });
+          if (tabScopeKeyRef.current !== scope) return;
           if (!closed) continue;
-          if (tabScopeKeyRef.current !== scope) {
-            setTabsByScope((previous) => {
-              const current = previous[scope];
-              return current?.includes("sidechat")
-                ? { ...previous, [scope]: current.filter((id) => id !== "sidechat") }
-                : previous;
-            });
-            setTabOrderByScope(previous => removeScopedTabOrderKeys(previous, scope, ["sidechat"]));
-            return;
-          }
-          closeSideChat();
+          closedAllSideChats = true;
         }
       }
       closedKeys.add(tab.key);
     }
     const confirmed = closing.filter(tab => closedKeys.has(tab.key));
     const closedPanels = new Set(confirmed.filter(tab => !tab.nativeId).map(tab => tab.panel.id));
+    if (closedAllSideChats) {
+      closedPanels.add("sidechat");
+      closeSideChat();
+    }
     setOpenTabIds(current => current.filter(id => !closedPanels.has(id)));
     setTabOrderByScope(previous => removeScopedTabOrderKeys(previous, scope, closedKeys));
     const remaining = orderedTabs.filter(tab => !closedKeys.has(tab.key));
@@ -667,7 +844,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         const tab = orderedTabs[index];
         if (event.type === "close-tab") {
           if (tab.nativeId && tab.panel.id === "terminal") void terminalPanelRef.current!.close(tab.nativeId);
-          else if (tab.nativeId) void browserPanelRef.current!.close(tab.nativeId);
+          else if (tab.nativeId && tab.panel.id === "browser") void browserPanelRef.current!.close(tab.nativeId);
+          else if (tab.nativeId && tab.panel.id === "sidechat") void closeSideChatTab(tab.nativeId);
           else closeOpenTab(tab.panel.id);
         } else {
           const next = (index + (event.type === "next-tab" ? 1 : -1) + orderedTabs.length) % orderedTabs.length;
@@ -692,7 +870,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       window.removeEventListener("close-tab", run);
       window.removeEventListener("select-numbered-tab", run);
     };
-  }, [initialTab, visible, orderedTabs, browserTabs, terminalTabs, closeOpenTab]);
+  }, [initialTab, visible, orderedTabs, browserTabs, terminalTabs, closeOpenTab, closeSideChatTab]);
   const prevSideChatStateRef = useRef({ open: false, scope: tabScopeKey });
   useEffect(() => {
     if (
@@ -1033,48 +1211,69 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           onClick={() => appMode === "code" && initialTab === undefined ? returnToCodeMainChat() : setRightPanelExpanded(false)}
         ><MessageCircle size={15} /><span>{expanded ? mainConversationTitle : tr("主聊天")}</span></button>}
         <PanelTabStrip key={tabScopeKey} ref={tabListRef} scope={tabScopeKey} label={tr("右侧栏面板")}
-          dragging={draggingTab} reducedMotion={reducedMotion} tabs={orderedTabs.map(({ panel: t, nativeId, key }) => ({
-            key, active: t.id === activeTab && (!nativeId || Boolean(nativeTabActive({ key, panel: t, nativeId, label: t.label }))),
-            className: nativeId ? t.id === "browser" ? "mc-sidebar-browser-tab-host" : "mc-terminal-tab-host" : undefined,
-            render: disabled => nativeId ? t.id === "browser"
+          dragging={draggingTab} reducedMotion={reducedMotion} tabs={orderedTabs.map(({ panel: t, nativeId, key, label }) => {
+            const isExternalNative = Boolean(nativeId && (t.id === "browser" || t.id === "terminal"));
+            const isSideChatNative = Boolean(nativeId && t.id === "sidechat");
+            const isTabActive = t.id === activeTab && (!nativeId || Boolean(nativeTabActive({ key, panel: t, nativeId, label })));
+            const unreadCount = isSideChatNative ? sideChatUnreadCounts[nativeId!] ?? 0 : 0;
+            const tabBadge = unreadCount > 0 ? String(unreadCount) : t.badge;
+            return {
+            key, active: isTabActive,
+            className: isExternalNative ? t.id === "browser" ? "mc-sidebar-browser-tab-host" : "mc-terminal-tab-host" : undefined,
+            render: disabled => isExternalNative ? t.id === "browser"
               ? <BrowserTab tab={browserTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "browser" && Boolean(browserTabs.find(tab => tab.id === nativeId)?.active)}
-                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId)} onClose={() => void browserPanelRef.current!.close(nativeId)} />
+                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void browserPanelRef.current!.close(nativeId!)} />
               : <TerminalTab tab={terminalTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "terminal" && Boolean(terminalTabs.find(tab => tab.id === nativeId)?.active)}
                   disabled={disabled} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
-                  onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId); }} onClose={() => void terminalPanelRef.current!.close(nativeId)} />
+                  onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void terminalPanelRef.current!.close(nativeId!)} />
               : (
               <div
                 {...tabInteractions(key)}
                 className="mc-sidebar-right-tab-frame"
-                data-active={activeTab === t.id ? "true" : "false"}
+                data-active={isTabActive ? "true" : "false"}
                 data-sidebar-tab-frame={t.id}
+                data-sidechat-id={isSideChatNative ? nativeId : undefined}
+                data-sidechat-unread={unreadCount > 0 ? "true" : undefined}
               >
                 <button
                   type="button"
                   role="tab"
                   disabled={disabled}
-                  id={`right-tab-${t.id}`}
-                  aria-selected={activeTab === t.id}
-                  tabIndex={activeTab === t.id ? 0 : -1}
+                  id={isSideChatNative ? `right-tab-sidechat-${nativeId}` : `right-tab-${t.id}`}
+                  aria-selected={isTabActive}
+                  tabIndex={isTabActive ? 0 : -1}
                   aria-controls={`right-panel-${t.id}`}
                   data-sidebar-tab={t.id}
-                  onClick={() => activateTab(t.id)}
-                  title={t.label}
-                  aria-label={t.id === "files" ? tr("打开文件") : tr("打开{label}", { label: t.label })}
+                  data-sidechat-id={isSideChatNative ? nativeId : undefined}
+                  onClick={() => {
+                    if (isSideChatNative) useAppStore.setState({ activeSideChatId: nativeId! });
+                    activateTab(t.id);
+                  }}
+                  title={label}
+                  aria-label={t.id === "files" ? tr("打开文件") : tr("打开{label}", { label })}
                   className="mc-sidebar-right-tab"
                 >
                   <span className="mc-sidebar-tab-icon">{t.icon}</span>
-                  <span className="mc-sidebar-tab-label">{t.label}</span>
-                  {t.badge && <span className="mc-sidebar-tab-badge">{t.badge}</span>}
+                  <span className="mc-sidebar-tab-label">{label}</span>
+                  {tabBadge && (
+                    <span
+                      className="mc-sidebar-tab-badge"
+                      aria-label={unreadCount > 0 ? (isEn ? `${unreadCount} unread response` : `${unreadCount} 条未读回复`) : undefined}
+                      title={unreadCount > 0 ? (isEn ? `${unreadCount} unread response` : `${unreadCount} 条未读回复`) : undefined}
+                    >
+                      {tabBadge}
+                    </span>
+                  )}
                 </button>
                 {(
                   <button
                     type="button" data-panel-tab-close disabled={disabled}
-                    title={tr("关闭{label}标签页", { label: t.label })}
-                    aria-label={tr("关闭{label}标签页", { label: t.label })}
+                    title={tr("关闭{label}标签页", { label })}
+                    aria-label={tr("关闭{label}标签页", { label })}
                     onClick={(event) => {
                       event.stopPropagation();
-                      closeOpenTab(t.id);
+                      if (isSideChatNative) void closeSideChatTab(nativeId!);
+                      else closeOpenTab(t.id);
                     }}
                     className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact"
                   >
@@ -1083,7 +1282,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                 )}
               </div>
             ),
-          }))} actions={tabsOverflow => <>
+            };
+          })} actions={tabsOverflow => <>
             {tabsOverflow && <button
               data-panel-tab-overflow
               type="button"
@@ -1230,7 +1430,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         id={`right-panel-${panelTab}`}
         role="tabpanel"
         aria-labelledby={panelTab === "browser" ? `right-browser-tab-${browserTabs.find(tab => tab.active)?.id}`
-          : panelTab === "terminal" && terminalTabs.length ? `right-terminal-tab-${terminalTabs.find(tab => tab.active)?.id}` : `right-tab-${panelTab}`}
+          : panelTab === "terminal" && terminalTabs.length ? `right-terminal-tab-${terminalTabs.find(tab => tab.active)?.id}`
+          : panelTab === "sidechat" && resolvedActiveSideChatId ? `right-tab-sidechat-${resolvedActiveSideChatId}` : `right-tab-${panelTab}`}
         hidden={activeTab !== panelTab}
         style={{ display: activeTab === panelTab ? "flex" : "none" }}
       >

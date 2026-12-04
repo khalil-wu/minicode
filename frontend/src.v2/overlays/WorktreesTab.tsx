@@ -193,19 +193,50 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     const current = () => removalOperation.current === operation;
     const neighborPaths = collectNeighborRowPaths(trigger ?? null);
     setRemoving(true); setError("");
+    const requestConfirm = async (isDirty: boolean) => {
+      let dontAskAgain = false;
+      const confirmCopy = isDirty
+        ? (locale === "en-US"
+          ? "This worktree has uncommitted changes that you may lose. Deleting it removes its files and archives chats that use it as their workspace. A snapshot will be saved before deletion."
+          : "此工作树包含未提交的更改，删除后可能丢失。这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。")
+        : t("这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。");
+      const confirmed = await showConfirm({
+        title: t("删除此工作树？"),
+        confirmLabel: t("删除工作树"),
+        danger: true,
+        message: (
+          <div className="settings-worktree-delete-copy">
+            <p>{confirmCopy}</p>
+            <code>{tree.path}</code>
+            {!isDirty && (
+              <label className="settings-worktree-delete-remember">
+                <input type="checkbox" name="dontAskAgain" onChange={event => { dontAskAgain = event.target.checked; }} />
+                <span>{t("不再询问")}</span>
+              </label>
+            )}
+          </div>
+        ),
+      });
+      return { confirmed, dontAskAgain };
+    };
+    const sendRemove = async (force: boolean) => {
+      const payload = force ? { path: tree.path, force: true } : { path: tree.path };
+      const response = await fetchWithTimeout(new URL("/api/settings/worktrees/remove", apiBase()), {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify(payload),
+      });
+      if (!current()) return null;
+      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      return await response.json() as { removed: boolean; error?: string };
+    };
+    const isLocalChangesRejection = (message?: string) =>
+      message === "Worktree has local changes" || Boolean(message && /local changes|uncommitted/i.test(message));
     try {
-      const hasLocalChanges = Boolean(tree.has_local_changes);
+      let hasLocalChanges = Boolean(tree.has_local_changes);
       const needsConfirm = hasLocalChanges || preferences?.confirm_before_delete !== false;
       if (needsConfirm) {
-        let dontAskAgain = false;
-        const confirmCopy = hasLocalChanges
-          ? (locale === "en-US"
-            ? "This worktree has uncommitted changes that you may lose. Deleting it removes its files and archives chats that use it as their workspace. A snapshot will be saved before deletion."
-            : "此工作树包含未提交的更改，删除后可能丢失。这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。")
-          : t("这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。");
-        const confirmed = await showConfirm({ title: t("删除此工作树？"), confirmLabel: t("删除工作树"), danger: true,
-          message: <div className="settings-worktree-delete-copy"><p>{confirmCopy}</p><code>{tree.path}</code>
-            {!hasLocalChanges && <label className="settings-worktree-delete-remember"><input type="checkbox" name="dontAskAgain" onChange={event => { dontAskAgain = event.target.checked; }} /><span>{t("不再询问")}</span></label>}</div> });
+        const { confirmed, dontAskAgain } = await requestConfirm(hasLocalChanges);
         if (!current()) return;
         if (!confirmed) {
           if (trigger) pendingFocusRef.current = { mode: "trigger", element: trigger };
@@ -217,12 +248,31 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
           if (!saved) pushToast(t("无法保存工作树删除偏好。"), "error");
         }
       }
-      const payload = hasLocalChanges ? { path: tree.path, force: true } : { path: tree.path };
-      const response = await fetchWithTimeout(new URL("/api/settings/worktrees/remove", apiBase()), { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(payload) });
-      if (!current()) return;
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      const result = await response.json() as { removed: boolean; error?: string };
-      if (!result.removed) throw new Error(result.error === "Worktree has local changes" ? t("工作树有未提交的更改，无法删除。") : result.error || t("无法删除工作树。"));
+      let result = await sendRemove(hasLocalChanges);
+      if (!result || !current()) return;
+      if (!result.removed && !hasLocalChanges && isLocalChangesRejection(result.error)) {
+        // The worktree became dirty after the list was loaded: mark it dirty locally,
+        // trigger an inventory refresh, and immediately offer the force-delete confirmation path.
+        hasLocalChanges = true;
+        setTrees(previous => previous.map(item => item.path === tree.path ? { ...item, has_local_changes: true } : item));
+        setRevision(value => value + 1);
+        const { confirmed } = await requestConfirm(true);
+        if (!current()) return;
+        if (!confirmed) {
+          setError(t("工作树有未提交的更改，无法删除。"));
+          if (trigger) pendingFocusRef.current = { mode: "trigger", element: trigger };
+          return;
+        }
+        result = await sendRemove(true);
+        if (!result || !current()) return;
+      }
+      if (!result.removed) {
+        if (isLocalChangesRejection(result.error)) {
+          setTrees(previous => previous.map(item => item.path === tree.path ? { ...item, has_local_changes: true } : item));
+          setRevision(value => value + 1);
+        }
+        throw new Error(isLocalChangesRejection(result.error) ? t("工作树有未提交的更改，无法删除。") : result.error || t("无法删除工作树。"));
+      }
       pendingFocusRef.current = { mode: "after-delete", deletedPath: tree.path, neighborPaths };
       setRevision(value => value + 1);
     } catch (reason) {

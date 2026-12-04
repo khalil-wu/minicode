@@ -6,6 +6,7 @@ import { forwardRef, Profiler, useEffect, useImperativeHandle, useState } from "
 import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/TerminalPanel";
 import type { BrowserPanelHandle, BrowserPanelProps } from "../panels/BrowserPanel";
 import { createPortal } from "react-dom";
+import { openNewSideChat, setSkipSideChatCloseConfirm } from "../chat/openSideChat";
 
 const {
   sendMock,
@@ -959,8 +960,8 @@ describe("SidebarRight activity", () => {
     content.style.width = "600.4px";
     actions.style.width = "34.2px";
     act(() => notifyTabResize());
-    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("168px");
-    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("168px");
+    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("320px");
+    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("320px");
 
     act(() => useAppStore.getState().setRightStackTab("browser"));
     await screen.findByRole("tab", { name: "浏览器" });
@@ -980,11 +981,11 @@ describe("SidebarRight activity", () => {
     fireEvent.change(terminalDraft, { target: { value: "Keep terminal input" } });
 
     content.style.width = "280.2px";
-    Object.defineProperty(track, "scrollWidth", { configurable: true, value: 270 });
+    Object.defineProperty(track, "scrollWidth", { configurable: true, value: 372 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 246 });
     act(() => notifyTabResize());
-    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("90px");
-    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("270px");
+    expect(track.style.getPropertyValue("--sidebar-tab-width")).toBe("124px");
+    expect(track.style.getPropertyValue("--sidebar-tabs-width")).toBe("372px");
     expect(track.dataset.animateWidth).toBe("false");
     const chooser = screen.getByRole("button", { name: "已打开的面板" });
     actions.style.width = "68.2px";
@@ -996,8 +997,8 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().rightStackTab).toBe("browser");
 
     // The chooser must not keep itself visible by consuming the last tab's space.
-    content.style.width = "304.2px";
-    Object.defineProperty(track, "clientWidth", { configurable: true, value: 236 });
+    content.style.width = "406.2px";
+    Object.defineProperty(track, "clientWidth", { configurable: true, value: 338 });
     act(() => notifyTabResize());
     expect(screen.queryByRole("button", { name: "已打开的面板" })).toBeNull();
     actions.style.width = "34.2px";
@@ -2593,8 +2594,16 @@ describe("SidebarRight diagnostics", () => {
     act(() => useAppStore.getState().toggleSideChat());
     expect(useAppStore.getState().sideChats[sideId]?.isStreaming).toBe(true);
 
+    // 0. Cancelling the destructive close confirmation preserves streaming side chat and pending approval.
+    fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    expect(deleteConversationMock).not.toHaveBeenCalled();
+    expect(sendClientCommandMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "打开侧边聊天" })).toBeTruthy();
+
     // 1. Failed deletion keeps the sidechat tab open and retains approval/thread so user can retry.
     fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+    fireEvent.click(await screen.findByRole("button", { name: "关闭侧边聊天" }));
     await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledTimes(1));
     expect(sendClientCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: "interrupt", conversation_id: sideId, turn_id: "side-turn", message_id: "a1" }),
@@ -2607,6 +2616,7 @@ describe("SidebarRight diagnostics", () => {
 
     // 2. Retry stays held open until deletion resolves true; then removes tab, thread, and side approval only.
     fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+    fireEvent.click(await screen.findByRole("button", { name: "关闭侧边聊天" }));
     await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("tab", { name: "打开侧边聊天" })).toBeTruthy();
 
@@ -2699,8 +2709,9 @@ describe("SidebarRight diagnostics", () => {
     expect(deleteConversationMock).not.toHaveBeenCalled();
     expect(sendClientCommandAwaitResultMock).not.toHaveBeenCalled();
 
-    // Explicit close in B deletes B's side chat cleanly.
+    // Explicit close in B prompts because B has conversation history, then deletes B's side chat cleanly.
     fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+    fireEvent.click(await screen.findByRole("button", { name: "关闭侧边聊天" }));
     await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith({
       type: "conversation.delete",
       conversation_id: sideBId,
@@ -3220,6 +3231,184 @@ describe("SidebarRight diagnostics", () => {
     } finally {
       vi.unstubAllEnvs();
       resetSidebarState();
+    }
+  });
+
+  it("FE8-02: manages multiple numbered side-chat tabs without orphaning, reclaims blank shells, and clears unread badges on visit", async () => {
+    setSkipSideChatCloseConfirm(false);
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: "conv-multi-side",
+        workingDirectory: "/workspace/multi-side",
+        composerDraftsReady: true,
+        rightPanelOpen: true,
+        rightStackTab: "tasks",
+        sideChatOpen: false,
+        activeSideChatId: null,
+        sideChats: {},
+      });
+
+      render(<SidebarRight />);
+
+      let firstId = "";
+      act(() => {
+        firstId = openNewSideChat({ conversationId: "conv-multi-side", workspaceRoot: "/workspace/multi-side", permissionMode: "confirm" });
+      });
+      expect(await screen.findByRole("tab", { name: "打开侧边聊天" })).toBeTruthy();
+      await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "conversation.create", conversation_id: firstId }),
+        "conversation.create",
+      ));
+
+      // Opening another side chat while the first is completely blank reclaims the blank shell instead of leaking an orphan.
+      let secondId = "";
+      act(() => {
+        secondId = openNewSideChat({ conversationId: "conv-multi-side", workspaceRoot: "/workspace/multi-side", permissionMode: "confirm" });
+      });
+      await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith({
+        type: "conversation.delete",
+        conversation_id: firstId,
+      }));
+      await waitFor(() => expect(useAppStore.getState().sideChats[firstId]).toBeUndefined());
+      expect(Object.keys(useAppStore.getState().sideChats)).toEqual([secondId]);
+
+      // Give secondId history, then open a third side chat: both stay reachable as numbered tabs.
+      act(() => useAppStore.setState((state) => ({
+        sideChats: {
+          ...state.sideChats,
+          [secondId]: {
+            ...state.sideChats[secondId],
+            messages: [
+              chatMessage({ id: "s2-u1", role: "user", content: "Topic A" }),
+              chatMessage({ id: "s2-a1", role: "assistant", content: "Answer A" }),
+            ],
+          },
+        },
+      })));
+      let thirdId = "";
+      act(() => {
+        thirdId = openNewSideChat({ conversationId: "conv-multi-side", workspaceRoot: "/workspace/multi-side", permissionMode: "confirm" });
+      });
+      const firstTab = await screen.findByRole("tab", { name: "打开侧边聊天" });
+      const secondTab = await screen.findByRole("tab", { name: "打开侧边聊天 2" });
+      expect(firstTab.getAttribute("aria-selected")).toBe("false");
+      expect(secondTab.getAttribute("aria-selected")).toBe("true");
+      expect(useAppStore.getState().activeSideChatId).toBe(thirdId);
+
+      // A completed assistant reply arriving in the inactive first side chat surfaces an unread badge.
+      act(() => useAppStore.setState((state) => ({
+        sideChats: {
+          ...state.sideChats,
+          [secondId]: {
+            ...state.sideChats[secondId],
+            messages: [
+              ...state.sideChats[secondId].messages,
+              chatMessage({ id: "s2-a2", role: "assistant", content: "Follow-up answer A" }),
+            ],
+          },
+        },
+      })));
+      expect(within(firstTab).getByLabelText("1 条未读回复")).toBeTruthy();
+
+      // Switching back to the first side chat clears its unread badge and restores its history.
+      fireEvent.click(firstTab);
+      expect(useAppStore.getState().activeSideChatId).toBe(secondId);
+      expect(within(firstTab).queryByLabelText(/未读回复/)).toBeNull();
+      expect(await screen.findByText("Follow-up answer A")).toBeTruthy();
+
+      // Closing the second (blank) side chat keeps the first side chat tab and panel open.
+      deleteConversationMock.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天 2标签页" }));
+      await waitFor(() => expect(screen.queryByRole("tab", { name: "打开侧边聊天 2" })).toBeNull());
+      expect(screen.getByRole("tab", { name: "打开侧边聊天" })).toBeTruthy();
+      expect(useAppStore.getState().sideChats[secondId]).toBeTruthy();
+      expect(useAppStore.getState().sideChatOpen).toBe(true);
+    } finally {
+      setSkipSideChatCloseConfirm(false);
+    }
+  });
+
+  it("FE8-02: respects 'Don't ask again' for idle history closes while still guarding streaming runs", async () => {
+    setSkipSideChatCloseConfirm(false);
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: "conv-side-confirm",
+        workingDirectory: "/workspace/side-confirm",
+        composerDraftsReady: true,
+        rightPanelOpen: true,
+        rightStackTab: "sidechat",
+        sideChatOpen: true,
+        activeSideChatId: "side-idle-1",
+        sideChats: {
+          "side-idle-1": {
+            id: "side-idle-1",
+            workspaceRoot: "/workspace/side-confirm",
+            parentConversationId: "conv-side-confirm",
+            isStreaming: false,
+            draft: "",
+            messages: [chatMessage({ id: "i1-u", role: "user", content: "History 1" })],
+            attachments: [],
+            contextRefs: [],
+            permissionMode: "confirm",
+          },
+          "side-idle-2": {
+            id: "side-idle-2",
+            workspaceRoot: "/workspace/side-confirm",
+            parentConversationId: "conv-side-confirm",
+            isStreaming: false,
+            draft: "",
+            messages: [chatMessage({ id: "i2-u", role: "user", content: "History 2" })],
+            attachments: [],
+            contextRefs: [],
+            permissionMode: "confirm",
+          },
+          "side-live-3": {
+            id: "side-live-3",
+            workspaceRoot: "/workspace/side-confirm",
+            parentConversationId: "conv-side-confirm",
+            isStreaming: true,
+            draft: "",
+            messages: [chatMessage({ id: "l3-u", role: "user", content: "Live run" })],
+            attachments: [],
+            contextRefs: [],
+            permissionMode: "confirm",
+          },
+        },
+      });
+
+      render(<SidebarRight />);
+      expect(await screen.findByRole("tab", { name: "打开侧边聊天" })).toBeTruthy();
+
+      // Close first idle side chat and check "Don't ask again".
+      fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+      const dontAsk = await screen.findByRole("checkbox", { name: "不再询问" });
+      fireEvent.click(dontAsk);
+      fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天" }));
+      await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith({
+        type: "conversation.delete",
+        conversation_id: "side-idle-1",
+      }));
+
+      // Next idle side chat closes immediately without showing a confirmation dialog.
+      deleteConversationMock.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+      await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith({
+        type: "conversation.delete",
+        conversation_id: "side-idle-2",
+      }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      // The remaining streaming side chat STILL requires explicit confirmation despite the preference.
+      deleteConversationMock.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+      expect(await screen.findByRole("dialog", { name: "停止并关闭侧边聊天？" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      expect(deleteConversationMock).not.toHaveBeenCalled();
+      expect(useAppStore.getState().sideChats["side-live-3"]).toBeTruthy();
+    } finally {
+      setSkipSideChatCloseConfirm(false);
     }
   });
 });

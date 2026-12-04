@@ -522,6 +522,7 @@ function findSymbolTrailAtPosition(
       name: sym.name,
       line: sel.startLineNumber,
       column: sel.startColumn,
+      kind: sym.kind,
     };
     const childTrail = sym.children?.length ? findSymbolTrailAtPosition(sym.children, line, column) : [];
     return [entry, ...childTrail];
@@ -770,9 +771,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return () => window.removeEventListener("pagehide", persist);
   }, []);
   const monacoRef = useRef<typeof import("monaco-editor") | null>(null);
+  const secondaryEditorRef = useRef<import("monaco-editor").editor.IStandaloneCodeEditor | null>(null);
   const monacoOpenerRef = useRef<{ dispose: () => void } | null>(null);
   const monacoUndoServiceRef = useRef<MonacoUndoService | null>(null);
   const monacoModelPaths = useRef(new Map<string, string>());
+  const trackedMonacoModelsRef = useRef(new Map<string, { path: string; workspace: string; readOnly: boolean }>());
+  const projectIndexRef = useRef(projectIndex);
+  projectIndexRef.current = projectIndex;
   const pendingModelRename = useRef<{
     original: import("monaco-editor").editor.ITextModel;
     renamed: import("monaco-editor").editor.ITextModel;
@@ -1096,8 +1101,17 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         if (original) {
           monacoUndoServiceRef.current = captureMonacoUndoService(original) ?? monacoUndoServiceRef.current;
           const active = editorRef.current?.getModel() === original;
+          const secondaryAttached = secondaryEditorRef.current?.getModel?.() === original;
           const viewState = active ? editorRef.current?.saveViewState?.() : null;
           const renamed = renameMonacoModel(monaco, original, monaco.Uri.parse(nextPath));
+          if (secondaryAttached) {
+            secondaryEditorRef.current?.setModel?.(renamed);
+          }
+          const prevCanonical = monaco.Uri.parse(previousPath).toString();
+          const nextCanonical = monaco.Uri.parse(nextPath).toString();
+          trackedMonacoModelsRef.current.delete(previousPath);
+          trackedMonacoModelsRef.current.delete(prevCanonical);
+          trackedMonacoModelsRef.current.set(nextCanonical, { path: tab.path, workspace: workingDirectory, readOnly: Boolean(tab.readOnly) });
           if (active) pendingModelRename.current = { original, renamed, viewState };
           else original.dispose();
         } else {
@@ -1112,6 +1126,76 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       monacoModelPaths.current.set(key, nextPath);
     }
   }, [tabs, workingDirectory, editorEpoch]);
+  useEffect(() => {
+    const monaco = monacoRef.current;
+    const toCanonicalUri = (rawUri: string) => {
+      try {
+        return monaco?.Uri?.parse ? monaco.Uri.parse(rawUri).toString() : rawUri;
+      } catch {
+        return rawUri;
+      }
+    };
+    const referencedUris = new Set<string>();
+    for (const tab of tabs) {
+      if (isMarkdownPath(tab.path) || isPreviewableMediaPath(tab.path) || !isEditablePath(tab.path)) continue;
+      const uri = toCanonicalUri(editorModelUri(tab.path, workingDirectory));
+      referencedUris.add(uri);
+      trackedMonacoModelsRef.current.set(uri, {
+        path: tab.path,
+        workspace: workingDirectory,
+        readOnly: Boolean(tab.readOnly),
+      });
+    }
+    if (splitState.secondaryPath) {
+      referencedUris.add(toCanonicalUri(editorModelUri(splitState.secondaryPath, workingDirectory)));
+    }
+    const primaryModel = editorRef.current?.getModel?.();
+    const secondaryModel = secondaryEditorRef.current?.getModel?.();
+    const primaryModelUri = primaryModel?.uri?.toString?.();
+    if (primaryModelUri) referencedUris.add(primaryModelUri);
+    const secondaryModelUri = secondaryModel?.uri?.toString?.();
+    if (secondaryModelUri) referencedUris.add(secondaryModelUri);
+    for (const [uri, meta] of Array.from(trackedMonacoModelsRef.current.entries())) {
+      const canonical = toCanonicalUri(uri);
+      if (referencedUris.has(uri) || referencedUris.has(canonical)) continue;
+      const retainedByIndex = !meta.readOnly
+        && (projectIndexRef.current.retainsModel(meta.path) || retainsWorkspaceBufferEditModel(meta.workspace, meta.path));
+      if (!retainedByIndex && monaco?.editor?.getModel && monaco?.Uri?.parse) {
+        const model = monaco.editor.getModel(monaco.Uri.parse(canonical));
+        if (model && model !== primaryModel && model !== secondaryModel && !model.isDisposed?.()) {
+          model.dispose();
+        }
+      }
+      trackedMonacoModelsRef.current.delete(uri);
+    }
+  }, [tabs, splitState.secondaryPath, workingDirectory, editorEpoch]);
+  useEffect(() => () => {
+    const monaco = monacoRef.current;
+    if (!monaco?.editor?.getModel || !monaco?.Uri?.parse) {
+      trackedMonacoModelsRef.current.clear();
+      return;
+    }
+    const primaryModel = editorRef.current?.getModel?.();
+    const secondaryModel = secondaryEditorRef.current?.getModel?.();
+    const attachedUris = new Set<string>();
+    const primaryModelUri = primaryModel?.uri?.toString?.();
+    if (primaryModelUri) attachedUris.add(primaryModelUri);
+    const secondaryModelUri = secondaryModel?.uri?.toString?.();
+    if (secondaryModelUri) attachedUris.add(secondaryModelUri);
+    for (const [uri, meta] of Array.from(trackedMonacoModelsRef.current.entries())) {
+      const canonical = monaco.Uri.parse(uri).toString();
+      if (attachedUris.has(uri) || attachedUris.has(canonical)) continue;
+      const retainedByIndex = !meta.readOnly
+        && (projectIndexRef.current.retainsModel(meta.path) || retainsWorkspaceBufferEditModel(meta.workspace, meta.path));
+      if (!retainedByIndex) {
+        const model = monaco.editor.getModel(monaco.Uri.parse(canonical));
+        if (model && model !== primaryModel && model !== secondaryModel && !model.isDisposed?.()) {
+          model.dispose();
+        }
+      }
+    }
+    trackedMonacoModelsRef.current.clear();
+  }, []);
   const activeGitChange = useMemo(() => {
     if (!activeTabPath) return null;
     const files = [
@@ -3151,7 +3235,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   monacoOpenerRef.current = registerMiniCodeEditorOpener(monaco, (path, label, target) => useAppStore.getState().openEditorFile(path, label, target));
                 }}
                 path={activeMonacoUri}
-                keepCurrentModel={!activeTab.readOnly && (projectIndex.retainsModel(activeTab.path) || retainsWorkspaceBufferEditModel(workingDirectory, activeTab.path))}
+                keepCurrentModel={true}
                 loading={<EditorLoading />}
                 value={activeTab.content}
                 onChange={(value) => {
@@ -3354,44 +3438,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         )}
       </div>
         );
-        if (!secondaryTab) return primaryPane;
         return (
-          <div className="mc-editor-split-container" data-active-editor-group={splitState.activeGroup}>
+          <div
+            className="mc-editor-split-container"
+            data-split-open={secondaryTab ? "true" : "false"}
+            data-active-editor-group={secondaryTab ? splitState.activeGroup : "primary"}
+          >
             <div
+              key="primary-editor-group"
               className="mc-editor-split-primary"
-              data-active-group={splitState.activeGroup === "primary" ? "true" : undefined}
-              onMouseDown={() => setSplitState((prev) => focusEditorGroup(prev, "primary"))}
+              data-active-group={secondaryTab && splitState.activeGroup === "primary" ? "true" : undefined}
+              onMouseDown={secondaryTab ? () => setSplitState((prev) => focusEditorGroup(prev, "primary")) : undefined}
             >
               {primaryPane}
             </div>
-            <Suspense fallback={<EditorLoading />}>
-              <LazyEditorSplitPane
-                tabs={tabs}
-                secondaryTab={secondaryTab}
-                editable={isEditablePath(secondaryTab.path)}
-                workingDirectory={workingDirectory}
-                primaryPath={activeTabPath}
-                active={splitState.activeGroup === "secondary"}
-                monacoTheme={monacoTheme}
-                codeFontSize={codeFontSize}
-                preferences={preferences}
-                wordWrap={wordWrap}
-                minimap={minimap}
-                reducedMotion={reducedMotion}
-                MonacoEditorComponent={LazyMonacoEditor}
-                onSelectPath={(path) => setSplitState((prev) => openInSecondaryGroup(prev, path, workingDirectory))}
-                onFocus={() => setSplitState((prev) => focusEditorGroup(prev, "secondary"))}
-                onSwap={() => {
-                  const swapped = swapSplitGroups(splitState, activeTabPath, workingDirectory);
-                  setSplitState(swapped.split);
-                  if (swapped.nextPrimaryPath) setActiveTab(swapped.nextPrimaryPath);
-                }}
-                onClose={() => setSplitState(closeSecondaryGroup())}
-                onChangeContent={(path, content) => updateTabContent(path, content)}
-                onSaveTab={(tab) => { void saveTargetTab(tab); }}
-                onBlurSave={(path) => { saveTabOnBlurRef.current(path); }}
-              />
-            </Suspense>
+            {secondaryTab && (
+              <Suspense fallback={<EditorLoading />}>
+                <LazyEditorSplitPane
+                  key="secondary-editor-group"
+                  tabs={tabs}
+                  secondaryTab={secondaryTab}
+                  editable={isEditablePath(secondaryTab.path)}
+                  workingDirectory={workingDirectory}
+                  primaryPath={activeTabPath}
+                  active={splitState.activeGroup === "secondary"}
+                  monacoTheme={monacoTheme}
+                  codeFontSize={codeFontSize}
+                  preferences={preferences}
+                  wordWrap={wordWrap}
+                  minimap={minimap}
+                  reducedMotion={reducedMotion}
+                  MonacoEditorComponent={LazyMonacoEditor}
+                  onSelectPath={(path) => setSplitState((prev) => openInSecondaryGroup(prev, path, workingDirectory))}
+                  onFocus={() => setSplitState((prev) => focusEditorGroup(prev, "secondary"))}
+                  onSwap={() => {
+                    const swapped = swapSplitGroups(splitState, activeTabPath, workingDirectory);
+                    setSplitState(swapped.split);
+                    if (swapped.nextPrimaryPath) setActiveTab(swapped.nextPrimaryPath);
+                  }}
+                  onClose={() => setSplitState(closeSecondaryGroup())}
+                  onChangeContent={(path, content) => updateTabContent(path, content)}
+                  onSaveTab={(tab) => { void saveTargetTab(tab); }}
+                  onBlurSave={(path) => { saveTabOnBlurRef.current(path); }}
+                  onEditorChange={(editor) => { secondaryEditorRef.current = editor; }}
+                />
+              </Suspense>
+            )}
           </div>
         );
       })()}

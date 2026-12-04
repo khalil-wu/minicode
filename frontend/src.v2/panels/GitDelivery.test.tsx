@@ -280,3 +280,47 @@ it("keeps GitPanel commit controls, commit message draft, and file groups in syn
   expect(await screen.findByText("工作树干净")).toBeTruthy();
   expect((screen.getByRole("button", { name: "提交已暂存的 0 个文件" }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it("refreshes expanded commit history after cherry_pick_continue succeeds", async () => {
+  let logCalls = 0;
+  let cherryPickActive = true;
+  useAppStore.setState({ workingDirectory: "C:/project", conversationId: "conv-cp-refresh" });
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const pathname = new URL(String(input)).pathname;
+    if (pathname.endsWith("/api/workspace/git/log")) {
+      logCalls += 1;
+      return new Response(JSON.stringify({
+        commits: logCalls === 1
+          ? [{ hash: "aaa111", short_hash: "aaa111", subject: "Before cherry-pick", author: "dev", date: "2026-12-04", parents: [], refs: [] }]
+          : [
+              { hash: "bbb222", short_hash: "bbb222", subject: "Continued cherry-pick commit", author: "dev", date: "2026-12-04", parents: ["aaa111"], refs: [] },
+              { hash: "aaa111", short_hash: "aaa111", subject: "Before cherry-pick", author: "dev", date: "2026-12-04", parents: [], refs: [] },
+            ],
+        tags: [],
+        has_more: false,
+      }));
+    }
+    if (init?.method === "POST") {
+      const payload = JSON.parse(String(init.body));
+      expect(payload.action).toBe("cherry_pick_continue");
+      cherryPickActive = false;
+      return new Response(JSON.stringify({ message: "Cherry-pick continued" }));
+    }
+    return new Response(JSON.stringify({ ...localStatus, cherry_pick_in_progress: cherryPickActive, github }));
+  });
+
+  render(<GitDelivery workspaceRoot="C:/project" stagedCount={0} onChanged={() => {}} />);
+  const continueBtn = await screen.findByRole("button", { name: "继续 Cherry-pick" });
+
+  // Expand commit history details so historyOpen === true.
+  const historySummary = screen.getByText("提交历史与标签");
+  const historyDetails = historySummary.closest("details") as HTMLDetailsElement;
+  historyDetails.open = true;
+  fireEvent(historyDetails, new Event("toggle"));
+  await screen.findByText("Before cherry-pick");
+  expect(logCalls).toBe(1);
+
+  fireEvent.click(continueBtn);
+  await screen.findByText("Continued cherry-pick commit");
+  expect(logCalls).toBe(2);
+});

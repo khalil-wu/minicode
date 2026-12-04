@@ -6,9 +6,17 @@
 .mc-mcp-app-frame-host.mc-mcp-app-fullscreen { height: 100%; border: 0; border-radius: 0; }
 .mc-mcp-app-frame-host.mc-mcp-app-fullscreen iframe, .mc-mcp-app-frame-host.mc-mcp-app-fullscreen webview { height: 100% !important; }
 .mc-mcp-app-status { padding: 12px 0; color: var(--text-secondary); font-size: 13px; }
+.mc-mcp-app-status-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-soft); }
+.mc-mcp-app-status-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.mc-mcp-app-action-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-base); color: var(--text-primary); font: inherit; font-size: 12px; cursor: pointer; }
+.mc-mcp-app-action-btn:hover { background: var(--surface-hover); }
 .mc-mcp-app-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.mc-mcp-app-attribution { color: var(--text-secondary); font-size: 13px; min-width: 0; }
+.mc-mcp-app-header-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.mc-mcp-app-attribution { color: var(--text-secondary); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-mcp-app-expand { display: flex; flex-shrink: 0; padding: 5px; border: 0; border-radius: 6px; background: var(--surface-base); color: var(--text-secondary); cursor: pointer; }
 .mc-mcp-app-expand:hover { background: var(--surface-hover); color: var(--text-primary); }
 .mc-mcp-app-slot { min-width: 0; }
-.mc-mcp-app-panel-slot { height: 100%; min-height: 0; width: 100%; }
+.mc-mcp-app-panel-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; width: 100%; }
+.mc-mcp-app-panel-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border-subtle); flex: 0 0 auto; }
+.mc-mcp-app-panel-status { margin: 12px; }
+.mc-mcp-app-panel-slot { flex: 1 1 0; height: 100%; min-height: 0; width: 100%; }

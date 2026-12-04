@@ -36,47 +36,116 @@ const normalizeSource = (source: string) => source === "sessionFlags" ? "session
 export function HooksTab({ active = true, toolbarHost }: { active?: boolean; toolbarHost?: HTMLElement | null }) {
   const { t, locale } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [snapshotState, setSnapshotState] = useState<{ hostId: string; data: Snapshot } | null>(null);
+  const [errorState, setErrorState] = useState<{ hostId: string; message: string }>({ hostId, message: "" });
+  const [busyHostId, setBusyHostId] = useState<string | null>(null);
   const [loading, setLoading] = useState(active);
   const [revision, setRevision] = useState(0);
   const readOperation = useRef<AbortController>();
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const activeHostIdRef = useRef(hostId);
+  activeHostIdRef.current = hostId;
+  const hostEpochRef = useRef(0);
+  const lastHostIdRef = useRef(hostId);
+  const readRequestSeqRef = useRef(0);
+  const [selectedState, setSelectedState] = useState<{ hostId: string; key: string } | null>(null);
   const [expandedHooks, setExpandedHooks] = useState<Record<string, string | null>>({});
   const [issuesExpanded, setIssuesExpanded] = useState(false);
   const sourceTrigger = useRef<HTMLButtonElement | null>(null);
   const dialogTitleId = useId();
+  const snapshot = snapshotState && snapshotState.hostId === hostId ? snapshotState.data : null;
+  const error = errorState.hostId === hostId ? errorState.message : "";
+  const busy = busyHostId === hostId;
+  const selectedKey = selectedState && selectedState.hostId === hostId ? selectedState.key : null;
+  const setSelectedKey = (key: string | null) => setSelectedState(key === null ? null : { hostId, key });
+  const setError = (message: string, targetHostId = hostId) => setErrorState({ hostId: targetHostId, message });
   useEffect(() => {
+    if (lastHostIdRef.current !== hostId) {
+      lastHostIdRef.current = hostId;
+      hostEpochRef.current += 1;
+      readRequestSeqRef.current += 1;
+      readOperation.current?.abort();
+      setSnapshotState(null);
+      setSelectedState(null);
+      setExpandedHooks({});
+      setIssuesExpanded(false);
+      setErrorState({ hostId, message: "" });
+      setBusyHostId(null);
+    }
     if (!active) return;
+    const requestHostId = hostId;
+    const requestEpoch = hostEpochRef.current;
+    const requestSeq = ++readRequestSeqRef.current;
     const controller = readOperation.current = new AbortController();
-    setError("");
+    setError("", requestHostId);
     setLoading(true);
-    const load = (hostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
-      ? settingsRequest<Snapshot>(hostId, "read-hooks", undefined, controller.signal)
+    const isCurrentRead = () =>
+      !controller.signal.aborted
+      && activeHostIdRef.current === requestHostId
+      && hostEpochRef.current === requestEpoch
+      && readRequestSeqRef.current === requestSeq;
+    const load = (requestHostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
+      ? settingsRequest<Snapshot>(requestHostId, "read-hooks", undefined, controller.signal)
       : fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { headers: authHeaders(), signal: controller.signal }).then(async response => {
           if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
           return response.json() as Promise<Snapshot>;
         });
-    void load.then(value => { if (!controller.signal.aborted) setSnapshot(value); })
-      .catch(reason => { if (!controller.signal.aborted) setError(String(reason)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    void load.then(value => { if (isCurrentRead()) setSnapshotState({ hostId: requestHostId, data: value }); })
+      .catch(reason => { if (isCurrentRead()) setError(String(reason), requestHostId); })
+      .finally(() => { if (isCurrentRead()) setLoading(false); });
     return () => controller.abort();
   }, [active, revision, hostId]);
   const update = async (updates: { key: string; enabled?: boolean; trusted_hash?: string }[]) => {
+    if (!snapshotState || snapshotState.hostId !== hostId) return;
+    const requestHostId = hostId;
+    const requestEpoch = hostEpochRef.current;
+    const isCurrentHost = () => activeHostIdRef.current === requestHostId && hostEpochRef.current === requestEpoch;
     readOperation.current?.abort();
     setLoading(false);
-    setBusy(true); setError("");
+    setBusyHostId(requestHostId);
+    setError("", requestHostId);
     try {
-      const next = (hostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
-        ? await settingsRequest<Snapshot>(hostId, "update-hooks", { workspace_root: "", updates })
+      const next = (requestHostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
+        ? await settingsRequest<Snapshot>(requestHostId, "update-hooks", { workspace_root: "", updates })
         : await fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { method: "PUT", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ workspace_root: "", updates }) }).then(async response => {
             if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
             return response.json() as Promise<Snapshot>;
           });
-      setSnapshot(next); setError("");
-    } catch (reason) { setError(String(reason)); }
-    finally { readOperation.current?.abort(); setLoading(false); setBusy(false); }
+      if (!isCurrentHost()) return;
+      setSnapshotState({ hostId: requestHostId, data: next });
+      setError("", requestHostId);
+    } catch (reason) {
+      if (isCurrentHost()) setError(String(reason), requestHostId);
+    } finally {
+      if (isCurrentHost()) {
+        readOperation.current?.abort();
+        setLoading(false);
+        setBusyHostId(null);
+      }
+    }
+  };
+  const openHookConfig = (hook: Hook) => {
+    const requestHostId = hostId;
+    const requestEpoch = hostEpochRef.current;
+    const isCurrentHost = () => activeHostIdRef.current === requestHostId && hostEpochRef.current === requestEpoch;
+    const friendlyRemoteMessage = locale === "en-US"
+      ? "Remote host hook configuration files cannot be opened in the local file manager."
+      : "远程主机的钩子配置文件不支持在本地文件管理器中直接打开。";
+    const openResult = openManagedSettingsTarget({ kind: "hook", hookKey: hook.key, hostId: requestHostId });
+    if (!openResult) {
+      if (requestHostId !== currentSettingsHost().id && requestHostId !== "local" && isCurrentHost()) {
+        setError(friendlyRemoteMessage, requestHostId);
+      }
+      return;
+    }
+    void openResult.catch(reason => {
+      if (!isCurrentHost()) return;
+      const raw = reason instanceof Error ? reason.message : String(reason);
+      if (/remote settings paths cannot be opened/i.test(raw)) {
+        setError(friendlyRemoteMessage, requestHostId);
+      } else {
+        setError(String(reason), requestHostId);
+      }
+    });
   };
   const sources = new Map<string, HookSourceGroup>();
   const ensureSourceGroup = (source: string, options: { pluginId?: string | null; projectRoot?: string | null } = {}) => {
@@ -216,7 +285,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
                 <div className="settings-hooks-hook-row">
                   <div className="settings-hooks-hook-control">
                     <button type="button" className="settings-hooks-hook-disclosure" data-openable={!hook.is_managed} aria-expanded={expanded} onClick={() => setExpandedHooks(value => ({ ...value, [event]: expanded ? null : hook.key }))}>{label}</button>
-                    {!hook.is_managed && <Tip content={t("打开配置文件")}><button type="button" className="settings-hooks-open-config" aria-label={t("打开配置文件")} title={hook.source_path} onClick={() => { void openManagedSettingsTarget({ kind: "hook", hookKey: hook.key })?.catch(reason => setError(String(reason))); }}><SettingsSourceIcon icon="openConfig" size={14} /></button></Tip>}
+                    {!hook.is_managed && <Tip content={t("打开配置文件")}><button type="button" className="settings-hooks-open-config" aria-label={t("打开配置文件")} title={hook.source_path} onClick={() => openHookConfig(hook)}><SettingsSourceIcon icon="openConfig" size={14} /></button></Tip>}
                     <ChevronDown size={14} className="settings-hooks-hook-chevron" data-expanded={expanded} aria-hidden="true" />
                   </div>
                   {needsReview && <Tip content={hook.trust_status === "modified" ? t("钩子自上次信任后已更改") : t("新钩子")}><button type="button" className="settings-action-button settings-hooks-trust-one" disabled={busy} onClick={() => void update([{ key: hook.key, trusted_hash: hook.current_hash }])}>{t("信任")}</button></Tip>}

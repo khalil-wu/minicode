@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
-import { AppFrameTransport, AppWebviewTransport, createAppBridge, type McpAppView, type McpAppWebview } from "./app-host";
+import { AppFrameTransport, AppWebviewTransport, appHostRequest, createAppBridge, type McpAppView, type McpAppWebview } from "./app-host";
 import { App } from "@modelcontextprotocol/ext-apps";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { z } from "zod/v4";
@@ -260,5 +260,38 @@ it("does not expose openai/resources/write on read-only host resource views", as
   } finally {
     await app.close();
     await bridge.close();
+  }
+});
+
+it("handles non-JSON gateway errors and invalid JSON responses safely without leaking SyntaxError", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = vi.fn(async () => new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      statusText: "Bad Gateway",
+      headers: { "Content-Type": "text/html" },
+    })) as unknown as typeof fetch;
+
+    await expect(appHostRequest("broken-app", "open", { conversation_id: "c1" }))
+      .rejects.toThrow("MCP App request returned HTTP 502 (Bad Gateway)");
+
+    globalThis.fetch = vi.fn(async () => new Response("upstream timeout", {
+      status: 504,
+      statusText: "Gateway Timeout",
+      headers: { "Content-Type": "text/plain" },
+    })) as unknown as typeof fetch;
+
+    await expect(appHostRequest("broken-app", "request", { conversation_id: "c1" }))
+      .rejects.toThrow("MCP App request returned HTTP 504: upstream timeout");
+
+    globalThis.fetch = vi.fn(async () => new Response("<html>not json</html>", {
+      status: 200,
+      headers: { "Content-Type": "text/html" },
+    })) as unknown as typeof fetch;
+
+    await expect(appHostRequest("broken-app", "open", { conversation_id: "c1" }))
+      .rejects.toThrow("MCP App open returned invalid JSON (HTTP 200)");
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

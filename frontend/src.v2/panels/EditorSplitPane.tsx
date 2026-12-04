@@ -2,8 +2,10 @@ import { useEffect, useRef, type ComponentType } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import { RefreshCcw, X } from "../lib/icons";
+import { SelectMenu } from "../components/SelectMenu";
 import { useI18n } from "../i18n";
 import { basename } from "../lib/workspace-display";
+import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import type { EditorTab } from "../stores/types";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
 import { isPreviewableMediaPath } from "../lib/media-types";
@@ -35,6 +37,7 @@ interface EditorSplitPaneProps {
   onChangeContent: (path: string, content: string) => void;
   onSaveTab: (tab: EditorTab) => void;
   onBlurSave?: (path: string) => void;
+  onEditorChange?: (editor: Monaco.editor.IStandaloneCodeEditor | null) => void;
 }
 
 export function EditorSplitPane({
@@ -58,6 +61,7 @@ export function EditorSplitPane({
   onChangeContent,
   onSaveTab,
   onBlurSave,
+  onEditorChange,
 }: EditorSplitPaneProps) {
   const { t: tr } = useI18n();
   // Share the canonical file:// ITextModel across split views (no synthetic #split URI)
@@ -75,11 +79,14 @@ export function EditorSplitPane({
   onFocusRef.current = onFocus;
   const onBlurSaveRef = useRef(onBlurSave);
   onBlurSaveRef.current = onBlurSave;
+  const onEditorChangeRef = useRef(onEditorChange);
+  onEditorChangeRef.current = onEditorChange;
   const disposablesRef = useRef<Monaco.IDisposable[]>([]);
 
   useEffect(() => () => {
     disposablesRef.current.forEach((d) => d.dispose());
     disposablesRef.current = [];
+    onEditorChangeRef.current?.(null);
   }, []);
 
   return (
@@ -97,11 +104,12 @@ export function EditorSplitPane({
       }}
     >
       <div className="mc-editor-split-header">
-        <select
+        <SelectMenu
           className="mc-editor-split-select"
-          aria-label={tr("选择拆分编辑器文件")}
+          popoverClassName="mc-editor-select-popover"
+          ariaLabel={tr("选择拆分编辑器文件")}
           value={secondaryTab.path}
-          onChange={(event) => onSelectPath(event.target.value)}
+          onValueChange={onSelectPath}
         >
           {tabs.map((tab) => {
             const tabDirty = !tab.readOnly && tab.content !== tab.original;
@@ -111,7 +119,7 @@ export function EditorSplitPane({
               </option>
             );
           })}
-        </select>
+        </SelectMenu>
         <div className="mc-editor-split-controls">
           <button
             type="button"
@@ -148,22 +156,24 @@ export function EditorSplitPane({
           </div>
         ) : (
           <MonacoEditorComponent
-            key={splitModelUri}
+            key={normalizeWorkspaceRoot(workingDirectory)}
             fileLoading={secondaryTab.loading}
-            keepCurrentModel
+            keepCurrentModel={true}
             height="100%"
             language={language}
             theme={monacoTheme}
             path={splitModelUri}
             value={secondaryTab.content}
             onMount={(editor) => {
+              onEditorChangeRef.current?.(editor);
               disposablesRef.current.forEach((d) => d.dispose());
               disposablesRef.current = [
                 editor.onDidFocusEditorWidget(() => onFocusRef.current()),
                 editor.onDidBlurEditorWidget(() => onBlurSaveRef.current?.(secondaryPathRef.current)),
+                editor.onDidDispose(() => onEditorChangeRef.current?.(null)),
               ];
             }}
-            onChange={(value) => onChangeContent(secondaryTab.path, value ?? "")}
+            onChange={(value) => onChangeContent(secondaryPathRef.current, value ?? "")}
             options={{
               ...miniCodeCodeEditingOptions,
               automaticLayout: true,

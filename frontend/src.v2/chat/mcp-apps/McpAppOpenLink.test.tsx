@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { McpAppRenderer } from "./McpAppRenderer";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
@@ -183,6 +183,48 @@ it("keeps one overlay host and guest webview without reparenting across inline, 
     inlineSlotRectSpy.mockRestore();
     inlineWrapper.remove();
     panelHost.remove();
+    document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+  }
+});
+
+it("immediately hides and detaches the top-level overlay on unmount even if teardownResource hangs, and supports retry and inline return", async () => {
+  // 1. Hanging teardownResource must never leave a blocking overlay in document.body on unmount.
+  mocks.bridge.teardownResource = vi.fn(() => new Promise(() => {}));
+  const firstRender = render(<McpAppRenderer app={app} conversationId="owner" />);
+  await waitFor(() => expect(mocks.bridge.oninitialized).toBeTypeOf("function"));
+  const overlayBeforeUnmount = document.body.querySelector<HTMLElement>(`[data-mcp-app-id="${app.id}"]`);
+  expect(overlayBeforeUnmount).not.toBeNull();
+
+  firstRender.unmount();
+  // Synchronous removal — zero 30s ghost overlay!
+  expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeNull();
+  expect(overlayBeforeUnmount!.style.visibility).toBe("hidden");
+  expect(overlayBeforeUnmount!.style.pointerEvents).toBe("none");
+
+  // 2. Open failure shows a retry button that reloads the MCP App cleanly, and fullscreen mode offers return-to-inline.
+  mocks.request.mockRejectedValueOnce(new Error("Gateway 502"));
+  const panelAnchor = document.createElement("div");
+  document.body.appendChild(panelAnchor);
+  const onDisplayModeChange = vi.fn();
+  try {
+    const view = render(
+      <McpAppRenderer
+        app={app}
+        conversationId="owner"
+        fullscreenContainer={panelAnchor}
+        onDisplayModeChange={onDisplayModeChange}
+      />,
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain("Gateway 502");
+    fireEvent.click(screen.getByRole("button", { name: "切回内联" }));
+    expect(onDisplayModeChange).toHaveBeenCalledWith("inline", app);
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: `切回内联 ${app.title}` })).toBeTruthy());
+    view.unmount();
+  } finally {
+    panelAnchor.remove();
     document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
   }
 });

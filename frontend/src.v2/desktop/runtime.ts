@@ -432,7 +432,7 @@ export type ManagedSettingsTarget = { kind: "config"; hostId?: string; workspace
   | { kind: "import-item"; importId: string; itemId: string; workspaceRoot?: string; sessionId?: string; conversationId?: string }
   | { kind: "data"; workspaceRoot?: string }
   | { kind: "workspace"; workspaceRoot: string }
-  | { kind: "hook"; hookKey: string; workspaceRoot?: string; editorWorkspaceRoot?: string; sessionId?: string; conversationId?: string };
+  | { kind: "hook"; hostId?: string; hookKey: string; workspaceRoot?: string; editorWorkspaceRoot?: string; sessionId?: string; conversationId?: string };
 export type ManagedSettingsOpenResult = true | { openInEditor: true; path: string; workspaceRoot: string };
 // The backend opener registers the exact file. This map only retains its editor route.
 const registeredSettingsEditorRoutes = new Map<string, WorkspaceRequestOwner>();
@@ -1414,7 +1414,8 @@ export const revealRegisteredSkill = (request: { path: string; workspaceRoot: st
 export const openManagedSettingsTarget = (request: ManagedSettingsTarget) => {
   if (!requireDesktopShell("打开配置和应用数据")) return undefined;
   const owner = request.kind === "config" || request.kind === "hook" ? workspaceViewRoot() : request.workspaceRoot ?? workspaceViewRoot();
-  const sameHost = request.kind !== "config" || (request.hostId ?? runtime()?.remoteHost?.id ?? "local") === (runtime()?.remoteHost?.id ?? "local");
+  const sameHost = (request.kind !== "config" && request.kind !== "hook")
+    || (request.hostId ?? runtime()?.remoteHost?.id ?? "local") === (runtime()?.remoteHost?.id ?? "local");
   return (async () => {
     const { useAppStore } = await import("../stores");
     const { getWebSocket } = await import("../hooks/useWebSocket");
@@ -1423,7 +1424,8 @@ export const openManagedSettingsTarget = (request: ManagedSettingsTarget) => {
       ? sameHost ? { ...request, editorWorkspaceRoot: owner, sessionId, conversationId: useAppStore.getState().conversationId ?? "" }
         : { kind: "config" as const, hostId: request.hostId, workspaceRoot: null, scopeId: request.scopeId }
       : request.kind === "hook"
-        ? { ...request, editorWorkspaceRoot: owner, sessionId, conversationId: useAppStore.getState().conversationId ?? "" }
+        ? sameHost ? { ...request, editorWorkspaceRoot: owner, sessionId, conversationId: useAppStore.getState().conversationId ?? "" }
+          : { kind: "hook" as const, hookKey: request.hookKey, hostId: request.hostId }
         : request.kind === "import-item" ? { ...request, sessionId, conversationId: useAppStore.getState().conversationId ?? "" } : request;
     const result = await desktop()!.settings.openTarget(capturedRequest);
     if (result === true) return true as const;
