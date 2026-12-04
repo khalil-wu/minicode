@@ -1970,7 +1970,10 @@ backendSidecar.init({
         ...artifactSessionHost.getBackendEnv(),
         ...codexAppPipe.getBackendEnv(),
         MINICODE_ARTIFACT_TEMPLATE_PICKER_SCRIPT: resolveArtifactTemplatePickerScriptPath(),
-        ...(execPolicyStatus.binaryPath ? { MINICODE_EXECPOLICY_BINARY: execPolicyStatus.binaryPath } : {}),
+        ...(execPolicyStatus.available && execPolicyStatus.binaryPath ? {
+          MINICODE_EXECPOLICY_DIR: execPolicyStatus.binaryDir || path.dirname(execPolicyStatus.binaryPath),
+          MINICODE_EXECPOLICY_BINARY: execPolicyStatus.binaryPath,
+        } : {}),
       };
     },
     restartInitialDelayMs: BACKEND_RESTART_INITIAL_DELAY_MS,
@@ -2149,6 +2152,10 @@ windowManager.init({
   },
   onMainWindowClosed: (_mainWindow, record) => {
     hideTabDragPreview();
+    windowManager.closePresentationSlideshowsForOwner?.(_mainWindow);
+    if (typeof codexAppPipe !== "undefined" && typeof codexAppPipe?.cancelRelaysForWindow === "function") {
+      codexAppPipe.cancelRelaysForWindow(record.windowInstanceId);
+    }
     taskPresence.releaseOwner(record.dictationSenderId);
     updater.unregisterWindow(record.windowInstanceId);
     petManager?.releaseActivity(record.windowInstanceId);
@@ -2620,6 +2627,7 @@ async function drainDesktopResources() {
     if (typeof artifactSessionHost !== "undefined" && typeof artifactSessionHost?.dispose === "function") {
       await artifactSessionHost.dispose();
     }
+    windowManager.closeAllPresentationSlideshows?.();
     if (typeof codexAppPipe !== "undefined" && typeof codexAppPipe?.dispose === "function") {
       await codexAppPipe.dispose();
     }

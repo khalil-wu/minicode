@@ -204,13 +204,27 @@ function createCodexAppPipe({
     return true;
   };
 
-  const cancelRelayById = (requestId, reason = "Cancelled by caller") => {
+  const cancelRelayById = (requestId, reason = "Cancelled by caller", code = "ERR_CANCELLED") => {
     const pending = pendingRelays.get(requestId);
     if (!pending) return false;
     clearTimeout(pending.timer);
     pendingRelays.delete(requestId);
-    pending.reject(makePipeError(reason, "ERR_CANCELLED"));
+    pending.reject(makePipeError(reason, code));
     return true;
+  };
+
+  const cancelRelaysForWindow = (windowInstanceId) => {
+    const targetId = typeof windowInstanceId === "string" ? windowInstanceId.trim() : "";
+    if (!targetId) return 0;
+    let cancelled = 0;
+    for (const [reqId, pending] of Array.from(pendingRelays.entries())) {
+      if (pending.windowInstanceId === targetId) {
+        if (cancelRelayById(reqId, "Target window closed before app-tools relay completed.", "ERR_WINDOW_CLOSED")) {
+          cancelled += 1;
+        }
+      }
+    }
+    return cancelled;
   };
 
   const executeMainTool = async (tool, args = {}, meta = {}, sourceSocket = null) => {
@@ -426,11 +440,28 @@ function createCodexAppPipe({
             return;
           }
           if (!framingMode && buffer.length > 0) {
-            // Detect NDJSON ('{' or whitespace) vs 4-byte UInt32LE length-prefixed frame
-            const first = buffer[0];
-            framingMode = (first === 0x7b || first === 0x20 || first === 0x09 || first === 0x0d || first === 0x0a)
-              ? "ndjson"
-              : "length-prefixed";
+            // W10DW8-05: Collision-free dual-frame detection.
+            // Any valid 4-byte UInt32LE frame <= 8 MiB (0x00800000) ALWAYS has byte[3] === 0x00,
+            // whereas valid UTF-8 JSON NDJSON text never contains a NUL byte at index 3.
+            if (buffer.length < 4) {
+              if (buffer[0] === 0x7b && buffer.includes(0x0a)) {
+                framingMode = "ndjson";
+              } else {
+                return;
+              }
+            } else {
+              const candidateLen = buffer.readUInt32LE(0);
+              const isValidLengthPrefixed = buffer[3] === 0x00
+                && candidateLen >= 2
+                && candidateLen <= MAX_FRAME_BYTES
+                && (buffer.length < 5
+                  || buffer[4] === 0x7b
+                  || buffer[4] === 0x20
+                  || buffer[4] === 0x09
+                  || buffer[4] === 0x0d
+                  || buffer[4] === 0x0a);
+              framingMode = isValidLengthPrefixed ? "length-prefixed" : "ndjson";
+            }
           }
           if (framingMode === "length-prefixed") {
             while (buffer.length >= 4) {
@@ -524,6 +555,7 @@ function createCodexAppPipe({
     handleRequest,
     handleRendererResponse,
     cancelRelayById,
+    cancelRelaysForWindow,
   };
 }
 

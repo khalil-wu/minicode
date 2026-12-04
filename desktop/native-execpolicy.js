@@ -1,6 +1,6 @@
 "use strict";
 
-const { execFile } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -109,18 +109,20 @@ function resolveExecPolicyBinary({
   }
 
   const searchedPaths = [];
-  const envOverride = typeof env?.MINICODE_EXECPOLICY_BINARY === "string" ? env.MINICODE_EXECPOLICY_BINARY.trim() : "";
-  if (envOverride) {
-    const resolvedOverride = path.resolve(envOverride);
+  const envBinaryOverride = typeof env?.MINICODE_EXECPOLICY_BINARY === "string" ? env.MINICODE_EXECPOLICY_BINARY.trim() : "";
+  if (envBinaryOverride) {
+    const resolvedOverride = path.resolve(envBinaryOverride);
     searchedPaths.push(resolvedOverride);
     if (isRegularFileSafe(resolvedOverride)) {
+      const binaryDir = path.dirname(resolvedOverride);
       return {
         available: true,
         fallbackReason: null,
         archTriple: spec.archTriple,
         rustTarget: spec.rustTarget,
         binaryPath: resolvedOverride,
-        manifest: readRuntimeManifestSafe(path.dirname(resolvedOverride)),
+        binaryDir,
+        manifest: readRuntimeManifestSafe(binaryDir),
         searchedPaths,
         pythonFallbackRecommended: false,
       };
@@ -128,16 +130,31 @@ function resolveExecPolicyBinary({
   }
 
   const candidateDirs = [];
-  if (typeof runtimeDir === "string" && runtimeDir.trim()) {
-    candidateDirs.push(path.join(path.resolve(runtimeDir.trim()), spec.archTriple));
-    candidateDirs.push(path.resolve(runtimeDir.trim()));
+  const envDirOverride = typeof env?.MINICODE_EXECPOLICY_DIR === "string" ? env.MINICODE_EXECPOLICY_DIR.trim() : "";
+  if (envDirOverride) {
+    candidateDirs.push(path.resolve(envDirOverride));
+    candidateDirs.push(path.join(path.resolve(envDirOverride), spec.rustTarget));
   }
+  if (typeof runtimeDir === "string" && runtimeDir.trim()) {
+    const resolvedRuntime = path.resolve(runtimeDir.trim());
+    candidateDirs.push(path.join(resolvedRuntime, spec.rustTarget));
+    candidateDirs.push(path.join(resolvedRuntime, spec.archTriple));
+    candidateDirs.push(resolvedRuntime);
+  }
+  // W10DW8-06: Align with actual staged backend resource layout (packaged & dev):
+  //   packaged: <resourcesDir>/backend/permissions/resources/execpolicy/<rustTarget>/<binary>
+  //   dev:      <desktopDir>/../backend/permissions/resources/execpolicy/<rustTarget>/<binary>
   if (typeof resourcesDir === "string" && resourcesDir.trim()) {
-    candidateDirs.push(path.join(path.resolve(resourcesDir.trim()), "execpolicy", spec.archTriple));
-    candidateDirs.push(path.join(path.resolve(resourcesDir.trim()), "execpolicy"));
+    const resBase = path.resolve(resourcesDir.trim());
+    candidateDirs.push(path.join(resBase, "backend", "permissions", "resources", "execpolicy", spec.rustTarget));
+    candidateDirs.push(path.join(resBase, "execpolicy", spec.rustTarget));
+    candidateDirs.push(path.join(resBase, "execpolicy", spec.archTriple));
+    candidateDirs.push(path.join(resBase, "execpolicy"));
   }
   if (typeof desktopDir === "string" && desktopDir.trim()) {
     const base = path.resolve(desktopDir.trim());
+    candidateDirs.push(path.resolve(base, "..", "backend", "permissions", "resources", "execpolicy", spec.rustTarget));
+    candidateDirs.push(path.join(base, "execpolicy-runtime", spec.rustTarget));
     candidateDirs.push(path.join(base, "execpolicy-runtime", spec.archTriple));
     candidateDirs.push(path.join(base, "execpolicy-runtime"));
     candidateDirs.push(path.join(base, "native-execpolicy", "target", spec.rustTarget, "release"));
@@ -148,7 +165,7 @@ function resolveExecPolicyBinary({
     searchedPaths.push(candidateFile);
     if (!isRegularFileSafe(candidateFile)) continue;
     const manifest = readRuntimeManifestSafe(dir);
-    // If a flat directory ships a runtime.json for a DIFFERENT target triple, never launch the wrong-arch binary.
+    // If a directory ships a runtime.json for a DIFFERENT target triple, never launch the wrong-arch binary.
     if (manifest && typeof manifest.target === "string" && manifest.target.trim() && manifest.target.trim() !== spec.rustTarget) {
       continue;
     }
@@ -158,6 +175,7 @@ function resolveExecPolicyBinary({
       archTriple: spec.archTriple,
       rustTarget: spec.rustTarget,
       binaryPath: candidateFile,
+      binaryDir: dir,
       manifest,
       searchedPaths,
       pythonFallbackRecommended: false,
@@ -170,6 +188,7 @@ function resolveExecPolicyBinary({
     archTriple: spec.archTriple,
     rustTarget: spec.rustTarget,
     binaryPath: null,
+    binaryDir: null,
     manifest: null,
     searchedPaths,
     pythonFallbackRecommended: true,
@@ -183,6 +202,9 @@ function decodeUtf8Lossy(chunk) {
   return new TextDecoder("utf-8", { fatal: false }).decode(buf);
 }
 
+const MAX_EXECPOLICY_IO_BYTES = 8 * 1024 * 1024;
+const KILL_GRACE_MS = 200;
+
 function createNativeExecPolicyRuntime({
   platform = process.platform,
   arch = process.arch,
@@ -191,7 +213,8 @@ function createNativeExecPolicyRuntime({
   runtimeDir = null,
   env = process.env,
   timeoutMs = DEFAULT_INVOKE_TIMEOUT_MS,
-  execFileImpl = execFile,
+  killGraceMs = KILL_GRACE_MS,
+  spawnImpl = spawn,
   logger = () => {},
 } = {}) {
   const probe = () => resolveExecPolicyBinary({ platform, arch, desktopDir, resourcesDir, runtimeDir, env });
@@ -218,88 +241,44 @@ function createNativeExecPolicyRuntime({
       });
     }
     const effectiveTimeout = Math.max(
-      100,
+      50,
       Number.isFinite(Number(options.timeoutMs)) ? Math.floor(Number(options.timeoutMs)) : timeoutMs,
+    );
+    const effectiveGrace = Math.max(
+      10,
+      Number.isFinite(Number(options.killGraceMs)) ? Math.floor(Number(options.killGraceMs)) : killGraceMs,
     );
     const inputText = JSON.stringify(payload ?? {});
 
     return new Promise((resolve) => {
       let settled = false;
+      let timedOut = false;
+      let timeoutTimer = null;
+      let forceKillTimer = null;
+      const stdoutChunks = [];
+      const stderrChunks = [];
+      let stdoutLen = 0;
+      let stderrLen = 0;
+
+      const clearTimers = () => {
+        if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+        if (forceKillTimer) { clearTimeout(forceKillTimer); forceKillTimer = null; }
+      };
       const finish = (value) => {
         if (settled) return;
         settled = true;
+        clearTimers();
         resolve(value);
       };
+
+      let child;
       try {
-        const child = execFileImpl(
-          status.binaryPath,
-          [],
-          {
-            encoding: "buffer",
-            timeout: effectiveTimeout,
-            maxBuffer: 8 * 1024 * 1024,
-            windowsHide: true,
-          },
-          (error, stdout, stderr) => {
-            const outText = decodeUtf8Lossy(stdout).trim();
-            const errText = decodeUtf8Lossy(stderr).trim();
-            if (error) {
-              const timedOut = Boolean(error.killed || error.signal === "SIGTERM" || error.code === "ETIMEDOUT");
-              if (error.code === "ENOENT" || error.code === "EACCES") {
-                cachedStatus = {
-                  ...status,
-                  available: false,
-                  fallbackReason: "missing-arch-binary",
-                  pythonFallbackRecommended: true,
-                };
-                return finish({
-                  ok: false,
-                  available: false,
-                  fallback: true,
-                  fallbackReason: "missing-arch-binary",
-                  archTriple: status.archTriple,
-                  stderr: errText || error.message,
-                });
-              }
-              return finish({
-                ok: false,
-                available: true,
-                fallback: timedOut,
-                fallbackReason: timedOut ? "timeout" : "process-error",
-                archTriple: status.archTriple,
-                exitCode: typeof error.code === "number" ? error.code : null,
-                stderr: errText || error.message,
-                stdout: outText,
-              });
-            }
-            try {
-              const parsed = outText ? JSON.parse(outText) : {};
-              return finish({
-                ok: true,
-                available: true,
-                fallback: false,
-                archTriple: status.archTriple,
-                result: parsed,
-              });
-            } catch (parseErr) {
-              return finish({
-                ok: false,
-                available: true,
-                fallback: true,
-                fallbackReason: "invalid-json-output",
-                archTriple: status.archTriple,
-                stderr: parseErr.message,
-                stdout: outText,
-              });
-            }
-          },
-        );
-        if (child?.stdin) {
-          child.stdin.on("error", () => {});
-          child.stdin.end(inputText, "utf8");
-        }
+        child = spawnImpl(status.binaryPath, [], {
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
       } catch (spawnErr) {
-        finish({
+        return finish({
           ok: false,
           available: false,
           fallback: true,
@@ -307,6 +286,152 @@ function createNativeExecPolicyRuntime({
           archTriple: status.archTriple,
           stderr: spawnErr instanceof Error ? spawnErr.message : String(spawnErr),
         });
+      }
+
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        try { child.kill?.("SIGTERM"); } catch { /* ignore */ }
+        forceKillTimer = setTimeout(() => {
+          try { child.kill?.("SIGKILL"); } catch { /* ignore */ }
+          finish({
+            ok: false,
+            available: true,
+            fallback: true,
+            fallbackReason: "timeout",
+            archTriple: status.archTriple,
+            stderr: `minicode-execpolicy timed out after ${effectiveTimeout}ms (escalated to SIGKILL)`,
+          });
+        }, effectiveGrace);
+        forceKillTimer.unref?.();
+      }, effectiveTimeout);
+      timeoutTimer.unref?.();
+
+      child.stdout?.on("data", (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (stdoutLen + buf.length <= MAX_EXECPOLICY_IO_BYTES) {
+          stdoutChunks.push(buf);
+          stdoutLen += buf.length;
+        }
+      });
+      child.stderr?.on("data", (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (stderrLen + buf.length <= MAX_EXECPOLICY_IO_BYTES) {
+          stderrChunks.push(buf);
+          stderrLen += buf.length;
+        }
+      });
+
+      child.once("error", (error) => {
+        if (error?.code === "ENOENT" || error?.code === "EACCES") {
+          cachedStatus = {
+            ...status,
+            available: false,
+            fallbackReason: "missing-arch-binary",
+            pythonFallbackRecommended: true,
+          };
+          return finish({
+            ok: false,
+            available: false,
+            fallback: true,
+            fallbackReason: "missing-arch-binary",
+            archTriple: status.archTriple,
+            stderr: error.message,
+          });
+        }
+        return finish({
+          ok: false,
+          available: true,
+          fallback: true,
+          fallbackReason: "spawn-error",
+          archTriple: status.archTriple,
+          stderr: error instanceof Error ? error.message : String(error),
+        });
+      });
+
+      child.once("close", (code, signal) => {
+        const outText = decodeUtf8Lossy(Buffer.concat(stdoutChunks)).trim();
+        const errText = decodeUtf8Lossy(Buffer.concat(stderrChunks)).trim();
+        if (timedOut) {
+          return finish({
+            ok: false,
+            available: true,
+            fallback: true,
+            fallbackReason: "timeout",
+            archTriple: status.archTriple,
+            exitCode: code,
+            signal: signal || null,
+            stderr: errText || `minicode-execpolicy timed out after ${effectiveTimeout}ms`,
+          });
+        }
+        // W10DW8-07: Distinguish external signal termination from timeout.
+        if (signal) {
+          return finish({
+            ok: false,
+            available: true,
+            fallback: false,
+            fallbackReason: "process-signal",
+            archTriple: status.archTriple,
+            exitCode: code,
+            signal,
+            stderr: errText,
+          });
+        }
+        // W10DW8-07: Exit code 1 with structured JSON {"ok":false,"error":{...}} is a valid protocol policy error.
+        if (code === 1 && outText) {
+          try {
+            const parsed = JSON.parse(outText);
+            if (parsed && typeof parsed === "object" && parsed.error) {
+              return finish({
+                ok: false,
+                available: true,
+                fallback: false,
+                fallbackReason: "policy-error",
+                archTriple: status.archTriple,
+                exitCode: 1,
+                policyError: parsed.error,
+                result: parsed,
+                stderr: errText,
+              });
+            }
+          } catch { /* fall through to process-error */ }
+        }
+        if (code !== 0) {
+          return finish({
+            ok: false,
+            available: true,
+            fallback: false,
+            fallbackReason: "process-error",
+            archTriple: status.archTriple,
+            exitCode: code,
+            stderr: errText,
+            stdout: outText,
+          });
+        }
+        try {
+          const parsed = outText ? JSON.parse(outText) : {};
+          return finish({
+            ok: true,
+            available: true,
+            fallback: false,
+            archTriple: status.archTriple,
+            result: parsed,
+          });
+        } catch (parseErr) {
+          return finish({
+            ok: false,
+            available: true,
+            fallback: true,
+            fallbackReason: "invalid-json-output",
+            archTriple: status.archTriple,
+            stderr: parseErr.message,
+            stdout: outText,
+          });
+        }
+      });
+
+      if (child.stdin) {
+        child.stdin.on("error", () => {});
+        child.stdin.end(inputText, "utf8");
       }
     });
   };

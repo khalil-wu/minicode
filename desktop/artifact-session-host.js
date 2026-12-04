@@ -16,6 +16,30 @@ const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_OPS = 50_000;
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_HISTORY_LIMIT = 2_000;
+const MAX_FORMULA_DEPTH = 64;
+const MAX_FORMULA_LENGTH = 8_192;
+
+const SAFE_CSS_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const SAFE_CSS_NAMED_RE = /^[a-zA-Z]{3,24}$/;
+const SAFE_CSS_COLOR_FN_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/+-]+(?:deg|rad|turn)?[0-9.%\s,/+-]*\)$/i;
+const SAFE_CSS_GRADIENT_RE = /^(?:linear|radial)-gradient\(\s*[a-zA-Z0-9#%,.\s/+-]+\)$/i;
+const UNSAFE_CSS_TOKEN_RE = /[;{}<>'"\\]|url\s*\(|expression\s*\(|javascript:|data:|@import/i;
+
+function sanitizeCssBackground(raw) {
+  if (typeof raw !== "string") return "#ffffff";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256) return "#ffffff";
+  if (UNSAFE_CSS_TOKEN_RE.test(trimmed)) return "#ffffff";
+  if (
+    SAFE_CSS_HEX_RE.test(trimmed)
+    || SAFE_CSS_NAMED_RE.test(trimmed)
+    || SAFE_CSS_COLOR_FN_RE.test(trimmed)
+    || SAFE_CSS_GRADIENT_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return "#ffffff";
+}
 
 const SUPPORTED_ARTIFACT_TYPES = Object.freeze(["spreadsheet", "presentation", "document"]);
 const SUPPORTED_CHART_TYPES = Object.freeze([
@@ -149,14 +173,23 @@ function expandCellRange(startRef, endRef) {
 // Formula Evaluator (safe, deterministic, cycle-protected, no eval/Function)
 // ---------------------------------------------------------------------------
 
-function parseArithmeticExpression(expr) {
+function parseArithmeticExpression(expr, maxDepth = MAX_FORMULA_DEPTH) {
+  const src = String(expr || "");
+  if (!src || src.length > MAX_FORMULA_LENGTH) return Number.NaN;
   const tokens = [];
   let i = 0;
-  const src = String(expr || "");
+  let openParens = 0;
   while (i < src.length) {
     const ch = src[i];
     if (/\s/.test(ch)) { i += 1; continue; }
     if ("+-*/()".includes(ch)) {
+      if (ch === "(") {
+        openParens += 1;
+        if (openParens > maxDepth) return Number.NaN;
+      } else if (ch === ")") {
+        openParens -= 1;
+        if (openParens < 0) return Number.NaN;
+      }
       tokens.push({ type: "op", value: ch });
       i += 1;
       continue;
@@ -172,39 +205,43 @@ function parseArithmeticExpression(expr) {
     }
     return Number.NaN;
   }
+  if (openParens !== 0 || tokens.length === 0) return Number.NaN;
   let pos = 0;
   const peek = () => tokens[pos];
   const consume = () => tokens[pos++];
-  const parseExpr = () => {
-    let left = parseTerm();
+  const parseExpr = (depth) => {
+    if (depth > maxDepth) return Number.NaN;
+    let left = parseTerm(depth + 1);
     while (peek() && (peek().value === "+" || peek().value === "-")) {
       const op = consume().value;
-      const right = parseTerm();
+      const right = parseTerm(depth + 1);
       left = op === "+" ? left + right : left - right;
     }
     return left;
   };
-  const parseTerm = () => {
-    let left = parseFactor();
+  const parseTerm = (depth) => {
+    if (depth > maxDepth) return Number.NaN;
+    let left = parseFactor(depth + 1);
     while (peek() && (peek().value === "*" || peek().value === "/")) {
       const op = consume().value;
-      const right = parseFactor();
+      const right = parseFactor(depth + 1);
       if (op === "/") left = right === 0 ? Number.NaN : left / right;
       else left *= right;
     }
     return left;
   };
-  const parseFactor = () => {
+  const parseFactor = (depth) => {
+    if (depth > maxDepth) return Number.NaN;
     const tok = peek();
     if (!tok) return Number.NaN;
     if (tok.type === "op" && (tok.value === "+" || tok.value === "-")) {
       consume();
-      const val = parseFactor();
+      const val = parseFactor(depth + 1);
       return tok.value === "-" ? -val : val;
     }
     if (tok.type === "op" && tok.value === "(") {
       consume();
-      const inner = parseExpr();
+      const inner = parseExpr(depth + 1);
       if (!peek() || peek().value !== ")") return Number.NaN;
       consume();
       return inner;
@@ -215,7 +252,7 @@ function parseArithmeticExpression(expr) {
     }
     return Number.NaN;
   };
-  const value = parseExpr();
+  const value = parseExpr(0);
   return pos === tokens.length ? value : Number.NaN;
 }
 
@@ -274,7 +311,11 @@ function evaluateWorkbookFormulas(workbook) {
     return { sheet: currentSheet, ref: trimmed };
   };
 
-  const evaluateCell = (sheet, cellId) => {
+  const FORMULA_ERRORS = new Set(["#CYCLE!", "#REF!", "#LIMIT!", "#VALUE!", "#ERROR!"]);
+  const isFormulaError = (val) => typeof val === "string" && FORMULA_ERRORS.has(val);
+
+  const evaluateCell = (sheet, cellId, depth = 0) => {
+    if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const canonical = parseCellRef(cellId)?.canonical || cellId.toUpperCase();
     const cacheKey = `${sheet.id}!${canonical}`;
     if (cache.has(cacheKey)) return cache.get(cacheKey);
@@ -287,16 +328,21 @@ function evaluateWorkbookFormulas(workbook) {
     }
     visiting.add(cacheKey);
     try {
-      const computed = evaluateFormulaString(cell.formula.trim().slice(1), sheet);
+      const computed = evaluateFormulaString(cell.formula.trim().slice(1), sheet, depth + 1);
       cell.computed = computed;
       cache.set(cacheKey, computed);
       return computed;
+    } catch (error) {
+      const safeErr = error?.code === "ERR_FORMULA_RANGE_TOO_LARGE" ? "#LIMIT!" : "#ERROR!";
+      cell.computed = safeErr;
+      cache.set(cacheKey, safeErr);
+      return safeErr;
     } finally {
       visiting.delete(cacheKey);
     }
   };
 
-  const collectNumericArgs = (argList, sheet) => {
+  const collectNumericArgs = (argList, sheet, depth) => {
     const nums = [];
     for (const arg of argList) {
       const trimmed = arg.trim();
@@ -305,15 +351,21 @@ function evaluateWorkbookFormulas(workbook) {
         const { sheet: rangeSheet, ref: rangeExpr } = resolveSheetAndRef(trimmed, sheet);
         if (!rangeSheet) return { error: "#REF!" };
         const [startRef, endRef] = rangeExpr.split(":");
-        for (const ref of expandCellRange(startRef, endRef)) {
-          const val = evaluateCell(rangeSheet, ref);
-          if (val === "#CYCLE!" || val === "#REF!") return { error: val };
+        let expanded;
+        try {
+          expanded = expandCellRange(startRef, endRef);
+        } catch (err) {
+          return { error: err?.code === "ERR_FORMULA_RANGE_TOO_LARGE" ? "#LIMIT!" : "#REF!" };
+        }
+        for (const ref of expanded) {
+          const val = evaluateCell(rangeSheet, ref, depth + 1);
+          if (isFormulaError(val)) return { error: val };
           if (typeof val === "number" && Number.isFinite(val)) nums.push(val);
           else if (typeof val === "string" && val.trim() !== "" && Number.isFinite(Number(val))) nums.push(Number(val));
         }
       } else {
-        const val = evaluateFormulaString(trimmed, sheet);
-        if (val === "#CYCLE!" || val === "#REF!") return { error: val };
+        const val = evaluateFormulaString(trimmed, sheet, depth + 1);
+        if (isFormulaError(val)) return { error: val };
         if (typeof val === "number" && Number.isFinite(val)) nums.push(val);
         else if (typeof val === "string" && val.trim() !== "" && Number.isFinite(Number(val))) nums.push(Number(val));
       }
@@ -321,15 +373,17 @@ function evaluateWorkbookFormulas(workbook) {
     return { nums };
   };
 
-  const evaluateCondition = (condExpr, sheet) => {
+  const evaluateCondition = (condExpr, sheet, depth) => {
+    if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const match = condExpr.match(/^(.+?)(>=|<=|<>|!=|=|>|<)(.+)$/);
     if (!match) {
-      const val = evaluateFormulaString(condExpr, sheet);
-      return Boolean(val);
+      const val = evaluateFormulaString(condExpr, sheet, depth + 1);
+      return isFormulaError(val) ? val : Boolean(val);
     }
-    const left = evaluateFormulaString(match[1].trim(), sheet);
-    const right = evaluateFormulaString(match[3].trim(), sheet);
-    if (left === "#CYCLE!" || right === "#CYCLE!") return "#CYCLE!";
+    const left = evaluateFormulaString(match[1].trim(), sheet, depth + 1);
+    const right = evaluateFormulaString(match[3].trim(), sheet, depth + 1);
+    if (isFormulaError(left)) return left;
+    if (isFormulaError(right)) return right;
     const op = match[2];
     if (op === "=") return left == right; // eslint-disable-line eqeqeq
     if (op === "<>" || op === "!=") return left != right; // eslint-disable-line eqeqeq
@@ -342,50 +396,134 @@ function evaluateWorkbookFormulas(workbook) {
     return false;
   };
 
-  const evaluateFormulaString = (rawExpr, sheet) => {
+  const invokeBuiltinFunction = (fnName, rawArgs, sheet, depth) => {
+    const args = splitTopLevelArgs(rawArgs);
+    if (fnName === "IF" && args.length >= 2) {
+      const cond = evaluateCondition(args[0], sheet, depth + 1);
+      if (isFormulaError(cond)) return cond;
+      return cond
+        ? evaluateFormulaString(args[1], sheet, depth + 1)
+        : (args[2] !== undefined ? evaluateFormulaString(args[2], sheet, depth + 1) : false);
+    }
+    if (["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT"].includes(fnName)) {
+      const { nums, error } = collectNumericArgs(args, sheet, depth + 1);
+      if (error) return error;
+      if (fnName === "COUNT") return nums.length;
+      if (nums.length === 0) return 0;
+      if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
+      if (fnName === "AVERAGE" || fnName === "AVG") return nums.reduce((a, b) => a + b, 0) / nums.length;
+      if (fnName === "MIN") return Math.min(...nums);
+      if (fnName === "MAX") return Math.max(...nums);
+    }
+    return "#ERROR!";
+  };
+
+  // Balanced-parenthesis scan to evaluate arbitrary compound function expressions like
+  // `=SUM(D1:D2)+SUM(D1:D2)` or `=SUM(A1:A2)*2 + AVERAGE(B1:B2)`.
+  const findTopLevelFunctionCalls = (expr) => {
+    const calls = [];
+    let i = 0;
+    let inQuote = false;
+    let quoteChar = "";
+    while (i < expr.length) {
+      const ch = expr[i];
+      if (inQuote) {
+        if (ch === quoteChar) inQuote = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = true;
+        quoteChar = ch;
+        i += 1;
+        continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        const start = i;
+        let endName = i + 1;
+        while (endName < expr.length && /[A-Za-z0-9_]/.test(expr[endName])) endName += 1;
+        if (expr[endName] === "(") {
+          let pDepth = 1;
+          let j = endName + 1;
+          let q = false;
+          let qc = "";
+          while (j < expr.length && pDepth > 0) {
+            const c = expr[j];
+            if (q) {
+              if (c === qc) q = false;
+            } else if (c === '"' || c === "'") {
+              q = true;
+              qc = c;
+            } else if (c === "(") {
+              pDepth += 1;
+            } else if (c === ")") {
+              pDepth -= 1;
+            }
+            j += 1;
+          }
+          if (pDepth === 0) {
+            calls.push({
+              start,
+              end: j,
+              name: expr.slice(start, endName).toUpperCase(),
+              rawArgs: expr.slice(endName + 1, j - 1),
+            });
+            i = j;
+            continue;
+          }
+        }
+        i = endName;
+        continue;
+      }
+      i += 1;
+    }
+    return calls;
+  };
+
+  const evaluateFormulaString = (rawExpr, sheet, depth = 0) => {
+    if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const expr = String(rawExpr || "").trim();
     if (!expr) return "";
+    if (expr.length > MAX_FORMULA_LENGTH) return "#ERROR!";
     if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {
       return expr.slice(1, -1);
     }
     if (/^[+-]?\d+(?:\.\d+)?$/.test(expr)) return Number(expr);
 
-    // Function call: SUM(...), AVERAGE(...), MIN(...), MAX(...), COUNT(...), IF(...)
-    const fnMatch = expr.match(/^([A-Za-z_][A-Za-z0-9_]*)\(([\s\S]*)\)$/);
-    if (fnMatch) {
-      const fnName = fnMatch[1].toUpperCase();
-      const args = splitTopLevelArgs(fnMatch[2]);
-      if (fnName === "IF" && args.length >= 2) {
-        const cond = evaluateCondition(args[0], sheet);
-        if (cond === "#CYCLE!" || cond === "#REF!") return cond;
-        return cond
-          ? evaluateFormulaString(args[1], sheet)
-          : (args[2] !== undefined ? evaluateFormulaString(args[2], sheet) : false);
+    // Balanced function call resolution (handles both single calls and compound expressions)
+    const calls = findTopLevelFunctionCalls(expr);
+    if (calls.length === 1 && calls[0].start === 0 && calls[0].end === expr.length) {
+      return invokeBuiltinFunction(calls[0].name, calls[0].rawArgs, sheet, depth + 1);
+    }
+    let exprWithFunctionsResolved = expr;
+    if (calls.length > 0) {
+      let out = "";
+      let cursor = 0;
+      for (const call of calls) {
+        out += expr.slice(cursor, call.start);
+        const val = invokeBuiltinFunction(call.name, call.rawArgs, sheet, depth + 1);
+        if (isFormulaError(val)) return val;
+        const num = val === null || val === "" ? 0 : Number(val);
+        if (!Number.isFinite(num)) return "#VALUE!";
+        out += String(num);
+        cursor = call.end;
       }
-      if (["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT"].includes(fnName)) {
-        const { nums, error } = collectNumericArgs(args, sheet);
-        if (error) return error;
-        if (fnName === "COUNT") return nums.length;
-        if (nums.length === 0) return 0;
-        if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
-        if (fnName === "AVERAGE" || fnName === "AVG") return nums.reduce((a, b) => a + b, 0) / nums.length;
-        if (fnName === "MIN") return Math.min(...nums);
-        if (fnName === "MAX") return Math.max(...nums);
-      }
+      out += expr.slice(cursor);
+      exprWithFunctionsResolved = out;
     }
 
     // Single cell ref (optionally cross-sheet)
-    const singleRefMatch = expr.match(/^(?:(?:'[^']+'|[A-Za-z0-9_]+)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*$/);
+    const singleRefMatch = exprWithFunctionsResolved.match(/^(?:(?:'[^']+'|[A-Za-z0-9_]+)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*$/);
     if (singleRefMatch) {
-      const { sheet: refSheet, ref } = resolveSheetAndRef(expr, sheet);
+      const { sheet: refSheet, ref } = resolveSheetAndRef(exprWithFunctionsResolved, sheet);
       if (!refSheet) return "#REF!";
-      const value = evaluateCell(refSheet, ref);
+      const value = evaluateCell(refSheet, ref, depth + 1);
       return value === null ? 0 : value;
     }
 
     // Substitute nested cell references and evaluate arithmetic expression safely
     let refError = null;
-    const substituted = expr.replace(
+    const substituted = exprWithFunctionsResolved.replace(
       /(?:'[^']+'!|[A-Za-z0-9_]+!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*/g,
       (token) => {
         const { sheet: refSheet, ref } = resolveSheetAndRef(token, sheet);
@@ -393,8 +531,8 @@ function evaluateWorkbookFormulas(workbook) {
           refError = "#REF!";
           return "0";
         }
-        const val = evaluateCell(refSheet, ref);
-        if (val === "#CYCLE!" || val === "#REF!") {
+        const val = evaluateCell(refSheet, ref, depth + 1);
+        if (isFormulaError(val)) {
           refError = val;
           return "0";
         }
@@ -407,7 +545,7 @@ function evaluateWorkbookFormulas(workbook) {
       },
     );
     if (refError) return refError;
-    const result = parseArithmeticExpression(substituted);
+    const result = parseArithmeticExpression(substituted, MAX_FORMULA_DEPTH);
     return Number.isFinite(result) ? result : "#ERROR!";
   };
 
@@ -480,7 +618,7 @@ function createInitialDocumentState(artifactType, initialState = null) {
     const slides = Array.isArray(initialState?.slides) && initialState.slides.length > 0
       ? initialState.slides.map((s, idx) => ({
         id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : `slide-${idx + 1}`,
-        background: typeof s.background === "string" ? s.background : "#ffffff",
+        background: sanitizeCssBackground(s.background),
         elements: Array.isArray(s.elements) ? [...s.elements] : [],
         speakerNotes: typeof s.speakerNotes === "string" ? s.speakerNotes : "",
       }))
@@ -662,7 +800,7 @@ function applyPresentationOp(session, op, clock, actorId) {
       if (deck.slides.some((s) => s.id === id)) return { applied: false, reason: "duplicate_slide" };
       const slide = {
         id,
-        background: typeof op.background === "string" ? op.background : "#ffffff",
+        background: sanitizeCssBackground(op.background),
         elements: [],
         speakerNotes: typeof op.speakerNotes === "string" ? op.speakerNotes : "",
       };
@@ -706,7 +844,7 @@ function applyPresentationOp(session, op, clock, actorId) {
     case "slide.updateBackground": {
       const slide = findSlide(op.slideId);
       if (!slide) throw makeHostError("Target slide not found.", "ERR_SLIDE_NOT_FOUND");
-      slide.background = typeof op.background === "string" && op.background.trim() ? op.background.trim() : "#ffffff";
+      slide.background = sanitizeCssBackground(op.background);
       return { applied: true, slideId: slide.id };
     }
     case "element.upsert": {
@@ -913,6 +1051,11 @@ function buildPptxExportBuffer(session) {
   <p:cSld><p:spTree><p:sp><p:txBody><a:bodyPr/><a:p><a:r><a:t>${escapeXml(slide.speakerNotes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
 </p:notes>`;
       slideEntries.push({ name: `ppt/notesSlides/notesSlide${n}.xml`, data: Buffer.from(notesXml, "utf8") });
+      const slideRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>
+</Relationships>`;
+      slideEntries.push({ name: `ppt/slides/_rels/slide${n}.xml.rels`, data: Buffer.from(slideRelsXml, "utf8") });
     }
   });
 
@@ -961,7 +1104,7 @@ function buildPresentationHtmlExport(session) {
     const notes = slide.speakerNotes
       ? `<aside class="notes">${escapeHtml(slide.speakerNotes)}</aside>`
       : "";
-    return `<section class="slide" data-index="${idx}" style="background:${escapeHtml(slide.background)}"><h2>Slide ${idx + 1}</h2>${items}${notes}</section>`;
+    return `<section class="slide" data-index="${idx}" style="background:${escapeHtml(sanitizeCssBackground(slide.background))}"><h2>Slide ${idx + 1}</h2>${items}${notes}</section>`;
   }).join("\n");
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(session.title)}</title></head><body>${sections}</body></html>\n`;
 }
@@ -1136,51 +1279,71 @@ function createArtifactSessionHost({
       throw makeHostError(session.pauseReason, "ERR_WRITE_LIMIT_EXCEEDED");
     }
 
-    const appliedResults = [];
-    for (const op of ops) {
-      if (!op || typeof op !== "object" || typeof op.type !== "string") {
-        throw makeHostError("Each CRDT operation must be an object with a string type.", "ERR_INVALID_OP");
-      }
-      const incomingClock = Number.isInteger(op.clock)
-        ? op.clock
-        : (Number.isInteger(baseLamport) ? baseLamport : session.lamportClock + 1);
-      session.lamportClock = Math.max(session.lamportClock, incomingClock) + 1;
-      const effectiveClock = Number.isInteger(op.clock) ? op.clock : session.lamportClock;
-      const effectiveActor = typeof op.actorId === "string" && op.actorId.trim() ? op.actorId.trim() : String(actorId || "anonymous");
+    // W10DW8-01: Snapshot state & limits before mutating so any validation or byte-budget failure rolls back atomically.
+    const rollbackSnapshot = {
+      state: JSON.parse(JSON.stringify(session.state)),
+      annotations: JSON.parse(JSON.stringify(session.annotations)),
+      lamportClock: session.lamportClock,
+      limits: { ...session.limits },
+    };
+    const restoreSnapshot = () => {
+      session.state = rollbackSnapshot.state;
+      session.annotations = rollbackSnapshot.annotations;
+      session.lamportClock = rollbackSnapshot.lamportClock;
+      session.limits = rollbackSnapshot.limits;
+    };
 
-      const sharedRes = applySharedAnnotationOp(session, op, effectiveClock, effectiveActor);
-      let res;
-      if (sharedRes !== null) {
-        res = sharedRes;
-      } else if (session.artifactType === "spreadsheet") {
-        res = applySpreadsheetOp(session, op, effectiveClock, effectiveActor);
-      } else if (session.artifactType === "presentation") {
-        res = applyPresentationOp(session, op, effectiveClock, effectiveActor);
-      } else {
-        if (op.type === "block.upsert") {
-          const id = typeof op.id === "string" && op.id.trim() ? op.id.trim() : `blk-${crypto.randomBytes(4).toString("hex")}`;
-          const idx = session.state.blocks.findIndex((b) => b.id === id);
-          const nextBlock = { id, text: String(op.text ?? ""), kind: String(op.kind || "paragraph"), _clock: effectiveClock, _actor: effectiveActor };
-          if (idx >= 0) session.state.blocks[idx] = nextBlock;
-          else session.state.blocks.push(nextBlock);
-          res = { applied: true, blockId: id };
-        } else {
-          throw makeHostError(`Unsupported document op: ${op.type}`, "ERR_INVALID_OP");
+    const appliedResults = [];
+    try {
+      for (const op of ops) {
+        if (!op || typeof op !== "object" || typeof op.type !== "string") {
+          throw makeHostError("Each CRDT operation must be an object with a string type.", "ERR_INVALID_OP");
         }
+        const incomingClock = Number.isInteger(op.clock)
+          ? op.clock
+          : (Number.isInteger(baseLamport) ? baseLamport : session.lamportClock + 1);
+        session.lamportClock = Math.max(session.lamportClock, incomingClock) + 1;
+        const effectiveClock = Number.isInteger(op.clock) ? op.clock : session.lamportClock;
+        const effectiveActor = typeof op.actorId === "string" && op.actorId.trim() ? op.actorId.trim() : String(actorId || "anonymous");
+
+        const sharedRes = applySharedAnnotationOp(session, op, effectiveClock, effectiveActor);
+        let res;
+        if (sharedRes !== null) {
+          res = sharedRes;
+        } else if (session.artifactType === "spreadsheet") {
+          res = applySpreadsheetOp(session, op, effectiveClock, effectiveActor);
+        } else if (session.artifactType === "presentation") {
+          res = applyPresentationOp(session, op, effectiveClock, effectiveActor);
+        } else {
+          if (op.type === "block.upsert") {
+            const id = typeof op.id === "string" && op.id.trim() ? op.id.trim() : `blk-${crypto.randomBytes(4).toString("hex")}`;
+            const idx = session.state.blocks.findIndex((b) => b.id === id);
+            const nextBlock = { id, text: String(op.text ?? ""), kind: String(op.kind || "paragraph"), _clock: effectiveClock, _actor: effectiveActor };
+            if (idx >= 0) session.state.blocks[idx] = nextBlock;
+            else session.state.blocks.push(nextBlock);
+            res = { applied: true, blockId: id };
+          } else {
+            throw makeHostError(`Unsupported document op: ${op.type}`, "ERR_INVALID_OP");
+          }
+        }
+        appliedResults.push({ opType: op.type, clock: effectiveClock, actorId: effectiveActor, ...res });
       }
-      appliedResults.push({ opType: op.type, clock: effectiveClock, actorId: effectiveActor, ...res });
+    } catch (opErr) {
+      restoreSnapshot();
+      throw opErr;
     }
 
     const estimatedBytes = Buffer.byteLength(JSON.stringify(session.state), "utf8");
-    session.limits.opCount += ops.length;
-    session.limits.estimatedBytes = estimatedBytes;
     if (estimatedBytes > session.limits.maxBytes) {
+      restoreSnapshot();
       session.paused = true;
       session.pauseReason = `Session exceeded maximum byte budget (${session.limits.maxBytes} bytes).`;
       session.syncState = "paused";
       emitSessionEvent(session.sessionId, { event: "session.paused", reason: session.pauseReason, revision: session.revision });
       throw makeHostError(session.pauseReason, "ERR_WRITE_LIMIT_EXCEEDED");
     }
+    session.limits.opCount += ops.length;
+    session.limits.estimatedBytes = estimatedBytes;
 
     session.revision += 1;
     session.dirty = true;
@@ -1568,8 +1731,10 @@ module.exports = {
   createArtifactSessionHost,
   sendArtifactSessionRpc,
   evaluateWorkbookFormulas,
+  sanitizeCssBackground,
   SUPPORTED_ARTIFACT_TYPES,
   SUPPORTED_CHART_TYPES,
   DEFAULT_MAX_OPS,
   DEFAULT_MAX_BYTES,
+  MAX_FORMULA_DEPTH,
 };

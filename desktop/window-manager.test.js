@@ -421,4 +421,55 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   assert.equal("adminToken" in bootstrap, false, "IPC ensureHost must NEVER leak adminToken to renderer");
   assert.equal("mcpToken" in bootstrap, false, "IPC ensureHost must NEVER leak mcpToken to renderer");
   assert.equal("tokens" in bootstrap, false, "IPC ensureHost must NEVER leak full token bundle to renderer");
+
+  // W10DW8-02: Slideshow windows attach presentation-slideshow-preload.js, render via safe DOM script (no innerHTML),
+  // and closePresentationSlideshowsForOwner / closeAllPresentationSlideshows leave zero orphan windows.
+  const opened2 = wm.openPresentationSlideshowWindow({
+    sessionId: "deck-show-2",
+    title: "Owner Cleanup Deck",
+    slides: [{ id: "s1", background: "#111111", elements: [{ kind: "text", text: "Hello" }], speakerNotes: "Note 1" }],
+    withNotes: true,
+    ownerWindow: ownerWin,
+  });
+  assert.equal(opened2.stageWindowOpen, true);
+  const stageWin2 = createdWindows.at(-2);
+  const notesWin2 = createdWindows.at(-1);
+  assert.ok(stageWin2.options.webPreferences.preload.endsWith("presentation-slideshow-preload.js"));
+  assert.ok(notesWin2.options.webPreferences.preload.endsWith("presentation-slideshow-preload.js"));
+  const decodedHtml = decodeURIComponent(stageWin2.loadedUrls[0].split(",")[1]);
+  assert.ok(decodedHtml.includes("__MINICODE_SLIDESHOW__.onSlideshowState"));
+  assert.equal(decodedHtml.includes("innerHTML"), false, "slideshow renderer must never use innerHTML");
+  assert.equal(wm.closePresentationSlideshowsForOwner(ownerWin), 1);
+  assert.equal(stageWin2.isDestroyed(), true);
+  assert.equal(notesWin2.isDestroyed(), true);
+  assert.equal(wm.getPresentationSlideshowState("deck-show-2"), null);
+
+  // Verify presentation-slideshow-preload exposes only read-only onSlideshowState
+  let exposedSlideshowBridge = null;
+  const preloadListeners = new Map();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "presentation-slideshow-preload.js"), "utf8"), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_k, v) => { exposedSlideshowBridge = v; } },
+      ipcRenderer: {
+        on: (ch, fn) => preloadListeners.set(ch, fn),
+        removeListener: (ch) => preloadListeners.delete(ch),
+      },
+    }),
+  });
+  assert.deepEqual(Object.keys(exposedSlideshowBridge), ["onSlideshowState"]);
+  let seenSlide = null;
+  const unsub = exposedSlideshowBridge.onSlideshowState((st) => { seenSlide = st; });
+  preloadListeners.get("minicode:artifactSession:slideshowState")({}, { currentSlideIndex: 2 });
+  assert.equal(seenSlide.currentSlideIndex, 2);
+  unsub();
+  assert.equal(preloadListeners.size, 0);
+
+  // Verify main.js wires owner/quit slideshow cleanup & relay cancel and ipc-handlers does not double-sync slideshow
+  const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.ok(mainSrc.includes("closePresentationSlideshowsForOwner"));
+  assert.ok(mainSrc.includes("closeAllPresentationSlideshows"));
+  assert.ok(mainSrc.includes("cancelRelaysForWindow"));
+  const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  const applyOpsBlock = ipcSrc.match(/ipcMain\.handle\("minicode:artifactSession:applyOps"[\s\S]*?\}\)\);/)[0];
+  assert.equal(applyOpsBlock.includes("syncPresentationSlideshow"), false, "applyOps must not duplicate main.js slideshow sync");
 });

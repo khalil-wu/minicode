@@ -29,6 +29,7 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     "mini-quick-chat-preload.js",
     "pet-preload.js",
     "pet-window.js",
+    "presentation-slideshow-preload.js",
     "workspace-search-worker.js",
     "chat-search-worker.js",
     "thread-catalog-worker.js",

@@ -2766,13 +2766,7 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:artifactSession:applyOps", withMainSender("minicode:artifactSession:applyOps", (_event, payload = {}) => {
     const host = requireArtifactHost();
-    const res = host.applyOps({ ...payload, actorId: payload?.actorId || "viewer:renderer" });
-    if (res?.snapshot?.artifactType === "presentation" && typeof ctx.getPresentationSlideshowState === "function" && ctx.getPresentationSlideshowState(res.sessionId)) {
-      try {
-        ctx.syncPresentationSlideshow?.(res.sessionId, { slides: res.snapshot.state?.slides });
-      } catch { /* ignore slideshow sync errors */ }
-    }
-    return res;
+    return host.applyOps({ ...payload, actorId: payload?.actorId || "viewer:renderer" });
   }));
   ipcMain.handle("minicode:artifactSession:export", withMainSender("minicode:artifactSession:export", (_event, payload = {}) => {
     return requireArtifactHost().exportSession(payload);

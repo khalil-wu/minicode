@@ -751,7 +751,8 @@ function buildSlideshowWindowHtml(role, title) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
   const heading = role === "notes" ? `${safeTitle} — Presenter Notes` : safeTitle;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${heading}</title><style>body{margin:0;background:#111;color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;height:100vh}header{padding:12px 16px;border-bottom:1px solid #2b2b2b;font-size:13px;display:flex;justify-content:space-between}main{flex:1;padding:24px;overflow:auto;display:flex;flex-direction:column;gap:12px}pre{white-space:pre-wrap;font-family:inherit;font-size:16px;line-height:1.5;margin:0}</style></head><body><header><span id="slide-counter">Slide 1</span><span id="slide-timer">00:00</span></header><main><div id="slide-body"></div><pre id="slide-notes"></pre></main></body></html>`;
+  const isNotes = role === "notes";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;"><title>${heading}</title><style>body{margin:0;background:#111;color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;height:100vh}header{padding:12px 16px;border-bottom:1px solid #2b2b2b;font-size:13px;display:flex;justify-content:space-between}main{flex:1;padding:24px;overflow:auto;display:flex;flex-direction:column;gap:12px}.slide-stage{flex:1;border-radius:10px;padding:24px;display:flex;flex-direction:column;gap:12px;color:#111}.slide-el{font-size:20px;line-height:1.4}pre{white-space:pre-wrap;font-family:inherit;font-size:16px;line-height:1.5;margin:0;padding:12px;background:#1c1c1c;border-radius:8px;color:#e5e5e5}</style></head><body><header><span id="slide-counter">Slide 1</span><span id="slide-timer">00:00</span></header><main><div id="slide-body" class="slide-stage"></div><pre id="slide-notes"></pre></main><script>(function(){var IS_NOTES=${isNotes ? "true" : "false"};var SAFE_BG=/^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[a-zA-Z]{3,24}|(?:rgb|rgba|hsl|hsla)\\(\\s*[0-9.%\\s,/+-]+\\))$/;var fmt=function(ms){var s=Math.max(0,Math.floor((Number(ms)||0)/1000));var m=String(Math.floor(s/60)).padStart(2,"0");var r=String(s%60).padStart(2,"0");return m+":"+r;};var render=function(st){if(!st||typeof st!=="object")return;var counter=document.getElementById("slide-counter");var timer=document.getElementById("slide-timer");var body=document.getElementById("slide-body");var notes=document.getElementById("slide-notes");if(counter)counter.textContent="Slide "+((st.currentSlideIndex||0)+1)+" / "+(st.totalSlides||1);if(timer)timer.textContent=fmt(st.elapsedMs);if(body){body.textContent="";var bg=st.activeSlide&&typeof st.activeSlide.background==="string"&&SAFE_BG.test(st.activeSlide.background.trim())?st.activeSlide.background.trim():"#ffffff";body.style.background=bg;var els=Array.isArray(st.activeSlide&&st.activeSlide.elements)?st.activeSlide.elements:[];for(var i=0;i<els.length;i+=1){var el=els[i];var node=document.createElement("div");node.className="slide-el";node.textContent=String((el&&(el.text||el.title||el.alt||el.kind))||"");body.appendChild(node);}}if(notes){notes.style.display=IS_NOTES?"block":"none";notes.textContent=IS_NOTES?String(st.speakerNotes||""):"";}};if(window.__MINICODE_SLIDESHOW__&&typeof window.__MINICODE_SLIDESHOW__.onSlideshowState==="function"){window.__MINICODE_SLIDESHOW__.onSlideshowState(render);}})();</script></body></html>`;
 }
 
 function getAllDisplaysSafe() {
@@ -813,6 +814,25 @@ function closePresentationSlideshow(sessionId) {
   return { closed: true, sessionId: id };
 }
 
+function closePresentationSlideshowsForOwner(ownerWindow) {
+  if (!ownerWindow) return 0;
+  let closed = 0;
+  for (const [id, entry] of Array.from(presentationSlideshows.entries())) {
+    if (entry.ownerWindow === ownerWindow) {
+      if (closePresentationSlideshow(id).closed) closed += 1;
+    }
+  }
+  return closed;
+}
+
+function closeAllPresentationSlideshows() {
+  let closed = 0;
+  for (const id of Array.from(presentationSlideshows.keys())) {
+    if (closePresentationSlideshow(id).closed) closed += 1;
+  }
+  return closed;
+}
+
 function openPresentationSlideshowWindow({
   sessionId,
   title = "Presentation",
@@ -846,6 +866,7 @@ function openPresentationSlideshowWindow({
       show: true,
       backgroundColor: "#111111",
       webPreferences: {
+        preload: path.join(__dirname, "presentation-slideshow-preload.js"),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -918,6 +939,12 @@ function openPresentationSlideshowWindow({
   };
   stageWindow.on?.("closed", () => onWindowClosed("stage"));
   notesWindow?.on?.("closed", () => onWindowClosed("notes"));
+  stageWindow.webContents?.once?.("did-finish-load", () => {
+    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
+  });
+  notesWindow?.webContents?.once?.("did-finish-load", () => {
+    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
+  });
 
   return broadcastSlideshowState(entry, "opened");
 }
@@ -1010,6 +1037,8 @@ module.exports = {
   openPresentationSlideshowWindow,
   syncPresentationSlideshow,
   closePresentationSlideshow,
+  closePresentationSlideshowsForOwner,
+  closeAllPresentationSlideshows,
   getPresentationSlideshowState,
 
   // Frontend target

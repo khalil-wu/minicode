@@ -19,6 +19,9 @@ export const SERVER_VERSION = "1.0.0";
 export const PROTOCOL_VERSION = "2024-11-05";
 export const MAX_TEMPLATES = 100;
 export const MAX_TOTAL_DESCRIPTION_BYTES = 24 * 1024;
+export const MAX_STDIO_FRAME_BYTES = 8 * 1024 * 1024;
+export const MAX_STDIO_HEADER_BYTES = 16 * 1024;
+export const MAX_STDIO_BUFFER_BYTES = MAX_STDIO_FRAME_BYTES + MAX_STDIO_HEADER_BYTES;
 export const SUPPORTED_ARTIFACT_TYPES = Object.freeze(["document", "presentation", "spreadsheet"]);
 
 const ARTIFACT_TYPE_ALIASES = new Map([
@@ -184,16 +187,18 @@ export function discoverArtifactTemplates({
 
       let meta = {};
       let instructionsBody = "";
+      let verifiedSkillMdPath = null;
       const skillMdPath = path.join(skillReal, "SKILL.md");
       if (fs.existsSync(skillMdPath)) {
         try {
           const skillMdReal = fs.realpathSync(skillMdPath);
-          if (isPathInsideRoot(skillReal, skillMdReal)) {
+          if (isPathInsideRoot(skillReal, skillMdReal) && fs.statSync(skillMdReal).isFile()) {
+            verifiedSkillMdPath = skillMdReal;
             const parsed = parseSimpleFrontmatter(fs.readFileSync(skillMdReal, "utf8"));
             meta = parsed.meta;
             instructionsBody = parsed.body;
           }
-        } catch { /* ignore unreadable SKILL.md */ }
+        } catch { /* ignore unreadable or escaping SKILL.md */ }
       }
 
       const templateJsonPath = path.join(skillReal, "template.json");
@@ -260,7 +265,7 @@ export function discoverArtifactTemplates({
         extension: EXTENSION_BY_TYPE[artifactType],
         description,
         skillDirectory: skillReal,
-        skillMdPath: fs.existsSync(skillMdPath) ? skillMdPath : null,
+        skillMdPath: verifiedSkillMdPath,
         templateFile,
         rootDirectory: rootReal,
         instructionsPreview: truncateUtf8Bytes(instructionsBody, 2048).text,
@@ -427,9 +432,22 @@ export function createTemplatePickerHandlers({ roots = resolveDefaultTemplateRoo
             },
           };
         }
-        // Re-verify realpath containment at selection time
-        const realSkill = fs.realpathSync(selected.skillDirectory);
-        const realRoot = fs.realpathSync(selected.rootDirectory);
+        // Re-verify realpath containment at selection time (guarded against vanished/broken paths)
+        let realSkill;
+        let realRoot;
+        try {
+          realSkill = fs.realpathSync(selected.skillDirectory);
+          realRoot = fs.realpathSync(selected.rootDirectory);
+        } catch {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: `Artifact template directory is no longer accessible: ${rawId}` }],
+            },
+          };
+        }
         if (!isPathInsideRoot(realRoot, realSkill)) {
           return {
             jsonrpc: "2.0",
@@ -501,31 +519,102 @@ function startStdioServer() {
 
   process.stdin.on("data", (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
+    if (buffer.length > MAX_STDIO_BUFFER_BYTES) {
+      buffer = Buffer.alloc(0);
+      writeResponse({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: `Request frame exceeds maximum buffer budget (${MAX_STDIO_FRAME_BYTES} bytes).` },
+      });
+      return;
+    }
     while (buffer.length > 0) {
-      const asAscii = buffer.subarray(0, Math.min(buffer.length, 32)).toString("ascii");
-      if (/^Content-Length:/i.test(asAscii)) {
-        useContentLength = true;
-        const headerEnd = buffer.indexOf("\r\n\r\n");
-        if (headerEnd === -1) return;
-        const headerStr = buffer.subarray(0, headerEnd).toString("ascii");
-        const lenMatch = headerStr.match(/Content-Length:\s*(\d+)/i);
-        if (!lenMatch) {
-          buffer = buffer.subarray(headerEnd + 4);
+      // Skip leading CR/LF/whitespace between frames
+      let trimStart = 0;
+      while (trimStart < buffer.length && (buffer[trimStart] === 0x0d || buffer[trimStart] === 0x0a || buffer[trimStart] === 0x20 || buffer[trimStart] === 0x09)) {
+        trimStart += 1;
+      }
+      if (trimStart > 0) {
+        buffer = buffer.subarray(trimStart);
+        if (buffer.length === 0) return;
+      }
+
+      // NDJSON framing when message starts with '{'
+      if (buffer[0] === 0x7b) {
+        const nl = buffer.indexOf(0x0a);
+        if (nl === -1) return;
+        if (nl > MAX_STDIO_FRAME_BYTES) {
+          buffer = buffer.subarray(nl + 1);
+          writeResponse({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: `NDJSON frame exceeds maximum size (${MAX_STDIO_FRAME_BYTES} bytes).` },
+          });
           continue;
         }
-        const contentLen = Number.parseInt(lenMatch[1], 10);
+        const line = buffer.subarray(0, nl).toString("utf8");
+        buffer = buffer.subarray(nl + 1);
+        dispatchRawJson(line);
+        continue;
+      }
+
+      // Standard MCP / LSP header-framed message (supports multi-header order like Content-Type before Content-Length)
+      const probe = buffer.subarray(0, Math.min(buffer.length, 64)).toString("ascii");
+      if (/^[A-Za-z0-9-]+\s*:/.test(probe)) {
+        useContentLength = true;
+        const headerEnd = buffer.indexOf("\r\n\r\n");
+        if (headerEnd === -1) {
+          if (buffer.length > MAX_STDIO_HEADER_BYTES) {
+            buffer = Buffer.alloc(0);
+            writeResponse({
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32600, message: "MCP frame headers exceed maximum allowed length." },
+            });
+          }
+          return;
+        }
+        if (headerEnd > MAX_STDIO_HEADER_BYTES) {
+          buffer = Buffer.alloc(0);
+          writeResponse({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "MCP frame headers exceed maximum allowed length." },
+          });
+          return;
+        }
+        const headerStr = buffer.subarray(0, headerEnd).toString("ascii");
+        let contentLen = null;
+        for (const headerLine of headerStr.split("\r\n")) {
+          const match = headerLine.match(/^Content-Length\s*:\s*(\d+)\s*$/i);
+          if (match) {
+            contentLen = Number.parseInt(match[1], 10);
+            break;
+          }
+        }
+        if (!Number.isInteger(contentLen) || contentLen < 0 || contentLen > MAX_STDIO_FRAME_BYTES) {
+          buffer = Buffer.alloc(0);
+          writeResponse({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: `Invalid or oversized Content-Length header (${String(contentLen)}).` },
+          });
+          return;
+        }
         const frameEnd = headerEnd + 4 + contentLen;
         if (buffer.length < frameEnd) return;
         const bodyText = buffer.subarray(headerEnd + 4, frameEnd).toString("utf8");
         buffer = buffer.subarray(frameEnd);
         dispatchRawJson(bodyText);
-      } else {
-        const nl = buffer.indexOf(0x0a);
-        if (nl === -1) return;
-        const line = buffer.subarray(0, nl).toString("utf8");
-        buffer = buffer.subarray(nl + 1);
-        dispatchRawJson(line);
+        continue;
       }
+
+      // Fallback line-delimited invalid input -> emit parse error instead of spinning
+      const nl = buffer.indexOf(0x0a);
+      if (nl === -1) return;
+      const badLine = buffer.subarray(0, nl).toString("utf8");
+      buffer = buffer.subarray(nl + 1);
+      dispatchRawJson(badLine);
     }
   });
 }

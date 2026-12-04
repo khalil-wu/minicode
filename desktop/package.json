@@ -180,6 +180,7 @@
       "native-browser-proxy.js",
       "artifact-session-host.js",
       "artifact-template-picker-mcp.mjs",
+      "presentation-slideshow-preload.js",
       "codex-app-pipe.js",
       "native-execpolicy.js",
       "platform-resilience.js",

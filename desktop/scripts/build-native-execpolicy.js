@@ -60,7 +60,7 @@ function resolveBuildPlan(options = {}, { desktopDir = path.resolve(__dirname, "
   }
   const outputDirectory = options.outputDir
     ? path.resolve(options.outputDir)
-    : path.join(desktopDir, "execpolicy-runtime", spec.archTriple);
+    : path.resolve(desktopDir, "..", "backend", "permissions", "resources", "execpolicy", spec.rustTarget);
   const cargoPath = options.cargo
     ? path.resolve(options.cargo)
     : path.join(os.homedir(), ".cargo", "bin", process.platform === "win32" ? "cargo.exe" : "cargo");

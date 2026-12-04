@@ -1321,32 +1321,102 @@ test("NAT-03: native-execpolicy resolves 6 platform/arch triples, degrades grace
   assert.equal(typeof decoded, "string");
   assert.ok(decoded.length > 0);
 
-  // Timeout degrades safely instead of hanging forever
+  // W10DW8-07: Timeout escalates SIGTERM -> SIGKILL cleanly; external SIGTERM is classified as process-signal (not timeout);
+  // exit code 1 with structured JSON error is classified as policy-error (fallback: false).
+  const { EventEmitter } = require("node:events");
+  const makeMockSpawn = (behavior) => () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = { on() {}, end() { behavior(child); } };
+    child.signals = [];
+    child.kill = (sig) => { child.signals.push(sig); };
+    return child;
+  };
+
+  let timeoutChild;
   const timeoutRt = createNativeExecPolicyRuntime({
     platform: "darwin",
     arch: "x64",
     desktopDir: emptyRoot,
     env: {},
-    execFileImpl: (_bin, _args, _opts, cb) => {
-      const err = Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" });
-      queueMicrotask(() => cb(err, Buffer.alloc(0), gbkBytes));
-      return { stdin: { on() {}, end() {} } };
+    killGraceMs: 25,
+    spawnImpl: (bin, args, opts) => {
+      timeoutChild = makeMockSpawn((c) => {
+        c.stderr.emit("data", gbkBytes);
+        // Never exits on SIGTERM; wait for SIGKILL escalation
+      })(bin, args, opts);
+      return timeoutChild;
     },
   });
-  const timeoutRes = await timeoutRt.invoke({ operation: "inspect" }, { timeoutMs: 200 });
+  const timeoutRes = await timeoutRt.invoke({ operation: "inspect" }, { timeoutMs: 50 });
   assert.equal(timeoutRes.ok, false);
   assert.equal(timeoutRes.fallback, true);
   assert.equal(timeoutRes.fallbackReason, "timeout");
+  assert.deepEqual(timeoutChild.signals, ["SIGTERM", "SIGKILL"]);
 
-  // 5) build-native-execpolicy.js supports --target & MINICODE_EXECPOLICY_TARGET cross-compilation plans
+  const externalSignalRt = createNativeExecPolicyRuntime({
+    platform: "darwin",
+    arch: "x64",
+    desktopDir: emptyRoot,
+    env: {},
+    spawnImpl: makeMockSpawn((c) => {
+      queueMicrotask(() => c.emit("close", null, "SIGTERM"));
+    }),
+  });
+  const sigRes = await externalSignalRt.invoke({ operation: "inspect" }, { timeoutMs: 2000 });
+  assert.equal(sigRes.fallback, false);
+  assert.equal(sigRes.fallbackReason, "process-signal");
+  assert.equal(sigRes.signal, "SIGTERM");
+
+  const policyErrRt = createNativeExecPolicyRuntime({
+    platform: "darwin",
+    arch: "x64",
+    desktopDir: emptyRoot,
+    env: {},
+    spawnImpl: makeMockSpawn((c) => {
+      queueMicrotask(() => {
+        c.stdout.emit("data", Buffer.from(JSON.stringify({ ok: false, error: { code: "parse_error", message: "invalid Starlark" } })));
+        c.emit("close", 1, null);
+      });
+    }),
+  });
+  const policyErrRes = await policyErrRt.invoke({ operation: "inspect" });
+  assert.equal(policyErrRes.ok, false);
+  assert.equal(policyErrRes.fallback, false);
+  assert.equal(policyErrRes.fallbackReason, "policy-error");
+  assert.equal(policyErrRes.exitCode, 1);
+  assert.equal(policyErrRes.policyError.message, "invalid Starlark");
+
+  // 5) W10DW8-06: build-native-execpolicy.js aligns default output with backend/permissions/resources/execpolicy/<rustTarget>
   const cliPlan = resolveBuildPlan(parseCliArgs(["--target", "linux-arm64", "--dry-run"], {}), { desktopDir: emptyRoot });
   assert.equal(cliPlan.archTriple, "linux-arm64");
   assert.equal(cliPlan.rustTarget, "aarch64-unknown-linux-gnu");
-  assert.equal(cliPlan.outputDirectory, path.join(emptyRoot, "execpolicy-runtime", "linux-arm64"));
+  assert.equal(
+    cliPlan.outputDirectory,
+    path.resolve(emptyRoot, "..", "backend", "permissions", "resources", "execpolicy", "aarch64-unknown-linux-gnu"),
+  );
 
   const envPlan = resolveBuildPlan(parseCliArgs(["--dry-run"], { MINICODE_EXECPOLICY_TARGET: "x86_64-pc-windows-msvc" }), { desktopDir: emptyRoot });
   assert.equal(envPlan.archTriple, "win32-x64");
   assert.equal(envPlan.binaryName, "minicode-execpolicy.exe");
+
+  // Real repo discovery: darwin-arm64 and win32-x64 MUST find the actual staged backend/permissions/resources/execpolicy binaries
+  const realMacProbe = resolveExecPolicyBinary({ platform: "darwin", arch: "arm64", desktopDir: __dirname, env: {} });
+  assert.equal(realMacProbe.available, true, "real repo darwin-arm64 execpolicy binary must be discovered");
+  assert.ok(realMacProbe.binaryPath.endsWith(path.join("backend", "permissions", "resources", "execpolicy", "aarch64-apple-darwin", "minicode-execpolicy")));
+  assert.equal(realMacProbe.binaryDir, path.dirname(realMacProbe.binaryPath));
+
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    const realRt = createNativeExecPolicyRuntime({ desktopDir: __dirname, env: {} });
+    const identityRes = await realRt.invoke({ operation: "identity" });
+    assert.equal(identityRes.ok, true);
+    assert.equal(identityRes.result.identity, "minicode-execpolicy");
+  }
+
+  // Verify main.js injects MINICODE_EXECPOLICY_DIR for backend/permissions/native_execpolicy.py
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.ok(mainSource.includes("MINICODE_EXECPOLICY_DIR"));
 
   // 6) verify-release-before-pack inspects multi-arch packaging status without crashing
   const packStatus = inspectExecPolicyPackagingStatus({ platform: "darwin", arch: "universal", desktopDir: emptyRoot });
