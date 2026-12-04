@@ -144,6 +144,14 @@ export function validatePluginContentSize(
   return { ok: true, bytes };
 }
 
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 export function parsePluginEditorRoute(pathname: string, hash = ""): PluginEditorTarget | null {
   const candidates = [
     pathname.replace(/\/+$/, ""),
@@ -152,11 +160,15 @@ export function parsePluginEditorRoute(pathname: string, hash = ""): PluginEdito
   for (const candidate of candidates) {
     const editMatch = candidate.match(/^\/plugins\/([^/]+)\/edit$/i);
     if (editMatch) {
-      return { pluginId: decodeURIComponent(editMatch[1]), mode: "edit" };
+      const pluginId = safeDecodeURIComponent(editMatch[1]);
+      if (!pluginId) return null;
+      return { pluginId, mode: "edit" };
     }
     const manageMatch = candidate.match(/^\/skills\/manage\/plugins\/([^/]+)$/i);
     if (manageMatch) {
-      return { pluginId: decodeURIComponent(manageMatch[1]), mode: "manage" };
+      const pluginId = safeDecodeURIComponent(manageMatch[1]);
+      if (!pluginId) return null;
+      return { pluginId, mode: "manage" };
     }
   }
   return null;
@@ -182,6 +194,13 @@ export function openPluginEditor(target: Omit<PluginEditorTarget, "mode"> & { mo
 }
 
 export function closePluginEditor(): void {
+  if (typeof window !== "undefined" && parsePluginEditorRoute(window.location.pathname, window.location.hash)) {
+    try {
+      window.history.replaceState(null, "", "/");
+    } catch {
+      // Ignore history API restrictions in non-standard environments.
+    }
+  }
   if (!currentTarget) return;
   currentTarget = null;
   notify();

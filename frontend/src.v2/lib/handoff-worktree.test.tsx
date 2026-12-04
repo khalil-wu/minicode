@@ -124,11 +124,21 @@ it("keeps dirty return-local on the existing stash and confirmation chain withou
 });
 
 it("releases the owner after an execution error so retry starts a fresh real preflight", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const { operation } = await start();
   await openConfirmation();
   fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
   await waitFor(() => expect(commands).toHaveLength(2));
-  await act(async () => { answer(commands[1], { recovery_required: false }, "index locked", "error"); await operation; });
+  await act(async () => { answer(commands[1], { recovery_required: false }, "index locked", "error"); });
+  // W10FW8-05: Modal stays open on failure so error timeline, recovery note, and Copy button remain usable.
+  expect(screen.getByTestId("thread-handoff-modal")).toBeTruthy();
+  expect(screen.getByTestId("handoff-step-timeline")).toBeTruthy();
+  expect(screen.getByText("index locked")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "复制错误详情" }));
+  expect(writeText).toHaveBeenCalledWith("index locked");
+  fireEvent.click(screen.getAllByRole("button", { name: "关闭" }).at(-1)!);
+  await act(async () => { await operation; });
   expect(pushToast).toHaveBeenCalledExactlyOnceWith("index locked", "error", 6000);
   const retry = await start();
   expect(commands).toHaveLength(3);
@@ -211,4 +221,61 @@ it("W11UI-20: renders multi-step execution timeline and supports continuing hand
   });
   expect(pushToast).toHaveBeenCalledWith("后台移交已完成", "success", 5000);
   clearBackgroundHandoffTask("owner-bg");
+});
+
+it("W10FW8-03 + W10FW8-04: blocks reuse-worktree even when managed list is empty and keeps new-worktree branch read-only unless backend supports custom branch", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ worktrees: [] })));
+  try {
+    const { operation } = await start("owner-guard", "worktree");
+    await act(async () => answer(commands[0], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-new",
+      dirty_action: "block",
+      reuse_branch: false,
+      destination: { branch: "codex/auto-generated" },
+    }));
+    expect(await screen.findByTestId("thread-handoff-modal")).toBeTruthy();
+
+    // W10FW8-04: default new-worktree shows read-only backend-assigned branch, never a deceptive editable input
+    expect(screen.getByTestId("handoff-readonly-branch").textContent).toBe("codex/auto-generated");
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    // W10FW8-03: switching to reuse-worktree disables Move button even when managed worktrees list is empty
+    fireEvent.click(screen.getByRole("radio", { name: /复用已有 Worktree/ }));
+    const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+    expect(moveBtn.disabled).toBe(true);
+    fireEvent.click(moveBtn);
+    expect(commands).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await act(async () => { await operation; });
+
+    // W10FW8-04: when backend explicitly advertises supports_custom_branch, custom branch input edits and forwards branch_name
+    const customRun = await start("owner-custom", "worktree");
+    await act(async () => answer(commands[1], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-custom",
+      dirty_action: "block",
+      reuse_branch: false,
+      supports_custom_branch: true,
+      destination: { branch: "codex/default-branch" },
+    }));
+    const branchInput = await screen.findByLabelText("目标分支名");
+    fireEvent.change(branchInput, { target: { value: "codex/my-branch" } });
+    fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({
+      type: "conversation.worktree.handoff.execute",
+      fingerprint: "fp-custom",
+      branch_name: "codex/my-branch",
+    });
+    await act(async () => {
+      answer(commands[2], { completed: true }, "done");
+      await customRun.operation;
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

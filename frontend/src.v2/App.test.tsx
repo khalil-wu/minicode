@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { closeCodeReview, getCodeReviewRoute } from "./lib/code-review-navigation";
+import { closePluginEditor, getPluginEditorRoute } from "./lib/plugin-editor-navigation";
 
 const lifecycle = vi.hoisted(() => ({ close: vi.fn(), failSettings: false, failQuickOpen: false, pendingSettings: null as Promise<void> | null }));
 vi.mock("./hooks/useWebSocket", () => ({ useWebSocketConnection: () => {} }));
@@ -29,6 +31,8 @@ vi.mock("./overlays/AgentEditor", () => ({ AgentEditor: () => {
   return <textarea aria-label="agent draft" value={draft} onChange={(event) => setDraft(event.target.value)} />;
 } }));
 vi.mock("./overlays/CommandPalette", () => ({ CommandPalette: () => <main>Command palette page</main> }));
+vi.mock("./overlays/CodeReviewPage", () => ({ CodeReviewPage: () => <main>Code review route</main> }));
+vi.mock("./overlays/PluginEditorPage", () => ({ PluginEditorPage: () => <main>Plugin editor route</main> }));
 vi.mock("./shell/WorkbenchShell", () => ({ WorkbenchShell: () => {
   const [draft, setDraft] = useState("");
   const draftRef = useRef<HTMLTextAreaElement>(null);
@@ -203,4 +207,34 @@ it("retains visited settings and Agent drafts through closing and another overla
   act(() => useAppStore.setState({ settingsOpen: false, agentEditorOpen: true }));
   expect(screen.getByRole("textbox", { name: "agent draft" })).toBe(agent);
   expect((agent as HTMLTextAreaElement).value).toBe("unfinished agent");
+});
+
+it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigates back to / and ignores malformed percent URLs", async () => {
+  window.history.replaceState(null, "", "/code-review");
+  render(<App />);
+  expect(await screen.findByText("Code review route")).toBeTruthy();
+  expect(getCodeReviewRoute().open).toBe(true);
+
+  act(() => {
+    window.history.replaceState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(getCodeReviewRoute().open).toBe(false);
+  expect(screen.queryByText("Code review route")).toBeNull();
+
+  act(() => {
+    window.history.replaceState(null, "", "/plugins/demo%40local/edit");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(await screen.findByText("Plugin editor route")).toBeTruthy();
+  expect(getPluginEditorRoute()?.pluginId).toBe("demo@local");
+
+  act(() => {
+    window.history.replaceState(null, "", "/plugins/%E0%A4%A/edit");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(getPluginEditorRoute()).toBeNull();
+  closeCodeReview();
+  closePluginEditor();
+  window.history.replaceState(null, "", "/");
 });

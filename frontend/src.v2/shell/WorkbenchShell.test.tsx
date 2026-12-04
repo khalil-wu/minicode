@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect } from "react";
 import type { CodeMainChatVisibility } from "./code-main-chat";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {
@@ -969,6 +970,52 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(pinButton.getAttribute("aria-pressed")).toBe("true");
     await act(async () => { fireEvent.click(screen.getByTestId("popout-return-to-main")); await Promise.resolve(); });
     expect(returnToMain).toHaveBeenCalledWith({ conversationId: "conv-pop" });
+  });
+
+  it("W10FW8-01: recognizes detached conversation windows created via detachTarget without popout flag and hides duplicate popout button", async () => {
+    const setAlwaysOnTop = vi.fn(async (flag: boolean) => flag);
+    const returnToMain = vi.fn(async () => true);
+    const detachTarget = vi.fn(async () => ({ windowOwnerId: "window-2", windowInstanceId: "win-2" }));
+    useAppStore.setState({
+      conversationId: "conv-detached",
+      workingDirectory: "/repo/minicode",
+      conversations: [{ id: "conv-detached", title: "Detached Chat", workspaceRoot: "/repo/minicode" }],
+      settingsOpen: false,
+    });
+    nativeDesktop = {
+      platformInfo: { isDesktop: true, platform: "darwin" },
+      windowControls: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1, isAlwaysOnTop: false })),
+        onStateChanged: () => () => {},
+        setTitle: vi.fn(async (t: string) => t),
+        setAlwaysOnTop,
+        returnToMain,
+        detachTarget,
+      },
+    };
+    runtimeState = {
+      runtimeToken: "test-token",
+      windowOwnerId: "window-2",
+      initialNavigation: { conversationId: "conv-detached", detached: true, detachedKind: "conversation" },
+    };
+    render(
+      <HeaderBar leftPanelAvailable={false} leftPanelOpen={false} rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />,
+    );
+    expect(screen.queryByTestId("header-popout-conversation")).toBeNull();
+    expect(screen.getByTestId("popout-always-on-top")).toBeTruthy();
+    expect(screen.getByTestId("popout-return-to-main")).toBeTruthy();
+  });
+
+  it("W10FW8-02: falls back to real favicon.svg instead of nonexistent apps/minicode.svg", () => {
+    const { container } = render(<FileOpenTargetIcon target={{ id: "minicode", label: "MiniCode" }} />);
+    const img = container.querySelector("img");
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute("src")).toMatch(/favicon\.svg$/);
+    expect(img?.getAttribute("src")).not.toContain("apps/minicode.svg");
   });
 
 });

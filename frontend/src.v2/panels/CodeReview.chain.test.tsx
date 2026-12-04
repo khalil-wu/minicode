@@ -9,8 +9,11 @@ import { hydrateMessages } from "../chat/transcriptHydration";
 import { DiffPanel } from "./DiffPanel";
 import type { PreparedCodeReview } from "../protocol/code-review-types";
 import {
+  closeCodeReview,
   evaluatePullRequestMergeEligibility,
   formatCheckElapsed,
+  isSafeHttpUrl,
+  openCodeReview,
   parseCodeReviewRoute,
   parsePullRequestUrl,
 } from "../lib/code-review-navigation";
@@ -211,5 +214,61 @@ it("W8FE1-01 + W11SET-02: runs standalone CodeReviewPage workflow (CI Fix/Fix al
   const reviewModal = await screen.findByTestId("pr-submit-review-modal");
   expect(reviewModal.textContent).toContain("1 条待提交");
 
+  vi.unstubAllGlobals();
+});
+
+it("W10FW8-08 + W10FW8-09: blocks non-HTTP(S) protocol injection in PR URLs & external open, and safely rejects malformed percent routes", async () => {
+  // W10FW8-09: protocol allowlist rejects javascript:, file:, data:, vbscript:
+  expect(isSafeHttpUrl("https://github.com/org/repo/pull/1")).toBe(true);
+  expect(isSafeHttpUrl("http://gitlab.local/org/repo/-/merge_requests/2")).toBe(true);
+  expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+  expect(isSafeHttpUrl("file:///etc/passwd")).toBe(false);
+  expect(isSafeHttpUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+  expect(parsePullRequestUrl("javascript:/org/repo/pull/123")).toBeNull();
+  expect(parsePullRequestUrl("file:///org/repo/pull/123")).toBeNull();
+  expect(parsePullRequestUrl("data:text/plain,/org/repo/pull/123")).toBeNull();
+
+  // W10FW8-08: malformed percent-encoding returns null without throwing URIError
+  expect(() => parseCodeReviewRoute("/pull-requests/github.com/%E0%A4%A/repo/1")).not.toThrow();
+  expect(parseCodeReviewRoute("/pull-requests/github.com/%E0%A4%A/repo/1")).toBeNull();
+  expect(() => parsePullRequestUrl("https://github.com/%E0%A4%A/repo/pull/1")).not.toThrow();
+  expect(parsePullRequestUrl("https://github.com/%E0%A4%A/repo/pull/1")).toBeNull();
+
+  // W10FW8-08: closeCodeReview restores clean "/" URL when currently on /code-review
+  window.history.replaceState(null, "", "/code-review");
+  openCodeReview();
+  closeCodeReview();
+  expect(window.location.pathname).toBe("/");
+
+  // W10FW8-09: clicking malicious javascript: detailsUrl in CodeReviewPage never calls window.open
+  const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+  const evilPr = {
+    number: 99,
+    title: "Untrusted Check URL",
+    state: "OPEN",
+    headRefName: "feat/xss",
+    baseRefName: "main",
+    url: "javascript:alert(1)",
+    statusCheckRollup: [{ name: "evil-check", conclusion: "FAILURE", detailsUrl: "javascript:alert(2)" }],
+    files: [],
+    comments: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/workspace/github/prs") return Response.json({ items: [evilPr] });
+    if (url.pathname === "/api/workspace/github/prs/99") return Response.json(evilPr);
+    return Response.json({});
+  }));
+  useAppStore.setState({ workingDirectory: "/workspace/repo" });
+  render(
+    <LanguageProvider locale="zh-CN">
+      <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: 99 }} />
+    </LanguageProvider>,
+  );
+  expect(await screen.findByTestId("pr-side-panel")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "打开检查日志" }));
+  fireEvent.click(screen.getByRole("button", { name: "在浏览器中打开" }));
+  expect(openSpy).not.toHaveBeenCalled();
+  openSpy.mockRestore();
   vi.unstubAllGlobals();
 });

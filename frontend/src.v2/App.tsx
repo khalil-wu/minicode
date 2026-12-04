@@ -15,8 +15,8 @@ import { TipProvider } from "./components/Tooltip";
 import { AppshotsBridge } from "./desktop/AppshotsBridge";
 import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotlight-store";
 import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
-import { openPluginEditor, parsePluginEditorRoute, usePluginEditorRoute } from "./lib/plugin-editor-navigation";
-import { openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
+import { closePluginEditor, openPluginEditor, parsePluginEditorRoute, usePluginEditorRoute } from "./lib/plugin-editor-navigation";
+import { closeCodeReview, openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
 import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
@@ -124,19 +124,22 @@ const AppContent = () => {
     const syncLocationRoute = () => {
       const path = window.location.pathname.replace(/\/+$/, "").toLowerCase();
       const hash = window.location.hash.replace(/^#/, "").replace(/\/+$/, "").toLowerCase();
+      const pluginTarget = parsePluginEditorRoute(window.location.pathname, window.location.hash);
+      const reviewTarget = parseCodeReviewRoute(window.location.pathname, window.location.hash);
+
+      if (pluginTarget) {
+        openPluginEditor(pluginTarget);
+      } else {
+        closePluginEditor();
+      }
+      if (reviewTarget) {
+        openCodeReview({ prRef: reviewTarget.prRef, initialNumber: reviewTarget.initialNumber });
+      } else {
+        closeCodeReview();
+      }
       if (path === "/settings/gateways" || hash === "/settings/gateways") {
         publishSettingsDeepLink({ section: "general", subpath: "gateways" });
         openSettings("general");
-        return;
-      }
-      const pluginTarget = parsePluginEditorRoute(window.location.pathname, window.location.hash);
-      if (pluginTarget) {
-        openPluginEditor(pluginTarget);
-        return;
-      }
-      const reviewTarget = parseCodeReviewRoute(window.location.pathname, window.location.hash);
-      if (reviewTarget) {
-        openCodeReview({ prRef: reviewTarget.prRef, initialNumber: reviewTarget.initialNumber });
       }
     };
     syncLocationRoute();

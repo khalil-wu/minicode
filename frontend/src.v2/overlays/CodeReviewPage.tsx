@@ -20,6 +20,7 @@ import { desktop, isDesktop, openExternal } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import {
   closeCodeReview,
+  isSafeHttpUrl,
   parsePullRequestUrl,
   readViewedFiles,
   writeViewedFiles,
@@ -276,6 +277,16 @@ export function CodeReviewPage({
 
   const handleOpenExternalUrl = (url: string) => {
     if (!url) return;
+    if (!isSafeHttpUrl(url)) {
+      pushToast(
+        isEn
+          ? "Blocked unsafe external URL (only http:// and https:// links are allowed)."
+          : "已拦截不安全的外部链接（仅允许打开 http:// 或 https:// 协议链接）。",
+        "error",
+        4000,
+      );
+      return;
+    }
     if (isDesktop() && desktop()?.openExternal) {
       void openExternal(url);
       return;

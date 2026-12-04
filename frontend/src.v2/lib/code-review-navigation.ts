@@ -41,20 +41,45 @@ export interface PullRequestMergeEligibility {
   reasons: PullRequestMergeBlockReason[];
 }
 
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+export function isSafeHttpUrl(raw: string | null | undefined): boolean {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function parsePullRequestUrl(raw: string): PullRequestRouteRef | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) {
+      return null;
+    }
     const host = parsed.host.toLowerCase();
     // GitHub: /:owner/:repo/pull/:number
     const gh = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/i);
     if (gh) {
+      const owner = safeDecodeURIComponent(gh[1]);
+      const repo = safeDecodeURIComponent(gh[2]);
+      if (!owner || !repo) return null;
       return {
         provider: "github",
         host,
-        owner: decodeURIComponent(gh[1]),
-        repo: decodeURIComponent(gh[2]),
+        owner,
+        repo,
         number: Number(gh[3]),
         url: trimmed,
       };
@@ -62,11 +87,14 @@ export function parsePullRequestUrl(raw: string): PullRequestRouteRef | null {
     // GitLab: /:group(/:subgroup...)/:repo/-/merge_requests/:number
     const gl = parsed.pathname.match(/^\/(.+)\/([^/]+)\/-\/merge_requests\/(\d+)(?:\/|$)/i);
     if (gl) {
+      const owner = safeDecodeURIComponent(gl[1]);
+      const repo = safeDecodeURIComponent(gl[2]);
+      if (!owner || !repo) return null;
       return {
         provider: "gitlab",
         host,
-        owner: decodeURIComponent(gl[1]),
-        repo: decodeURIComponent(gl[2]),
+        owner,
+        repo,
         number: Number(gl[3]),
         url: trimmed,
       };
@@ -88,7 +116,11 @@ export function parseCodeReviewRoute(pathname: string, hash = ""): CodeReviewRou
     }
     const detail = candidate.match(/^\/pull-requests\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/i);
     if (detail) {
-      const host = decodeURIComponent(detail[1]).toLowerCase();
+      const decodedHost = safeDecodeURIComponent(detail[1]);
+      const owner = safeDecodeURIComponent(detail[2]);
+      const repo = safeDecodeURIComponent(detail[3]);
+      if (!decodedHost || !owner || !repo) return null;
+      const host = decodedHost.toLowerCase();
       const provider: CodeReviewProvider = host.includes("gitlab") ? "gitlab" : "github";
       return {
         open: true,
@@ -96,8 +128,8 @@ export function parseCodeReviewRoute(pathname: string, hash = ""): CodeReviewRou
         prRef: {
           provider,
           host,
-          owner: decodeURIComponent(detail[2]),
-          repo: decodeURIComponent(detail[3]),
+          owner,
+          repo,
           number: Number(detail[4]),
         },
         initialNumber: Number(detail[4]),
@@ -292,6 +324,13 @@ export function openCodeReview(options?: {
 }
 
 export function closeCodeReview(): void {
+  if (typeof window !== "undefined" && parseCodeReviewRoute(window.location.pathname, window.location.hash)) {
+    try {
+      window.history.replaceState(null, "", "/");
+    } catch {
+      // Ignore history API restrictions in non-standard environments.
+    }
+  }
   if (!routeState.open) return;
   routeState = { open: false, view: "workspace", prRef: null, initialNumber: null };
   notify();

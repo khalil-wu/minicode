@@ -56,7 +56,7 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
         message: response.message,
       };
     },
-    onExecute: async ({ target: nextTarget, fingerprint, dirtyAction, localBranch, reuseBranch }) => {
+    onExecute: async ({ target: nextTarget, fingerprint, dirtyAction, localBranch, reuseBranch, branchName }) => {
       executeRef.current = (async () => {
         const completed = await request({
           type: "conversation.worktree.handoff.execute",
@@ -65,7 +65,8 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
           fingerprint,
           dirty_action: dirtyAction,
           ...(reuseBranch && localBranch ? { local_branch: localBranch } : {}),
-        });
+          ...(branchName ? { branch_name: branchName } : {}),
+        } as ClientCommand);
         const ok = Boolean(completed.data?.completed && completed.level !== "warning");
         const message = completed.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成");
         return {

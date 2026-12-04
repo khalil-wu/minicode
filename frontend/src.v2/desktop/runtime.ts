@@ -1456,7 +1456,7 @@ declare global {
       windowOwnerId?: string;
       windowInstanceId?: string;
       windowBindingToken?: string;
-      initialNavigation?: { conversationId: string | null; popout?: boolean; workspaceRoot?: string; restoreLastConversation?: boolean;
+      initialNavigation?: { conversationId: string | null; popout?: boolean; detached?: boolean; detachedKind?: string; workspaceRoot?: string; restoreLastConversation?: boolean;
         settingsTarget?: InitialSettingsTarget } | null;
       apiBaseUrl?: string;
       wsBaseUrl?: string;

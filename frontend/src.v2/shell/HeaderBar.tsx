@@ -159,9 +159,11 @@ export const HeaderBar = ({
     return unsubscribe;
   }, []);
   const windowMaximized = windowState.isMaximized;
+  const initialNav = runtime()?.initialNavigation;
   const isPopout = Boolean(
     runtime()?.windowOwnerId === "popout"
-    || runtime()?.initialNavigation?.popout
+    || initialNav?.popout
+    || (initialNav?.detached && (!initialNav.detachedKind || initialNav.detachedKind === "conversation"))
     || windowState.isPopout,
   );
   const [alwaysOnTop, setAlwaysOnTop] = useState(Boolean(windowState.isAlwaysOnTop));
