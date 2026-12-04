@@ -14,11 +14,11 @@ import { formatDiffCommentsPrompt, type DiffComment } from "../lib/diff-comments
 import { clearDiffCommentScope, readDiffCommentState } from "../lib/diff-comment-storage";
 import { composerReferenceMarkdown, type InlineComposerReference } from "../composer/composer-references";
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(() => true), receipt: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(() => true), receipt: vi.fn(), promptResponse: vi.fn(), toast: vi.fn() }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "input-session", send: mocks.send }) }));
 vi.mock("../protocol/ws-outbox", async (importOriginal) => ({
   ...await importOriginal<typeof import("../protocol/ws-outbox")>(),
-  sendClientCommand: mocks.send, sendClientCommandAwaitResult: mocks.receipt,
+  sendClientCommand: mocks.send, sendClientCommandAwaitResult: mocks.receipt, sendPromptResponseCommand: mocks.promptResponse,
 }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../overlays/DialogService", () => ({ showConfirm: vi.fn(async () => true) }));
@@ -235,5 +235,64 @@ describe("queued and steer input restoration", () => {
       }] });
     });
     expect(useAppStore.getState().messages[0].content).toBe(input);
+  });
+
+  it("W7FE1-01: ComputerUseApprovalCard sends persist in _meta with empty content, guards incomplete metadata, renders subtitle, and survives localStorage failure", async () => {
+    const { ComputerUseApprovalCard, isComputerUseApproval } = await import("./ComputerUseApprovalCard");
+    // Incomplete or non-app computer-use requests must not match isComputerUseApproval
+    expect(isComputerUseApproval({
+      requestId: "req-missing",
+      conversationId: "A",
+      question: "Allow audio?",
+      status: "pending",
+      elicitation: {
+        mode: "form",
+        meta: { codex_approval_kind: "mcp_tool_call", connector_id: "computer-use" },
+      },
+    } as never)).toBe(false);
+
+    const validRequest = {
+      requestId: "req-cua-1",
+      conversationId: "A",
+      question: "Allow Safari?",
+      status: "pending" as const,
+      elicitation: {
+        mode: "form" as const,
+        meta: {
+          codex_approval_kind: "mcp_tool_call" as const,
+          connector_id: "computer-use" as const,
+          connector_name: "Computer Use",
+          subtitle: "Will capture Safari window only.",
+          persist: ["session", "always"] as ("session" | "always")[],
+          riskLevel: "low" as const,
+          tool_params: { app: "com.apple.Safari" },
+          tool_params_display: [{ name: "app", display_name: "App", value: "Safari" }],
+        },
+      },
+    };
+    expect(isComputerUseApproval(validRequest as never)).toBe(true);
+
+    useAppStore.setState({ pendingAskUser: validRequest as never, askUserQueue: [] });
+    mocks.promptResponse.mockResolvedValueOnce({ type: "command.result", level: "success", message: "ok" });
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+
+    try {
+      render(<ComputerUseApprovalCard request={validRequest as never} />);
+      expect(screen.getByText("Will capture Safari window only.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "始终允许" }));
+      await waitFor(() => expect(mocks.promptResponse).toHaveBeenCalledTimes(1));
+      const sentCommand = mocks.promptResponse.mock.calls[0][0];
+      expect(sentCommand.response.response).toEqual({
+        action: "accept",
+        content: {},
+        _meta: { persist: "always" },
+      });
+      // localStorage.setItem error must never prevent clearing the settled approval
+      await waitFor(() => expect(useAppStore.getState().pendingAskUser).toBeNull());
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });

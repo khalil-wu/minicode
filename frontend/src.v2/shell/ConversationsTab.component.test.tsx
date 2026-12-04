@@ -933,4 +933,52 @@ describe('ConversationsTab project navigation', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mark all as read' }))
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith('Unexpected server error', 'error'))
   })
+
+  it('W10FW6-03 (W10ICO-09): projects failed conversation error indicator and waiting expiry progress from store into SessionRow', () => {
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-ok',
+      conversations: [
+        { id: 'conv-ok', title: 'Healthy chat', updatedAt: today },
+        { id: 'conv-failed', title: 'Failed turn chat', updatedAt: today },
+        { id: 'conv-waiting', title: 'Expiring approval chat', updatedAt: today },
+      ],
+      conversationMessages: {
+        'conv-failed': [
+          {
+            id: 'msg-err-1',
+            role: 'assistant',
+            content: '',
+            artifacts: [],
+            timestamp: Date.now(),
+            terminalStatus: 'failed',
+            failureMessage: 'Provider timeout',
+          },
+        ],
+      },
+      pendingApproval: {
+        requestId: 'req-exp-1',
+        conversationId: 'conv-waiting',
+        toolName: 'bash',
+        args: {},
+        expiresAt: Date.now() + 150_000,
+      },
+      approvalQueue: [],
+    })
+
+    const { container } = render(
+      <ConversationsTab conversationId="conv-ok" onSetConfirmDialog={vi.fn()} />,
+    )
+
+    const failedRow = screen.getByRole('button', { name: 'Failed turn chat' }).closest('[data-session-row="true"]')!
+    expect(failedRow.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy()
+
+    const waitingRow = screen.getByRole('button', { name: 'Expiring approval chat' }).closest('[data-session-row="true"]')!
+    const pill = waitingRow.querySelector<HTMLElement>('.mc-session-status-pill')
+    expect(pill?.dataset.waitingKind).toBe('approval')
+    const progressEl = waitingRow.querySelector<HTMLElement>('.mc-session-status-pill-progress')
+    expect(progressEl).toBeTruthy()
+    expect(progressEl?.style.transform).toMatch(/^scaleX\(0\.\d+\)$/)
+    expect(container.querySelectorAll('svg.mc-session-status-error').length).toBe(1)
+  })
 })

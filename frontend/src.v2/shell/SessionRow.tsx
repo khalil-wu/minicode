@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { memo, useRef, useState } from "react";
 import type { Ref } from "react";
 import type { DraggableAttributes } from "@dnd-kit/core";
-import { Clock3, GitBranch, MoreHorizontal } from "../lib/icons";
+import { Archive, CircleAlert, GitBranch, MoreHorizontal, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
 import { LoadingIndicator } from "../lib/codex-source-icons";
 import { ThreadPullRequestBadge, type LinkedPullRequest } from "./ThreadPullRequestBadge";
@@ -16,16 +16,21 @@ import {
   renameInputStyle,
 } from "./sidebarStyles";
 
+export type SessionRowWaitingKind = "approval" | "input" | "review";
+
 export type SessionRowProps = {
   conversation: ConversationMeta;
   rowId?: string;
-  sessionStatus: "running" | "waiting" | "idle";
+  sessionStatus: "running" | "waiting" | "idle" | "error";
   active: boolean;
   deleting?: boolean;
   menuOpen: boolean;
   renaming: boolean;
   renameValue: string;
   waitingLabel: string | null;
+  waitingKind?: SessionRowWaitingKind | null;
+  waitingProgress?: number | null;
+  hasError?: boolean;
   onSwitch: (id: string, rowId: string) => void;
   onSetMenuFor: (id: string | null) => void;
   onStartRename: (id: string, title: string, rowId?: string) => void;
@@ -63,6 +68,9 @@ const SessionRowComponent = ({
   renaming,
   renameValue,
   waitingLabel,
+  waitingKind,
+  waitingProgress,
+  hasError,
   onSwitch,
   onSetMenuFor,
   onStartRename,
@@ -80,8 +88,24 @@ const SessionRowComponent = ({
   treeDepth = 0,
   dragActivatorRef, dragAttributes,
 }: SessionRowProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const c = conversation;
+  const resolvedWaitingKind: SessionRowWaitingKind = waitingKind
+    ?? (waitingLabel && /批准|approval|approve|permission/i.test(waitingLabel)
+      ? "approval"
+      : waitingLabel && /审阅|review/i.test(waitingLabel)
+        ? "review"
+        : "input");
+  const waitingPillLabel = resolvedWaitingKind === "approval"
+    ? (isEn ? "Needs approval" : "待批准")
+    : resolvedWaitingKind === "review"
+      ? (isEn ? "Needs review" : "待审阅")
+      : (isEn ? "Needs input" : "待输入");
+  const clampedWaitingProgress = typeof waitingProgress === "number" && Number.isFinite(waitingProgress)
+    ? Math.max(0, Math.min(1, waitingProgress))
+    : null;
+  const showErrorIndicator = !deleting && (sessionStatus === "error" || Boolean(hasError));
   const rowRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [contextInvocation, setContextInvocation] = useState<{ position: { x: number; y: number }; target: HTMLButtonElement } | null>(null);
@@ -200,13 +224,42 @@ const SessionRowComponent = ({
         />
       )}
       {!deleting && sessionStatus === "waiting" && (
-        <>
-          <Clock3 size={14} className="mc-session-status-icon" aria-label={waitingLabel || tr("任务等待中")} />
-          {waitingLabel && <span className="sr-only">{waitingLabel}</span>}
-        </>
+        <span
+          className="mc-session-status-pill"
+          data-waiting-kind={resolvedWaitingKind}
+          role="status"
+          aria-label={waitingLabel || waitingPillLabel}
+          title={waitingLabel || waitingPillLabel}
+        >
+          {clampedWaitingProgress !== null && (
+            <span
+              className="mc-session-status-pill-progress"
+              style={{ transform: `scaleX(${clampedWaitingProgress})` }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="mc-session-status-pill-label">{waitingPillLabel}</span>
+          {waitingLabel && waitingLabel !== waitingPillLabel && <span className="sr-only">{waitingLabel}</span>}
+        </span>
+      )}
+      {showErrorIndicator && (
+        <CircleAlert
+          size={14}
+          className="mc-session-status-icon mc-session-status-error"
+          aria-label={isEn ? "Error" : "执行失败"}
+        />
       )}
 
       {c.hasUnreadTurn && !active && !deleting && <span className="mc-session-unread-dot" aria-label={tr("未读")} />}
+      {!deleting && <span className="session-row-archive">
+        <IconAction
+          hasPopup={false}
+          label={tr(c.archived ? "取消归档" : "归档")}
+          onClick={event => { event.stopPropagation(); onArchive(c.id, !c.archived); }}
+        >
+          {c.archived ? <RotateCcw size={14} /> : <Archive size={14} />}
+        </IconAction>
+      </span>}
       {!deleting && <span className="session-row-pin">
         <IconAction hasPopup={false} label={tr(c.pinned ? "取消固定" : "固定")} onClick={event => { event.stopPropagation(); onPin(c.id, !c.pinned); }}>
           {threadMenuIcon(c.pinned ? "pin-row-filled" : "pin-row")}

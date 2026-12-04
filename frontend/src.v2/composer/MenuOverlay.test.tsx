@@ -90,10 +90,10 @@ describe("MenuOverlay mentions", () => {
     render(<MenuOverlay open kind="slash" filter="/" onSelect={onSelect} />);
     const mcp = screen.getByRole("option", { name: /\/mcp MCP command/ });
     const init = screen.getByRole("option", { name: /\/init Initialize instructions/ });
-    expect(mcp.querySelector(source === "builtin" ? ".lucide-paperclip" : ".lucide-file-text")).toBeTruthy();
-    expect(init.querySelector(".lucide-file")).toBeTruthy();
+    expect(mcp.querySelector(source === "builtin" ? '[data-source-icon="paperclip-light-16"]' : '[data-source-icon="document-text-light-16"]')).toBeTruthy();
+    expect(init.querySelector('[data-source-icon="document-light-16"]')).toBeTruthy();
     expect(mcp.querySelector(".lucide-command")).toBeNull();
-    expect(init.querySelector(".lucide-file-text")).toBeNull();
+    expect(init.querySelector('[data-source-icon="document-text-light-16"]')).toBeNull();
     fireEvent.keyDown(document, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith("/mcp");
   });
@@ -107,7 +107,7 @@ describe("MenuOverlay mentions", () => {
     const ring = option.querySelector<SVGElement>(".mc-context-usage-glyph")!;
     const progress = ring.querySelector(".mc-context-usage-progress")!;
     expect(progress.getAttribute("stroke-dashoffset")).toBe("50");
-    expect(option.querySelector(".mc-usage-ring-label, .mc-usage-details, .lucide-loader-circle")).toBeNull();
+    expect(option.querySelector('.mc-usage-ring-label, .mc-usage-details, [data-source-icon="loading-indicator-24"]')).toBeNull();
     act(() => useAppStore.setState({ contextUsage: { used: 75, limit: 100 } }));
     expect(progress.getAttribute("stroke-dashoffset")).toBe("25");
     act(() => useAppStore.setState({ contextUsage: null }));
@@ -121,7 +121,7 @@ describe("MenuOverlay mentions", () => {
     ] });
     render(<MenuOverlay open kind="slash" filter="/compact" onSelect={vi.fn()} />);
     const option = screen.getByRole("option", { name: /\/compact Project prompt/ });
-    expect(option.querySelector(".lucide-file-text")).toBeTruthy();
+    expect(option.querySelector('[data-source-icon="document-text-light-16"]')).toBeTruthy();
     expect(option.querySelector(".mc-context-usage-glyph")).toBeNull();
   });
 

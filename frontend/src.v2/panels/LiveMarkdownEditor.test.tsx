@@ -378,4 +378,91 @@ describe("LiveMarkdownEditor", () => {
     expect(state.editor().getAction!("editor.action.gotoLine")).toBeTruthy();
     expect(state.editor().getAction!("editor.action.formatDocument")).toBeNull();
   });
+
+  it("W4FE1-02: returns boolean from executeEdits with readOnly guard, isolates decoration collections, disposes listeners, consumes runtime bufferTransactions, and blocks unsafe link hrefs", () => {
+    const onConsume = vi.fn();
+    const state = fixture("# Title\n\n[Unsafe](javascript:alert(1))\n\nOriginal");
+    const view = render(
+      <LiveMarkdownEditor
+        {...state.props}
+        urlTransform={(url) => (url.startsWith("javascript:") ? "" : url)}
+        onConsumeBufferTransactions={onConsume}
+      />,
+    );
+
+    // Unsafe URLs must not render clickable empty <a href=""> anchors
+    expect(view.container.querySelector('a.live-md-link[href=""]')).toBeNull();
+    expect(view.container.querySelector('span[data-blocked-link="true"]')).toBeTruthy();
+
+    // executeEdits returns true on writable editor
+    let applied = false;
+    act(() => {
+      applied = state.editor().executeEdits("inline-edit", [
+        { range: { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 9 }, text: "Edited" },
+      ]);
+    });
+    expect(applied).toBe(true);
+    expect(state.value()).toContain("Edited");
+
+    // Two independent decoration collections do not wipe each other out
+    let colA!: ReturnType<NonNullable<EditorTextSurface["createDecorationsCollection"]>>;
+    let colB!: ReturnType<NonNullable<EditorTextSurface["createDecorationsCollection"]>>;
+    act(() => {
+      colA = state.editor().createDecorationsCollection!([
+        { range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, options: { className: "decor-a" } },
+      ]);
+      colB = state.editor().createDecorationsCollection!([
+        { range: { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 1 }, options: { className: "decor-b" } },
+      ]);
+    });
+    expect(view.container.querySelector(".decor-a")).toBeTruthy();
+    expect(view.container.querySelector(".decor-b")).toBeTruthy();
+    act(() => colA.clear());
+    expect(view.container.querySelector(".decor-a")).toBeNull();
+    expect(view.container.querySelector(".decor-b")).toBeTruthy();
+
+    // Event listeners return disposable handles that actually unsubscribe
+    const onContent = vi.fn();
+    const sub = state.editor().onDidChangeModelContent(onContent) as { dispose: () => void };
+    expect(typeof sub?.dispose).toBe("function");
+    sub.dispose();
+    act(() => {
+      state.editor().executeEdits("after-dispose", [
+        { range: { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 7 }, text: "After" },
+      ]);
+    });
+    expect(onContent).not.toHaveBeenCalled();
+
+    // Runtime bufferTransactions while mounted are applied and consumed immediately
+    const beforeTx = state.value();
+    const tx = {
+      before: beforeTx,
+      after: beforeTx.replace("After", "TxApplied"),
+      edits: [{ offset: beforeTx.indexOf("After"), length: 5, text: "TxApplied" }],
+      label: "runtime-tx",
+    };
+    view.rerender(
+      <LiveMarkdownEditor
+        {...state.props}
+        value={beforeTx}
+        urlTransform={(url) => (url.startsWith("javascript:") ? "" : url)}
+        bufferTransactions={[tx]}
+        onConsumeBufferTransactions={onConsume}
+      />,
+    );
+    expect(onConsume).toHaveBeenCalled();
+    expect(state.value()).toContain("TxApplied");
+
+    // Read-only editor returns false from executeEdits and leaves document untouched
+    view.rerender(<LiveMarkdownEditor {...state.props} value={state.value()} readOnly />);
+    let readOnlyApplied = true;
+    const beforeReadOnly = state.value();
+    act(() => {
+      readOnlyApplied = state.editor().executeEdits("blocked-edit", [
+        { range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 2 }, text: "X" },
+      ]);
+    });
+    expect(readOnlyApplied).toBe(false);
+    expect(state.value()).toBe(beforeReadOnly);
+  });
 });

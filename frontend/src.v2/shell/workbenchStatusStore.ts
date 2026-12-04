@@ -1,10 +1,21 @@
 import { create } from "zustand";
 
+export interface WorkbenchOutlineSymbol {
+  name: string;
+  detail?: string;
+  kind: number;
+  line: number;
+  column: number;
+  depth: number;
+}
+
 export interface WorkbenchEditorStatusSnapshot {
   fileName: string;
   filePath: string;
   dirty: boolean;
   readOnly: boolean;
+  draftRestored?: boolean;
+  sizeBytes?: number;
   cursorText: string;
   canGoToLine: boolean;
   onGoToLine?: () => void;
@@ -18,6 +29,11 @@ export interface WorkbenchEditorStatusSnapshot {
   saveStatus: "idle" | "saved" | "error";
   errorCount: number;
   warningCount: number;
+  diffAdditions?: number;
+  diffDeletions?: number;
+  onOpenDiff?: () => void;
+  onOpenTimeline?: () => void;
+  outlineSymbols?: WorkbenchOutlineSymbol[];
   predictionLabel: string;
   predictionPending: boolean;
   predictionError: boolean;

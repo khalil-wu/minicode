@@ -24,7 +24,7 @@ export interface EditorTextSurface {
   }) => unknown;
   /** eol restores the source separator together with a review edit. Native
    * Monaco uses pushEOL; the Markdown adapter carries it in one transaction. */
-  executeEdits: (source: string, edits: Array<{ range: unknown; text: string; forceMoveMarkers?: boolean; eol?: string }>) => void;
+  executeEdits: (source: string, edits: Array<{ range: unknown; text: string; forceMoveMarkers?: boolean; eol?: string }>) => boolean;
   pushUndoStop?: () => unknown;
   focus: () => void;
   saveViewState?: () => unknown;

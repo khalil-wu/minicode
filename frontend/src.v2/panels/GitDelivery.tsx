@@ -343,8 +343,37 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     : !github.authenticated ? draftPR ? tr("连接 GitHub 后可创建草稿 PR。") : tr("连接 GitHub 后可创建 PR。") : "";
   return <section className="mc-git-delivery" aria-label={tr("Git 交付")}>
     {status?.is_git_repo === false ? <button type="button" disabled={Boolean(busy)} onClick={() => void run("init")}><GitBranch size={14} />{tr("初始化 Git 仓库")}</button> : <>
-      <textarea aria-label={tr("提交说明")} placeholder={tr("提交说明…")} rows={3} value={message} onChange={(event) => setMessage(event.target.value)} disabled={Boolean(busy) && busy !== "generate_commit"} />
-      <button type="button" disabled={!status || !stagedCount || Boolean(busy)} onClick={() => void generate("commit")}><Sparkles size={13} />{busy === "generate_commit" ? tr("生成中…") : tr("生成提交说明")}</button>
+      <div className="mc-git-commit-box">
+        <textarea
+          aria-label={tr("提交说明")}
+          placeholder={locale === "en-US" ? "Message (⌘Enter to commit)…" : "提交说明（⌘Enter 提交）…"}
+          rows={3}
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              const canSubmit = amend
+                ? Boolean(status && status.commits.length && !busy)
+                : Boolean(status && message.trim() && stagedCount && !busy);
+              if (canSubmit) {
+                event.preventDefault();
+                void run("commit");
+              }
+            }
+          }}
+          disabled={Boolean(busy) && busy !== "generate_commit"}
+        />
+        <button
+          type="button"
+          className="mc-git-generate-inline"
+          aria-label={busy === "generate_commit" ? tr("生成中…") : tr("生成提交说明")}
+          title={busy === "generate_commit" ? tr("生成中…") : tr("生成提交说明")}
+          disabled={!status || !stagedCount || Boolean(busy)}
+          onClick={() => void generate("commit")}
+        >
+          <Sparkles size={13} aria-hidden="true" />
+        </button>
+      </div>
       <label className="mc-git-delivery-toggle">
         <input
           type="checkbox"
@@ -356,6 +385,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
       </label>
       <button
         type="button"
+        className="mc-git-commit-primary"
         disabled={
           amend
             ? !status || !status.commits.length || Boolean(busy)

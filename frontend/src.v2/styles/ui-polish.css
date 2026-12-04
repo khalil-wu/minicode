@@ -210,7 +210,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-sidebar-left,
 .sidebar-animate {
-  background: var(--native-sidebar-background, var(--workbench-sidebar)) !important;
+  background: var(--native-sidebar-background, var(--desktop-shell-background)) !important;
 }
 
 .mc-sidebar-project-label {
@@ -1536,4 +1536,6 @@ html[data-full-width-pages="true"] {
   --input-max-width: 100%;
   --chat-axis-width: calc(100% - 32px);
   --chat-composer-axis-width: calc(100% - 32px);
+  --chat-wide-axis-width: calc(100% - 32px);
+  --chat-code-composer-width: calc(100% - 32px);
 }

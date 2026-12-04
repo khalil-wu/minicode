@@ -103,4 +103,31 @@ describe("app-wide Source word diff preference", () => {
     expect(remove.mock.calls.filter(([name]) => name === "storage")).toHaveLength(1);
     expect(remove.mock.calls.find(([name]) => name === "storage")?.[1]).toBe(add.mock.calls.find(([name]) => name === "storage")?.[1]);
   });
+
+  it("W7FE2-02: recovers safely from corrupted JSON / non-boolean preference payloads and QuotaExceededError on write", async () => {
+    const { readDiffViewPreference, setDiffViewPreference } = await import("./diff-view-preferences");
+    localStorage.setItem(WORD_DIFFS_STORAGE_KEY, "{bad-json");
+    expect(() => readWordDiffsEnabled()).not.toThrow();
+    expect(readWordDiffsEnabled()).toBe(true);
+    expect(localStorage.getItem(WORD_DIFFS_STORAGE_KEY)).toBeNull();
+
+    localStorage.setItem(WORD_DIFFS_STORAGE_KEY, JSON.stringify({ not: "boolean" }));
+    expect(readWordDiffsEnabled()).toBe(true);
+
+    localStorage.setItem("hideDiffImports", "not-json");
+    expect(() => readDiffViewPreference("hideImports")).not.toThrow();
+    expect(readDiffViewPreference("hideImports")).toBe(false);
+
+    localStorage.setItem("load-full-files", JSON.stringify([1, 2, 3]));
+    expect(readDiffViewPreference("loadFullFiles")).toBe(true);
+
+    const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+    expect(() => setWordDiffsEnabled(false)).not.toThrow();
+    expect(readWordDiffsEnabled()).toBe(false);
+    expect(() => setDiffViewPreference("hideImports", true)).not.toThrow();
+    expect(readDiffViewPreference("hideImports")).toBe(true);
+    setSpy.mockRestore();
+  });
 });

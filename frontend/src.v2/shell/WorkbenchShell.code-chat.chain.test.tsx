@@ -103,8 +103,8 @@ const expectCompactSwitch = (chatVisible: boolean) => {
   const button = screen.getByRole("button", { name: target });
   expect(button.getAttribute("title")).toBe(target);
   expect(button.getAttribute("aria-pressed")).toBe(String(chatVisible));
-  expect(button.querySelector(chatVisible ? "svg.lucide-code-xml" : "svg.lucide-message-circle")).not.toBeNull();
-  expect(button.querySelector(chatVisible ? "svg.lucide-message-circle" : "svg.lucide-code-xml")).toBeNull();
+  expect(button.querySelector(chatVisible ? 'svg[data-source-icon="code-light-16"]' : 'svg[data-source-icon="chat-bubble-light-16"]')).not.toBeNull();
+  expect(button.querySelector(chatVisible ? 'svg[data-source-icon="chat-bubble-light-16"]' : 'svg[data-source-icon="code-light-16"]')).toBeNull();
   return button;
 };
 

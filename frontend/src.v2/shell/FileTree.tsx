@@ -29,12 +29,15 @@ import {
   type WorkspaceTreeNode,
 } from "../protocol/workspace";
 import { useAppStore } from "../stores";
+import { useWorkbenchStatusStore } from "./workbenchStatusStore";
+import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
+import { appendWorkspaceOwner, workspaceHasConversation, workspaceRequestOwner, workspaceRequestPath } from "../protocol/workspace-owner";
+import { formatBytes } from "../lib/format-bytes";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
 import type { FileTreeRevealRequest } from "../stores/types";
 import { desktop, isDesktop, fsListTree, fsSearchFiles, trustWorkspace } from "../desktop/runtime";
-import { workspaceHasConversation, workspaceRequestOwner } from "../protocol/workspace-owner";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { requestCloseEditorTab } from "../lib/editor-tab-close";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
@@ -1016,7 +1019,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   }
 
   if (loading && !tree) {
-    return (
+    const loadingBody = (
       <div style={{ padding: 12, color: "var(--text-muted)", fontSize: "var(--text-sm)", display: "grid", gap: 8 }}>
         <div>{slowLoading ? tr("文件较多，仍在加载…") : tr("正在加载文件…")}</div>
         {slowLoading && (
@@ -1031,11 +1034,21 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         )}
       </div>
     );
+    if (appMode === "code") {
+      return (
+        <div ref={rootRef} style={fileTreeRootStyle}>
+          {renderCodeActivityBar()}
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>{loadingBody}</div>
+          {renderCodeResizeSash()}
+        </div>
+      );
+    }
+    return loadingBody;
   }
 
   if (error && !tree) {
     const isMissingWorkspace = /workspace folder is missing|工作区文件夹不存在/i.test(error);
-    return (
+    const errorBody = (
       <div style={{ padding: 12, fontSize: "var(--text-sm)" }}>
         <div role="alert" style={{ color: "var(--text-muted)", marginBottom: 8 }}>{error}</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -1044,9 +1057,35 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         </div>
       </div>
     );
+    if (appMode === "code") {
+      return (
+        <div ref={rootRef} style={fileTreeRootStyle}>
+          {renderCodeActivityBar()}
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>{errorBody}</div>
+          {renderCodeResizeSash()}
+        </div>
+      );
+    }
+    return errorBody;
   }
 
   if (!tree) {
+    if (appMode === "code") {
+      return (
+        <div ref={rootRef} style={fileTreeRootStyle}>
+          {renderCodeActivityBar()}
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+            <div style={fileTreeEmptyStyle}>
+              {workingDirectory ? tr("工作区为空") : tr("打开一个工作区文件夹以浏览文件。")}
+              {!workingDirectory && isDesktop() && (
+                <button type="button" onClick={() => void openWorkspaceFolder()} style={openWorkspaceButtonStyle}>{tr("打开文件夹")}</button>
+              )}
+            </div>
+          </div>
+          {renderCodeResizeSash()}
+        </div>
+      );
+    }
     return null;
   }
 
@@ -1864,7 +1903,205 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         />
       )}
       </div>
+      {appMode === "code" && (
+        <ExplorerBottomViewPanes
+          workingDirectory={workingDirectory}
+          activeEditorPath={activeEditorPath}
+          onNavigate={onNavigate}
+        />
+      )}
       {renderCodeResizeSash()}
+    </div>
+  );
+};
+
+const OUTLINE_KIND_TAG: Record<number, string> = {
+  4: "cls",
+  5: "mtd",
+  6: "prop",
+  7: "fld",
+  8: "ctor",
+  9: "enum",
+  10: "if",
+  11: "fn",
+  12: "var",
+  13: "cst",
+  22: "type",
+};
+
+interface ExplorerTimelineSnapshot {
+  id: string;
+  timestamp: string;
+  size_bytes: number;
+  source: string;
+}
+
+const ExplorerBottomViewPanes = ({
+  workingDirectory,
+  activeEditorPath,
+  onNavigate,
+}: {
+  workingDirectory: string;
+  activeEditorPath: string | null;
+  onNavigate?: () => void;
+}) => {
+  const { locale, t: tr } = useI18n();
+  const isEn = locale === "en-US";
+  const editorSnapshot = useWorkbenchStatusStore((s) => s.editorSnapshot);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineSnapshots, setTimelineSnapshots] = useState<ExplorerTimelineSnapshot[]>([]);
+  const [timelineError, setTimelineError] = useState("");
+
+  const symbols = useMemo(
+    () => (activeEditorPath && editorSnapshot?.outlineSymbols ? editorSnapshot.outlineSymbols : []),
+    [activeEditorPath, editorSnapshot?.outlineSymbols],
+  );
+
+  useEffect(() => {
+    if (!timelineOpen || !workingDirectory || !activeEditorPath) {
+      if (!activeEditorPath) {
+        setTimelineSnapshots([]);
+        setTimelineError("");
+      }
+      return;
+    }
+    const controller = new AbortController();
+    setTimelineLoading(true);
+    setTimelineError("");
+    const relPath = workspaceRequestPath(activeEditorPath, workingDirectory);
+    const url = new URL("/api/workspace/timeline", apiBase());
+    url.searchParams.set("workspace_root", workingDirectory);
+    url.searchParams.set("path", relPath);
+    appendWorkspaceOwner(url, workspaceRequestOwner());
+    void fetchWithTimeout(url, { signal: controller.signal, headers: authHeaders() })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(response.statusText || "Failed");
+        return response.json() as Promise<{ snapshots?: ExplorerTimelineSnapshot[] }>;
+      })
+      .then((payload) => {
+        if (!controller.signal.aborted) {
+          setTimelineSnapshots(Array.isArray(payload.snapshots) ? payload.snapshots : []);
+        }
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted) {
+          setTimelineSnapshots([]);
+          setTimelineError(reason instanceof Error ? reason.message : String(reason));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTimelineLoading(false);
+      });
+    return () => controller.abort();
+  }, [timelineOpen, workingDirectory, activeEditorPath]);
+
+  const formatTimelineDate = (ts: string) => {
+    const parsed = Date.parse(ts);
+    if (Number.isNaN(parsed)) return ts;
+    return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+
+  return (
+    <div className="file-tree-bottom-panes" data-testid="explorer-bottom-viewpanes">
+      <section className="file-tree-viewpane" aria-label={isEn ? "Outline" : "大纲"}>
+        <button
+          type="button"
+          className="file-tree-viewpane-header"
+          aria-expanded={outlineOpen}
+          onClick={() => setOutlineOpen((prev) => !prev)}
+        >
+          <span className="file-tree-section-chevron" data-expanded={outlineOpen ? "true" : "false"} aria-hidden="true">
+            <ChevronRight size={12} />
+          </span>
+          <span>{isEn ? "OUTLINE" : "大纲"}</span>
+          {symbols.length > 0 && <span className="file-tree-viewpane-count">{symbols.length}</span>}
+        </button>
+        {outlineOpen && (
+          <div className="file-tree-viewpane-body" role="list">
+            {!activeEditorPath ? (
+              <div className="file-tree-viewpane-empty">{isEn ? "No active editor" : "未打开活动编辑器"}</div>
+            ) : symbols.length === 0 ? (
+              <div className="file-tree-viewpane-empty">{isEn ? "No symbols found" : "当前文件没有符号大纲"}</div>
+            ) : (
+              symbols.map((symbol, index) => (
+                <button
+                  key={`${symbol.name}:${symbol.line}:${index}`}
+                  type="button"
+                  role="listitem"
+                  className="file-tree-viewpane-row"
+                  style={{ paddingLeft: 10 + symbol.depth * 10 }}
+                  title={symbol.detail ? `${symbol.name} — ${symbol.detail} (:${symbol.line})` : `${symbol.name} (:${symbol.line})`}
+                  onClick={() => {
+                    useAppStore.getState().openEditorFile(activeEditorPath, undefined, {
+                      line: symbol.line,
+                      column: symbol.column,
+                      exact: true,
+                    });
+                    onNavigate?.();
+                  }}
+                >
+                  <span className="file-tree-viewpane-badge" aria-hidden="true">
+                    {OUTLINE_KIND_TAG[symbol.kind] ?? "sym"}
+                  </span>
+                  <span className="file-tree-viewpane-name">{symbol.name}</span>
+                  <span className="file-tree-viewpane-meta">:{symbol.line}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="file-tree-viewpane" aria-label={isEn ? "Timeline" : "时间线"}>
+        <button
+          type="button"
+          className="file-tree-viewpane-header"
+          aria-expanded={timelineOpen}
+          onClick={() => setTimelineOpen((prev) => !prev)}
+        >
+          <span className="file-tree-section-chevron" data-expanded={timelineOpen ? "true" : "false"} aria-hidden="true">
+            <ChevronRight size={12} />
+          </span>
+          <span>{isEn ? "TIMELINE" : "时间线"}</span>
+          {timelineSnapshots.length > 0 && <span className="file-tree-viewpane-count">{timelineSnapshots.length}</span>}
+        </button>
+        {timelineOpen && (
+          <div className="file-tree-viewpane-body" role="list">
+            {!activeEditorPath ? (
+              <div className="file-tree-viewpane-empty">{isEn ? "No active editor" : "未打开活动编辑器"}</div>
+            ) : timelineLoading ? (
+              <div className="file-tree-viewpane-empty">{tr("正在加载…")}</div>
+            ) : timelineError ? (
+              <div className="file-tree-viewpane-empty">{timelineError}</div>
+            ) : timelineSnapshots.length === 0 ? (
+              <div className="file-tree-viewpane-empty">
+                {isEn ? "No local history snapshots yet" : "暂无本地历史快照"}
+              </div>
+            ) : (
+              timelineSnapshots.map((snap) => (
+                <button
+                  key={snap.id}
+                  type="button"
+                  role="listitem"
+                  className="file-tree-viewpane-row"
+                  title={`${snap.timestamp} · ${formatBytes(snap.size_bytes)}`}
+                  onClick={() => {
+                    editorSnapshot?.onOpenTimeline?.();
+                    onNavigate?.();
+                  }}
+                >
+                  <span className="file-tree-viewpane-name">
+                    {snap.source === "before_save" ? tr("保存前") : tr("保存")} · {formatTimelineDate(snap.timestamp)}
+                  </span>
+                  <span className="file-tree-viewpane-meta">{formatBytes(snap.size_bytes)}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

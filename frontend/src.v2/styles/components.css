@@ -132,7 +132,8 @@
 }
 
 /* Compact visual icon controls with a predictable hit area. */
-.mc-icon-button {
+.mc-icon-button,
+.mc-icon-btn {
   --mc-icon-button-size: 30px;
   --mc-icon-size: var(--mc-icon-md);
   width: var(--mc-icon-button-size);
@@ -156,34 +157,44 @@
               opacity var(--duration-fast) var(--easing-standard);
 }
 
+.mc-icon-btn {
+  --mc-icon-button-size: 24px;
+  --mc-icon-size: var(--mc-icon-sm);
+}
+
 .mc-icon-button-compact {
   --mc-icon-button-size: 26px;
   --mc-icon-size: var(--mc-icon-sm);
 }
 
-.mc-icon-button > svg {
+.mc-icon-button > svg,
+.mc-icon-btn > svg {
   width: var(--mc-icon-size);
   height: var(--mc-icon-size);
   pointer-events: none;
 }
 
-.mc-icon-button:hover:not(:disabled) {
+.mc-icon-button:hover:not(:disabled),
+.mc-icon-btn:hover:not(:disabled) {
   background: var(--surface-hover);
   border-color: var(--border-subtle);
   color: var(--text-primary);
 }
 
-.mc-icon-button:active:not(:disabled) {
+.mc-icon-button:active:not(:disabled),
+.mc-icon-btn:active:not(:disabled) {
   transform: none;
   background: var(--surface-active);
 }
 
-.mc-icon-button:focus-visible {
+.mc-icon-button:focus-visible,
+.mc-icon-btn:focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
 }
 
-.mc-icon-button:disabled {
+.mc-icon-button:disabled,
+.mc-icon-btn:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }

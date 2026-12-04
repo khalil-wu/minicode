@@ -4,19 +4,43 @@ import { useSyncExternalStore } from "react";
 export const WORD_DIFFS_STORAGE_KEY = "wordDiffsEnabled.2";
 
 const listeners = new Set<() => void>();
+let memoryFallback: boolean | undefined;
 
 export function readWordDiffsEnabled(): boolean {
-  const stored = localStorage.getItem(WORD_DIFFS_STORAGE_KEY);
-  return stored === null ? true : JSON.parse(stored);
+  try {
+    const stored = localStorage.getItem(WORD_DIFFS_STORAGE_KEY);
+    if (stored === null) return memoryFallback ?? true;
+    const parsed: unknown = JSON.parse(stored);
+    if (typeof parsed === "boolean") return parsed;
+    try { localStorage.removeItem(WORD_DIFFS_STORAGE_KEY); } catch { /* ignore */ }
+    return memoryFallback ?? true;
+  } catch {
+    try { localStorage.removeItem(WORD_DIFFS_STORAGE_KEY); } catch { /* ignore */ }
+    return memoryFallback ?? true;
+  }
 }
 
 const notify = () => listeners.forEach(listener => listener());
 const onStorage = (event: StorageEvent) => {
-  if (event.storageArea === localStorage && (event.key === WORD_DIFFS_STORAGE_KEY || event.key === null)) notify();
+  try {
+    if (event.storageArea !== localStorage) return;
+  } catch {
+    return;
+  }
+  if (event.key === WORD_DIFFS_STORAGE_KEY || event.key === null) {
+    memoryFallback = undefined;
+    notify();
+  }
 };
 
 export function setWordDiffsEnabled(enabled: boolean): void {
-  localStorage.setItem(WORD_DIFFS_STORAGE_KEY, JSON.stringify(enabled));
+  const normalized = Boolean(enabled);
+  try {
+    localStorage.setItem(WORD_DIFFS_STORAGE_KEY, JSON.stringify(normalized));
+    memoryFallback = undefined;
+  } catch {
+    memoryFallback = normalized;
+  }
   notify();
 }
 

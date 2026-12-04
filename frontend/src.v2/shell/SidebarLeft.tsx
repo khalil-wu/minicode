@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { BellBadge } from "../lib/codex-source-icons";
-import { Bell, Check, ChevronDown, Clock3, Plugin, Puzzle, Search, SquarePen, X } from "../lib/icons";
+import { Bell, CalendarCheck, Check, ChevronDown, Plugin, Search, SquarePen, X } from "../lib/icons";
 import { CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
@@ -103,7 +103,7 @@ export const SidebarLeft = ({
         boxSizing: "border-box",
         width: sidebarWidth,
         minWidth: 0,
-        background: "var(--surface-sidebar)",
+        background: "var(--native-sidebar-background, var(--desktop-shell-background))",
         opacity: isOpen ? 1 : 0,
       }}
     >
@@ -140,8 +140,8 @@ export const SidebarLeft = ({
         <div className="mc-sidebar-primary-actions">
           <SidebarAction icon={<SquarePen />} label={tr("新聊天")} onClick={startSession} />
         </div>
-        {!withGlobalRail && <SidebarAction icon={<Clock3 />} label={tr("已安排")} onClick={openAutomationsPanel} />}
-        {!withGlobalRail && <SidebarAction icon={<Puzzle />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
+        {!withGlobalRail && <SidebarAction icon={<CalendarCheck />} label={tr("已安排")} onClick={openAutomationsPanel} />}
+        {!withGlobalRail && <SidebarAction icon={<Plugin />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
       </nav>
 
       {skillsMarketplaceOpen && <CatalogSidebar key={workingDirectory} workspaceRoot={workingDirectory} searchQuery={catalogQuery ?? ""} onNavigate={onNavigate} />}

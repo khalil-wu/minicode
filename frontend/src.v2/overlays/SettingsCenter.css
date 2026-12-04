@@ -87,7 +87,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
   inset: 0 0 auto 0;
   height: var(--header-height);
   -webkit-app-region: drag;
-  pointer-events: none;
 }
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sidebar-content {
   padding-top: var(--header-height);
@@ -256,6 +255,14 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 .settings-page-header {
   padding-top: 28px;
   border-bottom: 1px solid transparent;
+}
+
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header {
+  -webkit-app-region: drag;
+}
+
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header :is(a, button, input, select, textarea, [role="button"]) {
+  -webkit-app-region: no-drag;
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-workspace > .settings-center-main > .settings-page-header {
@@ -607,8 +614,22 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   color: var(--state-danger);
 }
 
-/* 图标统一 1.75 描边，靠形状而非颜色区分语义。 */
-.settings-center-tab-icon > svg,
+/* 侧栏导航图标严格收敛为 16×16（避免 24px viewBox 越界撑大）；全量 Codex 实心路径无需 stroke-width 补丁。 */
+.settings-center-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.settings-center-tab-icon > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
 .settings-icon-button > svg,
 .settings-state-pill > svg,
 .settings-runtime-icon > svg {

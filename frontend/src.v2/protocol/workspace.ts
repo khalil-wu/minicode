@@ -420,12 +420,17 @@ export const fetchWorkspaceGitStatus = async (workspaceRoot: string, path = ""):
   return readWorkspaceGitResponse<WorkspaceGitStatusResponse>(r);
 };
 
-export const fetchWorkspaceGitDiff = async (workspaceRoot: string, file = "", path = ""): Promise<{ is_git_repo?: boolean; diff: string; error?: string }> => {
+export const fetchWorkspaceGitDiff = async (
+  workspaceRoot: string,
+  file = "",
+  path = "",
+  source?: "uncommitted" | "unstaged" | "staged" | "branch" | "commit",
+): Promise<{ is_git_repo?: boolean; diff: string; files?: Array<{ path: string; patch?: string }>; error?: string }> => {
   const r = await fetchWithTimeout(
-    ws("/git/diff", workspaceRoot, { file, path }),
+    ws("/git/diff", workspaceRoot, { file, path, ...(source ? { source } : {}) }),
     { headers: authHeaders() },
   );
-  return readWorkspaceGitResponse<{ is_git_repo?: boolean; diff: string; error?: string }>(r);
+  return readWorkspaceGitResponse<{ is_git_repo?: boolean; diff: string; files?: Array<{ path: string; patch?: string }>; error?: string }>(r);
 };
 
 export const switchWorkspaceGitWorktree = async (

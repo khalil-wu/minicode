@@ -7,6 +7,7 @@ import {
   ListChecks,
   MonitorPlay,
   Search,
+  Skills,
   Webhook,
 } from "../lib/icons";
 import { commandActivityIcon } from "../lib/command-activity-icon";
@@ -36,7 +37,7 @@ export const ToolGlyph = ({
   if (normalized === "fileread" || normalized === "file") return <BookOpenText {...props} />;
   if (normalized === "workspacelist") return <FolderOpen {...props} />;
   if (normalized === "workspacesearch") return <FileSearch {...props} />;
-  if (normalized === "skill") return <BookOpenText {...props} />;
+  if (normalized === "skill") return <Skills {...props} />;
   if (normalized === "hook" || normalized === "hook_response") return <Webhook {...props} />;
   if (normalized === "plan") return <ListChecks {...props} />;
   if (normalized === "code") return <Code2 {...props} />;

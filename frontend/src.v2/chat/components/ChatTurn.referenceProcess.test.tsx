@@ -33,9 +33,9 @@ it("projects the reference read/run group, parent message and subsequent thinkin
   const thinking = screen.getByText("正在思考", { selector: ".thinking-cell-commentary .md-paragraph" });
   expect(screen.getByRole("status").querySelector(".process-shimmer-sweep")?.getAttribute("aria-hidden")).toBe("true");
   expect(thinking.closest(".thinking-cell")?.getAttribute("data-source")).toBe("model_preamble");
-  expect(summary.querySelector(".lucide-book-open-text")).toBeTruthy();
+  expect(summary.querySelector('[data-source-icon="book-open-light-16"]')).toBeTruthy();
   expect(parentMessage.closest(".agent-loop-timeline-group-work")).toBeNull();
-  expect(parentMessage.parentElement?.querySelector(".lucide-message-circle")).toBeTruthy();
+  expect(parentMessage.parentElement?.querySelector('[data-source-icon="chat-bubble-light-16"]')).toBeTruthy();
   expect(container.querySelectorAll(".agent-loop-timeline-group-work")).toHaveLength(1);
   expect(summary.compareDocumentPosition(parentMessage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(parentMessage.compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

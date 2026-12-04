@@ -384,10 +384,10 @@
   --z-modal-backdrop: 900;
   --z-modal: 1000;
   --z-approval: 1050;
-  --z-toast: 1100;
   --z-dialog: 1200;
   --z-dialog-service: 1200;
   --z-context-menu: 1250;
+  --z-toast: 1280;
   --z-tooltip: 1300;
   --z-loading: 1500;
   --z-debug: 9999;
