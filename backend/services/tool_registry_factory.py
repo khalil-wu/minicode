@@ -277,6 +277,7 @@ def build_tool_registry(
     from backend.tools.worktree_tools import (
         ListWorktreesTool,
         CreateWorktreeTool,
+        GetWorktreeCreationStatusTool,
         RemoveWorktreeTool,
         SnapshotWorktreeTool,
         RestoreWorktreeTool,
@@ -284,6 +285,7 @@ def build_tool_registry(
     )
     registry.register(ListWorktreesTool())
     registry.register(CreateWorktreeTool())
+    registry.register(GetWorktreeCreationStatusTool())
     registry.register(RemoveWorktreeTool())
     registry.register(SnapshotWorktreeTool())
     registry.register(RestoreWorktreeTool())

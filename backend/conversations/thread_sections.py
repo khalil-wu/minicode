@@ -127,11 +127,13 @@ class ThreadSectionStore:
             if is_builtin_pinned_section_id(section_id):
                 before_id = before_item_key.removeprefix("thread:") if before_item_key is not None else None
                 if before_id == conversation_id:
+                    self.move("thread:" + conversation_id, None)
                     return
                 if before_id is not None:
                     pinned = repository.get_pinned_order(repository.list_conversations())["pinned_conversation_ids"]
                     if before_id not in pinned:
                         raise ValueError("The destination item changed before this move")
+                self.move("thread:" + conversation_id, None)
                 repository.set_conversation_pinned(conversation_id, True, before_conversation_id=before_id)
                 pinned = repository.get_pinned_order(repository.list_conversations())["pinned_conversation_ids"]
                 if conversation_id in pinned:

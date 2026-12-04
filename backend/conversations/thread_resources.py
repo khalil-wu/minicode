@@ -121,19 +121,115 @@ def worktree_identity(path):
     return worktree_identity_keys(path)[1]
 
 
-def set_worktree_reference(record, path, workspace_root, *, backend="git"):
+def set_worktree_reference(record, path, workspace_root, *, backend="git", source_cwd=None):
     canonical, identity = worktree_identity_keys(path)
     previous_identities = {identity, canonical}
     existing = next((item for item in record.resource_references
         if item["attachment_type"] == "worktree" and item["identity_key"] in previous_identities), None)
     if existing is not None:
         existing["identity_key"] = identity
-        return
+        return existing
     payload = {"root": path, "workspaceRoot": workspace_root, "backend": backend}
+    if source_cwd:
+        payload["sourceCwd"] = source_cwd
     validate_resource_identity("worktree", identity, payload)
     if len(record.resource_references) >= 100:
         raise ValueError("A conversation can retain at most 100 resource references")
-    record.resource_references.append(resource_reference("worktree", identity, payload))
+    created = resource_reference("worktree", identity, payload)
+    record.resource_references.append(created)
+    return created
+
+
+def merged_thread_attachments(record, thread_id: str | None = None) -> list[dict]:
+    """Return a unified view of `context_snapshot["app_server_attachments"]` and `record.resource_references`.
+
+    Deduplicates entries by `(attachmentType, identityKey)` and canonical path key for worktrees
+    so `thread/attachment/list`, `thread/attachment/ownerList`, and `list_worktrees` always share
+    one consistent ledger.
+    """
+    import time
+
+    if record is None:
+        return []
+    tid = str(thread_id or getattr(record, "id", "") or "")
+    snapshot = getattr(record, "context_snapshot", None)
+    raw_app = snapshot.get("app_server_attachments") if isinstance(snapshot, dict) else None
+    merged: list[dict] = []
+    seen_exact: set[tuple[str, str]] = set()
+    seen_worktree_paths: set[str] = set()
+
+    def _worktree_key_for(attachment_type: str, identity_key: str, payload: object) -> str | None:
+        if attachment_type != "worktree":
+            return None
+        raw_root = payload.get("root") if isinstance(payload, dict) else None
+        target = raw_root if isinstance(raw_root, str) and raw_root.strip() else identity_key
+        if not target:
+            return None
+        try:
+            return canonical_file_path_key(target)
+        except Exception:
+            return target
+
+    if isinstance(raw_app, list):
+        for item in raw_app:
+            if not isinstance(item, dict):
+                continue
+            entry = deepcopy(item)
+            att_type = str(entry.get("attachmentType") or "").strip()
+            id_key = str(entry.get("identityKey") or "").strip()
+            if not att_type or not id_key:
+                continue
+            if not entry.get("id"):
+                entry["id"] = new_uuid7()
+            if not entry.get("threadId") and tid:
+                entry["threadId"] = tid
+            if "createdAt" not in entry:
+                ms = entry.get("updatedAtMs")
+                entry["createdAt"] = int(ms // 1000) if isinstance(ms, (int, float)) else int(time.time())
+            merged.append(entry)
+            seen_exact.add((att_type, id_key))
+            wt_key = _worktree_key_for(att_type, id_key, entry.get("payload"))
+            if wt_key:
+                seen_worktree_paths.add(wt_key)
+
+    raw_refs = getattr(record, "resource_references", None)
+    if isinstance(raw_refs, list):
+        for ref in raw_refs:
+            if not isinstance(ref, dict):
+                continue
+            att_type = str(ref.get("attachment_type") or "").strip()
+            id_key = str(ref.get("identity_key") or "").strip()
+            if not att_type or not id_key:
+                continue
+            payload = deepcopy(ref.get("payload"))
+            wt_key = _worktree_key_for(att_type, id_key, payload)
+            if (att_type, id_key) in seen_exact:
+                continue
+            if wt_key and wt_key in seen_worktree_paths:
+                continue
+            created_at = ref.get("created_at")
+            created_s = int(created_at) if isinstance(created_at, (int, float)) else int(time.time())
+            identity_out = (
+                str(payload["root"])
+                if att_type == "worktree" and isinstance(payload, dict) and isinstance(payload.get("root"), str) and payload.get("root")
+                else id_key
+            )
+            entry = {
+                "id": str(ref.get("id") or new_uuid7()),
+                "threadId": tid,
+                "attachmentType": att_type,
+                "identityKey": identity_out,
+                "payload": payload,
+                "createdAt": created_s,
+                "updatedAtMs": created_s * 1000,
+            }
+            merged.append(entry)
+            seen_exact.add((att_type, id_key))
+            seen_exact.add((att_type, identity_out))
+            if wt_key:
+                seen_worktree_paths.add(wt_key)
+
+    return merged
 
 
 class ThreadResourceReferences:

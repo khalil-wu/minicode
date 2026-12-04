@@ -10,7 +10,16 @@ from backend.tools.browser_control_tool import BrowserControlTool
 from backend.permissions.grants import permission_context_with_grants
 
 
-async def review_tool_request(request, context, registry):
+async def review_tool_request(
+    request,
+    context,
+    registry,
+    *,
+    retry_reason: str | None = None,
+    require_fresh_review: bool = False,
+):
+    if getattr(getattr(request, "exec_policy", None), "kind", "") == "needs_human_approval":
+        return None
     tool = request.prepared_tool if request.prepared_tool is not None else registry.get_tool(request.tool_name)
     browser_strict = isinstance(tool, BrowserControlTool) and tool.requires_strict_approval
     native_review = (
@@ -35,7 +44,7 @@ async def review_tool_request(request, context, registry):
     model = parent.model_info.id if parent is not None and parent.model_info is not None else parent.model if parent is not None else ""
     require_guardian = requirements is not None and (requirements.auto_review_required_for_model(model) or not requirements.can_select_user_reviewer())
     if not permission.strict_auto_review and not require_guardian and not (
-        permission.approval_policy in {"on-request", "granular"}
+        permission.approval_policy in {"on-request", "on-failure", "granular"}
         and settings.get("approvals_reviewer", "user") == "auto_review"
     ):
         return None
@@ -69,6 +78,7 @@ async def review_tool_request(request, context, registry):
         owned,
         required=native_review,
         strict_auto_review=owned.permission.strict_auto_review,
-        require_synchronous_review=native_review,
+        retry_reason=retry_reason,
+        require_synchronous_review=native_review or require_fresh_review,
     )
     return receipt.approval_response() if receipt is not None else None

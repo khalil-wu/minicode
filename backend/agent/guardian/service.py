@@ -113,7 +113,7 @@ class GuardianReviewService:
             required = required or model_requires_review or not requirements.can_select_user_reviewer()
         reviewer = approvals_reviewer or settings.get("approvals_reviewer", "user")
         policy = context.permission.approval_policy
-        routed = policy in {"on-request", "granular"} and reviewer == "auto_review"
+        routed = policy in {"on-request", "on-failure", "granular"} and reviewer == "auto_review"
         if not (required or strict_auto_review or model_requires_review or routed):
             return None
         require_fresh_review = (require_synchronous_review or model_requires_review and not parent.config.feature_flags.enabled("guardianv2")

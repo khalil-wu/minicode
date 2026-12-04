@@ -426,8 +426,12 @@ class RunCommandTool(BaseTool):
                         return PermissionLevel.CONFIRM
         native = context.captured_exec_policy if context is not None else None
         if native is not None:
-            return {"skip": PermissionLevel.AUTO, "needs_approval": PermissionLevel.CONFIRM,
-                "forbidden": PermissionLevel.ALWAYS_DENY}[native.kind]
+            return {
+                "skip": PermissionLevel.AUTO,
+                "needs_approval": PermissionLevel.CONFIRM,
+                "needs_human_approval": PermissionLevel.CONFIRM,
+                "forbidden": PermissionLevel.ALWAYS_DENY,
+            }[native.kind]
         return None
 
     def __init__(
@@ -658,7 +662,7 @@ class RunCommandTool(BaseTool):
         approved = context.authorization_digest in context.metadata.get("_approved_request_digests", set())
         if native.kind == "forbidden":
             return self._error_result(native.reason)
-        if native.kind == "needs_approval" and not approved:
+        if native.kind in {"needs_approval", "needs_human_approval"} and not approved:
             return self._error_result("This captured command requires approval before execution.")
         override = native.first_attempt_override(already_approved=approved)
         escalated = override != "no_override"
@@ -666,6 +670,12 @@ class RunCommandTool(BaseTool):
         base_policy = native.command.policy
         if escalated and not base_policy.allow_unsandboxed_commands:
             return self._error_result("Managed sandbox policy does not allow this command to run outside the sandbox.")
+        if override == "escalated_sandbox_with_restrictions":
+            from backend.agent.tool_orchestrator import verify_remote_escalated_denied_reads_capability
+
+            remote_cap_err = await verify_remote_escalated_denied_reads_capability(context, native)
+            if remote_cap_err is not None:
+                return self._error_result(remote_cap_err)
         # Codex parity (apply_patch.rs:423-476): transparently intercept direct shell
         # invocations of apply_patch/applypatch while strictly preserving workspace
         # isolation, OS sandbox write boundaries, and file-edit approval policy.
@@ -1053,11 +1063,27 @@ class RunCommandTool(BaseTool):
             elif bg_cmd.exit_code is not None:
                 result.content = f"Exit code: {bg_cmd.exit_code}\n" + result.content
                 if bg_cmd.status == "failed" and not bg_cmd.cleanup_pending and bg_cmd.lifecycle.error.get("kind") != "timeout":
-                    result.content += command_sandbox_recovery_hint(
+                    bg_sandbox_active = capability.filesystem_isolated or capability.network_isolated
+                    bg_hint = command_sandbox_recovery_hint(
                         bg_cmd.output, bg_cmd.exit_code,
-                        sandbox_active=capability.filesystem_isolated or capability.network_isolated,
+                        sandbox_active=bg_sandbox_active,
                         escalated=escalated, allow_unsandboxed=policy.allow_unsandboxed_commands,
                     )
+                    result.content += bg_hint
+                    from backend.agent.tool_orchestrator import extract_network_policy_decision
+
+                    bg_net_decision = extract_network_policy_decision(getattr(bg_cmd, "network_audit", ()))
+                    if bg_sandbox_active and not escalated and (bool(bg_hint) or bg_net_decision is not None):
+                        result.runtime_metadata["sandbox_denied"] = {
+                            "denied": True,
+                            "sandbox_active": bg_sandbox_active,
+                            "escalated": escalated,
+                            "allow_unsandboxed": bool(policy.allow_unsandboxed_commands),
+                            "network_policy_decision": bg_net_decision,
+                            "output_excerpt": str(bg_cmd.output or "")[:2000],
+                            "exit_code": bg_cmd.exit_code,
+                            "sandbox_unavailable": False,
+                        }
                     hint = (_windows_command_portability_hint(command, bg_cmd.output, bg_cmd.exit_code)
                             if Path(argv[0]).stem in {"pwsh", "powershell"} else "")
                     if hint:
@@ -1232,6 +1258,16 @@ class RunCommandTool(BaseTool):
                 "The workspace sandbox is unavailable on this host, so the command was not run."
                 f"{retry_hint}"
             )
+            tool_result.runtime_metadata["sandbox_denied"] = {
+                "denied": True,
+                "sandbox_active": True,
+                "escalated": escalated,
+                "allow_unsandboxed": bool(policy.allow_unsandboxed_commands),
+                "network_policy_decision": None,
+                "output_excerpt": "sandbox unavailable",
+                "exit_code": None,
+                "sandbox_unavailable": True,
+            }
             tool_result.cleanup_receipt = cleanup_receipt
             return tool_result
 
@@ -1271,12 +1307,35 @@ class RunCommandTool(BaseTool):
         # the model it may retry once with escalated permissions (user-approved).
         # Only when we actually ran sandboxed and the model hasn't already
         # escalated — never advertise escalation after it was granted.
+        from backend.agent.tool_orchestrator import extract_network_policy_decision
+
+        fg_net_decision = extract_network_policy_decision(result.network_audit)
         escalation_hint = (
             command_sandbox_recovery_hint(
                 stderr, exit_code, sandbox_active=sandbox_active,
                 escalated=escalated, allow_unsandboxed=policy.allow_unsandboxed_commands,
             ) if is_failed_exit and not result.cancelled and not result.timed_out and not result.execution_error else ""
         )
+        sandbox_denied_meta: dict[str, Any] | None = None
+        if (
+            is_failed_exit
+            and not result.cancelled
+            and not result.timed_out
+            and not result.execution_error
+            and sandbox_active
+            and not escalated
+            and (bool(escalation_hint) or fg_net_decision is not None)
+        ):
+            sandbox_denied_meta = {
+                "denied": True,
+                "sandbox_active": sandbox_active,
+                "escalated": escalated,
+                "allow_unsandboxed": bool(policy.allow_unsandboxed_commands),
+                "network_policy_decision": fg_net_decision,
+                "output_excerpt": (stderr or output)[:2000],
+                "exit_code": exit_code,
+                "sandbox_unavailable": False,
+            }
         if escalation_hint:
             status = f"{status}{escalation_hint}"
 
@@ -1307,6 +1366,7 @@ class RunCommandTool(BaseTool):
                 error_kind="execution_error" if result.execution_error else None,
                 runtime_metadata={"stdout_preview": stdout, "stderr_preview": stderr, "exit_code": exit_code, "hook_output": output,
                     "execution_error": result.execution_error, "network_policy_decisions": list(result.network_audit),
+                    **({"sandbox_denied": sandbox_denied_meta} if sandbox_denied_meta is not None else {}),
                     "command_completed": not (result.cancelled or result.timed_out or result.execution_error),
                     "process_status": result_status if result.cancelled or result.timed_out else "failed" if is_failed_exit else "completed"},
                 cleanup_receipt=cleanup_receipt,
@@ -1368,6 +1428,7 @@ class RunCommandTool(BaseTool):
             content=f"{status}\n\n[{truncation_notice}]",
             runtime_metadata={"stdout_preview": preview, "stderr_preview": "", "exit_code": exit_code, "hook_output": preview,
                 "execution_error": result.execution_error, "network_policy_decisions": list(result.network_audit),
+                **({"sandbox_denied": sandbox_denied_meta} if sandbox_denied_meta is not None else {}),
                 "command_completed": not (result.cancelled or result.timed_out or result.execution_error),
                 "process_status": result_status if result.cancelled or result.timed_out else "failed" if is_failed_exit else "completed"},
             artifact_id=artifact_id or None,

@@ -69,9 +69,19 @@ def _collect_hook_settings(
             buckets[key] = bucket
         return bucket
 
+    import inspect
+
+    loader_params = inspect.signature(load_hook_manager_for_workspace).parameters
+    loader_accepts_verify = "verify_plugin_content" in loader_params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in loader_params.values()
+    )
     for root in roots:
         root_path = Path(root) if root else None
-        manager = load_hook_manager_for_workspace(root_path)
+        manager = (
+            load_hook_manager_for_workspace(root_path, verify_plugin_content=True)
+            if loader_accepts_verify
+            else load_hook_manager_for_workspace(root_path)
+        )
         payload = manager.list_hooks()
         snapshot = manager.snapshot
         definitions = {entry.key: entry for entry in snapshot.entries}

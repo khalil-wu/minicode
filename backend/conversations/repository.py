@@ -2014,11 +2014,22 @@ class ConversationRepository:
             return record
 
     def register_worktree(
-        self, conversation_id: str, *, path: str, backend: str, workspace_root: str,
+        self,
+        conversation_id: str,
+        *,
+        path: str,
+        backend: str,
+        workspace_root: str,
+        source_cwd: str | None = None,
     ) -> ConversationRecord | None:
         from backend.atomic_io import canonical_file_path_key
+        from backend.conversations.thread_resources import set_worktree_reference
+        from backend.ids import new_uuid7
+        import time
 
         path_key = canonical_file_path_key(path)
+        ref_holder: dict[str, Any] = {}
+
         def mutate(record: ConversationRecord) -> None:
             record.worktree_registrations = [
                 entry for entry in record.worktree_registrations
@@ -2027,10 +2038,58 @@ class ConversationRepository:
             record.worktree_registrations.append({
                 "path": path, "backend": backend, "workspace_root": workspace_root,
             })
-            from backend.conversations.thread_resources import set_worktree_reference
-            set_worktree_reference(record, path, workspace_root, backend=backend)
+            ref = set_worktree_reference(
+                record,
+                path,
+                workspace_root,
+                backend=backend,
+                source_cwd=source_cwd,
+            )
+            if isinstance(ref, dict):
+                ref_holder["ref"] = dict(ref)
 
-        return self._mutate_meta(conversation_id, mutate)
+        updated = self._mutate_meta(conversation_id, mutate)
+        if updated is not None:
+            full = self.get_conversation(conversation_id)
+            snap = getattr(full, "context_snapshot", None) if full is not None else None
+            existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, dict) else []
+            already = False
+            for item in existing:
+                if not isinstance(item, dict) or item.get("attachmentType") != "worktree":
+                    continue
+                item_payload = item.get("payload")
+                item_root = (
+                    item_payload.get("root")
+                    if isinstance(item_payload, dict) and isinstance(item_payload.get("root"), str)
+                    else str(item.get("identityKey") or "")
+                )
+                try:
+                    if item_root and canonical_file_path_key(item_root) == path_key:
+                        already = True
+                        break
+                except Exception:
+                    if item_root == path:
+                        already = True
+                        break
+            if not already:
+                now_s = int(ref_holder.get("ref", {}).get("created_at") or int(time.time()))
+                att_payload: dict[str, Any] = {
+                    "root": path,
+                    "workspaceRoot": workspace_root,
+                    "sourceCwd": source_cwd or workspace_root,
+                }
+                next_items = [dict(item) for item in existing if isinstance(item, dict)]
+                next_items.append({
+                    "id": str(ref_holder.get("ref", {}).get("id") or new_uuid7()),
+                    "threadId": conversation_id,
+                    "attachmentType": "worktree",
+                    "identityKey": path,
+                    "payload": att_payload,
+                    "createdAt": now_s,
+                    "updatedAtMs": now_s * 1000,
+                })
+                self.patch_context_snapshot(conversation_id, {"app_server_attachments": next_items})
+        return updated
 
     def unregister_worktree(self, conversation_id: str, *, path: str) -> ConversationRecord | None:
         from backend.atomic_io import canonical_file_path_key
@@ -2046,7 +2105,35 @@ class ConversationRepository:
             record.resource_references = [item for item in record.resource_references
                 if item["attachment_type"] != "worktree" or item["identity_key"] not in identities]
 
-        return self._mutate_meta(conversation_id, mutate)
+        updated = self._mutate_meta(conversation_id, mutate)
+        if updated is not None:
+            full = self.get_conversation(conversation_id)
+            snap = getattr(full, "context_snapshot", None) if full is not None else None
+            existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, dict) else []
+            if existing:
+                kept: list[dict[str, Any]] = []
+                removed_any = False
+                for item in existing:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("attachmentType") == "worktree":
+                        item_payload = item.get("payload")
+                        item_root = (
+                            item_payload.get("root")
+                            if isinstance(item_payload, dict) and isinstance(item_payload.get("root"), str)
+                            else str(item.get("identityKey") or "")
+                        )
+                        try:
+                            matches = bool(item_root and canonical_file_path_key(item_root) == path_key)
+                        except Exception:
+                            matches = item_root == path
+                        if matches or str(item.get("identityKey") or "") in identities:
+                            removed_any = True
+                            continue
+                    kept.append(dict(item))
+                if removed_any:
+                    self.patch_context_snapshot(conversation_id, {"app_server_attachments": kept})
+        return updated
 
     def mutate_goal(
         self, conversation_id: str, mutation: Callable[[dict[str, Any]], dict[str, Any]], *,

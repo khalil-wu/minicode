@@ -970,7 +970,12 @@ async def _execute_tool_batch(
             ui_visible=False,
         )
 
-        if perm == PermissionLevel.AUTO and tc.name not in CONTROL_TOOL_NAMES:
+        needs_sandbox_retry_lane = (
+            tc.name == "run_command"
+            and not bool((tc.arguments or {}).get("run_in_background", False))
+            and str(getattr(tool_ctx.permission, "approval_policy", "") or "").strip().lower() != "never"
+        )
+        if perm == PermissionLevel.AUTO and tc.name not in CONTROL_TOOL_NAMES and not needs_sandbox_retry_lane:
             # Auto calls have no later input-mutation boundary. Their frozen
             # request is already final, so claim it before queueing.
             yield tool_call_start_event(
@@ -1583,8 +1588,43 @@ async def execute_serial(
         perm == PermissionLevel.DIFF_REVIEW
         or declared_permission == PermissionLevel.DIFF_REVIEW
     )
+    initial_approval_source: str | None = None
 
     if perm in (PermissionLevel.CONFIRM, PermissionLevel.DIFF_REVIEW):
+        from backend.agent.tool_orchestrator import (
+            human_approval_policy_rejection,
+            requires_human_approval,
+        )
+
+        human_approval_required = requires_human_approval(_bound_final_tool_request(tc))
+        if human_approval_required:
+            human_rejection = human_approval_policy_rejection(tool_ctx)
+            if human_rejection is not None:
+                yield final_tool_call_event()
+                tool_call_emitted = True
+                result = _rejection_result(
+                    tc,
+                    human_rejection,
+                    display_summary="Human approval required",
+                    result_kind=result_kind_for_tool(tc.name, tool_registry),
+                    error_kind="permission_required",
+                    user_summary="受管命令策略要求人工审批，当前会话不允许人工审批。",
+                    projection="approval",
+                    model_observation=human_rejection,
+                )
+                async for event in _finalize_tool_result(
+                    tc,
+                    result,
+                    ctx=ctx,
+                    state=state,
+                    diff=None,
+                    iteration_id=iteration_id,
+                    turn_id=turn_id,
+                    tool_ctx=tool_ctx,
+                    tool_registry=tool_registry,
+                ):
+                    yield event
+                return
         diff = (
             await _detached_tool_diff(
                 tc, workspace_root=tool_ctx.workspace_root, tool_ctx=tool_ctx
@@ -1600,10 +1640,12 @@ async def execute_serial(
             == "allow"
         )
         # A pre-tool allow can skip the tool's ordinary interactive
-        # prompt, but settings ask rules and capability floors still win.
+        # prompt, but settings ask rules, managed human checkpoints, and
+        # capability floors still win.
         hook_overridable_sources = {"tool", "mode", "default", "external_checker"}
         permission_allowed_by_hook = (
             hook_requested_allow
+            and not human_approval_required
             and permission_decision.matched_rule_source in hook_overridable_sources
             and permission_decision.matched_rule != "strict_auto_review"
             and tc.name != "exit_plan_mode"
@@ -1724,6 +1766,35 @@ async def execute_serial(
                     final_request = authorization.request
                     permission_decision = authorization.permission_decision
                     _bind_final_tool_request(tc, final_request)
+                    human_approval_required = requires_human_approval(final_request)
+                    if human_approval_required:
+                        human_rejection = human_approval_policy_rejection(tool_ctx)
+                        if human_rejection is not None:
+                            yield final_tool_call_event()
+                            tool_call_emitted = True
+                            result = _rejection_result(
+                                tc,
+                                human_rejection,
+                                display_summary="Human approval required",
+                                result_kind=result_kind_for_tool(tc.name, tool_registry),
+                                error_kind="permission_required",
+                                user_summary="受管命令策略要求人工审批，当前会话不允许人工审批。",
+                                projection="approval",
+                                model_observation=human_rejection,
+                            )
+                            async for event in _finalize_tool_result(
+                                tc,
+                                result,
+                                ctx=ctx,
+                                state=state,
+                                diff=None,
+                                iteration_id=iteration_id,
+                                turn_id=turn_id,
+                                tool_ctx=tool_ctx,
+                                tool_registry=tool_registry,
+                            ):
+                                yield event
+                            return
                     perm = permission_decision.permission_level
                     execution_args = deepcopy(dict(tc.arguments))
                     approval_args = dict(execution_args)
@@ -1802,6 +1873,7 @@ async def execute_serial(
                         return
                     if (
                         perm == PermissionLevel.AUTO
+                        and not human_approval_required
                         and permission_hook.permission_decision != "ask"
                     ):
                         permission_allowed_by_hook = True
@@ -1837,6 +1909,7 @@ async def execute_serial(
                     )
                 if (
                     permission_hook.permission_decision == "allow"
+                    and not human_approval_required
                     and tc.name != "exit_plan_mode"
                     and permission_decision.capability_allowed
                     and permission_decision.decision != "deny"
@@ -1872,6 +1945,8 @@ async def execute_serial(
                 ):
                     yield event
                 return
+        if permission_allowed_by_hook:
+            initial_approval_source = "hook"
         if permission_allowed_by_hook and not tool_call_emitted:
             yield final_tool_call_event()
             tool_call_emitted = True
@@ -1889,6 +1964,35 @@ async def execute_serial(
                         and tool_ctx.permission.environment_scope is not None else None),
                     tool_revision=str(getattr(captured_tool, "approval_revision", "") or "").strip() if captured_tool is not None else "")
                 _bind_final_tool_request(tc, approval_request)
+            human_approval_required = requires_human_approval(approval_request)
+            if human_approval_required:
+                human_rejection = human_approval_policy_rejection(tool_ctx)
+                if human_rejection is not None:
+                    yield final_tool_call_event()
+                    tool_call_emitted = True
+                    result = _rejection_result(
+                        tc,
+                        human_rejection,
+                        display_summary="Human approval required",
+                        result_kind=result_kind_for_tool(tc.name, tool_registry),
+                        error_kind="permission_required",
+                        user_summary="受管命令策略要求人工审批，当前会话不允许人工审批。",
+                        projection="approval",
+                        model_observation=human_rejection,
+                    )
+                    async for event in _finalize_tool_result(
+                        tc,
+                        result,
+                        ctx=ctx,
+                        state=state,
+                        diff=None,
+                        iteration_id=iteration_id,
+                        turn_id=turn_id,
+                        tool_ctx=tool_ctx,
+                        tool_registry=tool_registry,
+                    ):
+                        yield event
+                    return
             approval_event = AgentEvent.approval_request(
                 tool_call_id=tc.id,
                 tool_name=tc.name,
@@ -1918,8 +2022,14 @@ async def execute_serial(
                 approval_event.data["display_command"] = approval_request.arguments["command"]
                 approval_event.data["cwd"] = str(native.command.cwd)
                 approval_event.data["reason"] = native.reason if native.reason is not None else approval_request.arguments.get("justification")
-                approval_event.data["proposed_execpolicy_amendment"] = native.amendment_array()
+                approval_event.data["proposed_execpolicy_amendment"] = None if human_approval_required else native.amendment_array()
                 approval_event.data["available_decisions"] = native.available_decisions()
+                if human_approval_required:
+                    import uuid
+
+                    approval_event.data["approval_kind"] = "human_command"
+                    approval_event.data["requires_human_approval"] = True
+                    approval_event.data["approval_id"] = str(uuid.uuid4())
                 # Source app-server retains a real planned command item before
                 # its separate requestApproval. This is the frozen same-id
                 # presentation; no process has started at this point.
@@ -1933,12 +2043,17 @@ async def execute_serial(
             if isinstance(captured_mcp_tool, BrowserControlTool) and captured_mcp_tool.requires_strict_approval:
                 approval_event.data["mcp_approval"] = captured_mcp_tool.browser_site_tool_approval()
                 approval_event.data["strict_auto_review"] = True
-            if (tool_ctx.permission.strict_auto_review or tool_ctx.permission_grants.strict_auto_review_enabled(tool_ctx.turn_id)) and tc.name in {"run_command", "apply_patch", "write_file", "edit_file"}:
+            if (
+                not human_approval_required
+                and (tool_ctx.permission.strict_auto_review or tool_ctx.permission_grants.strict_auto_review_enabled(tool_ctx.turn_id))
+                and tc.name in {"run_command", "apply_patch", "write_file", "edit_file"}
+            ):
                 approval_event.data["strict_auto_review"] = True
             core_approval_keys: tuple[str, ...] = ()
             core_approval_store = getattr(tool_ctx.permission_grants, "approval_store", None)
             core_cache_eligible = (
                 core_approval_store is not None
+                and not human_approval_required
                 and not approval_event.data.get("strict_auto_review")
                 and tc.name not in {"exit_plan_mode", "request_permissions"}
                 and not isinstance(captured_mcp_tool, MCPToolProxy)
@@ -1998,9 +2113,13 @@ async def execute_serial(
                             environment_id=tool_ctx.environment_id,
                             workspace_root=tool_ctx.workspace_root,
                         )
-            from backend.agent.guardian.tool_approval import review_tool_request
-            approval = await review_tool_request(approval_request, tool_ctx, tool_registry)
-            guardian_owned_approval = approval is not None
+            if human_approval_required:
+                approval = None
+                guardian_owned_approval = False
+            else:
+                from backend.agent.guardian.tool_approval import review_tool_request
+                approval = await review_tool_request(approval_request, tool_ctx, tool_registry)
+                guardian_owned_approval = approval is not None
             core_store_hit = False
             if (
                 approval is None
@@ -2389,6 +2508,52 @@ async def execute_serial(
                             if inspect.isawaitable(setter_result):
                                 await setter_result
 
+                if human_approval_required and action in {"approve", "partial"}:
+                    post_human_rejection = human_approval_policy_rejection(tool_ctx)
+                    if post_human_rejection is not None:
+                        yield final_tool_call_event()
+                        tool_call_emitted = True
+                        result = _rejection_result(
+                            tc,
+                            post_human_rejection,
+                            display_summary="Human approval policy changed",
+                            result_kind=result_kind_for_tool(tc.name, tool_registry),
+                            error_kind="permission_required",
+                            user_summary="受管命令策略要求人工审批，当前会话不允许人工审批。",
+                            projection="approval",
+                            model_observation=post_human_rejection,
+                        )
+                        async for event in _finalize_tool_result(
+                            tc,
+                            result,
+                            ctx=ctx,
+                            state=state,
+                            diff=None,
+                            iteration_id=iteration_id,
+                            turn_id=turn_id,
+                            tool_ctx=tool_ctx,
+                            tool_registry=tool_registry,
+                        ):
+                            yield event
+                        return
+                    if tool_ctx.cancel_event is not None and tool_ctx.cancel_event.is_set():
+                        result = ToolResult(
+                            content="Command execution was cancelled before human approval settled; the command was not executed.",
+                            is_error=True,
+                            status="cancelled",
+                            error_kind="approval_aborted",
+                            projection="approval",
+                        )
+                        async for event in _finalize_tool_result(
+                            tc, result, ctx=ctx, state=state, diff=None,
+                            iteration_id=iteration_id, turn_id=turn_id,
+                            tool_ctx=tool_ctx, tool_registry=tool_registry,
+                        ):
+                            yield event
+                        raise asyncio.CancelledError
+
+                initial_approval_source = "guardian" if guardian_owned_approval else "user"
+
                 if native is not None and accepted_amendment is not None:
                     async def amendment_warning(message: str) -> None:
                         if tool_ctx.emit_event is not None:
@@ -2532,6 +2697,364 @@ async def execute_serial(
             )
         except Exception as exc:
             result = _execution_exception_result(exc)
+
+        # Codex ToolOrchestrator::run two-stage escalated retry on SandboxDenied
+        # (`orchestrator.rs:389-632`): when a sandboxed run_command fails due to
+        # OS sandbox or managed network policy denial and policy permits retry,
+        # escalate to `sandbox_permissions="require_escalated"`, drop
+        # `additional_permissions`, run PermissionRequest hooks with
+        # `run_id=f"{tc.id}:retry"`, require fresh review (never reusing prior
+        # Guardian receipts or session caches), and retry inside the SAME call_id.
+        sandbox_denied = (
+            result.runtime_metadata.get("sandbox_denied")
+            if isinstance(getattr(result, "runtime_metadata", None), dict)
+            else None
+        )
+        if (
+            tc.name == "run_command"
+            and isinstance(sandbox_denied, dict)
+            and sandbox_denied.get("denied") is True
+            and not bool((tc.arguments or {}).get("run_in_background", False))
+            and (tool_ctx.cancel_event is None or not tool_ctx.cancel_event.is_set())
+        ):
+            from backend.agent.tool_orchestrator import (
+                evaluate_sandbox_retry_eligibility,
+                human_approval_policy_rejection,
+                requires_human_approval,
+                should_bypass_retry_approval,
+                verify_remote_escalated_denied_reads_capability,
+            )
+
+            initial_bound = _bound_final_tool_request(tc)
+            initial_native = getattr(initial_bound, "exec_policy", None)
+            managed_network_active = bool(
+                initial_native is not None
+                and getattr(initial_native.command.policy, "network_policy", None) is not None
+            ) or bool(
+                tool_ctx.run_context is not None
+                and getattr(tool_ctx.run_context, "network_step", None) is not None
+            )
+            should_retry, network_approval_context, retry_reason = evaluate_sandbox_retry_eligibility(
+                sandbox_denied=sandbox_denied,
+                permission=tool_ctx.permission,
+                managed_network_active=managed_network_active,
+                escalate_on_failure=True,
+            )
+            if should_retry:
+                retry_args = {
+                    key: value
+                    for key, value in deepcopy(dict(tc.arguments or {})).items()
+                    if key not in {"additional_permissions", "with_escalated_permissions"}
+                }
+                retry_args["sandbox_permissions"] = "require_escalated"
+                retry_tc = ToolCallEvent(id=tc.id, name=tc.name, arguments=retry_args)
+                retry_auth = await _authorize_final_tool_request(
+                    retry_tc,
+                    tool_registry=tool_registry,
+                    permission_checker=permission_checker,
+                    permission_context=permission_context,
+                    tool_ctx=tool_ctx,
+                    check_scope=True,
+                )
+                if (
+                    not retry_auth.error
+                    and retry_auth.request is not None
+                    and retry_auth.permission_decision is not None
+                    and retry_auth.permission_decision.decision != "deny"
+                ):
+                    retry_request = retry_auth.request
+                    retry_native = retry_request.exec_policy
+                    remote_cap_err = await verify_remote_escalated_denied_reads_capability(
+                        tool_ctx, retry_native
+                    )
+                    if remote_cap_err is not None:
+                        result = _rejection_result(
+                            tc,
+                            remote_cap_err,
+                            display_summary="Escalation unsupported by exec-server",
+                            result_kind=result_kind_for_tool(tc.name, tool_registry),
+                            error_kind="security_boundary",
+                            user_summary="远端执行器无法在保留拒绝读取限制下安全提权，已拒绝重试。",
+                            projection="approval",
+                            model_observation=remote_cap_err,
+                        )
+                    else:
+                        retry_human_once = (
+                            requires_human_approval(initial_bound)
+                            or requires_human_approval(retry_request)
+                        )
+                        retry_strict_auto_review = bool(
+                            tool_ctx.permission.strict_auto_review
+                            or tool_ctx.permission_grants.strict_auto_review_enabled(tool_ctx.turn_id)
+                        )
+                        retry_approved = False
+                        retry_rejected_result: ToolResult | None = None
+                        bypass_retry = should_bypass_retry_approval(
+                            tool_ctx.permission,
+                            initial_approval_source=initial_approval_source,
+                            human_once=retry_human_once,
+                            strict_auto_review=retry_strict_auto_review,
+                            network_approval_context=network_approval_context,
+                        )
+                        if bypass_retry:
+                            retry_approved = True
+                        else:
+                            if retry_human_once:
+                                retry_human_rejection = human_approval_policy_rejection(tool_ctx)
+                                if retry_human_rejection is not None:
+                                    retry_rejected_result = _rejection_result(
+                                        tc,
+                                        retry_human_rejection,
+                                        display_summary="Human approval required",
+                                        result_kind=result_kind_for_tool(tc.name, tool_registry),
+                                        error_kind="permission_required",
+                                        user_summary="受管命令策略要求人工审批，当前会话不允许人工审批。",
+                                        projection="approval",
+                                        model_observation=retry_human_rejection,
+                                    )
+                            retry_hook_allowed = False
+                            if retry_rejected_result is None:
+                                retry_hook_mgr = _tool_hook_manager(tool_ctx)
+                                if retry_hook_mgr is not None:
+                                    try:
+                                        retry_hook_tool_name, retry_hook_tool_input = _tool_hook_request(retry_tc)
+                                        retry_hook = await await_preflight(
+                                            retry_hook_mgr.run_permission_request(
+                                                retry_hook_tool_name,
+                                                retry_hook_tool_input,
+                                                reason=retry_reason,
+                                                permission_level=PermissionLevel.CONFIRM.value,
+                                                tool_call_id=f"{tc.id}:retry",
+                                                session_id=tool_ctx.session_id,
+                                                permission_mode=tool_ctx.permission.mode,
+                                            ),
+                                            deadline=tool_ctx.deadline_monotonic,
+                                            cancel_event=tool_ctx.cancel_event,
+                                            run_context=tool_ctx.run_context,
+                                            llm=tool_ctx.llm,
+                                        )
+                                        _record_hook_additional_contexts(retry_hook, tool_ctx)
+                                        if retry_hook.blocked or retry_hook.permission_decision == "deny":
+                                            hook_msg = (
+                                                retry_hook.message
+                                                or retry_hook.feedback
+                                                or "permission request blocked by hook"
+                                            )
+                                            retry_rejected_result = ToolResult(
+                                                content=f"Permission request blocked by hook: {hook_msg}",
+                                                is_error=True,
+                                                status="blocked",
+                                                error_kind="approval_rejected",
+                                                projection="approval",
+                                            )
+                                        elif (
+                                            retry_hook.permission_decision == "allow"
+                                            and not retry_human_once
+                                            and not retry_strict_auto_review
+                                        ):
+                                            retry_hook_allowed = True
+                                    except Exception:
+                                        logger.exception("retry permission_request hook failed closed")
+                                        retry_rejected_result = _rejection_result(
+                                            tc,
+                                            f"PermissionRequest hook failed; escalated retry for '{tc.name}' was not executed.",
+                                            display_summary="Approval hook failed",
+                                            result_kind=result_kind_for_tool(tc.name, tool_registry),
+                                            error_kind="security_boundary",
+                                            user_summary="二次提权审批钩子失败，已安全拒绝。",
+                                            projection="approval",
+                                            model_observation="The retry permission hook failed, so escalated retry was not executed.",
+                                        )
+                            if retry_rejected_result is None and retry_hook_allowed:
+                                retry_approved = True
+                            elif retry_rejected_result is None:
+                                retry_approval = None
+                                retry_guardian_owned = False
+                                if not retry_human_once:
+                                    from backend.agent.guardian.tool_approval import review_tool_request
+
+                                    retry_approval = await review_tool_request(
+                                        retry_request,
+                                        tool_ctx,
+                                        tool_registry,
+                                        retry_reason=retry_reason,
+                                        require_fresh_review=True,
+                                    )
+                                    retry_guardian_owned = retry_approval is not None
+                                if retry_approval is None and approval_handler is not None:
+                                    retry_event = AgentEvent.approval_request(
+                                        tool_call_id=retry_tc.id,
+                                        tool_name=retry_tc.name,
+                                        args=dict(retry_args),
+                                        diff=None,
+                                        source_agent=str(
+                                            tool_ctx.metadata.get("run_id")
+                                            or tool_ctx.metadata.get("agent_role")
+                                            or ""
+                                        ).strip(),
+                                        source_thread=str(
+                                            tool_ctx.conversation_id
+                                            or tool_ctx.metadata.get("conversation_id")
+                                            or tool_ctx.session_id
+                                            or ""
+                                        ).strip(),
+                                        source_tool=retry_tc.name,
+                                        request_digest=retry_request.digest,
+                                    )
+                                    retry_event.data["policy_identity"] = retry_request.policy_identity
+                                    retry_event.data["is_retry"] = True
+                                    retry_event.data["retry_reason"] = retry_reason
+                                    retry_event.data["reason"] = retry_reason
+                                    if retry_request.environment_identity is not None:
+                                        retry_event.data["environment_id"] = tool_ctx.environment_id
+                                    if network_approval_context is not None:
+                                        retry_event.data["network_approval_context"] = dict(network_approval_context)
+                                    if retry_native is not None:
+                                        retry_event.data["command"] = list(retry_native.command.policy_argv)
+                                        retry_event.data["display_command"] = retry_request.arguments["command"]
+                                        retry_event.data["cwd"] = str(retry_native.command.cwd)
+                                        retry_event.data["proposed_execpolicy_amendment"] = (
+                                            None if retry_human_once else retry_native.amendment_array()
+                                        )
+                                        retry_event.data["available_decisions"] = retry_native.available_decisions()
+                                    if retry_human_once:
+                                        import uuid
+
+                                        retry_event.data["approval_kind"] = "human_command"
+                                        retry_event.data["requires_human_approval"] = True
+                                        retry_event.data["approval_id"] = str(uuid.uuid4())
+                                    await _emit_tool_runtime_span(
+                                        retry_tc,
+                                        tool_ctx,
+                                        event="approval.waiting",
+                                        iteration_id=iteration_id,
+                                        phase="approval",
+                                        status="running",
+                                        summary=f"Waiting for escalated retry approval: {tc.name}",
+                                        detail=retry_reason,
+                                        waiting_on="user",
+                                        blocking_reason="sandbox_retry_approval_required",
+                                    )
+                                    yield retry_event
+                                    retry_approval = await _await_approval_within_turn_deadline(
+                                        approval_handler,
+                                        retry_tc,
+                                        tool_ctx,
+                                        expected_digest=retry_request.digest,
+                                    )
+                                if retry_approval is not None:
+                                    retry_action = str(retry_approval.get("action") or "").strip().lower()
+                                    retry_decision = retry_approval.get("decision")
+                                    if retry_decision == "abort":
+                                        retry_rejected_result = ToolResult(
+                                            content="Escalated retry was cancelled before approval; the command was not retried.",
+                                            is_error=True,
+                                            status="cancelled",
+                                            error_kind="approval_aborted",
+                                            projection="approval",
+                                        )
+                                        if tool_ctx.run_context is not None and tool_ctx.run_context.record_user_cancelled is not None:
+                                            tool_ctx.run_context.record_user_cancelled("user_cancelled")
+                                        if tool_ctx.cancel_event is not None:
+                                            tool_ctx.cancel_event.set()
+                                    elif retry_action == "approve":
+                                        if retry_human_once:
+                                            post_retry_rejection = human_approval_policy_rejection(tool_ctx)
+                                            if post_retry_rejection is not None:
+                                                retry_rejected_result = _rejection_result(
+                                                    tc,
+                                                    post_retry_rejection,
+                                                    display_summary="Human approval policy changed",
+                                                    result_kind=result_kind_for_tool(tc.name, tool_registry),
+                                                    error_kind="permission_required",
+                                                    user_summary="受管命令策略要求人工审批，当前会话不允许人工审批。",
+                                                    projection="approval",
+                                                    model_observation=post_retry_rejection,
+                                                )
+                                            elif tool_ctx.cancel_event is not None and tool_ctx.cancel_event.is_set():
+                                                retry_rejected_result = ToolResult(
+                                                    content="Escalated retry was cancelled before human approval settled.",
+                                                    is_error=True,
+                                                    status="cancelled",
+                                                    error_kind="approval_aborted",
+                                                    projection="approval",
+                                                )
+                                        if retry_rejected_result is None:
+                                            retry_approved = True
+                                            if (
+                                                not retry_guardian_owned
+                                                and retry_native is not None
+                                                and isinstance(retry_decision, dict)
+                                                and retry_native.proposed_amendment is not None
+                                                and retry_decision == {
+                                                    "approved_execpolicy_amendment": {
+                                                        "proposed_execpolicy_amendment": retry_native.amendment_array()
+                                                    }
+                                                }
+                                                and tool_ctx.run_context is not None
+                                                and tool_ctx.run_context.exec_policy_owner is not None
+                                            ):
+                                                async def _retry_amendment_warning(message: str) -> None:
+                                                    if tool_ctx.emit_event is not None:
+                                                        await tool_ctx.emit_event(
+                                                            "system_notice",
+                                                            {
+                                                                "message": message,
+                                                                "level": "warning",
+                                                                "conversation_id": tool_ctx.conversation_id,
+                                                                "tool_call_id": tc.id,
+                                                                "request_digest": retry_request.digest,
+                                                            },
+                                                        )
+
+                                                await tool_ctx.run_context.exec_policy_owner.apply_approved_amendment(
+                                                    retry_native, _retry_amendment_warning
+                                                )
+                                    else:
+                                        guidance = str(
+                                            retry_approval.get("guidance")
+                                            or "user rejected escalated retry"
+                                        )
+                                        retry_rejected_result = ToolResult(
+                                            content=f"Operation rejected: {guidance}",
+                                            is_error=True,
+                                            status="cancelled" if retry_action == "cancel" else "blocked",
+                                            error_kind="approval_aborted" if retry_action == "cancel" else "approval_rejected",
+                                            projection="approval",
+                                        )
+                        if retry_rejected_result is not None:
+                            result = retry_rejected_result
+                            if retry_rejected_result.error_kind == "approval_aborted":
+                                async for event in _finalize_tool_result(
+                                    tc, result, ctx=ctx, state=state, diff=None,
+                                    iteration_id=iteration_id, turn_id=turn_id,
+                                    tool_ctx=tool_ctx, tool_registry=tool_registry,
+                                ):
+                                    yield event
+                                raise asyncio.CancelledError
+                        elif retry_approved:
+                            approved_digests = tool_ctx.metadata.setdefault(
+                                "_approved_request_digests", set()
+                            )
+                            approved_digests.add(retry_request.digest)
+                            _bind_final_tool_request(retry_tc, retry_request)
+                            tc.arguments = deepcopy(dict(retry_args))
+                            _bind_final_tool_request(tc, retry_request)
+                            retry_dispatch_ctx = _context_before_dispatch(
+                                retry_tc, tool_ctx, tool_registry, ctx
+                            )
+                            try:
+                                result = await run_tool_with_timeout(
+                                    retry_tc,
+                                    tool_registry,
+                                    retry_dispatch_ctx,
+                                    iteration_id=iteration_id,
+                                )
+                            except Exception as exc:
+                                result = _execution_exception_result(exc)
+                            if isinstance(getattr(result, "runtime_metadata", None), dict):
+                                result.runtime_metadata["sandbox_retry_escalated"] = True
+                                result.runtime_metadata["sandbox_retry_reason"] = retry_reason
 
     _invalidate_workspace_views_after_mutation(
         tc,

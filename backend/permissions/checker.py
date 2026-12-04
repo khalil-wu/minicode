@@ -1251,6 +1251,17 @@ class PermissionChecker:
             native = context.captured_exec_policy
             if native.kind == "forbidden":
                 return PermissionLevel.ALWAYS_DENY, "exec_policy", native.reason or "blocked by policy"
+            if native.kind == "needs_human_approval":
+                rejected_rules = rejected_approval_reason(context, "rules")
+                if rejected_rules is not None:
+                    source = "managed_requirements" if context.requirements_source else "approval_policy"
+                    return PermissionLevel.ALWAYS_DENY, source, rejected_rules
+                if context.strict_auto_review:
+                    return (
+                        PermissionLevel.ALWAYS_DENY,
+                        "managed_requirements",
+                        "Managed command policy requires human approval, but this session requires automatic review.",
+                    )
             policy_name = tool.policy_identity if tool is not None else tool_name
             aliases = tool.policy_aliases if tool is not None else ()
             deny_aliases = (*aliases, *getattr(tool, "policy_deny_aliases", ())) if tool is not None else ()
@@ -1321,6 +1332,8 @@ class PermissionChecker:
                     candidate = (PermissionLevel.CONFIRM, "tool", "strict_auto_review")
                 elif patch_level == PermissionLevel.CONFIRM:
                     candidate = (PermissionLevel.CONFIRM, "tool", "intercepted_apply_patch")
+                elif native.kind == "needs_human_approval":
+                    candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy_human", native.reason or "needs_human_approval")
                 elif native.kind == "needs_approval":
                     candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy", native.reason or "needs_approval")
                 else:
@@ -1337,6 +1350,8 @@ class PermissionChecker:
                         return PermissionLevel.ALWAYS_DENY, source, reason
                 return candidate
 
+            if native.kind == "needs_human_approval":
+                return PermissionLevel.CONFIRM, "exec_policy_human", native.reason or "needs_human_approval"
             if ask is not None:
                 if context.approval_policy in {"never", "granular"}:
                     reason = rejected_approval_reason(context, "rules")

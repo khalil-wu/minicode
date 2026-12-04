@@ -1691,9 +1691,12 @@ def _minicode_approval_to_codex_request(
         "cwd": str(args.get("cwd") or ""),
         "reason": str(args.get("reason") or ""),
     }
-    if args.get("proposed_execpolicy_amendment") is not None:
+    if args.get("approval_id"):
+        payload["approvalId"] = str(args["approval_id"])
+    human_only = bool(args.get("requires_human_approval") or args.get("approval_kind") == "human_command")
+    if not human_only and args.get("proposed_execpolicy_amendment") is not None:
         payload["proposedExecpolicyAmendment"] = args["proposed_execpolicy_amendment"]
-    if args.get("proposed_network_policy_amendments") is not None:
+    if not human_only and args.get("proposed_network_policy_amendments") is not None:
         payload["proposedNetworkPolicyAmendments"] = args["proposed_network_policy_amendments"]
     if args.get("available_decisions") is not None:
         payload["availableDecisions"] = args["available_decisions"]

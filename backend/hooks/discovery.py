@@ -608,7 +608,11 @@ def _hook_states(config_stack: Any) -> dict[str, Mapping[str, Any]]:
                 merged["enabled"] = value.get("enabled")
             if value.get("trusted_hash"):
                 merged["trusted_hash"] = value.get("trusted_hash")
-            if value.get("trusted_content_hash"):
+                if value.get("trusted_content_hash"):
+                    merged["trusted_content_hash"] = value.get("trusted_content_hash")
+                else:
+                    merged.pop("trusted_content_hash", None)
+            elif value.get("trusted_content_hash"):
                 merged["trusted_content_hash"] = value.get("trusted_content_hash")
     return states
 

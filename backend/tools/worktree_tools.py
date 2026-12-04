@@ -8,11 +8,15 @@ from backend.async_cleanup import to_thread_cancel_safe
 
 import asyncio
 import concurrent.futures
-from copy import copy
+from copy import copy, deepcopy
+from dataclasses import dataclass, replace as dataclass_replace
+import json
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 
@@ -22,6 +26,236 @@ if TYPE_CHECKING:
 # Conversation metadata owns durable hook registrations. Standalone callers
 # without a conversation repository retain their process-local ownership.
 _HOOK_CREATED_WORKTREES: set[str] = set()
+
+_MANAGED_WORKTREE_MAX_OPERATIONS = 64
+_MANAGED_WORKTREE_OPERATION_TTL_SECONDS = 3600.0
+_MANAGED_WORKTREE_MAX_ARGUMENTS_BYTES = 1024
+_MANAGED_WORKTREE_MAX_REVISION_BYTES = 128
+_MANAGED_WORKTREE_MAX_OUTPUT_BYTES = 999
+_MANAGED_WORKTREE_MAX_LIST_ENTRY_BYTES = 650
+
+
+@dataclass
+class _ManagedWorktreeOperation:
+    operation_id: str
+    thread_id: str
+    started_monotonic: float
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    task: asyncio.Task[Any] | None = None
+
+    @property
+    def is_pending(self) -> bool:
+        return self.result is None and self.error is None
+
+
+class _ManagedWorktreeOperationRegistry:
+    """Bounded process-local registry mirroring `codex-rs/tui/src/managed_worktree_tools.rs`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._operations: dict[str, _ManagedWorktreeOperation] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [
+            op_id
+            for op_id, op in self._operations.items()
+            if not op.is_pending and (now - op.started_monotonic) >= _MANAGED_WORKTREE_OPERATION_TTL_SECONDS
+        ]
+        for op_id in expired:
+            self._operations.pop(op_id, None)
+
+    def create_pending(self, thread_id: str) -> tuple[str | None, str | None, str | None]:
+        """Return `(existing_inflight_id, new_operation_id, error_message)`."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune_locked(now)
+            for op_id, op in self._operations.items():
+                if op.thread_id == thread_id and op.is_pending:
+                    return op_id, None, None
+            if len(self._operations) >= _MANAGED_WORKTREE_MAX_OPERATIONS:
+                return None, None, "Too many worktree operations; inspect existing checkouts first"
+            operation_id = str(uuid4())
+            self._operations[operation_id] = _ManagedWorktreeOperation(
+                operation_id=operation_id,
+                thread_id=thread_id,
+                started_monotonic=now,
+            )
+            return None, operation_id, None
+
+    def attach_task(self, operation_id: str, task: asyncio.Task[Any]) -> None:
+        with self._lock:
+            op = self._operations.get(operation_id)
+            if op is not None:
+                op.task = task
+
+    def settle(
+        self,
+        operation_id: str,
+        *,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self._lock:
+            op = self._operations.get(operation_id)
+            if op is None:
+                return
+            if result is not None:
+                op.result = deepcopy(result)
+                op.error = None
+            else:
+                op.result = None
+                op.error = str(error or "Worktree creation failed")
+
+    def get(self, operation_id: str, thread_id: str) -> _ManagedWorktreeOperation | None:
+        with self._lock:
+            op = self._operations.get(operation_id)
+            if op is None or op.thread_id != thread_id:
+                return None
+            return _ManagedWorktreeOperation(
+                operation_id=op.operation_id,
+                thread_id=op.thread_id,
+                started_monotonic=op.started_monotonic,
+                result=deepcopy(op.result) if op.result is not None else None,
+                error=op.error,
+                task=op.task,
+            )
+
+    def clear(self) -> None:
+        with self._lock:
+            self._operations.clear()
+
+
+_WORKTREE_OPERATIONS = _ManagedWorktreeOperationRegistry()
+
+
+def _managed_thread_key(context: Any) -> str:
+    if context is None:
+        return ""
+    return str(getattr(context, "conversation_id", "") or getattr(context, "session_id", "") or "").strip()
+
+
+def _arguments_exceed_budget(args: Any) -> bool:
+    try:
+        encoded = json.dumps(args or {}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except Exception:
+        return True
+    return len(encoded) > _MANAGED_WORKTREE_MAX_ARGUMENTS_BYTES
+
+
+def _render_managed_json_result(tool: BaseTool, payload: dict[str, Any], *, is_error: bool = False) -> ToolResult:
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(text.encode("utf-8")) > _MANAGED_WORKTREE_MAX_OUTPUT_BYTES:
+        return tool._error_result(
+            "Worktree result exceeds the display limit. Use the worktree browser to inspect retained checkouts; do not repeat creation."
+        )
+    return tool._error_result(text) if is_error else tool._success_result(text)
+
+
+def _is_ephemeral_thread_context(context: Any) -> bool:
+    if context is None:
+        return False
+    meta = getattr(context, "metadata", None)
+    if isinstance(meta, dict) and meta.get("ephemeral") is True:
+        return True
+    repository = _worktree_repository(context)
+    conv_id = str(getattr(context, "conversation_id", "") or "").strip()
+    if repository is not None and conv_id:
+        getter = getattr(repository, "get_conversation_summary", None) or getattr(repository, "get_conversation", None)
+        if callable(getter):
+            try:
+                summary = getter(conv_id)
+                if summary is not None and bool(getattr(summary, "ephemeral", False)):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def _is_explicitly_untrusted_context(context: Any) -> bool:
+    if context is None:
+        return False
+    meta = getattr(context, "metadata", None)
+    if isinstance(meta, dict):
+        if meta.get("project_trusted") is False or meta.get("workspace_trusted") is False:
+            return True
+    model_exec = getattr(context, "model_execution", None)
+    if model_exec is not None:
+        cfg = getattr(model_exec, "config", None)
+        stack = getattr(cfg, "config_layer_stack", None) if cfg is not None else None
+        if stack is not None and getattr(stack, "project_trusted", True) is False:
+            return True
+    return False
+
+
+def _is_source_project_trusted(source_cwd: Path, context: Any) -> bool:
+    if _is_explicitly_untrusted_context(context):
+        return False
+    meta = getattr(context, "metadata", None) if context is not None else None
+    if isinstance(meta, dict) and meta.get("project_trusted") is True:
+        return True
+    from backend.workspace.trust import is_workspace_trusted
+
+    return bool(is_workspace_trusted(source_cwd))
+
+
+async def _list_thread_worktree_attachments(
+    context: Any,
+    *,
+    cursor: Any = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    from backend.conversations.thread_resources import merged_thread_attachments
+
+    repository = _worktree_repository(context)
+    conv_id = str(getattr(context, "conversation_id", "") or "").strip() if context is not None else ""
+    if repository is None or not conv_id:
+        return None, "Managed attachments unavailable: thread repository is not bound"
+    record = await to_thread_cancel_safe(repository.get_conversation, conv_id)
+    if record is None:
+        return None, "Managed attachments unavailable: conversation not found"
+    start = 0
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor.strip():
+            return None, "Invalid pagination cursor"
+        raw_cursor = cursor.strip()
+        if not raw_cursor.isdigit():
+            return None, "Invalid pagination cursor"
+        start = int(raw_cursor)
+    all_attachments = merged_thread_attachments(record, thread_id=conv_id)
+    worktree_items = [
+        item
+        for item in all_attachments
+        if isinstance(item, dict) and item.get("attachmentType") in {"worktree", "archived_worktree"}
+    ]
+    limit = 1
+    page_items = worktree_items[start : start + limit]
+    next_cursor = str(start + limit) if (start + limit) < len(worktree_items) else None
+    data: list[dict[str, Any]] = []
+    for item in page_items:
+        att_type = str(item.get("attachmentType") or "worktree")
+        raw_payload = item.get("payload")
+        if att_type == "archived_worktree" and isinstance(raw_payload, dict) and isinstance(raw_payload.get("worktree"), dict):
+            worktree_obj = raw_payload["worktree"]
+        elif isinstance(raw_payload, dict):
+            worktree_obj = raw_payload
+        else:
+            worktree_obj = {}
+        entry: dict[str, Any] = {
+            "id": item.get("id"),
+            "type": att_type,
+            "root": worktree_obj.get("root"),
+            "workspaceRoot": worktree_obj.get("workspaceRoot"),
+            "sourceCwd": worktree_obj.get("sourceCwd"),
+        }
+        if len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > _MANAGED_WORKTREE_MAX_LIST_ENTRY_BYTES:
+            entry = {
+                "id": item.get("id"),
+                "type": att_type,
+                "truncated": True,
+                "message": "Inspect this attachment in the worktree browser for its full paths.",
+            }
+        data.append(entry)
+    return {"data": data, "nextCursor": next_cursor}, None
 
 
 async def _approve_worktree_creation(context: ToolExecutionContext | None, args: dict[str, Any], *, prepared=False, captured_repository=None) -> str | None:
@@ -247,7 +481,12 @@ class ListWorktreesTool(BaseTool):
             description=self.description,
             parameters={
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "cursor": {
+                        "type": "string",
+                        "description": "可选分页游标，用于按线程附件账本分页列出 worktree / archived_worktree 记录",
+                    },
+                },
                 "required": [],
             },
             strict=True,
@@ -256,7 +495,21 @@ class ListWorktreesTool(BaseTool):
     async def execute(
         self, args: dict[str, Any], context: ToolExecutionContext | None = None
     ) -> ToolResult:
-        if context is not None and context.turn_environment is not None and context.turn_environment.is_remote:
+        if _arguments_exceed_budget(args):
+            return _render_managed_json_result(self, {"error": "Worktree arguments are too large"}, is_error=True)
+        is_remote = bool(
+            context is not None
+            and context.turn_environment is not None
+            and context.turn_environment.is_remote
+        )
+        repository = _worktree_repository(context)
+        has_thread_ledger = bool(repository is not None and context is not None and context.conversation_id)
+        if "cursor" in args or (not is_remote and has_thread_ledger):
+            page, err = await _list_thread_worktree_attachments(context, cursor=args.get("cursor"))
+            if err is not None:
+                return _render_managed_json_result(self, {"error": err}, is_error=True)
+            return _render_managed_json_result(self, page or {"data": [], "nextCursor": None})
+        if is_remote:
             from backend.workspace.executor_worktree import executor_worktree_tool
             return await executor_worktree_tool(self, args, context)
         manager = await _resolve_worktree_manager(context)
@@ -337,27 +590,234 @@ class CreateWorktreeTool(BaseTool):
             parameters={
                 "type": "object",
                 "properties": {
+                    "ref": {
+                        "type": "string",
+                        "description": "可选基线提交/分支引用（最多 128 字节；省略时自动解析仓库默认基线分支）",
+                    },
+                    "allowAsync": {
+                        "type": "boolean",
+                        "description": "Codex 托管模式异步创建标志（true 时后台创建并立即返回 operationId）",
+                    },
+                    "sourceRoot": {
+                        "type": "string",
+                        "description": "可选源仓库根目录（受信任项目）",
+                    },
                     "path": {
                         "type": "string",
-                        "description": "Worktree 路径（相对或绝对路径）",
+                        "description": "可选显式 Worktree 路径（向后兼容旧版同步路径模式）",
                     },
                     "branch": {
                         "type": "string",
-                        "description": "分支名（可选）",
+                        "description": "分支名（旧版同步模式可选）",
                     },
                     "new_branch": {
                         "type": "boolean",
-                        "description": "是否创建新分支（默认 false）",
+                        "description": "是否创建新分支（旧版同步模式默认 false）",
                         "default": False,
                     },
                     "commit": {
                         "type": "string",
-                        "description": "基于的提交（可选，默认为 HEAD）",
+                        "description": "基于的提交（旧版同步模式可选，默认为 HEAD）",
                     },
                 },
-                "required": ["path"],
+                "required": [],
             },
             strict=True,
+        )
+
+    async def _execute_managed_async(
+        self,
+        args: dict[str, Any],
+        context: ToolExecutionContext | None,
+    ) -> ToolResult:
+        if _arguments_exceed_budget(args):
+            return _render_managed_json_result(self, {"error": "Worktree arguments are too large"}, is_error=True)
+        allow_async = args.get("allowAsync") if "allowAsync" in args else args.get("async")
+        revision = args.get("ref")
+        if revision is not None and not isinstance(revision, str):
+            return _render_managed_json_result(
+                self,
+                {"error": "Use allowAsync: true and a revision of at most 128 bytes"},
+                is_error=True,
+            )
+        if allow_async is not True or (
+            isinstance(revision, str) and len(revision.encode("utf-8")) > _MANAGED_WORKTREE_MAX_REVISION_BYTES
+        ):
+            return _render_managed_json_result(
+                self,
+                {"error": "Use allowAsync: true and a revision of at most 128 bytes"},
+                is_error=True,
+            )
+        if context is not None and context.turn_environment is not None and context.turn_environment.is_remote:
+            return _render_managed_json_result(
+                self,
+                {"error": "Managed worktree tools require a local execution environment"},
+                is_error=True,
+            )
+        raw_source_root = args.get("sourceRoot")
+        if raw_source_root is not None:
+            if not isinstance(raw_source_root, str) or not raw_source_root.strip():
+                return _render_managed_json_result(
+                    self,
+                    {"error": "sourceRoot must be a non-empty path"},
+                    is_error=True,
+                )
+            source_cwd = Path(raw_source_root).expanduser().resolve()
+        elif context is not None and context.workspace_root is not None:
+            source_cwd = Path(context.workspace_root).expanduser().resolve()
+        else:
+            return _render_managed_json_result(
+                self,
+                {"error": "Server cannot verify the task's execution environment"},
+                is_error=True,
+            )
+        if not source_cwd.is_dir():
+            return _render_managed_json_result(
+                self,
+                {"error": f"Source repository directory does not exist: {source_cwd}"},
+                is_error=True,
+            )
+        if not _is_source_project_trusted(source_cwd, context):
+            return _render_managed_json_result(
+                self,
+                {"error": "Source project is explicitly untrusted"},
+                is_error=True,
+            )
+        refusal = await _approve_worktree_creation(
+            context,
+            args,
+            prepared=self._preference_prepared,
+            captured_repository=self._preference_repository,
+        )
+        if refusal is not None:
+            return _render_managed_json_result(self, {"error": refusal}, is_error=True)
+
+        repository = _worktree_repository(context)
+        conv_id = str(getattr(context, "conversation_id", "") or "").strip() if context is not None else ""
+        if repository is not None and conv_id:
+            record = await to_thread_cancel_safe(repository.get_conversation, conv_id)
+            if record is None:
+                return _render_managed_json_result(
+                    self,
+                    {"error": "Managed attachments unavailable: conversation not found"},
+                    is_error=True,
+                )
+
+        thread_key = _managed_thread_key(context)
+        existing_id, operation_id, cap_error = _WORKTREE_OPERATIONS.create_pending(thread_key)
+        if existing_id is not None:
+            return _render_managed_json_result(self, {"type": "pending", "operationId": existing_id})
+        if cap_error is not None or operation_id is None:
+            return _render_managed_json_result(
+                self,
+                {"error": cap_error or "Too many worktree operations; inspect existing checkouts first"},
+                is_error=True,
+            )
+
+        effective_context = (
+            dataclass_replace(context, workspace_root=source_cwd)
+            if context is not None and (context.workspace_root is None or Path(context.workspace_root).resolve() != source_cwd)
+            else context
+        )
+        clean_revision = revision.strip() if isinstance(revision, str) and revision.strip() else None
+
+        async def _worker() -> None:
+            try:
+                from backend.services.worktree_settings_service import (
+                    allocate_codex_worktree_path,
+                    bind_worktree_thread,
+                )
+                from backend.workspace.worktree import default_worktree_base
+
+                manager = await _resolve_worktree_manager(effective_context)
+                if manager is None:
+                    _WORKTREE_OPERATIONS.settle(operation_id, error="当前目录不是 Git 仓库")
+                    return
+
+                def _allocate_and_create() -> tuple[Path, str]:
+                    base_ref = clean_revision or default_worktree_base(manager.repo_root)
+                    target = allocate_codex_worktree_path(manager.repo_root)
+                    ok = manager.create_worktree(
+                        path=target,
+                        commit=base_ref,
+                        detach=True,
+                        owner_thread_id=None,
+                    )
+                    if not ok:
+                        raise RuntimeError(f"Failed to create managed worktree at {target}")
+                    return target, base_ref
+
+                checkout_path, _base_ref = await to_thread_cancel_safe(_allocate_and_create)
+                payload = {
+                    "root": str(checkout_path),
+                    "workspaceRoot": str(checkout_path),
+                    "sourceCwd": str(source_cwd),
+                }
+                registration_error: str | None = None
+                try:
+                    if thread_key:
+                        await to_thread_cancel_safe(bind_worktree_thread, checkout_path, thread_key)
+                    if repository is not None and conv_id:
+                        registered = await to_thread_cancel_safe(
+                            repository.register_worktree,
+                            conv_id,
+                            path=str(checkout_path),
+                            backend="git",
+                            workspace_root=str(checkout_path),
+                            source_cwd=str(source_cwd),
+                        )
+                        if registered is None:
+                            raise RuntimeError("Conversation not found while registering worktree attachment")
+                except Exception as reg_exc:
+                    registration_error = str(reg_exc) or type(reg_exc).__name__
+
+                if registration_error is None:
+                    _WORKTREE_OPERATIONS.settle(
+                        operation_id,
+                        result={
+                            "type": "created",
+                            "worktree": payload,
+                            "message": (
+                                "Keep the task cwd. Use the returned workspaceRoot explicitly "
+                                "and request filesystem permissions if needed."
+                            ),
+                        },
+                    )
+                else:
+                    _WORKTREE_OPERATIONS.settle(
+                        operation_id,
+                        result={
+                            "type": "registrationFailed",
+                            "worktree": payload,
+                            "message": (
+                                "Checkout retained; registration failed. Do not create a duplicate. "
+                                "Inspect the worktree browser to recover."
+                            ),
+                        },
+                    )
+            except asyncio.CancelledError:
+                _WORKTREE_OPERATIONS.settle(
+                    operation_id,
+                    error=(
+                        "Worktree creation was interrupted. "
+                        "Inspect managed worktrees before retrying."
+                    ),
+                )
+            except Exception as exc:
+                _WORKTREE_OPERATIONS.settle(operation_id, error=str(exc) or type(exc).__name__)
+
+        task = asyncio.create_task(_worker(), name=f"managed-worktree-{operation_id[:8]}")
+        _WORKTREE_OPERATIONS.attach_task(operation_id, task)
+        return _render_managed_json_result(
+            self,
+            {
+                "type": "pending",
+                "operationId": operation_id,
+                "message": (
+                    "Creation is running. Poll status; do not repeat creation. "
+                    "Work on independent tasks while waiting."
+                ),
+            },
         )
 
     async def execute(
@@ -365,17 +825,23 @@ class CreateWorktreeTool(BaseTool):
     ) -> ToolResult:
         from backend.agent.side_conversation import is_side_chat_context
 
-        if is_side_chat_context(context):
+        if is_side_chat_context(context) or _is_ephemeral_thread_context(context):
             return self._error_result(
-                "Creating a worktree is not allowed in a side conversation. Direct worktree requests to the main thread."
+                "Side conversations cannot retain worktree attachments. Request a new worktree in the main conversation."
             )
-        path_str = args.get("path", "")
+        if _is_explicitly_untrusted_context(context):
+            return self._error_result("Source project is explicitly untrusted")
+
+        path_str = str(args.get("path") or "").strip()
+        is_managed_mode = (not path_str) or any(
+            key in args for key in ("allowAsync", "async", "ref", "sourceRoot")
+        )
+        if is_managed_mode:
+            return await self._execute_managed_async(args, context)
+
         branch = args.get("branch")
         new_branch = args.get("new_branch", False)
         commit = args.get("commit")
-
-        if not path_str:
-            return self._error_result("缺少 path 参数")
 
         refusal = await _approve_worktree_creation(context, args, prepared=self._preference_prepared,
             captured_repository=self._preference_repository)
@@ -451,14 +917,86 @@ class CreateWorktreeTool(BaseTool):
         if success:
             repository = _worktree_repository(context)
             if repository is not None and context.conversation_id:
-                await to_thread_cancel_safe(repository.register_worktree, context.conversation_id,
-                    path=str(path), backend="git", workspace_root=str(manager.repo_root))
+                await to_thread_cancel_safe(
+                    repository.register_worktree,
+                    context.conversation_id,
+                    path=str(path),
+                    backend="git",
+                    workspace_root=str(manager.repo_root),
+                    source_cwd=str(context.workspace_root or manager.repo_root),
+                )
             branch_info = f"分支 {branch}" if branch else f"提交 {commit or 'HEAD'}"
             return self._success_result(
                 f"已创建 worktree: {path}\n基于: {branch_info}"
             )
         else:
             return self._error_result(f"创建 worktree 失败: {path}")
+
+
+class GetWorktreeCreationStatusTool(BaseTool):
+    """非阻塞轮询托管 worktree 异步创建状态（Codex `get_worktree_creation_status` 1:1 契约）"""
+
+    name = "get_worktree_creation_status"
+    result_kind = "workspace"
+    activity_kind = "workspaceSearch"
+    display_label = "Get worktree creation status"
+    read_only = True
+    description = (
+        "查询异步 create_worktree 操作的当前状态（pending / created / registrationFailed / failed）。"
+    )
+    permission = PermissionLevel.AUTO
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "operationId": {
+                        "type": "string",
+                        "description": "create_worktree 返回的异步操作 ID",
+                    },
+                },
+                "required": ["operationId"],
+            },
+            strict=True,
+        )
+
+    async def execute(
+        self, args: dict[str, Any], context: ToolExecutionContext | None = None
+    ) -> ToolResult:
+        if _arguments_exceed_budget(args):
+            return _render_managed_json_result(self, {"error": "Worktree arguments are too large"}, is_error=True)
+        operation_id = args.get("operationId")
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            return _render_managed_json_result(self, {"error": "operationId must be a non-empty string"}, is_error=True)
+        operation_id = operation_id.strip()
+        thread_key = _managed_thread_key(context)
+        operation = _WORKTREE_OPERATIONS.get(operation_id, thread_key)
+        if operation is None:
+            return _render_managed_json_result(
+                self,
+                {
+                    "error": (
+                        "Unknown operation. Inspect this task's worktree attachments "
+                        "before creating another checkout."
+                    )
+                },
+                is_error=True,
+            )
+        if operation.is_pending:
+            return _render_managed_json_result(
+                self,
+                {"type": "pending", "operationId": operation_id},
+            )
+        if operation.result is not None:
+            return _render_managed_json_result(self, operation.result)
+        return _render_managed_json_result(
+            self,
+            {"error": operation.error or "Worktree creation failed"},
+            is_error=True,
+        )
 
 
 class RemoveWorktreeTool(BaseTool):

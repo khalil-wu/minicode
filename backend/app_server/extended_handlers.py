@@ -2452,20 +2452,21 @@ class AppServerExtendedHandlersMixin:
         return {}
 
     async def handle_thread_attachment_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """List attachments persisted on a thread's context snapshot."""
+        """List attachments persisted on a thread's unified attachment ledger."""
+        from backend.conversations.thread_resources import merged_thread_attachments
+
         tid = await self._require_existing_thread(params)
         start = _parse_offset_cursor(params.get("cursor"))
         limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        snapshot = getattr(record, "context_snapshot", None) if record is not None else None
-        raw_list = snapshot.get("app_server_attachments") if isinstance(snapshot, Mapping) else None
-        items = [copy.deepcopy(x) for x in raw_list if isinstance(x, Mapping)] if isinstance(raw_list, list) else []
+        items = merged_thread_attachments(record, thread_id=tid)
         page, next_cursor = _paginate_slice(items, start=start, limit=limit)
         return {"data": page, "nextCursor": next_cursor}
 
     async def handle_thread_attachment_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Idempotently attach a typed keyed item onto a thread without overwriting existing records."""
         import time
+        from backend.conversations.thread_resources import merged_thread_attachments, worktree_identity
 
         tid = await self._require_existing_thread(params)
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
@@ -2476,8 +2477,7 @@ class AppServerExtendedHandlersMixin:
 
         def _insert_if_absent() -> tuple[str, dict[str, Any]]:
             rec = self.repository.get_conversation(tid)
-            snap = getattr(rec, "context_snapshot", None) if rec is not None else None
-            existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, Mapping) else []
+            existing = merged_thread_attachments(rec, thread_id=tid)
             for item in existing:
                 if (
                     isinstance(item, Mapping)
@@ -2503,9 +2503,16 @@ class AppServerExtendedHandlersMixin:
                 "createdAt": now_s,
                 "updatedAtMs": now_ms,
             }
-            next_items = [dict(item) for item in existing if isinstance(item, Mapping)]
+            snap = getattr(rec, "context_snapshot", None) if rec is not None else None
+            raw_existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, Mapping) else []
+            next_items = [dict(item) for item in raw_existing if isinstance(item, Mapping)]
             next_items.append(entry)
             self.repository.patch_context_snapshot(tid, {"app_server_attachments": next_items})
+            try:
+                ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
+                self.repository.thread_resources.add(tid, attachment_type, ref_key, payload)
+            except Exception:
+                pass
             return "created", entry
 
         outcome, attachment = await to_thread_cancel_safe(_insert_if_absent)
@@ -2525,6 +2532,8 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_attachment_remove(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Remove a typed keyed attachment from a thread and notify connected sessions on change."""
+        from backend.conversations.thread_resources import worktree_identity
+
         tid = await self._require_existing_thread(params)
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
@@ -2547,6 +2556,15 @@ class AppServerExtendedHandlersMixin:
                     kept.append(dict(item))
             if removed is not None:
                 self.repository.patch_context_snapshot(tid, {"app_server_attachments": kept})
+            try:
+                ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
+                ref_removed = self.repository.thread_resources.remove(tid, attachment_type, ref_key)
+                if ref_removed is None and ref_key != identity_key:
+                    ref_removed = self.repository.thread_resources.remove(tid, attachment_type, identity_key)
+                if removed is None and isinstance(ref_removed, Mapping):
+                    removed = dict(ref_removed)
+            except Exception:
+                pass
             return removed
 
         removed = await to_thread_cancel_safe(_remove)
@@ -2568,6 +2586,8 @@ class AppServerExtendedHandlersMixin:
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
         """List threads owning a matching (attachmentType, identityKey) attachment."""
+        from backend.conversations.thread_resources import merged_thread_attachments
+
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
         archived_filter = params.get("archived")
@@ -2582,9 +2602,8 @@ class AppServerExtendedHandlersMixin:
                 if archived_filter is not None and bool(getattr(summary, "archived", False)) is not archived_filter:
                     continue
                 rec = self.repository.get_conversation(summary.id)
-                snap = getattr(rec, "context_snapshot", None) if rec is not None else None
-                raw_list = snap.get("app_server_attachments") if isinstance(snap, Mapping) else None
-                if not isinstance(raw_list, list):
+                raw_list = merged_thread_attachments(rec, thread_id=str(summary.id))
+                if not raw_list:
                     continue
                 match = next(
                     (
