@@ -249,6 +249,15 @@ def command_injection_risk(command: str) -> str:
     for pattern, description in _INJECTION_RISK_PATTERNS:
         if pattern.search(command or ""):
             return description
+    text = (command or "").strip()
+    if text and (sys.platform == "win32" or _looks_like_powershell(text)):
+        from backend.permissions import powershell_ast
+
+        parsed = powershell_ast.parse_literal_commands(
+            powershell_ast.powershell_equivalent(text)
+        )
+        if parsed is not None and not parsed.independent:
+            return "PowerShell command rebinding or pipeline cannot be classified independently"
     return ""
 
 
@@ -481,6 +490,11 @@ def _check_catastrophic_command(command: str, *, _depth: int = 0) -> tuple[bool,
     literal_reason = _literal_catastrophic_reason(stripped)
     if literal_reason:
         return False, f"命令被安全策略拦截: {literal_reason}"
+    from backend.permissions.windows_dangerous_commands import windows_dangerous_command_reason
+
+    windows_reason = windows_dangerous_command_reason(stripped)
+    if windows_reason:
+        return False, f"命令被安全策略拦截: {windows_reason}"
     if _depth >= 4:
         return False, "命令被安全策略拦截: shell wrapper nesting is too deep"
     for match in _COMMAND_SUBSTITUTION_RE.finditer(stripped):

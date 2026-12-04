@@ -8152,30 +8152,40 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     await asyncio.gather(task, return_exceptions=True)
 
             # Step 4: Stop local subagents owned by this root turn/thread.
+            # Recovered turns allocate a fresh runtime `run_id`, so check both
+            # `active.run_id` and `turn_id` to handle re-suspension cleanly.
             runtime_obj = (
                 getattr(active.run_context, "agent_runtime", None)
                 if active.run_context is not None
                 else None
             ) or getattr(self, "runtime", None)
             if runtime_obj is not None:
+                target_run_ids = tuple(
+                    dict.fromkeys(
+                        rid for rid in (str(getattr(active, "run_id", "") or "").strip(), turn_id) if rid
+                    )
+                )
+                target_run_id_set = set(target_run_ids)
                 suspend_run_fn = getattr(runtime_obj, "suspend_run", None)
                 if callable(suspend_run_fn):
-                    try:
-                        await to_thread_cancel_safe(suspend_run_fn, turn_id, reason="turn_suspended")
-                    except Exception:
-                        logger.debug("Runtime suspend_run skipped during turn suspension %s/%s", tid, turn_id, exc_info=True)
+                    for target_rid in target_run_ids:
+                        try:
+                            await to_thread_cancel_safe(suspend_run_fn, target_rid, reason="turn_suspended")
+                        except Exception:
+                            logger.debug("Runtime suspend_run skipped during turn suspension %s/%s", tid, target_rid, exc_info=True)
                 cancel_children_fn = getattr(runtime_obj, "cancel_child_subagent_tasks", None)
                 if callable(cancel_children_fn):
-                    try:
-                        cancel_children_fn(turn_id, reason="turn_suspended", force=False)
-                    except Exception:
-                        pass
+                    for target_rid in target_run_ids:
+                        try:
+                            cancel_children_fn(target_rid, reason="turn_suspended", force=False)
+                        except Exception:
+                            pass
                 subagent_tasks = getattr(runtime_obj, "_subagent_tasks", None)
                 subagent_parents = getattr(runtime_obj, "_subagent_parent_run_ids", None)
                 close_sub_fn = getattr(runtime_obj, "close_subagent_session", None)
                 if isinstance(subagent_tasks, dict) and isinstance(subagent_parents, dict) and callable(close_sub_fn):
                     for sub_id, parent_rid in list(subagent_parents.items()):
-                        if parent_rid == turn_id:
+                        if parent_rid in target_run_id_set:
                             try:
                                 await close_sub_fn(sub_id, reason="turn_suspended")
                             except Exception:

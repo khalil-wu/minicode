@@ -13,6 +13,96 @@ from pathlib import Path
 from backend.subprocesses import spawn_exec, spawn_shell
 
 
+_TERMINAL_QUERY_RESPONSES: tuple[tuple[bytes, bytes], ...] = (
+    # Device status report: report that the terminal is operating normally.
+    (b"\x1b[5n", b"\x1b[0n"),
+    # Window-size query: report a 24-row, 80-column text area.
+    (b"\x1b[18t", b"\x1b[8;24;80t"),
+    # Cursor-position report: return row 1, column 1.
+    (b"\x1b[6n", b"\x1b[1;1R"),
+)
+_MAX_MODE_DIGITS = 10
+_MAX_QUERY_BYTES = _MAX_MODE_DIGITS + 5
+
+
+class TerminalQueryResponder:
+    """Stateful streaming responder for blocking ANSI terminal queries.
+
+    1:1 port of ``codex-rs/sandboxing/src/terminal_queries.rs``:
+    intercepts ``\\x1b[5n``, ``\\x1b[18t``, ``\\x1b[6n``, and ``\\x1b[?<mode>$p``
+    even when split across arbitrary PTY read chunks, returns synthesized replies
+    to write back to PTY stdin, and strips matched query frames from stdout so
+    interactive CLIs never deadlock waiting for terminal probe replies.
+    """
+
+    def __init__(self) -> None:
+        self._pending = bytearray()
+
+    def process(self, data: bytes | bytearray | memoryview) -> tuple[bytes, bytes]:
+        raw = bytes(data)
+        if not self._pending and b"\x1b" not in raw:
+            return raw, b""
+
+        output = bytearray()
+        responses = bytearray()
+        pending = self._pending
+
+        for byte in raw:
+            if not pending and byte != 0x1B:
+                output.append(byte)
+                continue
+
+            if byte == 0x1B and pending:
+                output.extend(pending)
+                pending.clear()
+
+            pending.append(byte)
+            plen = len(pending)
+            if (
+                plen == 1
+                or pending == b"\x1b["
+                or (
+                    plen >= 2
+                    and pending[1] == ord("[")
+                    and not (0x40 <= byte <= 0x7E)
+                    and plen < _MAX_QUERY_BYTES
+                )
+            ):
+                continue
+
+            seq = bytes(pending)
+            matched_resp: bytes | None = None
+            for query, reply in _TERMINAL_QUERY_RESPONSES:
+                if seq == query:
+                    matched_resp = reply
+                    break
+            if matched_resp is not None:
+                responses.extend(matched_resp)
+            elif (
+                len(seq) >= 6
+                and seq.startswith(b"\x1b[?")
+                and seq.endswith(b"$p")
+                and 1 <= len(seq) - 5 <= _MAX_MODE_DIGITS
+                and all(0x30 <= b <= 0x39 for b in seq[3:-2])
+            ):
+                mode = seq[3:-2]
+                responses.extend(b"\x1b[?")
+                responses.extend(mode)
+                responses.extend(b";0$y")
+            else:
+                output.extend(pending)
+            pending.clear()
+
+        return bytes(output), bytes(responses)
+
+    def flush_pending(self) -> bytes:
+        if not self._pending:
+            return b""
+        remaining = bytes(self._pending)
+        self._pending.clear()
+        return remaining
+
+
 class _UnixPtyStdin:
     """Async write interface over a single shared non-blocking Unix PTY master fd."""
 
@@ -59,6 +149,7 @@ class _UnixPtyChannel:
         self._write_error: BaseException | None = None
         self._drain_waiters: list[asyncio.Future[None]] = []
         self._closed_future: asyncio.Future[None] = loop.create_future()
+        self._query_responder = TerminalQueryResponder()
 
     def start_reader(self) -> None:
         if self._fd is None or self._reader_active or self._reader_done:
@@ -98,6 +189,9 @@ class _UnixPtyChannel:
     def _finish_reader(self, exc: BaseException | None) -> None:
         self._stop_reader()
         self._reader_done = True
+        trailing = self._query_responder.flush_pending()
+        if trailing:
+            self.reader.feed_data(trailing)
         if exc is None:
             self.reader.feed_eof()
         else:
@@ -120,7 +214,11 @@ class _UnixPtyChannel:
                 if not chunk:
                     self._finish_reader(None)
                     return
-                self.reader.feed_data(chunk)
+                filtered, responses = self._query_responder.process(chunk)
+                if responses:
+                    self.write(responses)
+                if filtered:
+                    self.reader.feed_data(filtered)
         except BlockingIOError:
             return
         except OSError as exc:
@@ -338,9 +436,89 @@ class _WindowsPtyControl:
             self._response_read.close()
 
 
+class _QueryFilteringStreamReader:
+    """Wrap an async StreamReader (e.g. Windows ConPTY pipe) with TerminalQueryResponder."""
+
+    def __init__(self, raw_reader: asyncio.StreamReader | None, stdin_writer: Any | None):
+        self._raw = raw_reader
+        self._stdin = stdin_writer
+        self._responder = TerminalQueryResponder()
+        self._buf = bytearray()
+        self._eof = raw_reader is None
+
+    async def read(self, n: int = -1) -> bytes:
+        if self._raw is None:
+            return b""
+        if n == 0:
+            return b""
+        if n < 0:
+            chunks: list[bytes] = []
+            while True:
+                part = await self.read(65536)
+                if not part:
+                    break
+                chunks.append(part)
+            return b"".join(chunks)
+        while not self._buf and not self._eof:
+            raw_chunk = await self._raw.read(max(n, 4096))
+            if not raw_chunk:
+                self._eof = True
+                trailing = self._responder.flush_pending()
+                if trailing:
+                    self._buf.extend(trailing)
+                break
+            filtered, responses = self._responder.process(raw_chunk)
+            if responses and self._stdin is not None:
+                try:
+                    self._stdin.write(responses)
+                except Exception:
+                    pass
+            if filtered:
+                self._buf.extend(filtered)
+        if not self._buf:
+            return b""
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    async def readline(self) -> bytes:
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl >= 0:
+                out = bytes(self._buf[: nl + 1])
+                del self._buf[: nl + 1]
+                return out
+            if self._eof or self._raw is None:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            raw_chunk = await self._raw.read(4096)
+            if not raw_chunk:
+                self._eof = True
+                trailing = self._responder.flush_pending()
+                if trailing:
+                    self._buf.extend(trailing)
+                continue
+            filtered, responses = self._responder.process(raw_chunk)
+            if responses and self._stdin is not None:
+                try:
+                    self._stdin.write(responses)
+                except Exception:
+                    pass
+            if filtered:
+                self._buf.extend(filtered)
+
+    def at_eof(self) -> bool:
+        return self._eof and not self._buf
+
+
 class _WindowsPtyProcess(PtyProcess):
     def __init__(self, process, control):
-        super().__init__(process, process.stdout, process.stdin)
+        super().__init__(
+            process,
+            _QueryFilteringStreamReader(process.stdout, process.stdin),
+            process.stdin,
+        )
         self.stderr = process.stderr
         self._control = control
 

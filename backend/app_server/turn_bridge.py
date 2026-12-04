@@ -100,6 +100,7 @@ class ActiveTurn:
     output_schema: dict[str, Any] | None = None
     turn_settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task_kind: str = "regular"
+    run_id: str = ""
     suspended: bool = False
     suppress_terminal_events: bool = False
     flush_persistence: Callable[[], Awaitable[None]] | None = None
@@ -2464,6 +2465,7 @@ def _create_app_server_dynamic_tool(
     reg_name = f"{namespace}__{raw_name}" if namespace else raw_name
     tool_description = str(spec.get("description") or "")
     input_schema = copy.deepcopy(dict(spec.get("inputSchema") or {"type": "object", "properties": {}}))
+    is_deferred = bool(spec.get("deferLoading") or spec.get("defer_loading"))
 
     class _DynamicClientTool(BaseTool):
         name = reg_name
@@ -2474,7 +2476,7 @@ def _create_app_server_dynamic_tool(
         def get_spec(self) -> ToolSpec:
             return ToolSpec(
                 name=self.name,
-                exposure="core",
+                exposure="deferred" if is_deferred else "core",
                 toolset="extension",
                 namespace=namespace or "",
             )
@@ -3972,6 +3974,9 @@ async def run_thread_turn(
                 fut.set_result(decision)
             return decision
 
+        effective_run_id = f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id
+        active_turn.run_id = effective_run_id
+
         sdk_session = create_session(
             session_id=thread_id,
             llm=llm_adapter,
@@ -3991,7 +3996,7 @@ async def run_thread_turn(
                 "conversation_store_id": store_id,
                 "conversation_type": str(getattr(record, "conversation_type", "main") or "main"),
                 "ephemeral": bool(getattr(record, "ephemeral", False)),
-                "run_id": f"{turn_id}_rec_{uuid.uuid4().hex[:8]}" if is_recovery_turn else turn_id,
+                "run_id": effective_run_id,
                 "turn_id": turn_id,
                 "assistant_message_id": assistant_msg_id,
                 "collaboration_mode": collab_mode,

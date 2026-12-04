@@ -21,6 +21,10 @@ import threading
 from typing import Any
 
 from backend.permissions.shell_ast import DYNAMIC_WORD, MAX_WRAPPER_DEPTH, LiteralShell
+from backend.permissions.windows_dangerous_commands import (
+    powershell_commands_are_independent,
+    split_embedded_cmd_operators,
+)
 
 try:
     import tree_sitter as _ts
@@ -117,8 +121,19 @@ def parse_literal_commands(script: str, *, _depth: int = 0) -> LiteralShell | No
                     result.commands.extend(nested.commands)
                     result.dynamic_command_names += nested.dynamic_command_names
                     result.compound = result.compound or nested.compound
+                    result.independent = result.independent and nested.independent
         stack.extend(node.children)
+    if result.independent and not powershell_commands_are_independent(script, result.commands):
+        result.independent = False
     return result
+
+
+def parse_independent_literal_commands(script: str) -> LiteralShell | None:
+    """Return literal PowerShell commands only when every command can be judged independently."""
+    parsed = parse_literal_commands(script)
+    if parsed is None or not parsed.independent:
+        return None
+    return parsed
 
 
 _UNPARSEABLE = LiteralShell()
@@ -196,9 +211,22 @@ def _cmd_payload(args: list[str]) -> str | None:
 
 
 def _lower_cmd_script(script: str, depth: int) -> LiteralShell:
-    """cmd.exe has no grammar worth a parser; split on its operators."""
+    """cmd.exe has no grammar worth a parser; split on its operators (including unspaced)."""
     result = LiteralShell()
-    segments = [segment for segment in _CMD_SEPARATORS.split(script) if segment.strip()]
+    raw_parts = split_embedded_cmd_operators(script)
+    segments: list[str] = []
+    current_parts: list[str] = []
+    for part in raw_parts:
+        if part in {"&", "&&", "|", "||"}:
+            seg = " ".join(current_parts).strip()
+            if seg:
+                segments.append(seg)
+            current_parts.clear()
+        else:
+            current_parts.append(part)
+    tail = " ".join(current_parts).strip()
+    if tail:
+        segments.append(tail)
     result.compound = len(segments) >= 2
     for segment in segments:
         try:
