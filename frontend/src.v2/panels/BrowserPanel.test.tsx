@@ -149,6 +149,9 @@ const runtimeMocks = vi.hoisted(() => ({
   onCursorState: vi.fn((_cb: (state: Record<string, unknown>) => void) => () => {}),
   cuaPip: { current: null as null | Record<string, unknown> },
   pets: { current: null as null | Record<string, unknown> },
+  windowControls: { current: null as null | Record<string, unknown> },
+  setSitePolicy: vi.fn(async () => ({ sites: [] })),
+  setAudioMuted: { current: null as null | ((viewId: string, muted: boolean) => Promise<unknown> | unknown) },
 }));
 const nativeListeners = new Set<(event: EmbeddedBrowserState) => void>();
 const downloadListListeners = new Set<(records: Array<Record<string, unknown>>) => void>();
@@ -168,6 +171,8 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
     desktop: () => ({ embeddedBrowser: {
       pageCommand: runtimeMocks.pageCommand,
       getSitePolicy: vi.fn(async () => null),
+      setSitePolicy: runtimeMocks.setSitePolicy,
+      ...(runtimeMocks.setAudioMuted.current ? { setAudioMuted: runtimeMocks.setAudioMuted.current } : {}),
       commentOverlay: runtimeMocks.commentOverlay,
       designOverlay: runtimeMocks.designOverlay,
       recover: runtimeMocks.recover,
@@ -178,7 +183,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
       cursorArrived: runtimeMocks.cursorArrived,
       releaseAgentControl: runtimeMocks.releaseAgentControl,
       onCursorState: runtimeMocks.onCursorState,
-    }, ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), ...(runtimeMocks.pets.current ? { pets: runtimeMocks.pets.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
+    }, ...(runtimeMocks.windowControls.current ? { windowControls: runtimeMocks.windowControls.current } : {}), ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), ...(runtimeMocks.pets.current ? { pets: runtimeMocks.pets.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
       defaultTaskDirectory: "C:/browser-tasks", defaultPermissionMode: "bypass", defaultWorkspaceFullView: false,
     }) } }),
     browserBookmarksList: runtimeMocks.bookmarks,
@@ -3244,5 +3249,88 @@ describe("BrowserPanel", () => {
     const popover2 = document.querySelector<HTMLElement>('[data-cua-pip-popover="true"]')!;
     fireEvent.click(within(popover2).getByRole("button", { name: "发往宠物" }));
     await waitFor(() => expect(toggleMini).toHaveBeenCalledOnce());
+  });
+
+  it("AUDIT261204-DESKTOP-03 / W9FDR-05 / W10UX-09: passes viewId on detachTarget without destroying transferred views, toggles per-tab audio mute, and exposes Always-on-top + Move to sidebar in detached windows", async () => {
+    const detachTarget = vi.fn(async () => ({ transferred: true, viewId: "tab-live-1", detached: true }));
+    const restoreDetachedTarget = vi.fn(async () => ({ restored: true, transferred: true }));
+    const setAlwaysOnTop = vi.fn(async (flag: boolean) => flag);
+    const setAudioMuted = vi.fn(async () => true);
+    runtimeMocks.windowControls.current = { detachTarget, restoreDetachedTarget, setAlwaysOnTop };
+    runtimeMocks.setAudioMuted.current = setAudioMuted;
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-live-1", "Audio Site", "https://media.example/watch", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", workingDirectory: "C:/browser" });
+
+    try {
+      const first = render(<BrowserPanel />);
+      const tabButton = await screen.findByRole("tab", { name: "Audio Site" });
+
+      // 1. Toggle audio mute via toolbar button -> calls setAudioMuted(viewId, true) and reflects muted badge on tab
+      const muteToolbarBtn = document.querySelector<HTMLButtonElement>('[data-browser-audio-toggle="true"]')!;
+      expect(muteToolbarBtn.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(muteToolbarBtn);
+      await waitFor(() => expect(setAudioMuted).toHaveBeenCalledWith("tab-live-1", true));
+      expect(muteToolbarBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector(".mc-browser-tab-audio")?.getAttribute("data-muted")).toBe("true");
+
+      // 2. Context menu detachTarget passes real viewId + workspaceRoot + conversationId and does NOT call embeddedBrowserClose when transferred=true
+      fireEvent.contextMenu(tabButton);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "在新窗口中打开" }));
+      await waitFor(() => expect(detachTarget).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "browser",
+        url: "https://media.example/watch",
+        workspaceRoot: "C:/browser",
+        viewId: "tab-live-1",
+        conversationId: "conv-browser",
+      })));
+      expect(runtimeMocks.close).not.toHaveBeenCalled();
+      first.unmount();
+
+      // 3. Detached browser window claims transferred viewId and renders Always-on-top & Move to sidebar
+      window.__MINICODE_RUNTIME__ = {
+        initialNavigation: { conversationId: "conv-detached-win", detached: true, sourceWindowInstanceId: "win-src-1" } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["initialNavigation"],
+      };
+      useAppStore.setState({ conversationId: "conv-detached-win", workingDirectory: "C:/browser" });
+      runtimeMocks.list.mockResolvedValueOnce([]);
+      runtimeMocks.navigate.mockResolvedValueOnce({
+        id: "tab-live-1",
+        conversationId: "conv-detached-win",
+        type: "updated",
+        url: "https://media.example/watch",
+        title: "Audio Site",
+        loading: false,
+        canGoBack: true,
+        canGoForward: false,
+      });
+      render(<BrowserPanel />);
+      act(() => {
+        openWebInBrowser("https://media.example/watch", { conversationId: "conv-detached-win", targetId: "tab-live-1" });
+      });
+      await screen.findByRole("tab", { name: "Audio Site" });
+      expect(runtimeMocks.navigate).toHaveBeenCalledWith("conv-detached-win", "tab-live-1", "https://media.example/watch");
+
+      const pinBtn = document.querySelector<HTMLButtonElement>('[data-browser-always-on-top="true"]')!;
+      expect(pinBtn.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(pinBtn);
+      await waitFor(() => expect(setAlwaysOnTop).toHaveBeenCalledWith(true));
+      expect(pinBtn.getAttribute("aria-pressed")).toBe("true");
+
+      const restoreBtn = await waitFor(() => {
+        const button = document.querySelector<HTMLButtonElement>('[data-browser-move-to-sidebar="true"]');
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      fireEvent.click(restoreBtn);
+      await waitFor(() => expect(restoreDetachedTarget).toHaveBeenCalledWith({
+        viewId: "tab-live-1",
+        url: "https://media.example/watch",
+        conversationId: "conv-detached-win",
+        closeWindow: true,
+      }));
+    } finally {
+      runtimeMocks.windowControls.current = null;
+      runtimeMocks.setAudioMuted.current = null;
+      delete window.__MINICODE_RUNTIME__;
+    }
   });
 });

@@ -90,3 +90,95 @@
   background: var(--codex-background-primary-solid-hover);
   color: var(--surface-page);
 }
+.remote-connection-status[data-update-required="true"],
+.remote-connection-status[data-auth-required="true"] {
+  color: var(--state-warning);
+}
+.remote-connection-status[data-connection-failed="true"] {
+  color: var(--state-danger);
+}
+.remote-connection-inline-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.remote-connection-inline-notice[data-notice-kind="update-required"],
+.remote-connection-inline-notice[data-notice-kind="auth-required"] {
+  border-color: color-mix(in oklch, var(--state-warning) 35%, var(--border-subtle));
+  background: var(--state-warning-soft);
+}
+.remote-connection-inline-notice[data-notice-kind="connection-failed"] {
+  border-color: color-mix(in oklch, var(--state-danger) 35%, var(--border-subtle));
+  background: var(--state-danger-soft);
+  color: var(--state-danger);
+}
+.remote-connection-inline-notice-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+}
+.remote-connection-inline-notice[data-notice-kind="connection-failed"] .remote-connection-inline-notice-copy {
+  color: var(--state-danger);
+}
+.remote-connection-inline-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+.remote-connection-inline-command {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+}
+.remote-connection-inline-command code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+.remote-connection-login-copy {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.remote-connection-path-validator {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+.remote-connection-path-validator-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.remote-connection-path-validator-row input {
+  flex: 1;
+}
+.remote-connection-path-feedback {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+.remote-connection-path-feedback.is-valid {
+  color: var(--state-success);
+}
+.remote-connection-path-feedback.is-invalid {
+  color: var(--state-danger);
+}

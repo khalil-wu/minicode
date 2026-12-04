@@ -1372,4 +1372,56 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("composer:focus", focusSpy);
     }
   });
+
+  it("AUDIT261204-W9FDR-05: consumes target.viewId on browser deep link and forwards targetId + claimTransferredView without losing view identity", async () => {
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    const ackDeepLink = vi.fn(async () => true);
+    const claimTransferredView = vi.fn(async () => ({ id: "view-handoff-7" }));
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        embeddedBrowser: { claimTransferredView },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    useAppStore.setState({ conversationId: "conv-detached", workingDirectory: "/repo", settingsOpen: true });
+    const browserRequests: Array<Record<string, unknown>> = [];
+    const unsubBrowser = subscribeBrowserRequests((req) => browserRequests.push(req as unknown as Record<string, unknown>));
+    try {
+      render(<Harness />);
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-browser-handoff",
+          target: { kind: "browser", url: "https://example.com/dashboard", viewId: "view-handoff-7", transferToken: "tok-1" },
+        });
+      });
+      expect(useAppStore.getState().settingsOpen).toBe(false);
+      expect(claimTransferredView).toHaveBeenCalledWith({
+        id: "view-handoff-7",
+        url: "https://example.com/dashboard",
+        conversationId: "conv-detached",
+        transferToken: "tok-1",
+      });
+      expect(browserRequests.at(-1)).toMatchObject({
+        kind: "open",
+        url: "https://example.com/dashboard",
+        conversationId: "conv-detached",
+        targetId: "view-handoff-7",
+      });
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-browser-handoff");
+    } finally {
+      unsubBrowser();
+    }
+  });
 });

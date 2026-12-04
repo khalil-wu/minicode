@@ -7,17 +7,91 @@ import { pushToast } from "../overlays/ToastContainer";
 import { readAgentConfigSettings } from "../protocol/agent-config-settings";
 import { applyComposerAppshotEvent, captureComposerOwner, completeComposerAppshot, failComposerAppshot,
   reserveComposerAppshot } from "../composer/uploads";
+import { closeAutomations, getAutomationsPageState, subscribeAutomationsPage } from "../lib/automations-navigation";
+import { hasOpenModalDialogInDom } from "../lib/shortcut-context";
 import { appshotComposerAvailable, subscribeAppshotComposer, useAppshotsAvailability } from "./appshots";
 import { desktop, type AppshotRoute, type AppshotTarget, type MiniCodeDesktop } from "./runtime";
 
 type AppshotsApi = NonNullable<MiniCodeDesktop["appshots"]>;
 const captureError = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 
+export const CAPTURE_APPSHOT_EVENT = "minicode:capture-appshot";
+
+export interface CaptureAppshotEventDetail {
+  destination?: "current" | "new";
+  target?: AppshotTarget;
+}
+
+function isComposerObscuredBySurface(state: ReturnType<typeof useAppStore.getState>): boolean {
+  return Boolean(
+    state.settingsOpen
+    || state.modelsOpen
+    || state.projectsOpen
+    || state.skillsMarketplaceOpen
+    || state.commandPaletteOpen
+    || state.quickOpenVisible
+    || state.shortcutsHelpOpen
+    || state.liveArtifactsOpen
+    || state.taskRunnerOpen
+    || state.testExplorerOpen
+    || state.pullRequestsOpen
+    || state.projectEditTarget
+    || state.agentEditorOpen
+    || getAutomationsPageState().open
+    || hasOpenModalDialogInDom(),
+  );
+}
+
+function dismissObscuringSurfacesForAppshot(): void {
+  if (getAutomationsPageState().open) closeAutomations();
+  const state = useAppStore.getState();
+  if (
+    state.settingsOpen
+    || state.modelsOpen
+    || state.projectsOpen
+    || state.skillsMarketplaceOpen
+    || state.commandPaletteOpen
+    || state.quickOpenVisible
+    || state.shortcutsHelpOpen
+    || state.liveArtifactsOpen
+    || state.taskRunnerOpen
+    || state.testExplorerOpen
+    || state.pullRequestsOpen
+    || state.projectEditTarget
+    || state.agentEditorOpen
+  ) {
+    useAppStore.setState({
+      settingsOpen: false,
+      modelsOpen: false,
+      projectsOpen: false,
+      skillsMarketplaceOpen: false,
+      commandPaletteOpen: false,
+      quickOpenVisible: false,
+      shortcutsHelpOpen: false,
+      liveArtifactsOpen: false,
+      taskRunnerOpen: false,
+      testExplorerOpen: false,
+      pullRequestsOpen: false,
+      projectEditTarget: null,
+      agentEditorOpen: false,
+    });
+  }
+}
+
 function currentRoute(allowed: boolean): AppshotRoute {
   const state = useAppStore.getState();
-  return { allowed, canAccept: appshotComposerAvailable() && !state.settingsOpen && !state.pendingConversationSwitchId && state.composerDraftsReady,
-    isNewChatRoute: !state.conversationId && Boolean(state.activeConversationDraftId), conversationId: state.conversationId,
-    draftId: state.activeConversationDraftId, workspaceRoot: state.workingDirectory, appMode: state.appMode };
+  return {
+    allowed,
+    canAccept: appshotComposerAvailable()
+      && !isComposerObscuredBySurface(state)
+      && !state.pendingConversationSwitchId
+      && state.composerDraftsReady,
+    isNewChatRoute: !state.conversationId && Boolean(state.activeConversationDraftId),
+    conversationId: state.conversationId,
+    draftId: state.activeConversationDraftId,
+    workspaceRoot: state.workingDirectory,
+    appMode: state.appMode,
+  };
 }
 
 export async function attachFrontmostAppshot(api: AppshotsApi, t: Translate, suppliedTarget?: AppshotTarget): Promise<boolean> {
@@ -70,22 +144,44 @@ export function AppshotsBridge() {
     publish();
     const stopState = useAppStore.subscribe(publish);
     const stopComposer = subscribeAppshotComposer(publish);
-    return () => { stopState(); stopComposer(); void api.publishRoute({ ...currentRoute(false), canAccept: false }).catch(reason => console.error("Appshot composer routing could not be released", reason)); };
+    const stopAutomations = subscribeAutomationsPage(publish);
+    return () => {
+      stopState();
+      stopComposer();
+      stopAutomations();
+      void api.publishRoute({ ...currentRoute(false), canAccept: false }).catch(reason => console.error("Appshot composer routing could not be released", reason));
+    };
   }, [api, availability.allowed]);
   useEffect(() => {
     if (!api) return;
-    const stopEvents = api.onCaptureEvent(applyComposerAppshotEvent);
-    const stopShortcut = api.onShortcut(({ destination, target }) => {
+    const triggerCapture = ({ destination = "current", target }: CaptureAppshotEventDetail = {}) => {
       if (destination === "new") {
         const state = useAppStore.getState();
-        flushSync(() => { state.startConversationDraft({ forceNew: true, bindWorkspace: Boolean(state.workingDirectory), appMode: "cowork" }); });
+        flushSync(() => {
+          dismissObscuringSurfacesForAppshot();
+          state.startConversationDraft({ forceNew: true, bindWorkspace: Boolean(state.workingDirectory), appMode: "cowork" });
+        });
       }
       if (!currentRoute(true).canAccept) { console.info("Appshot shortcut skipped: no active composer accepts it."); return; }
       void attachFrontmostAppshot(api, t, target).catch(reason => {
         console.error("Failed to attach appshot", reason); pushToast(captureError(reason), "error");
       });
-    });
-    return () => { stopEvents(); stopShortcut(); };
+    };
+    const stopEvents = api.onCaptureEvent(applyComposerAppshotEvent);
+    const stopShortcut = api.onShortcut(({ destination, target }) => triggerCapture({ destination, target }));
+    const onCaptureEvent = (event: Event) => {
+      const detail = (event as CustomEvent<CaptureAppshotEventDetail | undefined>).detail ?? {};
+      const state = useAppStore.getState();
+      const effectiveDestination = detail.destination
+        ?? (isComposerObscuredBySurface(state) ? "new" : "current");
+      triggerCapture({ destination: effectiveDestination, target: detail.target });
+    };
+    window.addEventListener(CAPTURE_APPSHOT_EVENT, onCaptureEvent);
+    return () => {
+      stopEvents();
+      stopShortcut();
+      window.removeEventListener(CAPTURE_APPSHOT_EVENT, onCaptureEvent);
+    };
   }, [api, t]);
   return null;
 }

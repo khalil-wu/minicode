@@ -1241,7 +1241,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
             className: isExternalNative ? t.id === "browser" ? "mc-sidebar-browser-tab-host" : "mc-terminal-tab-host" : undefined,
             render: disabled => isExternalNative ? t.id === "browser"
               ? <BrowserTab tab={browserTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "browser" && Boolean(browserTabs.find(tab => tab.id === nativeId)?.active)}
-                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void browserPanelRef.current!.close(nativeId!)} />
+                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void browserPanelRef.current!.close(nativeId!)}
+                  onToggleAudioMute={() => void browserPanelRef.current?.toggleMute?.(nativeId!)} />
               : <TerminalTab tab={terminalTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "terminal" && Boolean(terminalTabs.find(tab => tab.id === nativeId)?.active)}
                   disabled={disabled} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
                   onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void terminalPanelRef.current!.close(nativeId!)} />

@@ -852,7 +852,62 @@ export const useDesktopEvents = () => {
       } else if (target.kind === "file" && target.path) {
         await useAppStore.getState().openEditorFile(target.path, undefined, { exact: true, preview: false });
       } else if (target.kind === "browser" && /^https?:\/\//i.test(target.url)) {
-        openWebInBrowser(target.url);
+        const browserTarget = target as {
+          kind: "browser";
+          url: string;
+          viewId?: string;
+          transferToken?: string;
+          conversationId?: string;
+        };
+        const transferredViewId = typeof browserTarget.viewId === "string" && browserTarget.viewId.trim()
+          ? browserTarget.viewId.trim()
+          : undefined;
+        const store = useAppStore.getState();
+        if (store.settingsOpen) store.toggleSettings();
+        if (store.modelsOpen || store.projectsOpen || store.skillsMarketplaceOpen) {
+          useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
+        }
+        const openBrowserTarget = async () => {
+          const currentState = useAppStore.getState();
+          if (!browserOwnerId(currentState)) {
+            currentState.startConversationDraft({
+              ...currentNewConversationOptions(currentState),
+              ...(currentState.workingDirectory ? { workspaceRoot: currentState.workingDirectory, bindWorkspace: true } : {}),
+            });
+          }
+          const resolvedOwner = browserOwnerId(useAppStore.getState());
+          const ebApi = desktopRuntime?.embeddedBrowser as (typeof desktopRuntime.embeddedBrowser & {
+            claimTransferredView?: (payload: {
+              id?: string;
+              url: string;
+              conversationId?: string;
+              transferToken?: string;
+            }) => Promise<unknown>;
+          }) | undefined;
+          if (transferredViewId && typeof ebApi?.claimTransferredView === "function") {
+            try {
+              await ebApi.claimTransferredView({
+                id: transferredViewId,
+                url: browserTarget.url,
+                ...(resolvedOwner ? { conversationId: resolvedOwner } : {}),
+                ...(browserTarget.transferToken ? { transferToken: browserTarget.transferToken } : {}),
+              });
+            } catch {
+              // Fall back to opening via BrowserPanel navigate/create which also claims awaiting handoff views.
+            }
+          }
+          openWebInBrowser(browserTarget.url, {
+            ...(resolvedOwner ? { conversationId: resolvedOwner } : {}),
+            ...(transferredViewId ? { targetId: transferredViewId } : {}),
+          });
+        };
+        if (browserTarget.conversationId && browserTarget.conversationId !== store.conversationId) {
+          whenConversationSwitchSettled(browserTarget.conversationId, () => {
+            void openBrowserTarget();
+          });
+        } else {
+          await openBrowserTarget();
+        }
       } else if (target.kind === "url" && /^https?:\/\//i.test(target.url)) {
         await desktopRuntime.openExternal(target.url);
       }
