@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, CircleX, GitBranch, RefreshCw, Sparkles } from "../lib/icons";
+import { CircleAlert, CircleX, GitBranch, GitCompare, LockKeyhole, RefreshCw, Sparkles } from "../lib/icons";
+import { formatBytes } from "../lib/format-bytes";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { fetchWorkspaceGitStatus } from "../protocol/workspace";
@@ -97,6 +98,24 @@ export function WorkbenchStatusBar() {
             <span>{warningCount}</span>
           </button>
         )}
+        {snapshot?.onOpenDiff && (
+          <button
+            type="button"
+            className="mc-workbench-statusbar-item"
+            data-status-priority="2"
+            title={isEn ? "Compare active file with Git HEAD" : "查看当前文件 Git 差异"}
+            onClick={snapshot.onOpenDiff}
+          >
+            <GitCompare size={12} aria-hidden="true" />
+            <span style={{ color: "var(--diff-added-foreground)" }}>+{snapshot.diffAdditions ?? 0}</span>
+            <span style={{ color: "var(--diff-removed-foreground)" }}>-{snapshot.diffDeletions ?? 0}</span>
+          </button>
+        )}
+        {snapshot?.readOnly && (
+          <span className="mc-workbench-statusbar-text" data-status-priority="2" title={tr("MiniCode 生成的只读工具结果")}>
+            <LockKeyhole size={12} aria-hidden="true" /> {tr("只读")}
+          </span>
+        )}
         {snapshot?.saveStatus === "saved" && (
           <span className="mc-workbench-statusbar-text" style={{ color: "var(--state-success)" }}>{tr("已保存")}</span>
         )}
@@ -106,11 +125,15 @@ export function WorkbenchStatusBar() {
       </div>
 
       <div className="mc-workbench-statusbar-right">
+        {snapshot?.sizeBytes != null && (
+          <span className="mc-workbench-statusbar-text" data-status-priority="5">{formatBytes(snapshot.sizeBytes)}</span>
+        )}
         {snapshot?.cursorText && (
           snapshot.canGoToLine && snapshot.onGoToLine ? (
             <button
               type="button"
               className="mc-workbench-statusbar-item"
+              data-status-priority="0"
               title={tr("跳转到行/列")}
               aria-label={`${snapshot.cursorText} · ${tr("跳转到行/列")}`}
               onClick={snapshot.onGoToLine}
@@ -118,36 +141,38 @@ export function WorkbenchStatusBar() {
               {snapshot.cursorText}
             </button>
           ) : (
-            <span className="mc-workbench-statusbar-text">{snapshot.cursorText}</span>
+            <span className="mc-workbench-statusbar-text" data-status-priority="0">{snapshot.cursorText}</span>
           )
         )}
         {snapshot?.indentLabel && (
-          <span className="mc-workbench-statusbar-text">{snapshot.indentLabel}</span>
+          <span className="mc-workbench-statusbar-text" data-status-priority="2">{snapshot.indentLabel}</span>
         )}
         {snapshot?.encoding && (
-          <span className="mc-workbench-statusbar-text" title={tr("文件编码")}>{snapshot.encoding}</span>
+          <span className="mc-workbench-statusbar-text" data-status-priority="3" title={tr("文件编码")}>{snapshot.encoding}</span>
         )}
         {snapshot?.eol && (
           snapshot.onToggleEol && !snapshot.readOnly ? (
             <button
               type="button"
               className="mc-workbench-statusbar-item"
+              data-status-priority="3"
               title={tr("行尾序列：点击切换为 {v0}", { v0: snapshot.eol === "LF" ? "CRLF" : "LF" })}
               onClick={snapshot.onToggleEol}
             >
               {snapshot.eol}
             </button>
           ) : (
-            <span className="mc-workbench-statusbar-text">{snapshot.eol}</span>
+            <span className="mc-workbench-statusbar-text" data-status-priority="3">{snapshot.eol}</span>
           )
         )}
         {snapshot?.languageLabel && (
-          <span className="mc-workbench-statusbar-text">{snapshot.languageLabel}</span>
+          <span className="mc-workbench-statusbar-text" data-status-priority="1">{snapshot.languageLabel}</span>
         )}
         {snapshot?.predictionLabel && snapshot.onTriggerPrediction && (
           <button
             type="button"
             className="mc-workbench-statusbar-item"
+            data-status-priority="2"
             disabled={snapshot.predictionPending}
             data-error={snapshot.predictionError || undefined}
             onClick={snapshot.onTriggerPrediction}

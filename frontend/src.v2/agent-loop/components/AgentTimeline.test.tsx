@@ -300,7 +300,7 @@ describe("AgentTimeline", () => {
     const { container } = render(<AgentTimeline cells={[activity("read", "fileRead"), exec("run", "rg -n process frontend")]} renderCell={({ cell, key }) =>
       <div key={key}>{cell.id}</div>} />);
     const summary = screen.getByRole("button", { name: "已读取文件运行了命令" });
-    expect(summary.querySelector(".lucide-book-open-text")).toBeTruthy();
+    expect(summary.querySelector('[data-source-icon="book-open-light-16"]')).toBeTruthy();
     expect(summary.querySelector(".lucide-terminal-square")).toBeNull();
     expect(screen.queryByText("read")).toBeNull();
     fireEvent.click(summary);
@@ -449,7 +449,7 @@ describe("AgentTimeline", () => {
     view.rerender(<AgentTimeline cells={[...settled, read]} renderCell={renderCell} isRunning />);
     expect(screen.getByRole("button", { name: "正在思考" }).querySelector(".agent-loop-timeline-group-icon")).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByRole("button", { name: "正在读取" }).querySelector(".lucide-book-open-text")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "正在读取" }).querySelector('[data-source-icon="book-open-light-16"]')).toBeTruthy();
     const completed = [...settled, { ...read, status: "done" }].map(cell => ({ ...cell, segmentClosed: true })) as AgentLoopProcessCell[];
     view.rerender(<AgentTimeline cells={completed} renderCell={renderCell} />);
     expect(screen.getByRole("button", { name: "已读取文件运行了命令" }).getAttribute("aria-expanded")).toBe("true");

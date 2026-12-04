@@ -339,7 +339,9 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
       // Even at 560px (> 460px), scrollWidth 620 > clientWidth 560 triggers compact overflow mode
       const moreButton = await screen.findByRole("button", { name: "更多编辑器状态选项" });
       expect(moreButton).toBeTruthy();
-      expect(document.querySelector(".mc-editor-status-cursor")).toBeTruthy();
+      expect(document.querySelector(".mc-editor-status-left")).toBeTruthy();
+      expect(document.querySelector(".mc-editor-status-right")).toBeTruthy();
+      expect(document.querySelector(".mc-editor-status-right .mc-editor-status-cursor")).toBeTruthy();
 
       // Expanding to 660px (past 620 + 16 hysteresis) restores inline status bar
       mockClientWidth = 660;

@@ -275,4 +275,36 @@ describe("GitPanel workspace workflows", () => {
     expect(await screen.findByText("工作树干净")).toBeTruthy();
     expect(mocks.status).toHaveBeenCalledTimes(4);
   });
+
+  it("W8ED-03: splits Staged/Changes collapsible sections with inline stage/unstage actions and wide inline diff preview", async () => {
+    mocks.status.mockResolvedValue({ branch: "main", staged: ["src/staged.ts"], modified: ["src/changed.ts"], untracked: [] });
+    mocks.command.mockResolvedValue({ level: "success", message: "ok" });
+    mocks.diff.mockResolvedValue({ diff: "@@ -1,1 +1,1 @@\n-old\n+new\n" });
+
+    const { container } = render(<GitPanel />);
+    const stagedBtn = await screen.findByRole("button", { name: "已暂存 src/staged.ts" });
+    expect(stagedBtn.closest('[data-git-section="staged"]')).toBeTruthy();
+    const changedBtn = screen.getByRole("button", { name: "已修改 src/changed.ts" });
+    expect(changedBtn.closest('[data-git-section="changes"]')).toBeTruthy();
+
+    // Compact 24px worktree row rendered without legacy 80px card
+    expect(container.querySelectorAll(".mc-git-worktree-row").length).toBe(2);
+
+    // Inline stage button sends diff.git_stage_file command
+    fireEvent.click(screen.getByRole("button", { name: "暂存更改 src/changed.ts" }));
+    await waitFor(() => {
+      expect(mocks.command).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "diff.git_stage_file", path: "src/changed.ts", workspace_root: root }),
+        "diff.git_stage_file",
+        { silent: true },
+      );
+    });
+
+    // Selecting file + clicking inline diff renders real unified diff lines in <main>
+    fireEvent.click(changedBtn);
+    fireEvent.click(screen.getByRole("button", { name: "预览行内 Diff" }));
+    const diffPreview = await screen.findByTestId("git-inline-diff-preview");
+    expect(diffPreview.textContent).toContain("+new");
+    expect(diffPreview.querySelector('.mc-git-diff-line[data-kind="add"]')).toBeTruthy();
+  });
 });

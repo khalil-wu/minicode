@@ -61,7 +61,7 @@ export const CollaborationCell = memo(function CollaborationCell({
       && entries.findIndex((candidate) => candidate.agentId === entry.agentId) === index);
     return <div className="collaboration-cell collaboration-delegated" data-action={cell.action} data-status={cell.status}>
       {parentMessage && <div className="collaboration-parent-message" data-status={cell.status}>
-        <MessageCircle size={16} strokeWidth={1.6} aria-hidden="true" />
+        <MessageCircle size={16} aria-hidden="true" />
         <span>{cell.status === "running" ? "正在向父代理发送消息" : cell.status === "success" ? "已向父代理发送消息" : "向父代理发送消息"}</span>
       </div>}
       {recipients.map((entry) => {

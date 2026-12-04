@@ -74,7 +74,7 @@ import { EditorActions, type EditorAction } from "./EditorActions";
 import { EditorBreadcrumbs, type BreadcrumbSymbol } from "./EditorBreadcrumbs";
 import { FileTree } from "../shell/FileTree";
 import { openWorkspaceGitView } from "../shell/codeSidebarStore";
-import { publishWorkbenchEditorStatus, useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
+import { publishWorkbenchEditorStatus, useWorkbenchStatusStore, type WorkbenchOutlineSymbol } from "../shell/workbenchStatusStore";
 import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
 import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices, registerMiniCodeEditorOpener } from "./monacoLanguageServices";
 import {
@@ -2715,14 +2715,43 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     };
   }, []);
 
+  const outlineSymbols = useMemo<WorkbenchOutlineSymbol[]>(() => {
+    if (!documentSymbolsState.length) return [];
+    const flattened: WorkbenchOutlineSymbol[] = [];
+    const walk = (nodes: import("monaco-editor").languages.DocumentSymbol[], depth: number) => {
+      for (const node of nodes) {
+        const range = node.selectionRange ?? node.range;
+        flattened.push({
+          name: node.name,
+          detail: node.detail || undefined,
+          kind: Number(node.kind ?? 0),
+          line: range?.startLineNumber ?? 1,
+          column: range?.startColumn ?? 1,
+          depth,
+        });
+        if (flattened.length >= 250) return;
+        if (Array.isArray(node.children) && node.children.length > 0) {
+          walk(node.children, Math.min(depth + 1, 6));
+          if (flattened.length >= 250) return;
+        }
+      }
+    };
+    walk(documentSymbolsState, 0);
+    return flattened;
+  }, [documentSymbolsState]);
+
   const statusCallbacksRef = useRef<{
     onGoToLine: () => void;
     onToggleEol: () => void;
     onTriggerPrediction: () => void;
+    onOpenDiff: () => void;
+    onOpenTimeline: () => void;
   }>({
     onGoToLine: () => {},
     onToggleEol: () => {},
     onTriggerPrediction: () => {},
+    onOpenDiff: () => {},
+    onOpenTimeline: () => {},
   });
   statusCallbacksRef.current = {
     onGoToLine: () => runEditorAction("gotoLine"),
@@ -2746,17 +2775,22 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       target.focus();
       void target.getAction("minicode.predict")?.run();
     },
+    onOpenDiff: () => openActiveFileDiff(),
+    onOpenTimeline: () => setTimelineOpen(true),
   };
 
   useEffect(() => {
     if (!isCodeWorkbench) return;
     const isCodeTextFile = Boolean(activeTab && !canRenderMarkdown && !isImagePath(activeTab.path) && !isPdfPath(activeTab.path));
     const canPredict = Boolean(isCodeTextFile && activeTab && !activeTab.readOnly && !activeTab.largeFile);
+    const canOpenTimeline = Boolean(activeTab && !activeTab.loading && !activeTab.error && !activeTab.largeFile && isEditablePath(activeTab.path));
     publishWorkbenchEditorStatus({
       fileName: activeTabPath ? basename(activeTabPath) : "",
       filePath: activeTabPath ?? "",
       dirty,
       readOnly: Boolean(activeTab?.readOnly),
+      draftRestored: Boolean(activeTab?.draftRestored),
+      sizeBytes: activeTab?.sizeBytes,
       cursorText: showEditorToolbar ? selectionStatus : "",
       canGoToLine,
       onGoToLine: canGoToLine ? () => statusCallbacksRef.current.onGoToLine() : undefined,
@@ -2772,6 +2806,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       saveStatus,
       errorCount: problemsSummary.errors,
       warningCount: problemsSummary.warnings,
+      diffAdditions: activeGitChange?.patch ? activeGitChange.additions : undefined,
+      diffDeletions: activeGitChange?.patch ? activeGitChange.deletions : undefined,
+      onOpenDiff: activeGitChange?.patch ? () => statusCallbacksRef.current.onOpenDiff() : undefined,
+      onOpenTimeline: canOpenTimeline ? () => statusCallbacksRef.current.onOpenTimeline() : undefined,
+      outlineSymbols,
       predictionLabel: canPredict
         ? (predictionUsage.pending ? tr("正在预测…") : predictionUsage.lastError ? tr("预测失败 · 重试") : preferences.aiEnabled ? tr("代码预测") : tr("开启预测"))
         : "",
@@ -2798,6 +2837,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     saveStatus,
     problemsSummary.errors,
     problemsSummary.warnings,
+    activeGitChange?.patch,
+    activeGitChange?.additions,
+    activeGitChange?.deletions,
+    outlineSymbols,
     predictionUsage.pending,
     predictionUsage.lastError,
     preferences.aiEnabled,
@@ -3740,82 +3783,86 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               </div>
             )}
             <div ref={statusBarRef} title={activeTabPath ?? ""} className="mc-editor-status">
-              <span className="mc-editor-status-file" data-dirty={dirty || undefined}>
-                {activeTabPath ? basename(activeTabPath) : tr("未打开文件")}{dirty ? tr(" · 已修改") : ""}
-              </span>
-              {workingDirectory && currentGitBranch && (
-                <button
-                  type="button"
-                  className="mc-editor-status-branch"
-                  aria-label={tr("当前 Git 分支：{v0} · 点击打开 Git 面板", { v0: currentGitBranch })}
-                  title={tr("当前 Git 分支：{v0} · 点击打开 Git 面板", { v0: currentGitBranch })}
-                  onClick={() => {
-                    setStatusOverflowOpen(false);
-                    openWorkspaceGitView();
-                  }}
-                >
-                  <GitBranch size={12} aria-hidden="true" />
-                  <span>{currentGitBranch}</span>
-                </button>
-              )}
-              {workingDirectory && (() => {
-                const problemTitle = activeTabPath && (problemsSummary.activeErrors > 0 || problemsSummary.activeWarnings > 0)
-                  ? tr("工作区：{v0} 错误 · {v1} 警告（当前文件：{v2} 错误 · {v3} 警告）· 点击打开问题面板", {
-                    v0: problemsSummary.errors,
-                    v1: problemsSummary.warnings,
-                    v2: problemsSummary.activeErrors,
-                    v3: problemsSummary.activeWarnings,
-                  })
-                  : tr("工作区：{v0} 错误 · {v1} 警告 · 点击打开问题面板", {
-                    v0: problemsSummary.errors,
-                    v1: problemsSummary.warnings,
-                  });
-                return (
+              <div className="mc-editor-status-left">
+                {workingDirectory && currentGitBranch && (
                   <button
                     type="button"
-                    className="mc-editor-status-problems"
-                    data-has-errors={problemsSummary.errors > 0 || undefined}
-                    data-has-warnings={problemsSummary.warnings > 0 || undefined}
-                    aria-label={problemTitle}
-                    title={problemTitle}
+                    className="mc-editor-status-branch"
+                    aria-label={tr("当前 Git 分支：{v0} · 点击打开 Git 面板", { v0: currentGitBranch })}
+                    title={tr("当前 Git 分支：{v0} · 点击打开 Git 面板", { v0: currentGitBranch })}
                     onClick={() => {
                       setStatusOverflowOpen(false);
-                      useAppStore.getState().openBottomTab("problems");
+                      openWorkspaceGitView();
                     }}
                   >
-                    <span className="mc-editor-status-problems-item" data-severity="error">
-                      <CircleX size={12} aria-hidden="true" />
-                      <span>{problemsSummary.errors}</span>
-                    </span>
-                    <span className="mc-editor-status-problems-item" data-severity="warning">
-                      <CircleAlert size={12} aria-hidden="true" />
-                      <span>{problemsSummary.warnings}</span>
-                    </span>
+                    <GitBranch size={12} aria-hidden="true" />
+                    <span>{currentGitBranch}</span>
                   </button>
-                );
-              })()}
-              {!compactStatus && secondaryStatus}
-              {saveStatus === "saved" && <span className="mc-editor-status-save" style={{ color: "var(--state-success)" }}>{tr("已保存")}</span>}
-              {saveStatus === "error" && <span className="mc-editor-status-save" style={{ color: "var(--state-danger)" }}>{tr("保存失败")}</span>}
-              {compactStatus && (
-                <button
-                  ref={statusOverflowBtnRef}
-                  type="button"
-                  className="mc-editor-status-more"
-                  aria-label={tr("更多编辑器状态选项")}
-                  title={tr("更多编辑器状态选项")}
-                  aria-haspopup="dialog"
-                  aria-expanded={statusOverflowOpen}
-                  aria-controls={statusOverflowOpen ? statusOverflowId : undefined}
-                  onClick={() => setStatusOverflowOpen((open) => !open)}
-                >
-                  <MoreHorizontal size={14} aria-hidden="true" />
-                </button>
-              )}
-              {showEditorToolbar && (canGoToLine ? <button type="button" className="mc-editor-status-cursor"
-                title={`${selectionStatus} · ${tr("跳转到行/列")}${gotoLineShortcut ? ` · ${gotoLineShortcut}` : ""}`}
-                aria-label={`${selectionStatus} · ${tr("跳转到行/列")}`} onClick={() => runEditorAction("gotoLine")}>{selectionStatus}</button>
-                : <span className="mc-editor-status-cursor" title={selectionStatus}>{selectionStatus}</span>)}
+                )}
+                {workingDirectory && (() => {
+                  const problemTitle = activeTabPath && (problemsSummary.activeErrors > 0 || problemsSummary.activeWarnings > 0)
+                    ? tr("工作区：{v0} 错误 · {v1} 警告（当前文件：{v2} 错误 · {v3} 警告）· 点击打开问题面板", {
+                      v0: problemsSummary.errors,
+                      v1: problemsSummary.warnings,
+                      v2: problemsSummary.activeErrors,
+                      v3: problemsSummary.activeWarnings,
+                    })
+                    : tr("工作区：{v0} 错误 · {v1} 警告 · 点击打开问题面板", {
+                      v0: problemsSummary.errors,
+                      v1: problemsSummary.warnings,
+                    });
+                  return (
+                    <button
+                      type="button"
+                      className="mc-editor-status-problems"
+                      data-has-errors={problemsSummary.errors > 0 || undefined}
+                      data-has-warnings={problemsSummary.warnings > 0 || undefined}
+                      aria-label={problemTitle}
+                      title={problemTitle}
+                      onClick={() => {
+                        setStatusOverflowOpen(false);
+                        useAppStore.getState().openBottomTab("problems");
+                      }}
+                    >
+                      <span className="mc-editor-status-problems-item" data-severity="error">
+                        <CircleX size={12} aria-hidden="true" />
+                        <span>{problemsSummary.errors}</span>
+                      </span>
+                      <span className="mc-editor-status-problems-item" data-severity="warning">
+                        <CircleAlert size={12} aria-hidden="true" />
+                        <span>{problemsSummary.warnings}</span>
+                      </span>
+                    </button>
+                  );
+                })()}
+                <span className="mc-editor-status-file" data-dirty={dirty || undefined}>
+                  {activeTabPath ? basename(activeTabPath) : tr("未打开文件")}{dirty ? tr(" · 已修改") : ""}
+                </span>
+              </div>
+              <div className="mc-editor-status-right">
+                {!compactStatus && secondaryStatus}
+                {saveStatus === "saved" && <span className="mc-editor-status-save" style={{ color: "var(--state-success)" }}>{tr("已保存")}</span>}
+                {saveStatus === "error" && <span className="mc-editor-status-save" style={{ color: "var(--state-danger)" }}>{tr("保存失败")}</span>}
+                {compactStatus && (
+                  <button
+                    ref={statusOverflowBtnRef}
+                    type="button"
+                    className="mc-editor-status-more"
+                    aria-label={tr("更多编辑器状态选项")}
+                    title={tr("更多编辑器状态选项")}
+                    aria-haspopup="dialog"
+                    aria-expanded={statusOverflowOpen}
+                    aria-controls={statusOverflowOpen ? statusOverflowId : undefined}
+                    onClick={() => setStatusOverflowOpen((open) => !open)}
+                  >
+                    <MoreHorizontal size={14} aria-hidden="true" />
+                  </button>
+                )}
+                {showEditorToolbar && (canGoToLine ? <button type="button" className="mc-editor-status-cursor"
+                  title={`${selectionStatus} · ${tr("跳转到行/列")}${gotoLineShortcut ? ` · ${gotoLineShortcut}` : ""}`}
+                  aria-label={`${selectionStatus} · ${tr("跳转到行/列")}`} onClick={() => runEditorAction("gotoLine")}>{selectionStatus}</button>
+                  : <span className="mc-editor-status-cursor" title={selectionStatus}>{selectionStatus}</span>)}
+              </div>
             </div>
           </div>
         );

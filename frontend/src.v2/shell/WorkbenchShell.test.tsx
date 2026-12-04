@@ -897,4 +897,15 @@ describe("WorkbenchShell narrow navigation", () => {
     }
   });
 
+  it("W8VIS-01: hides history < > navigation buttons in HeaderBar whenever Settings is open on any platform", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useAppStore.setState({ appMode: "cowork", settingsOpen: false });
+    const { container } = render(<WorkbenchShell />);
+    expect(container.querySelector(".mc-header-nav-group")).toBeTruthy();
+
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    expect(container.querySelector(".mc-header-nav-group")).toBeNull();
+    expect(container.querySelector("header.mc-header")?.getAttribute("data-settings-open")).toBe("true");
+  });
+
 });

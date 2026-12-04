@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronRight, LoaderCircle } from "../lib/icons";
 import type { WorkspaceTreeNode } from "../protocol/workspace";
 import { useAppStore } from "../stores";
@@ -303,10 +303,11 @@ export const TreeNode = memo(({
         }}
         title={formatFileMeta(targetNode)}
         style={{
+          "--tree-depth": depth,
           height: ROW_HEIGHT[density],
           borderRadius: 4,
           paddingLeft: 6 + depth * 8,
-        }}
+        } as CSSProperties}
       >
         <span className="file-tree-chevron" style={treeChevronStyle} aria-hidden={!hasNestedChildren || undefined}>
           {targetNode.is_dir ? (

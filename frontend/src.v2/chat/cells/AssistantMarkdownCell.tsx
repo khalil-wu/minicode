@@ -1,5 +1,5 @@
 import { useI18n } from "../../i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Image as ImageIcon, LoaderCircle, Maximize2, MoreHorizontal, Quote, RotateCw, X } from "../../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, LoaderCircle, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RotateCw, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
@@ -733,7 +733,7 @@ function ImageGenerationProgress({
       <span className="assistant-cell-image-placeholder-visual" aria-hidden="true">
         {failed
           ? <AlertTriangle size={22} />
-          : <ImageIcon size={24} />}
+          : <PhotoSparkle size={24} />}
       </span>
       <span className="assistant-cell-image-placeholder-copy">
         <strong>
@@ -959,7 +959,7 @@ function GeneratedArtifactCard({
             />
             {!imageLoaded && (
               <span className="assistant-cell-image-load-mask" role="status" aria-label={tr("正在载入图片")}>
-                <span aria-hidden="true"><ImageIcon size={24} /></span>
+                <span aria-hidden="true"><PhotoSparkle size={24} /></span>
                 <strong>{tr("正在载入图片")}</strong>
               </span>
             )}
@@ -973,7 +973,7 @@ function GeneratedArtifactCard({
             }}
             disabled={!isConnected || !conversationId}
           >
-            <ImageIcon size={24} aria-hidden="true" />
+            <PhotoSparkle size={24} aria-hidden="true" />
             <span>
               {!conversationId
                 ? tr("图片未关联到会话")

@@ -1,7 +1,7 @@
 import { useI18n, type Translate } from "../i18n";
-import { Archive, AtSign, BarChart3, Box, Brain, Bug, Cpu, DollarSign, Download, File, FileText, Folder,
+import { Archive, AtSign, BarChart3, Brain, Bug, Cpu, DollarSign, Download, File, FileText, Folder,
   Gauge, History, Info, Layers, ListChecks, MessageCirclePlus, Paperclip,
-  Puzzle, RefreshCw, ShieldAlert, ShieldCheck, Target, Trash2 } from "../lib/icons";
+  Plugin, RefreshCw, ShieldAlert, ShieldCheck, Skills, Target, Trash2 } from "../lib/icons";
 import { fileIcon } from "../lib/file-icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isDesktop, fsListTree, fsSearchFiles } from "../desktop/runtime";
@@ -772,7 +772,7 @@ const commandIcons: Record<string, typeof Archive> = {
   review: Bug, mcp: Paperclip, init: File, new: MessageCirclePlus,
   archive: Archive, unarchive: Archive, status: Gauge, model: Cpu,
   plan: ListChecks, effort: Brain, permissions: ShieldCheck, bypass: ShieldAlert, approve: ShieldCheck,
-  skill: Box, skills: Box, plugins: Puzzle, goal: Target, memory: Brain, tasks: ListChecks,
+  skill: Skills, skills: Skills, plugins: Plugin, goal: Target, memory: Brain, tasks: ListChecks,
   usage: BarChart3, context: Layers, cost: DollarSign, clear: Trash2, export: Download, help: Info, resume: History,
 };
 

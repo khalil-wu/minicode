@@ -196,6 +196,7 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-desktop-body { display: flex; flex: 1; min-height: 0; min-width: 0; padding: 0; }
 .mc-desktop-workspace { margin: var(--shell-page-inset-top) var(--shell-page-inset-end) var(--shell-page-inset-bottom) 0; border: 0; border-radius: var(--shell-page-radius); background: var(--native-workspace-background, var(--surface-base)); }
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-header { position: absolute; inset: 0 0 auto 0; z-index: var(--z-header); }
+.mc-desktop-shell[data-native-titlebar="true"] > .mc-header[data-settings-open="true"] { pointer-events: none; }
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-connection-banner { margin-top: var(--header-height); }
 .mc-desktop-shell[data-native-titlebar="true"] .mc-navigation-rail { padding-top: calc(var(--header-height) + 4px); }
 .mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left:not([data-embedded="true"]) { padding-top: var(--header-height); }
@@ -398,8 +399,8 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
    ════════════════════════════════════════════════════════ */
 
 .workbench-mode-body {
-  padding-top: 4px;
-  background: var(--surface-sidebar);
+  padding-top: 0;
+  background: var(--native-workspace-background, transparent);
 }
 
 .mc-main-surface {
@@ -1890,6 +1891,8 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
 
 /* Global 22px VS Code / Cursor bottom status bar (mounted below BottomDock in Code mode) */
 .mc-workbench-statusbar {
+  container-type: inline-size;
+  container-name: mc-workbench-statusbar;
   flex: 0 0 22px;
   height: 22px;
   min-height: 22px;
@@ -1899,6 +1902,7 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
   justify-content: space-between;
   gap: 12px;
   padding: 0 10px;
+  overflow: hidden;
   border-top: 1px solid var(--mc-code-border, var(--border-subtle));
   background: var(--mc-code-statusbar-bg, var(--workbench-tool));
   color: var(--text-secondary);
@@ -1945,6 +1949,18 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
   color: var(--state-danger);
 }
 .mc-workbench-statusbar-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
   color: var(--text-secondary);
+}
+@container mc-workbench-statusbar (max-width: 780px) {
+  .mc-workbench-statusbar [data-status-priority="5"] { display: none; }
+}
+@container mc-workbench-statusbar (max-width: 640px) {
+  .mc-workbench-statusbar [data-status-priority="3"] { display: none; }
+}
+@container mc-workbench-statusbar (max-width: 500px) {
+  .mc-workbench-statusbar [data-status-priority="2"] { display: none; }
 }

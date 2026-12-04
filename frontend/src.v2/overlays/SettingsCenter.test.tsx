@@ -4281,4 +4281,30 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       });
     }
   });
+
+  it("W10ICO-05: renders native Codex 16px source icons across settings sidebar and search tabs without Lucide strokes or 24px pet drift", async () => {
+    act(() => {
+      useAppStore.setState({ settingsOpen: true, settingsTab: "fileTypeHandlers" });
+    });
+    render(<SettingsCenter />);
+    await waitFor(() => {
+      expect(document.body.querySelector('button[data-settings-panel="codeReview"]')).toBeTruthy();
+    });
+    expect(document.body.querySelector('button[data-settings-panel="codeReview"] svg[data-source-icon="pull-request-open-light-16"]')).toBeTruthy();
+    expect(document.body.querySelector('button[data-settings-panel="fileTypeHandlers"] svg[data-source-icon="document-light-16"]')).toBeTruthy();
+    const petSvg = document.body.querySelector<SVGSVGElement>('button[data-settings-panel="pets"] svg');
+    expect(petSvg).toBeTruthy();
+    expect(petSvg?.getAttribute("width")).toBe("16");
+    expect(petSvg?.getAttribute("height")).toBe("16");
+
+    // Search-only tabs (provider, scheduler) also render native Codex 16px source icons
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(searchInput, { target: { value: "模型与账号" } });
+    expect(document.body.querySelector('.settings-search-results svg[data-source-icon="hard-drive-connector-light-16"]')).toBeTruthy();
+    fireEvent.change(searchInput, { target: { value: "已安排" } });
+    expect(document.body.querySelector('.settings-search-results svg[data-source-icon="calendar-check-light-20"]')).toBeTruthy();
+    const { SettingsSourceIcon } = await import("./SettingsSourceIcon");
+    const featuresIcon = render(<SettingsSourceIcon icon="features" />);
+    expect(featuresIcon.container.querySelector('svg[data-source-icon="flask-light-16"]')).toBeTruthy();
+  });
 });

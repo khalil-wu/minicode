@@ -16,7 +16,7 @@ import { copyText } from "../lib/clipboard";
 import * as wsOutbox from "../protocol/ws-outbox";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { runtimePendingUserActionLabels } from "../lib/runtime-session";
-import { SessionRow } from "./SessionRow";
+import { SessionRow, type SessionRowWaitingKind } from "./SessionRow";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
 import { useThreadPullRequestStatuses } from "./ThreadPullRequestBadge";
 import { PinnedConversationList } from "./PinnedConversationList";
@@ -106,6 +106,7 @@ const readConversationUiState = () => {
 export type EnrichedConversation = ConversationMeta & {
   sessionStatus: "running" | "waiting" | "idle";
   waitingLabel: string | null;
+  waitingKind: SessionRowWaitingKind | null;
 };
 
 export interface WorkspaceConversationGroup {
@@ -352,29 +353,39 @@ export const ConversationsTab = memo(function ConversationsTab({
     scheduleConversationUiStatePersist(collapsedGroupsRef.current, event.currentTarget.scrollTop);
   }, [scheduleConversationUiStatePersist]);
 
-  const waitingLabelsByConversation = useMemo(() => {
-    const labels = new Map<string, string>();
+  const waitingInfoByConversation = useMemo(() => {
+    const info = new Map<string, { label: string; kind: SessionRowWaitingKind }>();
+    for (const prompt of [pendingApproval, ...approvalQueue]) {
+      const id = prompt?.conversationId?.trim();
+      if (id && !info.has(id)) {
+        info.set(id, {
+          label: tr("等待批准 {tool}", { tool: readableToolLabel(prompt?.toolName || "") }),
+          kind: "approval",
+        });
+      }
+    }
     for (const prompt of [pendingAskUser, ...askUserQueue]) {
       const id = prompt?.conversationId?.trim();
-      if (id && !labels.has(id)) labels.set(id, tr("等待回复"));
+      if (id && !info.has(id)) info.set(id, { label: tr("等待回复"), kind: "input" });
     }
     for (const prompt of [pendingDiffReview, ...diffReviewQueue]) {
       const id = prompt?.conversationId?.trim();
-      if (id && !labels.has(id)) labels.set(id, tr("等待审阅"));
+      if (id && !info.has(id)) info.set(id, { label: tr("等待审阅"), kind: "review" });
     }
-    for (const prompt of [pendingApproval, ...approvalQueue]) {
-      const id = prompt?.conversationId?.trim();
-      if (id && !labels.has(id)) {
-        labels.set(id, tr("等待批准 {tool}", { tool: readableToolLabel(prompt?.toolName || "") }));
-      }
-    }
-    return labels;
+    return info;
   }, [pendingAskUser, askUserQueue, pendingDiffReview, diffReviewQueue, pendingApproval, approvalQueue, tr]);
 
   const enrichedConversations = useMemo(() => {
     return conversations.map((conversation) => {
-      const waitingLabel = waitingLabelsByConversation.get(conversation.id)
+      const directWaiting = waitingInfoByConversation.get(conversation.id);
+      const waitingLabel = directWaiting?.label
         ?? runtimeWaitingLabels.get(conversation.id) ?? runtimeWaitingLabels.get("") ?? null;
+      const waitingKind: SessionRowWaitingKind | null = directWaiting?.kind
+        ?? (waitingLabel
+          ? (/批准|approval|approve|permission/i.test(waitingLabel)
+            ? "approval"
+            : /审阅|review/i.test(waitingLabel) ? "review" : "input")
+          : null);
       let sessionStatus: EnrichedConversation["sessionStatus"] = "idle";
       if (waitingLabel) {
         sessionStatus = "waiting";
@@ -389,10 +400,11 @@ export const ConversationsTab = memo(function ConversationsTab({
       return {
         ...conversation,
         waitingLabel,
+        waitingKind,
         sessionStatus,
       };
     });
-  }, [conversations, conversationId, isStreaming, conversationStreaming, waitingLabelsByConversation, runtimeWaitingLabels]);
+  }, [conversations, conversationId, isStreaming, conversationStreaming, waitingInfoByConversation, runtimeWaitingLabels]);
 
   // Codex marks the activity toggle when another chat is unread or waiting for a reply.
   const needsAttention = enrichedConversations.some(conversation => !conversation.archived && conversation.id !== conversationId
@@ -870,6 +882,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       renaming={renaming === conversation.id && renamingRow === `${scene}:${conversation.id}`}
       renameValue={renaming === conversation.id ? renameValue : ""}
       waitingLabel={conversation.waitingLabel}
+      waitingKind={conversation.waitingKind}
       onSwitch={handleSwitch}
       onSetMenuFor={setMenuFor}
       onStartRename={startRename}

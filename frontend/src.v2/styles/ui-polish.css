@@ -210,7 +210,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-sidebar-left,
 .sidebar-animate {
-  background: var(--native-sidebar-background, var(--workbench-sidebar)) !important;
+  background: var(--native-sidebar-background, var(--desktop-shell-background)) !important;
 }
 
 .mc-sidebar-project-label {

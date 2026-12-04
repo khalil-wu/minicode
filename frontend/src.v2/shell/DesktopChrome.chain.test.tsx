@@ -135,7 +135,7 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
     windowControls.getState.mockResolvedValue({ isMaximized: true, isFocused: true, isFullScreen: false, zoomFactor: 1 });
     const view = render(header());
     const restore = await screen.findByRole("button", { name: "还原窗口", exact: true });
-    expect(restore.querySelector(".lucide-copy")).toBeTruthy();
+    expect(restore.querySelector('[data-source-icon="square-on-square-light-16"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: "最大化", exact: true })).toBeNull();
     expect(windowControls.getState).toHaveBeenCalledOnce();
     expect(windowStateListeners.size).toBe(1);

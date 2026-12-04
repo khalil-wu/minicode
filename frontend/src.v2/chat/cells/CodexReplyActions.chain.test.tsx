@@ -49,7 +49,7 @@ describe("actual Codex Ax reply actions", () => {
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatchObject({ type: "context.fork", conversation_id: "owner", workspace_root: "C:/project", message_id: "answer", create_branch: true, activate: true });
     expect((fork as HTMLButtonElement).disabled).toBe(true); expect(fork.getAttribute("aria-busy")).toBe("true");
-    expect(container.querySelector(".lucide-loader-circle")).toBeTruthy();
+    expect(container.querySelector('[data-source-icon="loading-indicator-24"]')).toBeTruthy();
     act(() => notifyClientCommandReceived(commands[0].client_command_id!));
     expect((fork as HTMLButtonElement).disabled).toBe(true);
     await settle(commands[0]);

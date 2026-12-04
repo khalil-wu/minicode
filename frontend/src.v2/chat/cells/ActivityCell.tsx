@@ -2,7 +2,7 @@ import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { GuardianReviewGlyph, GuardianToolReviews } from "./GuardianReviewCell";
 import { GuardianPatchCell } from "./GuardianPatchCell";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from "react";
-import { Blocks, Check, Circle, Globe, ImageView } from "../../lib/icons";
+import { Check, Circle, Globe, ImageView, Skills } from "../../lib/icons";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
 import type { ActivityCellState } from "./cellTypes";
 import type { ArtifactPreview } from "../../stores/types";
@@ -461,7 +461,7 @@ const GenericActivityCell = memo(function GenericActivityCell({
           className="activity-cell-main-button"
           onClick={toggleDetails}
         >
-          {cell.activityKind === "skill" ? <Blocks size={15} className="activity-cell-tool-icon" aria-hidden="true" /> : isImageView ? <ImageView size={16} className="activity-cell-tool-icon" aria-hidden="true" />
+          {cell.activityKind === "skill" ? <Skills size={16} className="activity-cell-tool-icon" aria-hidden="true" /> : isImageView ? <ImageView size={16} className="activity-cell-tool-icon" aria-hidden="true" />
             : <ToolGlyph kind={glyphKind} size={16} className="activity-cell-tool-icon" />}
 
           <ProcessShimmer active={isRunning && !isProviderRequest} className="process-line-summary">

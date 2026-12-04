@@ -168,7 +168,7 @@ export const HeaderBar = ({
   };
 
   return (
-    <header className="header-bar mc-header" style={nativeTitlebar ? {
+    <header className="header-bar mc-header" data-settings-open={settingsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
       <div className="mc-header-start" style={nativeTitlebar ? { minWidth: leadingWidth } : undefined}>
@@ -209,7 +209,7 @@ export const HeaderBar = ({
             </button>
           </div>
         )}
-        {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
+        {!settingsOpen && <span className="mc-header-nav-group">
           <button
             type="button"
             className="mc-titlebar-navigation"

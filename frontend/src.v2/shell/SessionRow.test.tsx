@@ -334,4 +334,47 @@ describe("SessionRow hydration status", () => {
       { id: "menu-owner", next: "Dialog Button Title" },
     ]);
   });
+
+  it("W10ICO-09: renders semantic waiting pills without Clock3, shows error indicator, and wires one-click hover Archive", () => {
+    const onArchive = vi.fn();
+    const { container, rerender } = render(
+      <SessionRow
+        conversation={{ id: "s-approval", title: "Deploy check", updatedAt: "today" }}
+        sessionStatus="waiting"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel="等待权限确认"
+        waitingKind="approval"
+        {...callbacks}
+        onArchive={onArchive}
+      />,
+    );
+    expect(container.querySelector("svg.lucide-clock-3")).toBeNull();
+    const approvalPill = container.querySelector<HTMLElement>(".mc-session-status-pill");
+    expect(approvalPill?.dataset.waitingKind).toBe("approval");
+    expect(approvalPill?.textContent).toContain("待批准");
+
+    const archiveBtn = container.querySelector<HTMLButtonElement>(".session-row-archive button")!;
+    expect(archiveBtn).toBeTruthy();
+    expect(archiveBtn.querySelector('svg[data-source-icon="archive-light-16"]')).toBeTruthy();
+    fireEvent.click(archiveBtn);
+    expect(onArchive).toHaveBeenCalledExactlyOnceWith("s-approval", true);
+
+    rerender(
+      <SessionRow
+        conversation={{ id: "s-error", title: "Failed run", updatedAt: "today" }}
+        sessionStatus="error"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel={null}
+        {...callbacks}
+        onArchive={onArchive}
+      />,
+    );
+    expect(container.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy();
+  });
 });

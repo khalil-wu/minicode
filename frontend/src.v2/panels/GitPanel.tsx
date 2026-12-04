@@ -1,13 +1,17 @@
 import { useI18n } from "../i18n";
 import { useEffect, useMemo, useState } from "react";
-import { ExternalLink, GitBranch, GitCompare, RefreshCw, Trash2 } from "../lib/icons";
+import { ChevronRight, ExternalLink, GitBranch, GitCompare, Minus, Plus, RefreshCw, RotateCcw, Trash2 } from "../lib/icons";
+import { fileIcon } from "../lib/file-icons";
 import { useAppStore } from "../stores";
 import {
+  fetchWorkspaceGitDiff,
   fetchWorkspaceGitStatus,
   fetchWorkspaceGitWorktree,
   removeWorkspaceGitWorktree,
   type WorkspaceGitWorktreeResponse,
 } from "../protocol/workspace";
+import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { pushToast } from "../overlays/ToastContainer";
 import { branchDisplayName, workspaceDisplayName } from "../lib/workspace-display";
 import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
@@ -24,13 +28,28 @@ interface GitStatus {
   error?: string;
 }
 
-const toFileRows = (status: GitStatus | null) => {
+interface GitFileRow {
+  path: string;
+  section: "staged" | "working" | "untracked";
+  group: "已暂存" | "已修改" | "未跟踪";
+  letter: "A" | "M" | "U";
+  color: string;
+}
+
+const toFileRows = (status: GitStatus | null): GitFileRow[] => {
   if (!status) return [];
   return [
-    ...status.staged.map((path) => ({ path, section: "staged" as const, group: "已暂存" as const, color: "var(--state-success)" })),
-    ...status.modified.map((path) => ({ path, section: "working" as const, group: "已修改" as const, color: "var(--state-warning)" })),
-    ...status.untracked.map((path) => ({ path, section: "untracked" as const, group: "未跟踪" as const, color: "var(--text-muted)" })),
+    ...status.staged.map((path) => ({ path, section: "staged" as const, group: "已暂存" as const, letter: "A" as const, color: "var(--state-success)" })),
+    ...status.modified.map((path) => ({ path, section: "working" as const, group: "已修改" as const, letter: "M" as const, color: "var(--state-warning)" })),
+    ...status.untracked.map((path) => ({ path, section: "untracked" as const, group: "未跟踪" as const, letter: "U" as const, color: "var(--state-success)" })),
   ];
+};
+
+const splitDisplayPath = (rawPath: string): { fileName: string; dirPath: string } => {
+  const normalized = rawPath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  if (idx < 0) return { fileName: rawPath, dirPath: "" };
+  return { fileName: normalized.slice(idx + 1) || rawPath, dirPath: normalized.slice(0, idx) };
 };
 
 export const GitPanel = ({ onEditorOpened, active = true }: { onEditorOpened?: () => void; active?: boolean } = {}) => {
@@ -43,7 +62,8 @@ export const GitPanel = ({ onEditorOpened, active = true }: { onEditorOpened?: (
 };
 
 const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { workingDirectory: string; onEditorOpened?: () => void; active: boolean }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
   const workspaceGit = useAppStore((s) => s.workspaceGit);
   const gitOverviewVersion = useAppStore((s) =>
@@ -53,11 +73,16 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   );
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [worktree, setWorktree] = useState<WorkspaceGitWorktreeResponse | null>(null);
-  const [selected, setSelected] = useState<ReturnType<typeof toFileRows>[number] | null>(null);
+  const [selected, setSelected] = useState<GitFileRow | null>(null);
   const [loading, setLoading] = useState(false);
   const [repoError, setRepoError] = useState("");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [worktreeAction, setWorktreeAction] = useState("");
+  const [rowActionPath, setRowActionPath] = useState("");
+  const [stagedExpanded, setStagedExpanded] = useState(true);
+  const [changesExpanded, setChangesExpanded] = useState(true);
+  const [worktreesExpanded, setWorktreesExpanded] = useState(true);
+  const [inlineDiff, setInlineDiff] = useState<{ path: string; section: GitFileRow["section"]; text: string; loading: boolean; error: string } | null>(null);
   const refresh = () => setRefreshVersion((version) => version + 1);
 
   useEffect(() => {
@@ -87,15 +112,80 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   }, [workingDirectory, refreshVersion, gitOverviewVersion, activeBottomTab, active]);
 
   const fileRows = useMemo(() => toFileRows(status), [status]);
+  const stagedRows = useMemo(() => fileRows.filter((row) => row.section === "staged"), [fileRows]);
+  const workingRows = useMemo(() => fileRows.filter((row) => row.section !== "staged"), [fileRows]);
   const branch = branchDisplayName(status?.branch || workspaceGit?.branch) || tr("无分支");
-  const openReview = (file: NonNullable<typeof selected>) => {
+  const openReview = (file: GitFileRow) => {
     setSelected(file);
+    setInlineDiff((prev) => (prev && prev.section === file.section && workspaceFilePathsEqual(prev.path, file.path, workingDirectory) ? prev : null));
     useAppStore.getState().openGitReview({
       path: file.path,
       section: file.section,
       workspaceRoot: workingDirectory,
       conversationId: useAppStore.getState().conversationId,
     });
+  };
+
+  const loadInlineDiff = async (file: GitFileRow) => {
+    setInlineDiff({ path: file.path, section: file.section, text: "", loading: true, error: "" });
+    try {
+      const response = await fetchWorkspaceGitDiff(workingDirectory, file.path);
+      if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
+      if (response?.error) {
+        setInlineDiff({ path: file.path, section: file.section, text: "", loading: false, error: response.error });
+        return;
+      }
+      setInlineDiff({ path: file.path, section: file.section, text: response?.diff ?? "", loading: false, error: "" });
+    } catch (reason) {
+      if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
+      setInlineDiff({
+        path: file.path,
+        section: file.section,
+        text: "",
+        loading: false,
+        error: reason instanceof Error ? reason.message : (isEn ? "Failed to read Git diff." : "无法读取 Git 差异。"),
+      });
+    }
+  };
+
+  const runGitFileAction = async (
+    type: "diff.git_stage_file" | "diff.git_unstage_file" | "diff.git_revert_file",
+    file: GitFileRow,
+  ) => {
+    if (rowActionPath) return;
+    if (type === "diff.git_revert_file") {
+      const { showConfirm } = await import("../overlays/DialogService");
+      const ok = await showConfirm({
+        title: tr("放弃更改"),
+        message: tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: file.path }),
+        confirmLabel: tr("放弃"),
+        cancelLabel: tr("取消"),
+        danger: true,
+      });
+      if (!ok) return;
+      if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
+    }
+    setRowActionPath(`${file.section}:${file.path}`);
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type,
+        path: file.path,
+        source: file.section === "staged" ? "staged" : "working",
+        snapshot_generation: "standalone",
+        confirmed: type === "diff.git_revert_file" ? true : undefined,
+        workspace: workingDirectory,
+        workspace_root: workingDirectory,
+      }, type, { silent: true });
+      if (!commandResultSucceeded(result)) {
+        throw new Error(result.message || tr("Git 操作失败"));
+      }
+      useAppStore.getState().invalidateGitOverview(workingDirectory);
+      refresh();
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : tr("Git 操作失败"), "error", 5000);
+    } finally {
+      setRowActionPath("");
+    }
   };
 
   const switchWorktree = async (path: string) => {
@@ -165,118 +255,160 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
         {repoError && <GitErrorDetails message={repoError} />}
 
         <GitDelivery workspaceRoot={workingDirectory} active={active} stagedCount={status?.staged.length ?? 0} onChanged={refresh} refreshKey={refreshVersion + gitOverviewVersion} />
-        <SectionTitle label={tr("变更")} count={fileRows.length} />
+
         {fileRows.length === 0 ? (
-          <div className="py-1 pb-3" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
-            {loading ? tr("正在加载…") : repoError ? tr("Git 状态不可用") : tr("工作树干净")}
+          <div className="mc-git-section">
+            <SectionToggle
+              label={tr("变更")}
+              count={0}
+              expanded={changesExpanded}
+              onToggle={() => setChangesExpanded((prev) => !prev)}
+            />
+            {changesExpanded && (
+              <div className="py-1 pb-2 px-1" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
+                {loading ? tr("正在加载…") : repoError ? tr("Git 状态不可用") : tr("工作树干净")}
+              </div>
+            )}
           </div>
         ) : (
-          <div className="flex flex-col gap-0.5 mb-3.5">
-            {fileRows.map((row) => (
-              <button
-                key={`${row.group}:${row.path}`}
-                type="button"
-                onClick={() => openReview(row)}
-                aria-label={`${tr(row.group)} ${row.path}`}
-                title={`${tr(row.group)}: ${row.path}`}
-                className="border-0 bg-transparent cursor-pointer overflow-hidden p-1 px-1.5 text-left truncate whitespace-nowrap"
-                style={{
-                  borderRadius: "var(--radius-sm, 4px)",
-                    background: selected?.section === row.section && workspaceFilePathsEqual(selected.path, row.path, workingDirectory)
-                      ? "var(--surface-active)"
-                      : "transparent",
-                  color: row.color,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "var(--text-xs)",
-                }}
-              >
-                <span style={{ marginRight: 8, fontFamily: "var(--font-ui)", color: "var(--text-muted)" }}>{tr(row.group)}</span>{row.path}
-              </button>
-            ))}
-          </div>
+          <>
+            {stagedRows.length > 0 && (
+              <div className="mc-git-section" data-git-section="staged">
+                <SectionToggle
+                  label={isEn ? "Staged Changes" : "已暂存"}
+                  count={stagedRows.length}
+                  expanded={stagedExpanded}
+                  onToggle={() => setStagedExpanded((prev) => !prev)}
+                />
+                {stagedExpanded && (
+                  <div className="mc-git-file-list">
+                    {stagedRows.map((row) => (
+                      <GitChangeRow
+                        key={`staged:${row.path}`}
+                        row={row}
+                        selected={Boolean(selected && selected.section === row.section && workspaceFilePathsEqual(selected.path, row.path, workingDirectory))}
+                        busy={Boolean(rowActionPath)}
+                        onOpen={() => openReview(row)}
+                        onUnstage={() => void runGitFileAction("diff.git_unstage_file", row)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="mc-git-section" data-git-section="changes">
+              <SectionToggle
+                label={isEn ? "Changes" : "更改"}
+                count={workingRows.length}
+                expanded={changesExpanded}
+                onToggle={() => setChangesExpanded((prev) => !prev)}
+              />
+              {changesExpanded && (
+                workingRows.length === 0 ? (
+                  <div className="py-1 px-1" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
+                    {isEn ? "No unstaged changes" : "无未暂存更改"}
+                  </div>
+                ) : (
+                  <div className="mc-git-file-list">
+                    {workingRows.map((row) => (
+                      <GitChangeRow
+                        key={`${row.section}:${row.path}`}
+                        row={row}
+                        selected={Boolean(selected && selected.section === row.section && workspaceFilePathsEqual(selected.path, row.path, workingDirectory))}
+                        busy={Boolean(rowActionPath)}
+                        onOpen={() => openReview(row)}
+                        onStage={() => void runGitFileAction("diff.git_stage_file", row)}
+                        onDiscard={row.section === "working" ? () => void runGitFileAction("diff.git_revert_file", row) : undefined}
+                      />
+                    ))}
+                  </div>
+                )
+              )}
+            </div>
+          </>
         )}
 
-        <SectionTitle label={tr("工作区")} count={worktree?.worktrees?.length ?? workspaceGit?.worktreeCount ?? 0} />
-        {worktree?.error && (
-          <div className="mb-2" style={{ color: "var(--state-warning)", fontSize: "var(--text-xs)" }}>
-            {worktree.error}
-          </div>
-        )}
-        {!repoError && worktree?.worktrees?.length ? (
-          <div className="flex flex-col gap-1">
-            {worktree.worktrees.map((item) => (
-              <div
-                key={item.path}
-                title={item.path}
-                className="border rounded p-1.5"
-                style={{
-                  borderColor: "var(--border-subtle)",
-                  borderRadius: "var(--radius-sm, 4px)",
-                  background: item.is_current ? "var(--surface-active)" : "var(--surface-soft)",
-                }}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-                    style={{
-                      background: item.is_current ? "var(--accent-primary)" : "var(--text-muted)",
-                    }}
-                  />
-                  <span className="flex-1 min-w-0 overflow-hidden truncate whitespace-nowrap" style={{ color: "var(--text-primary)" }}>
-                    {branchDisplayName(item.branch) || (item.is_detached ? tr("游离状态") : item.is_isolated ? tr("隔离任务") : tr("未知"))}
-                  </span>
-                  <span className="font-mono" style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>{item.commit}</span>
+        <div className="mc-git-section" data-git-section="worktrees">
+          <SectionToggle
+            label={tr("工作区")}
+            count={worktree?.worktrees?.length ?? workspaceGit?.worktreeCount ?? 0}
+            expanded={worktreesExpanded}
+            onToggle={() => setWorktreesExpanded((prev) => !prev)}
+          />
+          {worktreesExpanded && (
+            <>
+              {worktree?.error && (
+                <div className="mb-1.5 px-1" style={{ color: "var(--state-warning)", fontSize: "var(--text-xs)" }}>
+                  {worktree.error}
                 </div>
-                <div className="flex items-center gap-1.5 mt-1">
-                  <span style={badgeStyle(item.is_current ? "var(--accent-primary)" : "var(--text-muted)")}>
-                    {item.is_current ? tr("当前") : item.is_main ? tr("主工作区") : item.is_isolated ? tr("隔离") : tr("已连接")}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void switchWorktree(item.path)}
-                    disabled={item.is_current || Boolean(worktreeAction)}
-                    title={tr("切换工作区")}
-                    aria-label={tr("切换工作区")}
-                    className="bg-transparent border rounded cursor-pointer" style={{ borderColor: "var(--border-subtle)", borderRadius: "var(--radius-sm)", color: "var(--text-muted)", fontSize: "var(--text-xs)", padding: "1px 7px" }}
-                  >
-                    {tr("切换")}</button>
-                  {item.can_remove && (
-                    <button
-                      type="button"
-                      onClick={() => void removeWorktree(item.path, item.branch)}
-                      disabled={Boolean(worktreeAction)}
-                      title={tr("移除隔离工作区")}
-                      aria-label={tr("移除隔离工作区")}
-                      className="inline-flex items-center justify-center p-0 bg-transparent cursor-pointer border rounded" style={{ width: 22, height: 22, borderColor: "var(--border-subtle)", borderRadius: "var(--radius-sm, 4px)", color: "var(--state-danger)" }}
+              )}
+              {!repoError && worktree?.worktrees?.length ? (
+                <div className="mc-git-worktree-list">
+                  {worktree.worktrees.map((item) => (
+                    <div
+                      key={item.path}
+                      title={`${item.path} · ${item.is_current ? tr("当前") : item.is_main ? tr("主工作区") : item.is_isolated ? tr("隔离") : tr("已连接")}`}
+                      className="mc-git-worktree-row"
+                      data-current={item.is_current ? "true" : undefined}
                     >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
+                      <span
+                        className="mc-git-worktree-dot"
+                        style={{ background: item.is_current ? "var(--accent-primary)" : "var(--text-muted)" }}
+                        aria-hidden="true"
+                      />
+                      <span className="mc-git-worktree-branch">
+                        {branchDisplayName(item.branch) || (item.is_detached ? tr("游离状态") : item.is_isolated ? tr("隔离任务") : tr("未知"))}
+                      </span>
+                      {item.commit && <span className="mc-git-worktree-commit">{item.commit}</span>}
+                      <span className="mc-git-worktree-actions">
+                        <button
+                          type="button"
+                          onClick={() => void switchWorktree(item.path)}
+                          disabled={item.is_current || Boolean(worktreeAction)}
+                          title={tr("切换工作区")}
+                          aria-label={tr("切换工作区")}
+                          className="mc-git-worktree-switch"
+                        >
+                          {item.is_current ? tr("当前") : tr("切换")}
+                        </button>
+                        {item.can_remove && (
+                          <button
+                            type="button"
+                            onClick={() => void removeWorktree(item.path, item.branch)}
+                            disabled={Boolean(worktreeAction)}
+                            title={tr("移除隔离工作区")}
+                            aria-label={tr("移除隔离工作区")}
+                            className="mc-git-row-action"
+                            style={{ color: "var(--state-danger)" }}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-                <div className="mt-0.5 overflow-hidden truncate whitespace-nowrap" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
-                  {workspaceDisplayName(item.path, item.is_isolated ? tr("隔离工作区") : tr("当前工作区"))}
+              ) : (
+                <div className="py-1 px-1" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
+                  {repoError ? tr("工作区列表不可用。") : tr("没有检测到关联工作区。")}
                 </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
-            {repoError ? tr("工作区列表不可用。") : tr("没有检测到关联工作区。")}
-          </div>
-        )}
+              )}
+            </>
+          )}
+        </div>
       </aside>
 
       <main className="min-w-0 min-h-0 flex flex-col">
         <div
           className="flex items-center gap-2 border-b"
           style={{
-            padding: "7px 10px",
+            padding: "6px 10px",
             borderColor: "var(--border-subtle)",
             background: "var(--surface-page)",
             fontSize: "var(--text-xs)",
           }}
         >
-          <GitCompare size={14} color="var(--text-muted)" />
+          {selected ? <span className="mc-git-file-icon" aria-hidden="true">{fileIcon(splitDisplayPath(selected.path).fileName, { size: 15 })}</span> : <GitCompare size={14} color="var(--text-muted)" />}
           <span className="flex-1 min-w-0 overflow-hidden truncate whitespace-nowrap font-mono" style={{ color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
             {selected ? `${tr(selected.group)} · ${selected.path}` : tr("工作区审阅")}
           </span>
@@ -295,30 +427,180 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
             </button>
           )}
           {selected && (
+            <button
+              type="button"
+              onClick={() => void loadInlineDiff(selected)}
+              className="bg-transparent border rounded cursor-pointer"
+              style={{ borderColor: "var(--border-subtle)", borderRadius: "var(--radius-sm)", color: "var(--text-secondary)", fontSize: "var(--text-xs)", padding: "2px 8px" }}
+            >
+              {isEn ? "Inline Diff" : "预览行内 Diff"}
+            </button>
+          )}
+          {selected && (
             <button type="button" onClick={() => openReview(selected)} className="bg-transparent border rounded cursor-pointer" style={{ borderColor: "var(--border-subtle)", borderRadius: "var(--radius-sm)", color: "var(--text-muted)", fontSize: "var(--text-xs)", padding: "2px 8px" }}>
               {tr("返回审阅")}</button>
           )}
         </div>
-        <div className="flex-1 min-h-0 grid place-items-center p-4">
-          <EmptyState compact icon={<GitCompare size={20} />} title={selected ? tr("{v0}差异已在审阅中打开", { v0: selected.group }) : tr("选择文件开始审阅")} hint={tr("在审阅中查看真实行号、切换行内或分栏，并把代码行加入对话。")} />
-        </div>
+        {selected && inlineDiff && workspaceFilePathsEqual(inlineDiff.path, selected.path, workingDirectory) ? (
+          inlineDiff.loading ? (
+            <div className="flex-1 min-h-0 grid place-items-center p-4" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
+              {tr("正在加载…")}
+            </div>
+          ) : inlineDiff.error ? (
+            <div className="flex-1 min-h-0 p-4" role="alert" style={{ color: "var(--state-danger)", fontSize: "var(--text-xs)" }}>
+              {inlineDiff.error}
+            </div>
+          ) : !inlineDiff.text.trim() ? (
+            <div className="flex-1 min-h-0 grid place-items-center p-4" style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>
+              {isEn ? "No unified diff output for this file." : "当前文件暂无行内差异文本。"}
+            </div>
+          ) : (
+            <div className="mc-git-inline-diff" data-testid="git-inline-diff-preview">
+              {inlineDiff.text.split(/\r?\n/).map((line, index) => {
+                const kind = line.startsWith("@@")
+                  ? "hunk"
+                  : line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")
+                    ? "meta"
+                    : line.startsWith("+")
+                      ? "add"
+                      : line.startsWith("-")
+                        ? "del"
+                        : "ctx";
+                return (
+                  <div key={index} className="mc-git-diff-line" data-kind={kind}>
+                    {line || " "}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : (
+          <div className="flex-1 min-h-0 grid place-items-center p-4">
+            <EmptyState
+              compact
+              icon={<GitCompare size={20} />}
+              title={selected ? tr("{v0}差异已在审阅中打开", { v0: selected.group }) : tr("选择文件开始审阅")}
+              hint={tr("在审阅中查看真实行号、切换行内或分栏，并把代码行加入对话。")}
+            />
+          </div>
+        )}
       </main>
     </div>
   );
 };
 
-const SectionTitle = ({ label, count }: { label: string; count: number }) => (
-  <div
-    className="font-bold uppercase"
-    style={{
-      color: "var(--text-muted)",
-      fontSize: "var(--text-xs)",
-      margin: "10px 0 6px",
-      letterSpacing: 0,
-    }}
+const GitChangeRow = ({
+  row,
+  selected,
+  busy,
+  onOpen,
+  onStage,
+  onUnstage,
+  onDiscard,
+}: {
+  row: GitFileRow;
+  selected: boolean;
+  busy: boolean;
+  onOpen: () => void;
+  onStage?: () => void;
+  onUnstage?: () => void;
+  onDiscard?: () => void;
+}) => {
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const { fileName, dirPath } = splitDisplayPath(row.path);
+  return (
+    <div className="mc-git-file-row" data-selected={selected ? "true" : undefined} data-git-section={row.section}>
+      <button
+        type="button"
+        className="mc-git-file-main"
+        onClick={onOpen}
+        aria-label={`${tr(row.group)} ${row.path}`}
+        title={`${tr(row.group)}: ${row.path}`}
+      >
+        <span className="mc-git-file-icon" aria-hidden="true">
+          {fileIcon(fileName, { size: 15 })}
+        </span>
+        <span className="mc-git-file-name">{fileName}</span>
+        {dirPath && <span className="mc-git-file-dir">{dirPath}</span>}
+      </button>
+      <span className="mc-git-file-actions">
+        {onDiscard && (
+          <button
+            type="button"
+            className="mc-git-row-action"
+            disabled={busy}
+            title={isEn ? "Discard changes" : tr("放弃更改")}
+            aria-label={`${isEn ? "Discard changes" : tr("放弃更改")} ${row.path}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onDiscard();
+            }}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+          </button>
+        )}
+        {onStage && (
+          <button
+            type="button"
+            className="mc-git-row-action"
+            disabled={busy}
+            title={isEn ? "Stage changes" : "暂存更改"}
+            aria-label={`${isEn ? "Stage changes" : "暂存更改"} ${row.path}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onStage();
+            }}
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+        )}
+        {onUnstage && (
+          <button
+            type="button"
+            className="mc-git-row-action"
+            disabled={busy}
+            title={isEn ? "Unstage changes" : "取消暂存"}
+            aria-label={`${isEn ? "Unstage changes" : "取消暂存"} ${row.path}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onUnstage();
+            }}
+          >
+            <Minus size={12} aria-hidden="true" />
+          </button>
+        )}
+      </span>
+      <span className="mc-git-file-badge" style={{ color: row.color }} aria-hidden="true">
+        {row.letter}
+      </span>
+    </div>
+  );
+};
+
+const SectionToggle = ({
+  label,
+  count,
+  expanded,
+  onToggle,
+}: {
+  label: string;
+  count: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) => (
+  <button
+    type="button"
+    className="mc-git-section-header"
+    aria-expanded={expanded}
+    onClick={onToggle}
   >
-    {label} ({count})
-  </div>
+    <span className="mc-git-section-chevron" data-expanded={expanded ? "true" : "false"} aria-hidden="true">
+      <ChevronRight size={12} />
+    </span>
+    <span>{label}</span>
+    <span className="mc-git-section-count">{count}</span>
+  </button>
 );
 
 const GitErrorDetails = ({ message }: { message: string }) => {
@@ -328,11 +610,3 @@ const GitErrorDetails = ({ message }: { message: string }) => {
   <details style={{ marginTop: 5 }}><summary style={{ cursor: "pointer" }}>{tr("错误详情")}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: "6px 0", fontSize: "var(--text-xxs)" }}>{message}</pre></details>
 </div>;
 };
-
-const badgeStyle = (color: string): React.CSSProperties => ({
-  border: "1px solid var(--border-subtle)",
-  borderRadius: "var(--radius-sm, 4px)",
-  color,
-  fontSize: "var(--text-xs)",
-  padding: "1px 6px",
-});
