@@ -485,3 +485,72 @@ test("NAT-10: createWindowsAppshotBridge captures Windows window metadata + PNG 
   assert.deepEqual(phases, ["metadata", "accessibility", "screenshot"]);
   await service.dispose();
 });
+
+test("SETTINGS-12: Appshots exposes platform-specific hotkey catalogs and supports Windows DoubleAlt/DoubleShift while rejecting macOS-only DoubleCommand", async (t) => {
+  const {
+    createWindowsAppshotBridge,
+    getSupportedAppshotHotkeys,
+    getRecommendedAppshotHotkeyCatalog,
+  } = require("./appshots");
+
+  // Platform catalog assertions
+  assert.deepEqual(getSupportedAppshotHotkeys("darwin"), ["DoubleCommand", "DoubleOption", "DoubleShift"]);
+  assert.deepEqual(getSupportedAppshotHotkeys("win32"), ["DoubleAlt", "DoubleShift"]);
+  const winCatalog = getRecommendedAppshotHotkeyCatalog("win32");
+  assert.deepEqual(winCatalog.map((item) => item.id), ["DoubleAlt", "DoubleShift"]);
+  assert.equal(winCatalog[0].label, "Alt + Alt");
+  assert.equal(winCatalog[0].descriptionKey, "settings.appshotHotkey.option.windowsAlt");
+  assert.equal(winCatalog[0].recommended, true);
+  assert.equal(winCatalog[1].label, "Shift + Shift");
+  assert.equal(winCatalog[1].descriptionKey, "settings.appshotHotkey.option.windowsShift");
+
+  const macCatalog = getRecommendedAppshotHotkeyCatalog("darwin");
+  assert.equal(macCatalog[0].id, "DoubleCommand");
+  assert.equal(macCatalog[0].label, "⌘ + ⌘");
+
+  // Windows createAppshots runtime configuration & persistence
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-win-appshots-s12-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Legacy macOS hotkey stored on disk should be safely normalized to null on Windows
+  fs.writeFileSync(path.join(dir, "appshots-state.json"), JSON.stringify({ configuredHotkey: "DoubleCommand", hasAcceptedIntro: true }));
+
+  const configuredCalls = [];
+  const bridge = createWindowsAppshotBridge({ desktopCapturer: { getSources: async () => [] } });
+  const wrappedBridge = {
+    ...bridge,
+    async configure(req) {
+      configuredCalls.push(req.hotkey);
+      return bridge.configure(req);
+    },
+  };
+  const win = { webContents: { id: 44, send() {} }, isDestroyed: () => false };
+  const service = createAppshots({
+    app: { getPath: () => dir, isPackaged: false },
+    getMainWindows: () => [win],
+    getFocusedMainWindow: () => win,
+    focusMainWindow: () => {},
+    readRequirements: async () => ({ allow_appshots: true }),
+    getPreferences: () => ({ appshotDestination: "automatic", appshotSoundEnabled: false }),
+    onError: (err) => { throw err; },
+    logger: () => {},
+    platform: "win32",
+    windowsCaptureBridge: wrappedBridge,
+  });
+  t.after(async () => { await service.dispose(); });
+
+  const init = await service.initialize();
+  assert.equal(init.platform, "win32");
+  assert.equal(init.configuredHotkey, null, "macOS DoubleCommand must be normalized to null on Windows");
+  assert.equal(init.recommendedHotkey, "DoubleAlt");
+  assert.deepEqual(init.supportedHotkeys, ["DoubleAlt", "DoubleShift"]);
+
+  await assert.rejects(() => service.setHotkey("DoubleCommand"), /Unsupported Appshot shortcut/);
+  await assert.rejects(() => service.setHotkey("DoubleOption"), /Unsupported Appshot shortcut/);
+
+  const altRes = await service.setHotkey("DoubleAlt");
+  assert.equal(altRes.success, true);
+  assert.equal(altRes.isActive, true);
+  assert.equal(altRes.state.configuredHotkey, "DoubleAlt");
+  assert.deepEqual(configuredCalls, ["DoubleAlt"]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "appshots-state.json"), "utf8")).configuredHotkey, "DoubleAlt");
+});

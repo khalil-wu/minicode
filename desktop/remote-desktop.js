@@ -1,6 +1,11 @@
 "use strict";
 
-const { RemoteHosts, isSshAuthenticationError } = require("./remote-host");
+const {
+  RemoteHosts,
+  isSshAuthenticationError,
+  isRemoteLoginRequiredError,
+  validateRemoteProjectPath,
+} = require("./remote-host");
 const { releaseEditorWindow } = require("./window-lifecycle");
 
 const RECONNECT_INITIAL_DELAY_MS = 1_000;
@@ -32,8 +37,53 @@ class RemoteDesktop {
     this.manualDisconnects = new Set();
     this.sshAuthPausedIds = new Set();
     this.sshAuthPausedErrors = new Map();
+    this.connectionFailures = new Map();
+    this.authRequiredStates = new Map();
+    this.busyOperations = new Map();
     this.systemSuspended = false;
     this.closingAll = false;
+  }
+
+  markConnectionFailure(id, error) {
+    const message = error instanceof Error ? error.message : String(error || "Connection failed");
+    const code = error?.code || "ERR_REMOTE_CONNECTION_FAILED";
+    const updateRequired = code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED";
+    const authRequired = code === "ERR_REMOTE_LOGIN_REQUIRED" || isRemoteLoginRequiredError(error);
+    this.connectionFailures.set(id, {
+      code,
+      message,
+      updateRequired,
+      ...(updateRequired && error?.details ? { upgradeGuidance: error.details } : {}),
+      authRequired,
+      failedAt: Date.now(),
+    });
+    if (authRequired) {
+      this.authRequiredStates.set(id, {
+        status: "login_required",
+        message,
+      });
+    }
+  }
+
+  clearConnectionFailure(id) {
+    this.connectionFailures.delete(id);
+  }
+
+  beginBusy(id, operation) {
+    const existing = this.busyOperations.get(id);
+    if (existing) {
+      const error = new Error(`Connection is busy (${existing.operation})`);
+      error.code = "ERR_REMOTE_CONNECTION_BUSY";
+      throw error;
+    }
+    const token = { operation, startedAt: Date.now() };
+    this.busyOperations.set(id, token);
+    this.broadcast();
+    return () => {
+      if (this.busyOperations.get(id) === token) {
+        this.busyOperations.delete(id);
+      }
+    };
   }
 
   markSshAuthPaused(id, error) {
@@ -48,17 +98,47 @@ class RemoteDesktop {
   }
 
   decorateConnections(list) {
-    return list.map(item => (
-      this.sshAuthPausedIds.has(item.id) && item.status === "disconnected"
-        ? {
-            ...item,
-            status: "disconnected",
-            disconnectReason: "ssh_authentication_paused",
-            authPaused: true,
-            error: this.sshAuthPausedErrors.get(item.id) || "SSH authentication failed",
-          }
-        : item
-    ));
+    return list.map(item => {
+      const busyOp = this.busyOperations.get(item.id);
+      const failure = this.connectionFailures.get(item.id);
+      const host = this.hosts.hosts.get(item.id);
+      const authState = this.authRequiredStates.get(item.id)
+        || (host?.authState === "login_required" ? { status: "login_required", message: host.authMessage } : null);
+      const sshPaused = this.sshAuthPausedIds.has(item.id) && item.status === "disconnected";
+      const hasFailure = Boolean(failure && item.status === "disconnected");
+      const hasAuthRequired = Boolean(authState && authState.status === "login_required");
+      const hasBusy = Boolean(busyOp);
+      if (!sshPaused && !hasFailure && !hasAuthRequired && !hasBusy) {
+        return item;
+      }
+      const next = { ...item };
+      if (hasBusy) {
+        next.busy = true;
+        next.busyOperation = busyOp.operation;
+      }
+      if (sshPaused) {
+        next.status = "disconnected";
+        next.disconnectReason = "ssh_authentication_paused";
+        next.authPaused = true;
+        next.error = this.sshAuthPausedErrors.get(item.id) || "SSH authentication failed";
+      } else if (hasFailure) {
+        next.connectionFailed = true;
+        next.disconnectReason = failure.updateRequired
+          ? "update_required"
+          : (failure.authRequired ? "login_required" : "connection_failed");
+        next.error = failure.message;
+        if (failure.updateRequired) {
+          next.updateRequired = true;
+          if (failure.upgradeGuidance) next.upgradeGuidance = failure.upgradeGuidance;
+        }
+      }
+      if (hasAuthRequired) {
+        next.authRequired = true;
+        next.authStatus = "login_required";
+        if (authState.message) next.authMessage = authState.message;
+      }
+      return next;
+    });
   }
 
   broadcast() {
@@ -72,8 +152,19 @@ class RemoteDesktop {
     this.reconnectStates.delete(id);
   }
 
+  isReconnectBlocked(id) {
+    if (this.closingAll || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return true;
+    const failure = this.connectionFailures.get(id);
+    if (failure?.updateRequired || failure?.authRequired) return true;
+    if (this.authRequiredStates.get(id)?.status === "login_required") return true;
+    return false;
+  }
+
   scheduleReconnect(id, { immediate = false } = {}) {
-    if (this.closingAll || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return false;
+    if (this.isReconnectBlocked(id)) {
+      this.clearReconnect(id);
+      return false;
+    }
     if (!this.hosts.catalog.some(item => item.id === id)) return false;
     const current = this.hosts.hosts.get(id);
     if (current && !current.closed && (current.status === "connecting" || current.status === "connected")) return false;
@@ -90,10 +181,23 @@ class RemoteDesktop {
     const state = { attempts, timer: null };
     state.timer = setTimeout(() => {
       state.timer = null;
-      if (this.closingAll || this.systemSuspended || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return;
+      if (this.systemSuspended || this.isReconnectBlocked(id)) {
+        if (this.isReconnectBlocked(id)) this.clearReconnect(id);
+        return;
+      }
       void this.connectHost(id, { isReconnect: true }).catch((error) => {
         if (isSshAuthenticationError(error)) {
           this.markSshAuthPaused(id, error);
+          this.clearReconnect(id);
+          this.broadcast();
+          return;
+        }
+        if (
+          error?.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED"
+          || error?.code === "ERR_REMOTE_LOGIN_REQUIRED"
+          || isRemoteLoginRequiredError(error)
+        ) {
+          this.markConnectionFailure(id, error);
           this.clearReconnect(id);
           this.broadcast();
           return;
@@ -121,6 +225,10 @@ class RemoteDesktop {
   onNetworkOnline() {
     if (this.closingAll || this.systemSuspended) return;
     for (const [id] of [...this.reconnectStates]) {
+      if (this.isReconnectBlocked(id)) {
+        this.clearReconnect(id);
+        continue;
+      }
       this.scheduleReconnect(id, { immediate: true });
     }
   }
@@ -168,11 +276,18 @@ class RemoteDesktop {
     if (this.windows.getMainWindows().some((window) => this.windows.getWindowRecord(window).remoteHostId === id)) {
       throw new Error("Close this connection's windows before removing it");
     }
-    this.clearReconnect(id);
-    this.clearSshAuthPaused(id);
-    this.manualDisconnects.delete(id);
-    await this.hosts.remove(id);
-    this.broadcast();
+    const endBusy = this.beginBusy(id, "remove");
+    try {
+      this.clearReconnect(id);
+      this.clearSshAuthPaused(id);
+      this.clearConnectionFailure(id);
+      this.authRequiredStates.delete(id);
+      this.manualDisconnects.delete(id);
+      await this.hosts.remove(id);
+    } finally {
+      endBusy();
+      this.broadcast();
+    }
   }
 
   async connect(id) {
@@ -181,16 +296,40 @@ class RemoteDesktop {
   }
 
   async connectHost(id, { isReconnect = false } = {}) {
+    const existingBusy = this.busyOperations.get(id);
+    if (existingBusy && existingBusy.operation !== "connect") {
+      const error = new Error(`Connection is busy (${existingBusy.operation})`);
+      error.code = "ERR_REMOTE_CONNECTION_BUSY";
+      throw error;
+    }
+    const releaseBusy = existingBusy ? () => {} : this.beginBusy(id, "connect");
     this.manualDisconnects.delete(id);
     this.clearSshAuthPaused(id);
+    this.clearConnectionFailure(id);
     this.clearReconnect(id);
     try {
       const connecting = this.hosts.connect(id);
       this.broadcast();
       const host = await connecting;
+      if (host.authState === "login_required") {
+        this.authRequiredStates.set(id, {
+          status: "login_required",
+          message: host.authMessage || "Login required: Authenticate the MiniCode CLI on this remote machine to continue.",
+        });
+      } else {
+        this.authRequiredStates.delete(id);
+      }
       if (!host.desktopBound) {
         host.desktopBound = true;
         this.bridge.registerRemoteHost(id, host);
+        host.on("authChanged", (snapshot) => {
+          if (snapshot?.loginRequired) {
+            this.authRequiredStates.set(id, { status: "login_required", message: snapshot.message || "" });
+          } else {
+            this.authRequiredStates.delete(id);
+          }
+          this.broadcast();
+        });
         host.on("nativeEvent", (event) => {
           const record = this.windows.getWindowRecordByInstanceId(event.windowInstanceId);
           if (record && record.remoteHostId === id && ["minicode:pty:data", "minicode:pty:exit"].includes(event.channel)) {
@@ -204,7 +343,14 @@ class RemoteDesktop {
             if (host.sshAuthPaused || (error && isSshAuthenticationError(error))) {
               this.markSshAuthPaused(id, error);
               this.clearReconnect(id);
+            } else if (error?.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED") {
+              this.markConnectionFailure(id, error);
+              this.clearReconnect(id);
+            } else if (error && isRemoteLoginRequiredError(error)) {
+              this.markConnectionFailure(id, error);
+              this.clearReconnect(id);
             } else if (error && !this.closingAll && !this.manualDisconnects.has(id)) {
+              this.markConnectionFailure(id, error);
               this.scheduleReconnect(id);
             }
           }
@@ -238,9 +384,14 @@ class RemoteDesktop {
     } catch (error) {
       if (isSshAuthenticationError(error)) {
         this.markSshAuthPaused(id, error);
+      } else {
+        this.markConnectionFailure(id, error);
       }
       throw error;
-    } finally { this.broadcast(); }
+    } finally {
+      releaseBusy();
+      this.broadcast();
+    }
   }
 
   async open(id) {
@@ -270,13 +421,77 @@ class RemoteDesktop {
   }
 
   async disconnect(id) {
-    this.manualDisconnects.add(id);
-    this.clearSshAuthPaused(id);
-    this.clearReconnect(id);
+    const endBusy = this.beginBusy(id, "disconnect");
+    try {
+      this.manualDisconnects.add(id);
+      this.clearSshAuthPaused(id);
+      this.clearConnectionFailure(id);
+      this.clearReconnect(id);
+      const host = this.hosts.hosts.get(id);
+      if (host) await this.closeHost(host);
+      this.notifyHostDisconnected(id, null);
+    } finally {
+      endBusy();
+      this.broadcast();
+    }
+  }
+
+  async logout(id, options = {}) {
+    const endBusy = this.beginBusy(id, "logout");
+    try {
+      this.manualDisconnects.add(id);
+      this.clearReconnect(id);
+      this.clearSshAuthPaused(id);
+      this.clearConnectionFailure(id);
+      const host = this.hosts.hosts.get(id);
+      let result = { id, loggedOut: true, authStatus: "login_required" };
+      if (host && typeof host.logout === "function") {
+        result = await host.logout(options);
+      } else if (host) {
+        await this.closeHost(host);
+      }
+      this.authRequiredStates.set(id, {
+        status: "login_required",
+        message: "Logged out from remote host. Authenticate the MiniCode CLI to reconnect.",
+      });
+      this.notifyHostDisconnected(id, null);
+      return result;
+    } finally {
+      endBusy();
+      this.broadcast();
+    }
+  }
+
+  async authStatus(id) {
     const host = this.hosts.hosts.get(id);
-    if (host) await this.closeHost(host);
-    this.notifyHostDisconnected(id, null);
-    this.broadcast();
+    if (host && !host.closed && host.status === "connected" && typeof host.checkAuthStatus === "function") {
+      const snapshot = await host.checkAuthStatus();
+      if (snapshot.loginRequired) {
+        this.authRequiredStates.set(id, { status: "login_required", message: snapshot.message || "" });
+      } else {
+        this.authRequiredStates.delete(id);
+      }
+      this.broadcast();
+      return { id, connected: true, ...snapshot };
+    }
+    const recorded = this.authRequiredStates.get(id);
+    const loginRequired = recorded?.status === "login_required" || host?.authState === "login_required";
+    return {
+      id,
+      connected: false,
+      authenticated: false,
+      loginRequired,
+      status: loginRequired ? "login_required" : "disconnected",
+      ...(loginRequired ? { message: recorded?.message || host?.authMessage || "Login required: Authenticate the MiniCode CLI on this remote machine to continue." } : {}),
+    };
+  }
+
+  validatePath(id, remotePath) {
+    const host = this.hosts.hosts.get(id);
+    const connected = Boolean(host && !host.closed && host.status === "connected" && host.ready);
+    const platform = host?.ready?.platform || "linux";
+    const home = host?.ready?.home || "";
+    return validateRemoteProjectPath(remotePath, { platform, connected, home });
   }
 
   host(record) {
@@ -392,9 +607,20 @@ class RemoteDesktop {
       ...method !== "GET" ? { body: JSON.stringify(bodyPayload) } : {}, signal: AbortSignal.timeout(30_000), cache: "no-store" });
     if (!response.ok) {
       const text = await response.text();
+      if (hostId !== "local" && (response.status === 401 || isRemoteLoginRequiredError(text))) {
+        this.authRequiredStates.set(hostId, {
+          status: "login_required",
+          message: text.trim() || "Login required: Authenticate the MiniCode CLI on this remote machine to continue.",
+        });
+        this.broadcast();
+      }
       let detail;
       try { detail = JSON.parse(text).detail; } catch { detail = text; }
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      if (response.status === 401 || isRemoteLoginRequiredError(text)) {
+        err.code = "ERR_REMOTE_LOGIN_REQUIRED";
+      }
+      throw err;
     }
     return response.json();
   }

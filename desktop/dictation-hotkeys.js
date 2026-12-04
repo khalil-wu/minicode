@@ -205,12 +205,58 @@ class DictationGestures {
 }
 
 function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows, getFocusedMainWindow, getFocusedWebContents,
-  openSetupWindow, onDictationActiveChanged = null, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath,
+  openSetupWindow, onDictationActiveChanged = null, preferences = null, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath,
   recoveryBaseDelayMs = 500, recoveryMaxDelayMs = 15_000, maxRecoveryAttempts = 6 }) {
   const file = () => path.join(app.getPath("userData"), "dictation-hotkeys.json");
   const parse = value => parseDictationShortcut(value, platform);
+  const readKeymapHotkeys = () => {
+    const keymap = preferences?.getShortcutKeymap?.() || preferences?.getPreferences?.()?.shortcutKeymap;
+    if (!keymap || typeof keymap !== "object") return null;
+    const pick = (key) => {
+      const raw = keymap[key];
+      if (typeof raw === "string") return raw.trim();
+      if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0].trim();
+      return "";
+    };
+    const hasHold = Object.hasOwn(keymap, "globalDictationHold");
+    const hasToggle = Object.hasOwn(keymap, "globalDictationSingleTap");
+    if (!hasHold && !hasToggle) return null;
+    return {
+      holdHotkey: hasHold ? pick("globalDictationHold") : "",
+      toggleHotkey: hasToggle ? pick("globalDictationSingleTap") : "",
+    };
+  };
+  const syncKeymapHotkeys = (values) => {
+    if (!preferences || typeof preferences.updateShortcutKeymap !== "function") return;
+    try {
+      preferences.updateShortcutKeymap({
+        globalDictationHold: values.holdHotkey || null,
+        globalDictationSingleTap: values.toggleHotkey || null,
+      });
+    } catch { /* ignore secondary preference sync errors */ }
+  };
+  const deduplicateDictationPair = (values) => {
+    const next = {
+      holdHotkey: typeof values.holdHotkey === "string" ? values.holdHotkey.trim() : "",
+      toggleHotkey: typeof values.toggleHotkey === "string" ? values.toggleHotkey.trim() : "",
+    };
+    if (next.holdHotkey && next.toggleHotkey) {
+      try {
+        const hold = parse(next.holdHotkey);
+        const toggle = parse(next.toggleHotkey);
+        const key = platform === "darwin" ? "keyCode" : "vk";
+        if (hold && toggle && hold[key] === toggle[key] && hold.modifiers === toggle.modifiers) {
+          // Deduplicate colliding legacy hold/single-tap bindings so initialization never deadlocks.
+          next.toggleHotkey = "";
+        }
+      } catch { /* keep as-is; validation will report malformed entries */ }
+    }
+    return next;
+  };
   let configuration = { holdHotkey: "", toggleHotkey: "" };
   let configurationLoaded = false;
+  let activationListenersAttached = false;
+  let onMacActivation = null;
   let processHandle;
   let initialization;
   let recovery;
@@ -453,17 +499,37 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (initialization) return initialization;
     initialization = (async () => {
       if (!configurationLoaded) {
+        let loadedFromFile = null;
         if (fs.existsSync(file())) {
           const { value: loaded } = readJsonFileWithRecovery(file(), {
             fallback: () => ({ holdHotkey: "", toggleHotkey: "" }),
             validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
           });
-          configuration = {
+          loadedFromFile = {
             holdHotkey: typeof loaded.holdHotkey === "string" ? loaded.holdHotkey : "",
             toggleHotkey: typeof loaded.toggleHotkey === "string" ? loaded.toggleHotkey : "",
           };
         }
+        const fromKeymap = readKeymapHotkeys();
+        if (fromKeymap) {
+          configuration = deduplicateDictationPair(fromKeymap);
+        } else if (loadedFromFile) {
+          configuration = deduplicateDictationPair(loadedFromFile);
+          if (configuration.holdHotkey || configuration.toggleHotkey) {
+            syncKeymapHotkeys(configuration);
+          }
+        }
         configurationLoaded = true;
+      }
+      if (platform === "darwin" && !activationListenersAttached && typeof app?.on === "function") {
+        activationListenersAttached = true;
+        onMacActivation = () => {
+          if (!disposed && (configuration.holdHotkey || configuration.toggleHotkey)) {
+            void api.recheck().catch(() => {});
+          }
+        };
+        app.on("activate", onMacActivation);
+        app.on("browser-window-focus", onMacActivation);
       }
       const executable = platform === "darwin" ? helperPath ?? (app.isPackaged ? path.join(process.resourcesPath, "dictation", "dictation-macos") : path.join(__dirname, "dictation-runtime", "dictation-macos")) : "powershell.exe";
       const script = app.isPackaged ? path.join(process.resourcesPath, "dictation", "dictation-keyboard.ps1") : path.join(__dirname, "scripts", "dictation-keyboard.ps1");
@@ -559,8 +625,34 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
           catch (rollback) { reason.message += " Restoring the previous dictation registration also failed: " + rollback.message; }
           error = reason.message; publish(); throw reason;
         }
-        configuration = next; error = ""; resetAutoRecovery(); publish(); return snapshot();
+        configuration = next;
+        syncKeymapHotkeys(next);
+        error = ""; resetAutoRecovery(); publish(); return snapshot();
       });
+    },
+    async syncFromKeymap(keymap = {}, { replaceAll = true } = {}) {
+      if (!keymap || typeof keymap !== "object") return snapshot();
+      const hasHold = Object.hasOwn(keymap, "globalDictationHold");
+      const hasToggle = Object.hasOwn(keymap, "globalDictationSingleTap");
+      if (!replaceAll && !hasHold && !hasToggle) return snapshot();
+      const normalizeEntry = (raw) => {
+        if (typeof raw === "string") return raw.trim();
+        if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0].trim();
+        return "";
+      };
+      const nextHold = hasHold
+        ? normalizeEntry(keymap.globalDictationHold)
+        : (replaceAll ? "" : configuration.holdHotkey);
+      const nextToggle = hasToggle
+        ? normalizeEntry(keymap.globalDictationSingleTap)
+        : (replaceAll ? "" : configuration.toggleHotkey);
+      if (["win32", "darwin"].includes(platform) && !configurationLoaded && (fs.existsSync(file()) || nextHold || nextToggle)) {
+        await initialize();
+      }
+      if (nextHold === configuration.holdHotkey && nextToggle === configuration.toggleHotkey) {
+        return snapshot();
+      }
+      return api.configure({ holdHotkey: nextHold, toggleHotkey: nextToggle });
     },
     async recheck(options = {}) {
       if (platform !== "darwin" || disposed || !configuration.holdHotkey && !configuration.toggleHotkey) return snapshot();
@@ -650,6 +742,12 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     dispose() {
       if (disposal) return disposal;
       disposed = true;
+      if (activationListenersAttached && onMacActivation && typeof app?.removeListener === "function") {
+        app.removeListener("activate", onMacActivation);
+        app.removeListener("browser-window-focus", onMacActivation);
+      }
+      activationListenersAttached = false;
+      onMacActivation = null;
       if (recoveryTimer) { timers.clearTimeout(recoveryTimer); recoveryTimer = null; }
       notifyDictationActive(false);
       gestures.cancel(); gestures.reset();

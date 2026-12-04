@@ -3427,3 +3427,293 @@ test("W10DW6-03: native-browser-proxy auto-recovers attachedSessions on crash, f
   assert.ok(order.indexOf("attachSession:done") < order.indexOf("loadURL:https://example.org/start"), "loadURL must wait for attachSession");
   assert.ok(order.indexOf("setApprovedOrigins:done") < order.indexOf("loadURL:https://example.org/start"), "loadURL must wait for setApprovedOrigins");
 });
+
+test("DESKTOP-03 & W9FDR-05: transferViewToWindow supports lossless create() claim even when receiver ignores viewId and auto-reaps unclaimed hidden views", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const managerFilename = path.join(__dirname, "embedded-browser-manager.js");
+  const loadUrlCalls = [];
+  const closedViews = [];
+  let nextWcId = 7100;
+  const mockSession = {
+    cookies: { get: async () => [], remove: async () => {}, flushStore: async () => {}, on() {} },
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onCompleted() {}, onErrorOccurred() {}, onBeforeSendHeaders() {} },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setUSBProtectedClassesHandler() {},
+    setProxy: async () => {},
+    on() {},
+  };
+  class FakeWebContentsView {
+    constructor() {
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+      this.visible = false;
+      const wcId = nextWcId++;
+      const wc = Object.assign(new EventEmitter(), {
+        id: wcId,
+        session: mockSession,
+        url: "about:blank",
+        destroyed: false,
+        mainFrame: { url: "about:blank", frameToken: `frame-${wcId}` },
+        navigationHistory: { canGoBack: () => true, canGoForward: () => false },
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle: () => "Stateful Form Page",
+        isLoading: () => false,
+        isDestroyed() { return this.destroyed; },
+        getZoomFactor: () => 1,
+        setZoomFactor() {},
+        setBackgroundThrottling() {},
+        close() { this.destroyed = true; closedViews.push(wcId); },
+        async loadURL(url) { loadUrlCalls.push({ wcId, url }); this.url = url; this.mainFrame.url = url; },
+      });
+      this.webContents = wc;
+    }
+    setBounds(b) { this.bounds = { ...b }; }
+    getBounds() { return this.bounds; }
+    setVisible(v) { this.visible = Boolean(v); }
+  }
+  const makeWin = (id) => {
+    const children = new Set();
+    return {
+      id,
+      children,
+      isDestroyed: () => false,
+      webContents: { id, getZoomFactor: () => 1, send() {} },
+      getContentBounds: () => ({ width: 1200, height: 800 }),
+      contentView: {
+        addChildView(v) { children.add(v); },
+        removeChildView(v) { children.delete(v); },
+      },
+    };
+  };
+  const winA = makeWin("win-a");
+  const winB = makeWin("win-b");
+  const winC = makeWin("win-c");
+  const winMap = new Map([["win-a", winA], ["win-b", winB], ["win-c", winC]]);
+  const managerBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox, exports: managerBox.exports, __dirname, __filename: managerFilename,
+    process, Buffer, URL, URLSearchParams, console, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: FakeWebContentsView,
+          session: { fromPartition: () => mockSession },
+          dialog: {}, shell: {}, Menu: { buildFromTemplate: () => ({ popup() {} }) },
+          clipboard: { writeText() {} },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+  manager.init({
+    getWindowByInstanceId: (id) => winMap.get(id) || null,
+    getMainWindows: () => [...winMap.values()],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  // Create stateful view in win-a
+  await manager.create({
+    id: "orig-tab-1",
+    url: "https://example.org/workspace",
+    conversation_id: "conv-source",
+    window_instance_id: "win-a",
+  });
+  assert.equal(loadUrlCalls.length, 1);
+  assert.equal(winA.children.size, 1);
+  const matched = manager.findTransferableViewForUrl({ windowInstanceId: "win-a", url: "https://example.org/workspace" });
+  assert.equal(matched?.id, "orig-tab-1");
+
+  // Transfer view from win-a to win-b with explicit target conversationId
+  const transferred = manager.transferViewToWindow({
+    id: "orig-tab-1",
+    fromWindowInstanceId: "win-a",
+    toWindowInstanceId: "win-b",
+    toConversationId: "conv-detached-draft",
+    handoffTtlMs: 30_000,
+  });
+  assert.equal(transferred.awaitingHandoff, true);
+  assert.equal(winA.children.size, 0);
+  assert.equal(winB.children.size, 1);
+
+  // Receiver in win-b ignores viewId and calls create() with a brand new tab id for the authorized conversation & same URL
+  const claimed = await manager.create({
+    id: "receiver-new-tab-99",
+    url: "https://example.org/workspace",
+    conversation_id: "conv-detached-draft",
+    window_instance_id: "win-b",
+  });
+  assert.equal(claimed.reusedTransferredView, true);
+  assert.equal(claimed.originalViewId, "orig-tab-1");
+  assert.equal(claimed.id, "receiver-new-tab-99");
+  assert.equal(loadUrlCalls.length, 1, "lossless handoff must NOT call loadURL again");
+  assert.equal(winB.children.size, 1, "must reuse existing WebContentsView without leaking a second hidden view");
+
+  // Transfer to win-c with short TTL and verify unclaimed view is reaped automatically without leaking
+  const transferred2 = manager.transferViewToWindow({
+    id: "receiver-new-tab-99",
+    fromWindowInstanceId: "win-b",
+    toWindowInstanceId: "win-c",
+    handoffTtlMs: 30,
+  });
+  assert.equal(transferred2.awaitingHandoff, true);
+  assert.equal(winC.children.size, 1);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(winC.children.size, 0, "unclaimed transferred view must be reaped after handoff TTL");
+  assert.equal(closedViews.length, 1);
+});
+
+test("W10DW7-01: transferred view handoff blocks cross-conversation hijacking, conflicting tab destruction, URL spoofing, and unauthorized activate/setBounds", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const loadUrlCalls = [];
+  const closedWebContentsIds = [];
+  let nextWcId = 700;
+  const makeWindow = (id) => {
+    const children = new Set();
+    return {
+      id,
+      children,
+      isDestroyed: () => false,
+      getContentBounds: () => ({ width: 1000, height: 700 }),
+      webContents: { getZoomFactor: () => 1, send: () => {} },
+      contentView: {
+        addChildView: (view) => children.add(view),
+        removeChildView: (view) => children.delete(view),
+      },
+    };
+  };
+  class FakeWebContentsView {
+    constructor() {
+      const wc = new EventEmitter();
+      let currentUrl = "";
+      let destroyed = false;
+      wc.id = nextWcId++;
+      wc.session = {
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        setDevicePermissionHandler() {},
+        setDisplayMediaRequestHandler() {},
+        on() {},
+        webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onBeforeSendHeaders() {} },
+        setProxy: async () => {},
+      };
+      wc.isDestroyed = () => destroyed;
+      wc.getURL = () => currentUrl;
+      wc.getTitle = () => "Mock";
+      wc.isLoading = () => false;
+      wc.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+      wc.setWindowOpenHandler = () => {};
+      wc.setBackgroundThrottling = () => {};
+      wc.loadURL = async (url) => { currentUrl = url; loadUrlCalls.push({ id: wc.id, url }); };
+      wc.close = () => { destroyed = true; closedWebContentsIds.push(wc.id); };
+      this.webContents = wc;
+    }
+    setBounds() {}
+    setVisible() {}
+  }
+
+  const winA = makeWindow("win-a");
+  const winB = makeWindow("win-b");
+  const winC = makeWindow("win-c");
+  const windows = new Map([["win-a", winA], ["win-b", winB], ["win-c", winC]]);
+  const box = { exports: {} };
+  const source = fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8");
+  vm.runInNewContext(source, {
+    module: box,
+    exports: box.exports,
+    __dirname,
+    __filename: path.join(__dirname, "embedded-browser-manager.js"),
+    Buffer,
+    URL,
+    URLSearchParams,
+    AbortController,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
+    console,
+    process,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          WebContentsView: FakeWebContentsView,
+          app: { getPath: () => os.tmpdir(), isPackaged: false },
+          dialog: { showMessageBox: async () => ({ response: 1 }) },
+          session: { fromPartition: () => ({ webRequest: { onBeforeRequest() {}, onHeadersReceived() {} } }) },
+          shell: { openExternal: async () => {} },
+        };
+      }
+      if (name === "node:dns") {
+        return {
+          promises: {
+            lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+          },
+        };
+      }
+      return require(name);
+    },
+  });
+
+  const manager = box.exports;
+  manager.init({
+    getWindowByInstanceId: (id) => windows.get(id) || null,
+    appendDesktopLog: () => {},
+  });
+
+  // 1) findTransferableViewForUrl strictly filters by conversationId
+  await manager.create({ id: "tab-a", url: "https://example.org/shared", conversation_id: "conv-A", window_instance_id: "win-a" });
+  assert.equal(manager.findTransferableViewForUrl({ windowInstanceId: "win-a", url: "https://example.org/shared", conversationId: "conv-B" }), null);
+  assert.equal(manager.findTransferableViewForUrl({ windowInstanceId: "win-a", url: "https://example.org/shared", conversationId: "conv-A" })?.id, "tab-a");
+
+  // 2) Window B has conv-X's legitimate tab-x; transfer conv-A's tab-a to win-b (for conv-Y)
+  await manager.create({ id: "tab-x", url: "https://example.org/legit-x", conversation_id: "conv-X", window_instance_id: "win-b" });
+  const legitTabXTarget = manager.listTargets("conv-X", "win-b").find((t) => t.id === "tab-x");
+  assert.ok(legitTabXTarget);
+
+  const transferred = manager.transferViewToWindow({
+    id: "tab-a",
+    fromWindowInstanceId: "win-a",
+    toWindowInstanceId: "win-b",
+    toConversationId: "conv-Y",
+    handoffTtlMs: 30_000,
+  });
+  assert.equal(transferred.awaitingHandoff, true);
+
+  // 3) Unauthorized conversation cannot claimTransferredView, activate, or setBounds on the awaitingHandoff tab
+  assert.equal(
+    manager.claimTransferredView({ id: "tab-a", url: "https://example.org/shared", windowInstanceId: "win-b", conversationId: "conv-Z" }),
+    null,
+  );
+  assert.throws(() => manager.activate("tab-a", "conv-Z", "win-b"), /another conversation/);
+  assert.throws(() => manager.setBounds({ id: "tab-a", conversation_id: "conv-Z", window_instance_id: "win-b", x: 0, y: 0, width: 500, height: 400 }), /another conversation/);
+  // Non-target window also cannot claim/activate it
+  assert.equal(
+    manager.claimTransferredView({ id: "tab-a", url: "https://example.org/shared", windowInstanceId: "win-c", conversationId: "conv-Y" }),
+    null,
+  );
+
+  // 4) conv-Y attempting to create() with conflicting id="tab-x" must throw and NEVER close conv-X's legitimate tab-x
+  await assert.rejects(
+    manager.create({ id: "tab-x", url: "https://example.org/shared", conversation_id: "conv-Y", window_instance_id: "win-b" }),
+    /another conversation/,
+  );
+  assert.equal(closedWebContentsIds.length, 0, "conflicting tab belonging to another conversation must NEVER be closed");
+  assert.ok(manager.listTargets("conv-X", "win-b").some((t) => t.id === "tab-x"));
+
+  // 5) Claiming by exact id with a DIFFERENT url must NOT bypass confirmNavigationUrl/loadURL
+  const beforeLoads = loadUrlCalls.length;
+  const navigated = await manager.create({
+    id: "tab-a",
+    url: "https://example.org/different-destination",
+    conversation_id: "conv-Y",
+    window_instance_id: "win-b",
+  });
+  assert.notEqual(navigated.reusedTransferredView, true, "mismatched URL must not silently spoof reuse");
+  assert.equal(loadUrlCalls.length, beforeLoads + 1, "mismatched URL must execute real loadURL after navigation check");
+  assert.equal(loadUrlCalls.at(-1).url, "https://example.org/different-destination");
+  manager.disposeAll();
+});

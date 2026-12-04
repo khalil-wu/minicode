@@ -739,3 +739,106 @@ test("FE-CONNECTION-IDENTITY-WHITESPACE-FALLBACK rejects empty or whitespace ide
   const defaultAuth = hosts.save({ id: "default-auth", kind: "ssh", displayName: "Default", sshHost: "carol@example.test", identity: null });
   assert.equal(defaultAuth.identity, null);
 });
+
+test("W11SET-08: remote host enforces minimum CLI version with structured SSH/WSL upgrade guidance, detects login_required, and validates remote project paths", async (t) => {
+  const {
+    checkRemoteVersionCompatibility,
+    validateRemoteProjectPath,
+    isRemoteLoginRequiredError,
+  } = require("./remote-host");
+
+  // 1) Version compatibility & WSL-specific tooltip
+  const sshOld = checkRemoteVersionCompatibility("minicode-host 0.0.9", { kind: "ssh", sshHost: "dev.internal" }, "0.1.0");
+  assert.equal(sshOld.compatible, false);
+  assert.equal(sshOld.updateRequired, true);
+  assert.equal(sshOld.currentVersion, "0.0.9");
+  assert.equal(sshOld.minRequiredVersion, "0.1.0");
+  assert.match(sshOld.upgradeCommand, /minicode-host upgrade/);
+  assert.equal(sshOld.wslTooltip, null);
+
+  const wslOld = checkRemoteVersionCompatibility("0.0.5", { kind: "wsl", distribution: "Ubuntu-24.04" }, "0.1.0");
+  assert.equal(wslOld.updateRequired, true);
+  assert.match(wslOld.upgradeCommand, /wsl\.exe -d Ubuntu-24\.04/);
+  assert.match(wslOld.wslTooltip, /Ubuntu-24\.04.*0\.1\.0/);
+
+  const okVer = checkRemoteVersionCompatibility("minicode-host 0.2.3", { kind: "ssh" }, "0.1.0");
+  assert.equal(okVer.compatible, true);
+  assert.equal(okVer.updateRequired, false);
+
+  // 2) RemoteHost.connect() rejects too-old SSH CLI before spawning proxy transport
+  const spawnedCommands = [];
+  const spawnMock = (_program, args) => {
+    const cmdText = args.join(" ");
+    spawnedCommands.push(cmdText);
+    const child = Object.assign(new (require("node:events").EventEmitter)(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: { end() {}, on() {}, write() { return true; } },
+      kill() {},
+    });
+    queueMicrotask(() => {
+      if (cmdText.includes("--version")) {
+        child.stdout.end("minicode-host 0.0.4\n");
+      } else {
+        child.stdout.end("");
+      }
+      child.emit("close", 0, null);
+    });
+    return child;
+  };
+  const oldHost = new RemoteHost(
+    { id: "old-ssh", kind: "ssh", displayName: "Old SSH", sshHost: "old.example" },
+    "desktop-1",
+    { spawnTransport: spawnMock, minAppServerVersion: "0.2.0" },
+  );
+  await assert.rejects(
+    oldHost.connect(),
+    (err) => err.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED"
+      && err.details?.currentVersion === "0.0.4"
+      && err.details?.minRequiredVersion === "0.2.0"
+      && /minicode-host upgrade/.test(err.details?.upgradeCommand || ""),
+  );
+  assert.equal(spawnedCommands.some((c) => c.includes("proxy")), false, "must abort before launching proxy when CLI version is too old");
+
+  // 3) Login required detection & logout
+  assert.equal(isRemoteLoginRequiredError("HTTP 401 Login required: Authenticate the MiniCode CLI"), true);
+  assert.equal(isRemoteLoginRequiredError({ status: 401 }), true);
+  assert.equal(isRemoteLoginRequiredError("normal network timeout"), false);
+
+  const authHost = new RemoteHost({ id: "auth-ssh", kind: "ssh", displayName: "Auth SSH", sshHost: "auth.example" }, "desktop-1");
+  authHost.status = "connected";
+  authHost.backendPort = 43210;
+  authHost.ready = { runtime_token: "tok", platform: "linux", home: "/home/dev", generation: "g1" };
+  const authResult = await authHost.checkAuthStatus({
+    fetchImpl: async () => ({ status: 401, ok: false, text: async () => "Login required on remote host" }),
+  });
+  assert.equal(authResult.loginRequired, true);
+  assert.equal(authResult.status, "login_required");
+
+  let logoutHit = false;
+  const logoutResult = await authHost.logout({
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/api/settings/auth/logout") && init.method === "POST") logoutHit = true;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  assert.equal(logoutHit, true);
+  assert.equal(logoutResult.loggedOut, true);
+  assert.equal(logoutResult.authStatus, "login_required");
+  assert.equal(authHost.closed, true);
+
+  // 4) Remote path validation
+  assert.equal(validateRemoteProjectPath("/home/dev/app", { connected: false }).code, "connect_first");
+  assert.equal(validateRemoteProjectPath("", { connected: true }).code, "invalid");
+  assert.equal(validateRemoteProjectPath("/home/dev/\x00bad", { connected: true }).code, "invalid");
+  assert.equal(validateRemoteProjectPath("/home/dev/../../etc/passwd", { connected: true }).code, "invalid");
+  assert.equal(validateRemoteProjectPath("relative/path", { connected: true, platform: "linux" }).code, "invalid");
+  assert.deepEqual(
+    validateRemoteProjectPath("~/workspace/app", { connected: true, platform: "linux", home: "/home/dev" }),
+    { valid: true, normalizedPath: "/home/dev/workspace/app", platform: "linux" },
+  );
+  assert.deepEqual(
+    validateRemoteProjectPath("C:\\Users\\Dev\\Repo", { connected: true, platform: "win32" }),
+    { valid: true, normalizedPath: "C:\\Users\\Dev\\Repo", platform: "win32" },
+  );
+});

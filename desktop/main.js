@@ -104,6 +104,7 @@ const petActionBridge = createPetActionBridge(windowManager.getWindowByInstanceI
 const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow, getFocusedWebContents: () => webContents.getFocusedWebContents(),
   openSetupWindow: () => dictationSetup.open(),
+  preferences: desktopPreferences,
   onDictationActiveChanged: active => realtimeVoiceManager?.setDictationActive?.(active) });
 const dictationSetup = createDictationSetupWindow({ BrowserWindow, screen, hotkeys: dictationHotkeys,
   getFrontendTarget: windowManager.getFrontendTarget,
@@ -556,16 +557,129 @@ function buildDiagnosticsPayload() {
   };
 }
 
-function exportDesktopDiagnostics() {
-  const outputPath = path.join(app.getPath("userData"), "desktop.diagnostics.json");
-  const payload = crashReporting.redactSensitiveFields(buildDiagnosticsPayload());
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, JSON.stringify(payload, null, 2), "utf8");
-  appendDesktopLog(`[desktop] diagnostics exported: ${outputPath}`);
-  return {
-    path: outputPath,
-    payload,
+const exportedDiagnosticArchives = new Set();
+const DIAGNOSTIC_IPC_MAX_EXTRA_ATTACHMENTS = 32;
+const DIAGNOSTIC_IPC_MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+
+function getDiagnosticArchivesDir() {
+  return path.join(app.getPath("userData"), "diagnostics");
+}
+
+function resolveManagedBackendLogPath(desktopLogPath) {
+  if (typeof desktopLogPath !== "string" || !desktopLogPath.trim()) return "";
+  try {
+    const logDir = path.dirname(path.resolve(desktopLogPath));
+    const candidate = path.join(logDir, "backend.log");
+    if (!fs.existsSync(candidate)) return "";
+    const lstat = fs.lstatSync(candidate);
+    if (!lstat.isFile() || lstat.isSymbolicLink()) return "";
+    const realDir = fs.realpathSync(logDir);
+    const realCandidate = fs.realpathSync(candidate);
+    const rel = path.relative(realDir, realCandidate);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return "";
+    return realCandidate;
+  } catch {
+    return "";
+  }
+}
+
+function exportDesktopDiagnostics(options = {}, ownerWin = null) {
+  utils.flushDesktopLogSync();
+  const opts = options && typeof options === "object" ? options : {};
+  // W10DW7-08: Never trust renderer-supplied filesystem paths for reading or writing diagnostic archives.
+  if (Object.prototype.hasOwnProperty.call(opts, "savePath") && opts.savePath != null && String(opts.savePath).trim() !== "") {
+    throw new Error("Diagnostic archive savePath cannot be specified by renderer.");
+  }
+  if (Object.prototype.hasOwnProperty.call(opts, "backendLogPath") && opts.backendLogPath != null && String(opts.backendLogPath).trim() !== "") {
+    throw new Error("Diagnostic archive backendLogPath cannot be specified by renderer.");
+  }
+  const extraAttachments = Array.isArray(opts.extraAttachments) ? opts.extraAttachments : [];
+  if (extraAttachments.length > DIAGNOSTIC_IPC_MAX_EXTRA_ATTACHMENTS) {
+    throw new Error(`Diagnostic export supports at most ${DIAGNOSTIC_IPC_MAX_EXTRA_ATTACHMENTS} extra attachments.`);
+  }
+  for (const item of extraAttachments) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item.data;
+    const byteLen = Buffer.isBuffer(raw)
+      ? raw.length
+      : (ArrayBuffer.isView(raw) ? raw.byteLength : Buffer.byteLength(String(raw ?? ""), "utf8"));
+    if (byteLen > DIAGNOSTIC_IPC_MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Diagnostic attachment exceeds maximum size (${DIAGNOSTIC_IPC_MAX_ATTACHMENT_BYTES} bytes).`);
+    }
+  }
+  const diagnosticsDir = getDiagnosticArchivesDir();
+  const logPath = utils.getDesktopLogPath();
+  const managedBackendLogPath = resolveManagedBackendLogPath(logPath);
+  let crashDumpsDir = "";
+  try {
+    crashDumpsDir = typeof app.getPath === "function" ? app.getPath("crashDumps") : "";
+  } catch { /* ignore */ }
+  const broadcastProgress = (progressEvent) => {
+    const targets = ownerWin && !ownerWin.isDestroyed?.()
+      ? [ownerWin]
+      : windowManager.getMainWindows();
+    for (const win of targets) {
+      if (win && !win.isDestroyed?.() && typeof win.webContents?.send === "function") {
+        win.webContents.send("minicode:diagnostics:progress", progressEvent);
+      }
+    }
   };
+  const archive = crashReporting.createDiagnosticArchive({
+    outputDir: diagnosticsDir,
+    savePath: null,
+    reportId: typeof opts.reportId === "string" && opts.reportId.trim() ? opts.reportId.trim() : null,
+    diagnosticsPayload: buildDiagnosticsPayload(),
+    ringLogText: utils.getDesktopLogRingText(),
+    desktopLogPath: logPath,
+    backendLogPath: managedBackendLogPath,
+    crashDumpsDir,
+    lastCrashReport: crashReporting.readLastCrashReport(crashReporter),
+    backendDiagnostics: opts.backendDiagnostics ?? null,
+    connectivityEnv: process.env,
+    runtimeInfo: {
+      apiBaseUrl: resolvedApiBaseUrl,
+      wsBaseUrl: resolvedWsBaseUrl,
+    },
+    extraAttachments,
+    onProgress: broadcastProgress,
+    logger: appendDesktopLog,
+  });
+  try {
+    exportedDiagnosticArchives.add(fs.realpathSync(archive.path));
+  } catch {
+    exportedDiagnosticArchives.add(path.resolve(archive.path));
+  }
+  return archive;
+}
+
+function revealDiagnosticArchive(archivePath) {
+  if (typeof archivePath !== "string" || !archivePath.trim()) {
+    throw new Error("Diagnostic archive path is required.");
+  }
+  const trimmed = archivePath.trim();
+  const diagnosticsDir = getDiagnosticArchivesDir();
+  if (!fs.existsSync(diagnosticsDir)) {
+    throw new Error("Diagnostic archive directory does not exist.");
+  }
+  if (!fs.existsSync(trimmed)) {
+    throw new Error("Diagnostic archive file no longer exists.");
+  }
+  const diagnosticsDirReal = fs.realpathSync(diagnosticsDir);
+  const resolvedReal = fs.realpathSync(trimmed);
+  const stat = fs.statSync(resolvedReal);
+  if (!stat.isFile()) {
+    throw new Error("Diagnostic archive path must reference a regular file.");
+  }
+  if (path.extname(resolvedReal).toLowerCase() !== ".zip") {
+    throw new Error("Diagnostic archive path must reference a .zip file.");
+  }
+  const relative = path.relative(diagnosticsDirReal, resolvedReal);
+  const strictlyInside = Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+  if (!strictlyInside) {
+    throw new Error("Diagnostic archive path is outside the allowed diagnostics directory.");
+  }
+  shell.showItemInFolder(resolvedReal);
+  return { revealed: true, path: resolvedReal };
 }
 
 // ---------------------------------------------------------------------------
@@ -885,17 +999,84 @@ function sendWorkbenchMenuEvent(channel, win = windowManager.getFocusedMainWindo
 }
 
 const desktopNotifications = new Map();
+const activeDotNotifications = new Map();
 
-function hideDesktopNotifications(selector, owner) {
-  if (selector.onlyIfFocused && !owner.isFocused()) return 0;
+function normalizeNotificationMatchId(value) {
+  return value == null ? "" : String(value).trim();
+}
+
+function syncDotBadgeAndBroadcast(eventType, detail = {}) {
+  const unreadDotCount = activeDotNotifications.size;
+  if (typeof process !== "undefined" && process.platform === "darwin" && typeof app?.dock?.setBadge === "function") {
+    try { app.dock.setBadge(unreadDotCount > 0 ? String(unreadDotCount) : ""); } catch { /* ignore */ }
+  }
+  const windows = typeof windowManager?.getMainWindows === "function" ? windowManager.getMainWindows() : [];
+  for (const win of windows) {
+    if (!win || win.isDestroyed?.()) continue;
+    if (typeof win.flashFrame === "function") {
+      if (unreadDotCount === 0) {
+        try { win.flashFrame(false); } catch { /* ignore */ }
+      } else if (eventType === "delivered" && typeof win.isFocused === "function" && !win.isFocused()) {
+        try { win.flashFrame(true); } catch { /* ignore */ }
+      }
+    }
+    if (typeof win.webContents?.send === "function") {
+      try {
+        win.webContents.send("minicode:notifications:dotEvent", {
+          type: eventType,
+          unreadDotCount,
+          timestamp: Date.now(),
+          ...detail,
+        });
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+function hideDesktopNotifications(selector = {}, owner) {
+  if (selector?.onlyIfFocused && !owner?.isFocused?.()) return 0;
+  const hasConvKey = Boolean(selector && Object.prototype.hasOwnProperty.call(selector, "conversationId") && selector.conversationId !== undefined);
+  const selectorConv = normalizeNotificationMatchId(selector?.conversationId);
+  const selectorTaskId = normalizeNotificationMatchId(selector?.taskId);
+  const selectorDotId = normalizeNotificationMatchId(selector?.dotId);
+  const hasTask = selectorTaskId !== "";
+  const hasDotId = selectorDotId !== "";
   let hidden = 0;
+  let dotCleared = false;
+  const clearedDotKeys = new Set();
   for (const [notification, receipt] of desktopNotifications) {
-    if (receipt.conversationId !== selector.conversationId) continue;
-    if (selector.requestId != null && receipt.requestId !== selector.requestId) continue;
-    if (["turnId", "messageId", "taskId"].some((key) => selector[key] != null && receipt[key] !== selector[key])) continue;
+    if (hasConvKey) {
+      if (normalizeNotificationMatchId(receipt.conversationId) !== selectorConv) continue;
+    } else if (!hasTask && !hasDotId && selector?.requestId == null && selector?.turnId == null && selector?.messageId == null) {
+      if (receipt.conversationId !== selector?.conversationId) continue;
+    }
+    if (selector?.requestId != null && receipt.requestId !== selector.requestId) continue;
+    if (["turnId", "messageId", "taskId"].some((key) => selector?.[key] != null && normalizeNotificationMatchId(receipt[key]) !== normalizeNotificationMatchId(selector[key]))) continue;
+    if (hasDotId && normalizeNotificationMatchId(receipt.dotId) !== selectorDotId && receipt.dotKey !== selectorDotId) continue;
     notification.close();
     desktopNotifications.delete(notification);
+    if (receipt.kind === "dot" && receipt.dotKey) {
+      if (activeDotNotifications.delete(receipt.dotKey)) {
+        dotCleared = true;
+        clearedDotKeys.add(receipt.dotKey);
+      }
+    }
     hidden += 1;
+  }
+  const hasDotFilter = (hasConvKey && selectorConv !== "") || hasTask || hasDotId || selector?.clearAllDots === true;
+  if (hasDotFilter) {
+    for (const [dotKey, entry] of activeDotNotifications) {
+      if (clearedDotKeys.has(dotKey)) continue;
+      if (hasConvKey && normalizeNotificationMatchId(entry.conversationId) !== selectorConv) continue;
+      if (hasTask && normalizeNotificationMatchId(entry.taskId) !== selectorTaskId) continue;
+      if (hasDotId && dotKey !== selectorDotId && normalizeNotificationMatchId(entry.dotId) !== selectorDotId) continue;
+      activeDotNotifications.delete(dotKey);
+      dotCleared = true;
+      hidden += 1;
+    }
+  }
+  if (dotCleared) {
+    syncDotBadgeAndBroadcast("cleared", { conversationId: selectorConv || null });
   }
   return hidden;
 }
@@ -906,11 +1087,61 @@ function showDesktopNotification(payload, owner) {
   const focused = !focusSuppressed
     && windowManager.getMainWindows().some((window) => window.isFocused());
   if (!desktopPreferences.shouldNotify(payload.kind, focused)) return false;
-  if ((payload.kind === "permission" || payload.kind === "question" || payload.kind === "dot")
-    && payload.conversationVisible && !focusSuppressed && owner.isFocused()) return false;
-  if (!Notification.isSupported()) return false;
 
   const notificationTarget = normalizeDeepLinkTarget(payload?.target);
+  const threadId = notificationTarget?.conversationId
+    || (typeof payload?.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null)
+    || (typeof payload?.threadId === "string" && payload.threadId.trim() ? payload.threadId.trim() : null);
+
+  // W10UX-11: Suppress OS popup & sound notifications for muted threads across both preference and pet mute stores.
+  const mutedByPrefs = Boolean(
+    threadId && typeof desktopPreferences?.isThreadMuted === "function" && desktopPreferences.isThreadMuted(threadId),
+  );
+  const mutedByPet = Boolean(
+    threadId && typeof petManager !== "undefined" && petManager?.getState?.()?.mutedConversationIds?.includes(threadId),
+  );
+  if (mutedByPrefs || mutedByPet) return false;
+
+  if ((payload.kind === "permission" || payload.kind === "question" || payload.kind === "dot")
+    && payload.conversationVisible && !focusSuppressed && owner?.isFocused?.()) return false;
+
+  const normalizedDotId = normalizeNotificationMatchId(payload?.dotId) || null;
+  const dotKey = payload.kind === "dot"
+    ? String(normalizedDotId || payload.taskId || payload.messageId || threadId || `dot-${Date.now()}`)
+    : null;
+
+  // W10DW7-05: Deduplicate dot notifications across both OS-supported and unsupported platforms.
+  if (payload.kind === "dot" && normalizedDotId) {
+    const normThread = normalizeNotificationMatchId(threadId);
+    const duplicateInOs = [...desktopNotifications.values()].some((receipt) =>
+      receipt.kind === "dot"
+      && normalizeNotificationMatchId(receipt.dotId) === normalizedDotId
+      && normalizeNotificationMatchId(receipt.conversationId) === normThread);
+    const duplicateInActive = activeDotNotifications.has(dotKey)
+      || [...activeDotNotifications.values()].some((entry) =>
+        normalizeNotificationMatchId(entry.dotId) === normalizedDotId
+        && normalizeNotificationMatchId(entry.conversationId) === normThread);
+    if (duplicateInOs || duplicateInActive) return false;
+  }
+
+  if (!Notification.isSupported()) {
+    if (payload.kind === "dot" && dotKey) {
+      activeDotNotifications.set(dotKey, {
+        conversationId: threadId || null,
+        taskId: payload.taskId ?? null,
+        dotId: normalizedDotId,
+      });
+      syncDotBadgeAndBroadcast("delivered", {
+        dotId: dotKey,
+        conversationId: threadId || null,
+        title: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : "MiniCode",
+        body: typeof payload?.body === "string" ? payload.body : "",
+      });
+      return true;
+    }
+    return false;
+  }
+
   if (payload.kind === "completion" && payload.messageId && [...desktopNotifications.values()].some((receipt) =>
     receipt.kind === "completion" && receipt.messageId === payload.messageId
     && receipt.conversationId === notificationTarget?.conversationId)) return false;
@@ -918,12 +1149,14 @@ function showDesktopNotification(payload, owner) {
     receipt.requestId === payload.requestId && receipt.conversationId === notificationTarget?.conversationId
     && ["turnId", "messageId", "taskId"].every((key) => receipt[key] === payload[key]))) return false;
 
+  const title = typeof payload?.title === "string" && payload.title.trim()
+    ? payload.title.trim()
+    : "MiniCode";
+  const body = typeof payload?.body === "string" ? payload.body : "";
+
   const notification = new Notification({
-    title:
-      typeof payload?.title === "string" && payload.title.trim()
-        ? payload.title.trim()
-        : "MiniCode",
-    body: typeof payload?.body === "string" ? payload.body : "",
+    title,
+    body,
     silent: true,
     icon: DESKTOP_ICON_PATH,
   });
@@ -931,8 +1164,14 @@ function showDesktopNotification(payload, owner) {
     const win = owner && !owner.isDestroyed() ? owner : windowManager.getFocusedMainWindow();
     windowManager.focusMainWindow(win);
     if (notificationTarget) dispatchDeepLink(notificationTarget, win);
+    if (dotKey && activeDotNotifications.delete(dotKey)) {
+      syncDotBadgeAndBroadcast("cleared", { dotId: dotKey, conversationId: threadId || null });
+    }
   });
-  notification.on("close", () => desktopNotifications.delete(notification));
+  // W10DW7-05: OS banners auto-dismiss after ~5s and emit "close" — never clear unread dot badge on banner timeout.
+  notification.on("close", () => {
+    desktopNotifications.delete(notification);
+  });
 
   notification.show();
   void notificationSounds.playSound(desktopPreferences.getPreferences().notificationSound, app.getPath("userData"))
@@ -940,12 +1179,50 @@ function showDesktopNotification(payload, owner) {
   desktopNotifications.set(notification, {
     kind: payload.kind,
     requestId: payload.requestId,
-    conversationId: notificationTarget?.conversationId,
+    conversationId: threadId ?? notificationTarget?.conversationId,
     turnId: payload.turnId,
     messageId: payload.messageId,
     taskId: payload.taskId,
+    dotId: normalizedDotId ?? payload.dotId,
+    dotKey,
   });
+  if (payload.kind === "dot" && dotKey) {
+    activeDotNotifications.set(dotKey, {
+      conversationId: threadId || null,
+      taskId: payload.taskId ?? null,
+      dotId: normalizedDotId,
+    });
+    syncDotBadgeAndBroadcast("delivered", {
+      dotId: dotKey,
+      conversationId: threadId || null,
+      title,
+      body,
+    });
+  }
   return true;
+}
+
+function syncMutedThreadsWithPetManager(manager, prefsApi = typeof desktopPreferences !== "undefined" ? desktopPreferences : null) {
+  if (!manager || !prefsApi || typeof prefsApi.getMutedThreadIds !== "function") return [];
+  const prefMuted = prefsApi.getMutedThreadIds()
+    .filter((id) => typeof id === "string" && id.trim())
+    .map((id) => id.trim());
+  const petState = typeof manager.getState === "function" ? manager.getState() : null;
+  const petMuted = Array.isArray(petState?.mutedConversationIds)
+    ? petState.mutedConversationIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim())
+    : [];
+  const merged = [...new Set([...prefMuted, ...petMuted])];
+  const prefSet = new Set(prefMuted);
+  const petSet = new Set(petMuted);
+  if (merged.length !== prefMuted.length || merged.some((id) => !prefSet.has(id))) {
+    try { prefsApi.setPreferences?.({ mutedThreadIds: merged }); } catch { /* ignore */ }
+  }
+  for (const id of merged) {
+    if (!petSet.has(id)) {
+      try { manager.setNotificationMuted?.({ conversationId: id, muted: true }); } catch { /* ignore */ }
+    }
+  }
+  return merged;
 }
 
 async function getNotificationPermissionStatus() {
@@ -1144,6 +1421,15 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         hidden(label("归档聊天", "Archive Chat"), "CommandOrControl+Shift+A", () => send("minicode:menu:archive-thread")),
         hidden(label("复制深度链接", "Copy Deeplink"), "CommandOrControl+Alt+L", () => send("minicode:menu:copy-deeplink")),
         hidden(label("复制工作目录", "Copy Working Directory"), "CommandOrControl+Shift+C", () => send("minicode:menu:copy-working-directory")),
+        hidden(label("复制会话 ID", "Copy Session ID"), undefined, () => {
+          const activeSessionId = typeof state?.activeConversationId === "string" && state.activeConversationId.trim()
+            ? state.activeConversationId.trim()
+            : (typeof state?.sessionId === "string" && state.sessionId.trim() ? state.sessionId.trim() : "");
+          if (activeSessionId && typeof clipboard !== "undefined" && typeof clipboard?.writeText === "function") {
+            try { clipboard.writeText(activeSessionId); } catch { /* ignore */ }
+          }
+          send("minicode:menu:copy-session-id");
+        }),
         hidden(label("侧边聊天", "Open Side Chat"), "CommandOrControl+Alt+S", () => send("minicode:menu:open-side-chat")),
         hidden(label("复制最后一个代码块", "Copy Last Code Block"), "CommandOrControl+Shift+;", () => send("minicode:menu:copy-last-code-block")),
         hidden(label("删除聊天", "Delete Chat"), undefined, () => send("minicode:menu:delete-chat")),
@@ -1372,7 +1658,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     ["shortcutHelp", ["显示键盘快捷键", "Keyboard Shortcuts"]],
     ["renameThread", ["重命名聊天", "Rename Chat"]], ["toggleThreadPin", ["切换聊天固定状态", "Toggle Chat Pin"]],
     ["archiveThread", ["归档聊天", "Archive Chat"]], ["copyDeeplink", ["复制深度链接", "Copy Deeplink"]],
-    ["copyWorkingDirectory", ["复制工作目录", "Copy Working Directory"]], ["openSideChat", ["侧边聊天", "Open Side Chat"]],
+    ["copyWorkingDirectory", ["复制工作目录", "Copy Working Directory"]], ["copySessionId", ["复制会话 ID", "Copy Session ID"]], ["openSideChat", ["侧边聊天", "Open Side Chat"]],
     ["newProjectlessTask", ["新建独立聊天", "New Standalone Chat"]], ["copyLastCodeBlock", ["复制最后一个代码块", "Copy Last Code Block"]],
     ["deleteChat", ["删除聊天", "Delete Chat"]], ["markThreadUnread", ["标记为未读", "Mark as Unread"]],
     ["openThreadInNewWindow", ["在新窗口中打开", "Open in New Window"]],
@@ -1744,7 +2030,12 @@ windowManager.init({
     if (!record.remoteHostId) record.runtime = getBackendRuntimeConfig();
     else installRendererCspHeaders(mainWindow.webContents.session);
     updater.registerWindow(record.windowInstanceId);
-    mainWindow.on("focus", () => buildApplicationMenu(mainWindow));
+    mainWindow.on("focus", () => {
+      if (typeof mainWindow.flashFrame === "function") {
+        try { mainWindow.flashFrame(false); } catch { /* ignore */ }
+      }
+      buildApplicationMenu(mainWindow);
+    });
     mainWindow.on("blur", () => hideTabDragPreview());
     mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) dictationHotkeys.releaseWindow(record.dictationSenderId);
@@ -1782,6 +2073,9 @@ windowManager.init({
       if (orphanedDeepLinks?.length) {
         pendingDeepLinksByWindow.delete(record.windowInstanceId);
         for (const entry of orphanedDeepLinks) {
+          // Do not re-queue window-bound transferred WebContentsView deep links after the
+          // destination window closes and destroys that view.
+          if (entry?.target?.kind === "browser" && entry.target.viewId) continue;
           entry.windowInstanceId = null;
           unassignedPendingDeepLinks.push(entry);
         }
@@ -1906,6 +2200,8 @@ ipcHandlers.init({
   }),
   createNewWindow: windowManager.createNewWindow,
   focusMainWindow: windowManager.focusMainWindow,
+  focusSourceWindow: windowManager.focusSourceWindow,
+  getWindowByInstanceId: windowManager.getWindowByInstanceId,
   requestCloseWindow: windowManager.requestCloseWindow,
   setWindowTitle: windowManager.setWindowTitle,
   returnPopoutToMain: (win, payload = {}) => popoutWindow.returnToMain({
@@ -1958,6 +2254,7 @@ ipcHandlers.init({
   getDesktopLogPath: utils.getDesktopLogPath,
   appendDesktopLog,
   exportDesktopDiagnostics,
+  revealDiagnosticArchive,
   discoverChromeCdp: cdpBridge.discoverChromeCdp,
   assessBrowserNavigationPolicy: cdpBridge.assessBrowserNavigationPolicy,
   captureChromeTargetScreenshot: cdpBridge.captureChromeTargetScreenshot,
@@ -2012,12 +2309,26 @@ async function attemptAppStartup(source = "startup") {
     }
     const appshotsPromise = appshots.initialize();
     if (!petManager) {
+      const initialPrefs = typeof desktopPreferences !== "undefined" && typeof desktopPreferences?.getPreferences === "function"
+        ? desktopPreferences.getPreferences()
+        : {};
       petManager = createPetManager({
         configRoot: process.env.MINICODE_CONFIG_DIR || path.join(app.getPath("home"), ".minicode"),
         builtinAssetRoot: app.isPackaged
           ? path.join(process.resourcesPath, "frontend", "dist", "pets")
           : path.join(getAppRoot(), "frontend", "public", "pets"),
         getMainWindow: windowManager.getFocusedMainWindow,
+        globalShortcut: typeof globalShortcut !== "undefined" ? globalShortcut : null,
+        initialPetVisibility: initialPrefs.petVisibility,
+        initialOpenAvatarOverlayShortcut: initialPrefs.openAvatarOverlayShortcut,
+        onShortcutPersisted: (patch) => {
+          try {
+            desktopPreferences?.setPreferences?.({
+              ...(Object.hasOwn(patch, "openAvatarOverlayShortcut") ? { openAvatarOverlayShortcut: patch.openAvatarOverlayShortcut } : {}),
+              ...(Object.hasOwn(patch, "petVisibility") ? { petVisibility: patch.petVisibility } : {}),
+            });
+          } catch { /* ignore sync errors */ }
+        },
         getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
         onOpenSettings: async window => {
           const target = window || await windowManager.createMainWindow();
@@ -2036,10 +2347,32 @@ async function attemptAppStartup(source = "startup") {
         onStateChanged: state => {
           for (const window of windowManager.getMainWindows()) window.webContents.send("minicode:pets:stateChanged", state);
         },
+        onNotificationMutedChanged: ({ conversationId, muted }) => {
+          try {
+            if (typeof desktopPreferences !== "undefined") {
+              if (muted) desktopPreferences?.muteThread?.(conversationId);
+              else desktopPreferences?.unmuteThread?.(conversationId);
+            }
+            if (muted && typeof hideDesktopNotifications === "function") {
+              hideDesktopNotifications({ conversationId }, null);
+            }
+            const mutedThreadIds = typeof desktopPreferences !== "undefined" && typeof desktopPreferences?.getMutedThreadIds === "function"
+              ? desktopPreferences.getMutedThreadIds()
+              : [];
+            for (const window of windowManager.getMainWindows()) {
+              window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
+            }
+          } catch { /* ignore secondary mute sync errors */ }
+        },
       });
     }
-    petInitialization = petManager.initialize();
     const initializedPets = petManager;
+    petInitialization = Promise.resolve(initializedPets.initialize()).then((state) => {
+      if (typeof syncMutedThreadsWithPetManager === "function") {
+        syncMutedThreadsWithPetManager(initializedPets);
+      }
+      return state;
+    });
     mainWindowReady = MANAGE_BACKEND
       ? windowManager.createMainWindow({ deferShow: true })
       : windowManager.createMainWindow();

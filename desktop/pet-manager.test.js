@@ -472,3 +472,157 @@ test("W10DW4-07 & W10DW4-04: corrupt pets-settings recovery preserves diagnostic
   assert.equal(lastStateMsg[0], "minicode:pets:mini-state");
   assert.equal(lastStateMsg[1].pipContext?.conversationId, "conv-pip-1");
 });
+
+test("SETTINGS-04: petVisibility always-visible vs on-demand, openAvatarOverlay shortcut register/rollback/dispose, and custom pet v1->v2 upgrade", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-pets-settings04-"));
+  const handles = new Map();
+  const windows = [];
+  const registeredShortcuts = new Map();
+  const unregisteredShortcuts = [];
+  let rejectShortcut = null;
+  class FakeWin extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.visible = false;
+      this.destroyed = false;
+      this.focused = false;
+      this.focusable = false;
+      this.bounds = { x: 0, y: 0, width: options.width, height: options.height };
+      this.webContents = Object.assign(new EventEmitter(), {
+        sent: [],
+        send(...args) { this.sent.push(args); },
+        setWindowOpenHandler() {},
+      });
+      windows.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    setMenuBarVisibility() {}
+    setIgnoreMouseEvents() {}
+    setFocusable(v) { this.focusable = v; }
+    focus() { this.focused = true; }
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    async loadFile() {}
+    destroy() { this.destroyed = true; this.visible = false; this.emit("closed"); }
+  }
+  const moduleValue = { exports: {} };
+  const electron = {
+    BrowserWindow: FakeWin,
+    app: { getLocale: () => "en-US" },
+    ipcMain: { handle: (name, fn) => handles.set(name, fn), removeHandler: (name) => handles.delete(name) },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }),
+    },
+    shell: { openPath: async () => "" },
+    Menu: { buildFromTemplate: () => ({ popup() {} }) },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "pet-manager.js"), "utf8"), {
+    module: moduleValue, __dirname, Buffer, Date, setTimeout, clearTimeout,
+    require: (name) => name === "electron"
+      ? electron
+      : name === "./utils"
+        ? { atomicWriteTextSync(file, value) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); } }
+        : require(name),
+  });
+  const globalShortcut = {
+    register(acc, cb) {
+      if (acc === rejectShortcut) return false;
+      registeredShortcuts.set(acc, cb);
+      return true;
+    },
+    unregister(acc) {
+      unregisteredShortcuts.push(acc);
+      registeredShortcuts.delete(acc);
+    },
+  };
+  const manager = moduleValue.exports.createPetManager({
+    configRoot: root,
+    builtinAssetRoot: assetRoot,
+    getMainWindow: () => ({ getBounds: () => ({ x: 0, y: 0, width: 1000, height: 700 }) }),
+    onOpenSettings: () => {},
+    onOpenMain: () => {},
+    onOpenTask: () => {},
+    onTaskAction: async () => {},
+    onTaskFollowup: async () => {},
+    onStateChanged: () => {},
+    globalShortcut,
+  });
+  t.after(() => {
+    manager.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // Create a real v1 custom pet (1536x1872 PNG header)
+  const makePng = (w, h) => {
+    const buf = Buffer.alloc(32);
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0);
+    buf.writeUInt32BE(w, 16);
+    buf.writeUInt32BE(h, 20);
+    return buf;
+  };
+  const v1Dir = path.join(root, "pets", "legacy-pet");
+  fs.mkdirSync(v1Dir, { recursive: true });
+  fs.writeFileSync(path.join(v1Dir, "spritesheet.png"), makePng(1536, 1872));
+  fs.writeFileSync(path.join(v1Dir, "pet.json"), JSON.stringify({
+    displayName: "Legacy Pet",
+    description: "v1 spritesheet",
+    spriteVersionNumber: 1,
+    spritesheetPath: "spritesheet.png",
+  }));
+
+  const initState = await manager.initialize();
+  assert.equal(initState.petVisibility, "always-visible");
+  const legacyPet = initState.pets.find((p) => p.id === "custom:legacy-pet");
+  assert.equal(legacyPet.spriteVersionNumber, 1);
+  assert.equal(legacyPet.upgradeDirectoryPath, v1Dir);
+  assert.equal(legacyPet.needsUpgrade, true);
+
+  // 1) openAvatarOverlay shortcut register, conflict rollback, invoke, and unregister
+  const withShortcut = manager.setOpenAvatarOverlayShortcut("CommandOrControl+Shift+M");
+  assert.equal(withShortcut.openAvatarOverlayShortcut, "CommandOrControl+Shift+M");
+  assert.equal(withShortcut.openAvatarOverlayShortcutActive, true);
+  assert.equal(registeredShortcuts.has("CommandOrControl+Shift+M"), true);
+
+  rejectShortcut = "CommandOrControl+Shift+X";
+  assert.throws(() => manager.setOpenAvatarOverlayShortcut("CommandOrControl+Shift+X"), /already in use/);
+  assert.equal(manager.getState().openAvatarOverlayShortcut, "CommandOrControl+Shift+M");
+
+  // 2) Switch to on-demand visibility: invoking via shortcut focuses & opens, blur hides automatically, restoreMini stays hidden
+  await manager.update({ petVisibility: "on-demand" });
+  assert.equal(manager.getState().petVisibility, "on-demand");
+  await manager.invokeAvatarOverlay();
+  assert.equal(manager.getState().miniOpen, true);
+  assert.equal(windows[0].focused, true);
+  windows[0].emit("blur");
+  assert.equal(manager.getState().miniOpen, false, "on-demand Mini must hide when user clicks away (blur)");
+  await manager.restoreMini();
+  assert.equal(manager.getState().miniOpen, false, "on-demand Mini must not auto-open on restoreMini");
+
+  // 3) updateCustomPet without v2 spritesheet reports honest regeneration requirement without corrupting v1 manifest
+  const needsRegen = await manager.updateCustomPet("custom:legacy-pet");
+  assert.equal(needsRegen.upgraded, false);
+  assert.equal(needsRegen.requiresSpritesheetRegeneration, true);
+  assert.equal(needsRegen.upgradeDirectoryPath, v1Dir);
+  assert.deepEqual({ ...needsRegen.expectedDimensions }, { width: 1536, height: 2288 });
+
+  // Providing real 1536x2288 v2 PNG upgrades atomically and removes upgradeDirectoryPath
+  const upgraded = await manager.updateCustomPet({
+    id: "custom:legacy-pet",
+    spritesheetBytes: makePng(1536, 2288),
+  });
+  assert.equal(upgraded.upgraded, true);
+  assert.equal(upgraded.pet.spriteVersionNumber, 2);
+  assert.equal(upgraded.pet.upgradeDirectoryPath, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(v1Dir, "pet.json"), "utf8")).spriteVersionNumber, 2);
+
+  // Dispose unregisters shortcut
+  manager.dispose();
+  assert.ok(unregisteredShortcuts.includes("CommandOrControl+Shift+M"));
+});
