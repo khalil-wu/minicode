@@ -28,3 +28,42 @@ test("the sandbox preload captures only a trusted edited password and trusted fo
   assert.equal(sent[1].payload.password, "replacement-secret"); assert.equal(sent[1].payload.oldPassword, "fixture-secret");
   assert.equal(sent[1].payload.username, "");
 });
+
+test("side mouse button navigation suppresses mousedown/auxclick and emits exactly once on mouseup", () => {
+  const winListeners = new Map();
+  const sent = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "browser-password-preload.js"), "utf8"), {
+    document: { addEventListener() {} },
+    window: { addEventListener: (name, callback) => winListeners.set(name, callback) },
+    location: { protocol: "https:", origin: "https://example.test", href: "https://example.test/page" },
+    require(name) {
+      assert.equal(name, "electron");
+      return {
+        ipcRenderer: {
+          send: (channel, payload) => sent.push({ channel, payload }),
+          sendSync: () => ({ enabled: false }),
+          on() {},
+        },
+      };
+    },
+  });
+  for (const [button, expectedDirection] of [[3, "back"], [4, "forward"]]) {
+    const startCount = sent.length;
+    for (const type of ["mousedown", "mouseup", "auxclick"]) {
+      let prevented = false, stopped = false;
+      winListeners.get(type)({
+        type,
+        button,
+        isTrusted: true,
+        preventDefault() { prevented = true; },
+        stopImmediatePropagation() { stopped = true; },
+      });
+      assert.equal(prevented, true, `${type} button ${button}`);
+      assert.equal(stopped, true, `${type} button ${button}`);
+    }
+    const emitted = sent.slice(startCount);
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].channel, "minicode:browserNav:mouseNavigation");
+    assert.equal(emitted[0].payload.direction, expectedDirection);
+  }
+});

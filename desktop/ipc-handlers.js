@@ -244,10 +244,20 @@ async function searchAbsoluteWorkspacePath(workspaceRoot, rawQuery, searchKind) 
   };
 }
 
-function runWorkerTask(workerFilename, workerData, timeoutMs = 5_000) {
-  const workerPath = typeof __dirname === "string"
+function resolveWorkerScriptPath(workerFilename) {
+  const basePath = typeof __dirname === "string"
     ? path.join(__dirname, workerFilename)
     : require.resolve(`./${workerFilename}`);
+  const asarSegment = `${path.sep}app.asar${path.sep}`;
+  if (basePath.includes(asarSegment)) {
+    const unpackedPath = basePath.replace(asarSegment, `${path.sep}app.asar.unpacked${path.sep}`);
+    if (fs.existsSync(unpackedPath)) return unpackedPath;
+  }
+  return basePath;
+}
+
+function runWorkerTask(workerFilename, workerData, timeoutMs = 5_000) {
+  const workerPath = resolveWorkerScriptPath(workerFilename);
   return new Promise((resolve, reject) => {
     let settled = false;
     const worker = new Worker(workerPath, { workerData });
@@ -417,6 +427,47 @@ function registerIpcHandlers() {
     return handler(event, ...args);
   };
 
+  const resolveFallbackValue = (fallbackValue) =>
+    typeof fallbackValue === "function" ? fallbackValue() : fallbackValue;
+
+  const withMainSyncSender = (channel, fallbackValue, handler) => (event, ...args) => {
+    try {
+      assertMainSender(event, channel);
+      assertIpcCapability(channel, { logger: appendDesktopLog });
+      const record = getWindowRecord(getWin(event));
+      if (record?.remoteHostId) {
+        const remote = ctx.getRemoteDesktop?.();
+        if (remote?.invokes?.(channel)) {
+          event.returnValue = resolveFallbackValue(fallbackValue);
+          return;
+        }
+      }
+      handler(event, ...args);
+      if (event && typeof event === "object" && !Object.prototype.hasOwnProperty.call(event, "returnValue")) {
+        event.returnValue = resolveFallbackValue(fallbackValue);
+      }
+    } catch (error) {
+      if (typeof appendDesktopLog === "function") {
+        appendDesktopLog(`[desktop] sync IPC ${channel} rejected/failed: ${error?.message || error}`);
+      }
+      if (event && typeof event === "object") {
+        event.returnValue = resolveFallbackValue(fallbackValue);
+      }
+    }
+  };
+
+  const withMainEventSender = (channel, handler) => (event, ...args) => {
+    try {
+      assertMainSender(event, channel);
+      assertIpcCapability(channel, { logger: appendDesktopLog });
+      handler(event, ...args);
+    } catch (error) {
+      if (typeof appendDesktopLog === "function") {
+        appendDesktopLog(`[desktop] IPC event ${channel} rejected/failed: ${error?.message || error}`);
+      }
+    }
+  };
+
   const withStartupSender = (channel, handler) => (event, ...args) => {
     assertStartupSender(event, channel);
     assertIpcCapability(channel, { logger: appendDesktopLog });
@@ -429,12 +480,29 @@ function registerIpcHandlers() {
     assertIpcCapability(channel, { logger: appendDesktopLog });
     return handler(event, ...args);
   };
+  const withMiniSyncSender = (channel, fallbackValue, handler) => (event, ...args) => {
+    try {
+      assertWindowSender(event, getMiniWin(event), channel);
+      assertIpcCapability(channel, { logger: appendDesktopLog });
+      handler(event, ...args);
+      if (event && typeof event === "object" && !Object.prototype.hasOwnProperty.call(event, "returnValue")) {
+        event.returnValue = resolveFallbackValue(fallbackValue);
+      }
+    } catch (error) {
+      if (typeof appendDesktopLog === "function") {
+        appendDesktopLog(`[desktop] sync IPC ${channel} rejected/failed: ${error?.message || error}`);
+      }
+      if (event && typeof event === "object") {
+        event.returnValue = resolveFallbackValue(fallbackValue);
+      }
+    }
+  };
   ipcMain.handle("minicode:quickChat:open", withMainSender("minicode:quickChat:open", () => ctx.miniQuickChat.open()));
-  ipcMain.on("minicode:miniQuickChat:runtime", withMiniSender("minicode:miniQuickChat:runtime", event => {
+  ipcMain.on("minicode:miniQuickChat:runtime", withMiniSyncSender("minicode:miniQuickChat:runtime", null, event => {
     event.returnValue = ctx.getRuntimeConfig(getMiniWin(event));
   }));
   ipcMain.handle("minicode:miniQuickChat:preferences", withMiniSender("minicode:miniQuickChat:preferences", () => ctx.desktopPreferences.getPreferences()));
-  ipcMain.on("minicode:miniQuickChat:unload:capture", withMiniSender("minicode:miniQuickChat:unload:capture", event => {
+  ipcMain.on("minicode:miniQuickChat:unload:capture", withMiniSyncSender("minicode:miniQuickChat:unload:capture", null, event => {
     event.returnValue = ctx.captureUnloadIntent(getMiniWin(event));
   }));
   ipcMain.handle("minicode:miniQuickChat:unload:resume", withMiniSender("minicode:miniQuickChat:unload:resume", (event, id) => ctx.resumeUnload(getMiniWin(event), id)));
@@ -494,13 +562,13 @@ function registerIpcHandlers() {
     return ctx.completePetAction(owner, result);
   }));
 
-  ipcMain.on("minicode:runtime:get", withMainSender("minicode:runtime:get", (event) => {
+  ipcMain.on("minicode:runtime:get", withMainSyncSender("minicode:runtime:get", null, (event) => {
     const win = getWin(event);
     const record = getWindowRecord(win);
     event.returnValue = { ...ctx.getRuntimeConfig(win), initialNavigation: record.initialNavigation };
   }));
 
-  ipcMain.on("minicode:window:initialNavigation:consume", withMainSender("minicode:window:initialNavigation:consume", event => {
+  ipcMain.on("minicode:window:initialNavigation:consume", withMainSyncSender("minicode:window:initialNavigation:consume", false, event => {
     getWindowRecord(getWin(event)).initialNavigation = null;
     event.returnValue = true;
   }));
@@ -611,7 +679,7 @@ function registerIpcHandlers() {
     }));
   }
 
-  ipcMain.on("minicode:window:unload:capture", withMainSender("minicode:window:unload:capture", (event) => {
+  ipcMain.on("minicode:window:unload:capture", withMainSyncSender("minicode:window:unload:capture", null, (event) => {
     event.returnValue = ctx.captureUnloadIntent(getWin(event));
   }));
   ipcMain.handle("minicode:window:unload:resume", withMainSender("minicode:window:unload:resume", (event, intentId) => {
@@ -648,14 +716,14 @@ function registerIpcHandlers() {
     const families = await systemFonts.listFontFamilies();
     return Array.isArray(families) ? families.map(item => item.family) : [];
   }));
-  ipcMain.on("minicode:network:online", withMainSender("minicode:network:online", () => {
+  ipcMain.on("minicode:network:online", withMainEventSender("minicode:network:online", () => {
     ctx.getRemoteDesktop?.()?.onNetworkOnline?.();
   }));
   ipcMain.handle("minicode:power:setDisplaySleepBlock", withMainSender("minicode:power:setDisplaySleepBlock", (event, active) => {
     ctx.taskPresence?.setDisplaySleepBlock?.(event.sender, Boolean(active));
     return ctx.taskPresence?.getPowerSaveMode?.() ?? null;
   }));
-  ipcMain.on("minicode:sidebar:bootstrap", withMainSender("minicode:sidebar:bootstrap", (event) => {
+  ipcMain.on("minicode:sidebar:bootstrap", withMainSyncSender("minicode:sidebar:bootstrap", () => ({ hosts: [], threads: [] }), (event) => {
     event.returnValue = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
   }));
   ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", (event, payload) => {
@@ -763,7 +831,7 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:taskPresence:clear", withMainSender("minicode:taskPresence:clear", event => ctx.taskPresence.releaseOwner(event.sender.id)));
   ipcMain.handle("minicode:preferences:getTargets", withMainSender("minicode:preferences:getTargets", () => preferenceTargets()));
-  ipcMain.on("minicode:preferences:initializeSidebarWidth", withMainSender("minicode:preferences:initializeSidebarWidth", (event, legacyWidth) => {
+  ipcMain.on("minicode:preferences:initializeSidebarWidth", withMainSyncSender("minicode:preferences:initializeSidebarWidth", null, (event, legacyWidth) => {
     const result = ctx.desktopPreferences.initializeSidebarWidth(legacyWidth);
     if (result.error) appendDesktopLog(`[desktop] Sidebar width migration failed: ${result.error}`);
     event.returnValue = result;
@@ -867,8 +935,12 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:browser:history", withMainSender("minicode:browser:history", (_event, query) => ctx.browserHistory.search(query)));
   ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => ctx.browserHistory.remove(ids)));
+  ipcMain.handle("minicode:browser:bookmarks", withMainSender("minicode:browser:bookmarks", (_event, query) => ctx.browserBookmarks?.list?.(query) ?? []));
+  ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => ctx.browserBookmarks?.add?.(item) ?? null));
+  ipcMain.handle("minicode:browser:removeBookmarks", withMainSender("minicode:browser:removeBookmarks", (_event, ids) => ctx.browserBookmarks?.remove?.(ids) ?? false));
   ipcMain.handle("minicode:browserProfileImport:list", withMainSender("minicode:browserProfileImport:list", () => ctx.browserProfileImport.listImportableBrowserProfiles()));
   ipcMain.handle("minicode:browserProfileImport:import", withMainSender("minicode:browserProfileImport:import", (_event, request) => ctx.browserProfileImport.importBrowserProfile(request)));
+  ipcMain.handle("minicode:browserProfileImport:isAllowed", withMainSender("minicode:browserProfileImport:isAllowed", () => ctx.browserProfileImport?.isImportAllowed?.() ?? true));
   for (const method of ["listPasswords", "getPassword", "savePassword", "removePassword", "undoRemovePassword", "listContacts", "saveContact", "removeContact", "setAutofillSettings"]) {
     const channel = `minicode:browserPersonalData:${method}`;
     ipcMain.handle(channel, withMainSender(channel, (_event, request) => ctx.browserPersonalData[method](request)));
@@ -877,28 +949,67 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:getSitePolicy", withMainSender("minicode:embeddedBrowser:getSitePolicy", () => ctx.embeddedBrowserManager.getSitePolicy()));
   ipcMain.handle("minicode:embeddedBrowser:setSitePolicy", withMainSender("minicode:embeddedBrowser:setSitePolicy", (_event, request) => ctx.embeddedBrowserManager.setSitePolicy(request)));
   ipcMain.handle("minicode:embeddedBrowser:removeSiteDevice", withMainSender("minicode:embeddedBrowser:removeSiteDevice", (_event, request) => ctx.embeddedBrowserManager.removeSiteDevice(request)));
-  ipcMain.on("minicode:browserPassword:submitted", (event, request) => { void ctx.embeddedBrowserManager.handlePasswordSubmission(event, request); });
-  ipcMain.on("minicode:browserLink:click", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.handleLinkClick(event, request); });
-  ipcMain.on("minicode:browserNav:mouseNavigation", (event, request) => { ctx.embeddedBrowserManager.handleMouseNavigation?.(event, request); });
-  ipcMain.on("minicode:browserImageDrag:started", (event, request) => { ctx.embeddedBrowserManager.handleImageDragStarted?.(event, request); });
-  ipcMain.on("minicode:browserImageDrag:ended", (event, request) => { ctx.embeddedBrowserManager.handleImageDragEnded?.(event, request); });
+  ipcMain.on("minicode:browserPassword:submitted", (event, request) => {
+    try { void ctx.embeddedBrowserManager?.handlePasswordSubmission?.(event, request); } catch {}
+  });
+  ipcMain.on("minicode:browserLink:click", (event, request) => {
+    try { event.returnValue = Boolean(ctx.embeddedBrowserManager?.handleLinkClick?.(event, request)); }
+    catch { event.returnValue = false; }
+  });
+  ipcMain.on("minicode:browserNav:mouseNavigation", (event, request) => {
+    try { ctx.embeddedBrowserManager?.handleMouseNavigation?.(event, request); } catch {}
+  });
+  ipcMain.on("minicode:browserImageDrag:started", (event, request) => {
+    try { ctx.embeddedBrowserManager?.handleImageDragStarted?.(event, request); } catch {}
+  });
+  ipcMain.on("minicode:browserImageDrag:ended", (event, request) => {
+    try { ctx.embeddedBrowserManager?.handleImageDragEnded?.(event, request); } catch {}
+  });
   if (typeof ipcMain.removeAllListeners === "function") {
     ipcMain.removeAllListeners("minicode:browserAnnotation:getPolicy");
     ipcMain.removeAllListeners("minicode:browserWebMcp:getPolicy");
   }
-  ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.getAnnotationPolicy?.(event, request) ?? { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true }; });
-  ipcMain.on("minicode:browserAnnotation:event", (event, request) => { ctx.embeddedBrowserManager.handleAnnotationEvent?.(event, request); });
-  ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => { event.returnValue = ctx.embeddedBrowserManager.getWebMcpPolicy?.(event, request) ?? { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } }; });
+  ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => {
+    try {
+      event.returnValue = ctx.embeddedBrowserManager?.getAnnotationPolicy?.(event, request)
+        ?? { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true };
+    } catch {
+      event.returnValue = { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true };
+    }
+  });
+  ipcMain.on("minicode:browserAnnotation:event", (event, request) => {
+    try { ctx.embeddedBrowserManager?.handleAnnotationEvent?.(event, request); } catch {}
+  });
+  ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => {
+    try {
+      event.returnValue = ctx.embeddedBrowserManager?.getWebMcpPolicy?.(event, request)
+        ?? { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } };
+    } catch {
+      event.returnValue = { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } };
+    }
+  });
   ipcMain.handle("minicode:embeddedBrowser:removeSitePermissions", withMainSender("minicode:embeddedBrowser:removeSitePermissions", (_event, request) => ctx.embeddedBrowserManager.removeSitePermissions(request)));
-  ipcMain.handle("minicode:mcpApp:prepare", withMainSender("minicode:mcpApp:prepare", (event, frameUrl) => {
-    return ctx.getMcpAppSandbox().prepare(event.sender.id, frameUrl, ctx.getRuntimeConfig(getWin(event)).apiBaseUrl);
+  ipcMain.handle("minicode:mcpApp:prepare", withMainSender("minicode:mcpApp:prepare", (event, frameUrl, options) => {
+    const apiBaseUrl = ctx.getRuntimeConfig(getWin(event)).apiBaseUrl;
+    return options === undefined
+      ? ctx.getMcpAppSandbox().prepare(event.sender.id, frameUrl, apiBaseUrl)
+      : ctx.getMcpAppSandbox().prepare(event.sender.id, frameUrl, apiBaseUrl, options);
   }));
   ipcMain.handle("minicode:mcpApp:release", withMainSender("minicode:mcpApp:release", (event, id) => ctx.getMcpAppSandbox().release(event.sender.id, id)));
   ipcMain.handle("minicode:mcpApp:clearData", withMainSender("minicode:mcpApp:clearData", () => ctx.getMcpAppSandbox().clearData()));
+  ipcMain.handle("minicode:mcpApp:setPermissionDeclarations", withMainSender("minicode:mcpApp:setPermissionDeclarations", (event, id, declarations) => {
+    return ctx.getMcpAppSandbox().setPermissionDeclarations?.(event.sender.id, id, declarations) ?? false;
+  }));
+  ipcMain.handle("minicode:mcpApp:getDiagnostics", withMainSender("minicode:mcpApp:getDiagnostics", (event, id) => {
+    return ctx.getMcpAppSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
+  }));
   ipcMain.handle("minicode:visualization:registration", withMainSender("minicode:visualization:registration", () => ctx.getVisualizationSandbox().registration()));
   ipcMain.handle("minicode:visualization:prepare", withMainSender("minicode:visualization:prepare", (event, request) => ctx.getVisualizationSandbox().prepare(event.sender.id, request)));
   ipcMain.handle("minicode:visualization:release", withMainSender("minicode:visualization:release", (event, id) => ctx.getVisualizationSandbox().release(event.sender.id, id)));
   ipcMain.handle("minicode:visualization:consume-user-gesture", withMainSender("minicode:visualization:consume-user-gesture", (event, request) => ctx.getVisualizationSandbox().consumeUserGesture(event.sender.id, request)));
+  ipcMain.handle("minicode:visualization:getDiagnostics", withMainSender("minicode:visualization:getDiagnostics", (event, id) => {
+    return ctx.getVisualizationSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
+  }));
   ipcMain.handle("minicode:embeddedBrowser:getBrowsingDataSummary", withMainSender("minicode:embeddedBrowser:getBrowsingDataSummary", (_event, timeRange) => ctx.embeddedBrowserManager.getBrowsingDataSummary(timeRange)));
   ipcMain.handle("minicode:embeddedBrowser:clearBrowsingData", withMainSender("minicode:embeddedBrowser:clearBrowsingData", (_event, request) => ctx.embeddedBrowserManager.clearBrowsingData(request)));
   ipcMain.handle("minicode:embeddedBrowser:capture", withMainSender("minicode:embeddedBrowser:capture", (event, payload) => ctx.embeddedBrowserManager.capture(browserPayload(event, payload))));
@@ -1411,62 +1522,124 @@ function registerIpcHandlers() {
     }
   }));
 
-  ipcMain.on("minicode:fs:startDrag", withMainSender("minicode:fs:startDrag", (event, payload) => {
+  const linkDragTempDirs = [];
+  const MAX_LINK_DRAG_TEMP_DIRS = 16;
+
+  function escapeXmlText(value) {
+    return String(value || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
+  function sanitizeLinkDragFilename(rawTitle, fallbackHost) {
+    const base = String(rawTitle || "")
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^\.+|\.+$/g, "")
+      .slice(0, 80);
+    const candidate = base || String(fallbackHost || "link").replace(/[^A-Za-z0-9._-]/g, "_") || "link";
+    if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(candidate)) {
+      return `link-${candidate}`;
+    }
+    return candidate;
+  }
+
+  function createTemporaryLinkDragFile(parsedUrl, title) {
+    const href = parsedUrl.href;
+    if (/[\r\n\0]/.test(href)) {
+      throw new Error("Invalid URL characters for link drag");
+    }
+    const baseDir = path.join(os.tmpdir(), "minicode-link-drag");
+    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    const dragDir = fs.mkdtempSync(path.join(baseDir, "drag-"));
+    const safeName = sanitizeLinkDragFilename(title, parsedUrl.hostname);
+    let filePath;
+    let content;
+    if (process.platform === "darwin") {
+      filePath = path.join(dragDir, `${safeName}.webloc`);
+      content = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+        '<plist version="1.0">',
+        "<dict>",
+        "  <key>URL</key>",
+        `  <string>${escapeXmlText(href)}</string>`,
+        "</dict>",
+        "</plist>",
+        "",
+      ].join("\n");
+    } else if (process.platform === "win32") {
+      filePath = path.join(dragDir, `${safeName}.url`);
+      content = `[InternetShortcut]\r\nURL=${href}\r\n`;
+    } else {
+      filePath = path.join(dragDir, `${safeName}.desktop`);
+      const safeDesktopTitle = safeName.replace(/[\r\n]/g, " ");
+      content = `[Desktop Entry]\nType=Link\nName=${safeDesktopTitle}\nURL=${href}\n`;
+    }
+    fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
+    linkDragTempDirs.push(dragDir);
+    while (linkDragTempDirs.length > MAX_LINK_DRAG_TEMP_DIRS) {
+      const oldest = linkDragTempDirs.shift();
+      if (oldest) void fs.promises.rm(oldest, { recursive: true, force: true }).catch(() => {});
+    }
+    const cleanupTimer = setTimeout(() => {
+      const idx = linkDragTempDirs.indexOf(dragDir);
+      if (idx >= 0) linkDragTempDirs.splice(idx, 1);
+      void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+    }, 5 * 60_000);
+    cleanupTimer.unref?.();
+    return { dragDir, filePath };
+  }
+
+  ipcMain.on("minicode:fs:startDrag", withMainSyncSender("minicode:fs:startDrag", false, (event, payload) => {
+    const resolvedPath = resolveLocalDraggableFile(event, payload);
+    if (!resolvedPath || typeof event.sender?.startDrag !== "function") {
+      event.returnValue = false;
+      return;
+    }
+    let icon = dragIconCache.get(resolvedPath);
+    if (!icon) {
+      void warmDragIcon(resolvedPath);
+      icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    }
+    event.sender.startDrag({ file: resolvedPath, icon });
+    event.returnValue = true;
+  }));
+
+  ipcMain.on("minicode:fs:startLinkDrag", withMainSyncSender("minicode:fs:startLinkDrag", false, (event, payload) => {
+    const rawUrl = typeof payload?.url === "string" ? payload.url.trim() : "";
+    if (!rawUrl || typeof event.sender?.startDrag !== "function") {
+      event.returnValue = false;
+      return;
+    }
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      event.returnValue = false;
+      return;
+    }
+    const title = typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : parsed.hostname || parsed.href;
+    const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    const { dragDir, filePath } = createTemporaryLinkDragFile(parsed, title);
     try {
-      const resolvedPath = resolveLocalDraggableFile(event, payload);
-      if (!resolvedPath) {
-        event.returnValue = false;
-        return;
-      }
-      let icon = dragIconCache.get(resolvedPath);
-      if (!icon) {
-        void warmDragIcon(resolvedPath);
-        icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
-      }
-      event.sender.startDrag({ file: resolvedPath, icon });
+      event.sender.startDrag({ file: filePath, icon });
       event.returnValue = true;
     } catch (error) {
-      ctx.appendDesktopLog?.(`[desktop] fs:startDrag failed: ${error?.message || error}`);
-      event.returnValue = false;
+      void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+      throw error;
     }
   }));
 
-  ipcMain.on("minicode:fs:startLinkDrag", withMainSender("minicode:fs:startLinkDrag", (event, payload) => {
-    try {
-      const rawUrl = typeof payload?.url === "string" ? payload.url.trim() : "";
-      if (!rawUrl) {
-        event.returnValue = false;
-        return;
-      }
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        event.returnValue = false;
-        return;
-      }
-      const title = typeof payload?.title === "string" ? payload.title.trim() : parsed.href;
-      const html = typeof payload?.html === "string" ? payload.html : "";
-      const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
-      const dragOptions = { file: "", icon, url: parsed.href, title };
-      if (html) dragOptions.html = html;
-      event.sender.startDrag(dragOptions);
-      event.returnValue = true;
-    } catch (error) {
-      ctx.appendDesktopLog?.(`[desktop] fs:startLinkDrag failed: ${error?.message || error}`);
-      event.returnValue = false;
-    }
-  }));
-
-  ipcMain.on("minicode:fs:readDraggedImage", withMainSender("minicode:fs:readDraggedImage", (event, rawUrl) => {
-    try {
-      if (typeof rawUrl !== "string" || !rawUrl.trim()) {
-        event.returnValue = null;
-        return;
-      }
-      const image = ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
-      event.returnValue = image;
-    } catch {
+  ipcMain.on("minicode:fs:readDraggedImage", withMainSyncSender("minicode:fs:readDraggedImage", null, (event, rawUrl) => {
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) {
       event.returnValue = null;
+      return;
     }
+    const image = ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
+    event.returnValue = image;
   }));
 
   ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath) => {

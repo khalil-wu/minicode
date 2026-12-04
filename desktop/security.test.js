@@ -39,8 +39,8 @@ test("runtime bootstrap accepts the owned main frame before URL commit and rejec
     { sender: webContents, senderFrame: { url: "" } },
     { sender: { mainFrame }, senderFrame: mainFrame },
   ]) {
-    assert.throws(() => bootstrap(foreign), { code: "ERR_UNTRUSTED_IPC_SENDER" });
-    assert.equal(foreign.returnValue, undefined);
+    assert.doesNotThrow(() => bootstrap(foreign));
+    assert.equal(foreign.returnValue, null);
   }
   const consumed = { sender: webContents, senderFrame: mainFrame };
   listeners.get("minicode:window:initialNavigation:consume")(consumed);
@@ -50,7 +50,96 @@ test("runtime bootstrap accepts the owned main frame before URL commit and rejec
   assert.deepEqual({ ...event.returnValue }, { ...runtime, initialNavigation: null });
   assert.equal(Object.hasOwn(runtime, "initialNavigation"), false);
   win.isDestroyed = () => true;
-  assert.throws(() => bootstrap(event), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const destroyedEvent = { sender: webContents, senderFrame: mainFrame };
+  assert.doesNotThrow(() => bootstrap(destroyedEvent));
+  assert.equal(destroyedEvent.returnValue, null);
+});
+
+test("sync IPC channels always assign fallback returnValue on untrusted sender or error and startLinkDrag uses a real temp link file", (t) => {
+  const listeners = new Map();
+  const dragCalls = [];
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-sync-ipc-"));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const sampleFile = path.join(tempRoot, "note.txt");
+  fs.writeFileSync(sampleFile, "hello", "utf8");
+  security.init({ initialRoots: [tempRoot] });
+
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          ipcMain: { on(channel, handler) { listeners.set(channel, handler); }, handle() {} },
+          nativeImage: { createFromDataURL: (url) => ({ dataUrl: url, isEmpty: () => false }) },
+          app: { getPath: () => tempRoot },
+        };
+      }
+      if (name === "./security") return security;
+      return require(name);
+    },
+  });
+  const mainFrame = { url: "file:///minicode/index.html" };
+  const webContents = {
+    id: 42,
+    mainFrame,
+    getURL: () => mainFrame.url,
+    startDrag: (options) => { dragCalls.push(options); },
+  };
+  const win = { webContents, isDestroyed: () => false };
+  moduleBox.exports.init({
+    getWindowForSender: (sender) => (sender === webContents ? win : null),
+    getWindowRecord: () => ({ windowInstanceId: "sync-test-window" }),
+    getRuntimeConfig: () => ({ apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000" }),
+    captureUnloadIntent: () => { throw new Error("boom"); },
+    threadCatalogStore: { getInitialSidebarBootstrap: () => ({ hosts: ["local"], threads: [] }) },
+    embeddedBrowserManager: { readDraggedImageForOwner: () => { throw new Error("boom"); } },
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  const foreignCases = [
+    ["minicode:runtime:get", [], null],
+    ["minicode:window:initialNavigation:consume", [], false],
+    ["minicode:window:unload:capture", [], null],
+    ["minicode:sidebar:bootstrap", [], { hosts: [], threads: [] }],
+    ["minicode:preferences:initializeSidebarWidth", [320], null],
+    ["minicode:fs:startDrag", [{ path: sampleFile }], false],
+    ["minicode:fs:startLinkDrag", [{ url: "https://example.com", title: "Example" }], false],
+    ["minicode:fs:readDraggedImage", ["https://example.com/a.png"], null],
+  ];
+  for (const [channel, args, expected] of foreignCases) {
+    const foreignEvent = { sender: webContents, senderFrame: {} };
+    assert.doesNotThrow(() => listeners.get(channel)(foreignEvent, ...args), channel);
+    assert.deepEqual(JSON.parse(JSON.stringify(foreignEvent.returnValue)), expected, channel);
+  }
+
+  // Handler throwing inside trusted sender also populates fallback without throwing
+  const errUnload = { sender: webContents, senderFrame: mainFrame };
+  assert.doesNotThrow(() => listeners.get("minicode:window:unload:capture")(errUnload));
+  assert.equal(errUnload.returnValue, null);
+
+  const errImg = { sender: webContents, senderFrame: mainFrame };
+  assert.doesNotThrow(() => listeners.get("minicode:fs:readDraggedImage")(errImg, "https://example.com/a.png"));
+  assert.equal(errImg.returnValue, null);
+
+  // startLinkDrag writes a real temp .webloc/.url/.desktop file instead of passing file: ""
+  const linkEvent = { sender: webContents, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(linkEvent, { url: "https://example.com/docs?a=1&b=2", title: "Example Docs" });
+  assert.equal(linkEvent.returnValue, true);
+  assert.equal(dragCalls.length, 1);
+  assert.ok(typeof dragCalls[0].file === "string" && dragCalls[0].file.length > 0);
+  assert.equal(fs.existsSync(dragCalls[0].file), true);
+  assert.equal(fs.readFileSync(dragCalls[0].file, "utf8").includes("https://example.com/docs?a=1"), true);
+  const expectedExt = process.platform === "darwin" ? ".webloc" : process.platform === "win32" ? ".url" : ".desktop";
+  assert.equal(path.extname(dragCalls[0].file), expectedExt);
+  fs.rmSync(path.dirname(dragCalls[0].file), { recursive: true, force: true });
+});
+
+test("desktop package build.files covers the entire runtime module closure", () => {
+  const { verifyPackagedRuntimeClosure } = require("./scripts/verify-release-before-pack");
+  const result = verifyPackagedRuntimeClosure(__dirname);
+  assert.equal(result.missing.length, 0);
+  assert.ok(result.totalChecked >= 70);
 });
 
 test("sandboxed renderer preload only imports Electron's supported bridge", () => {

@@ -169,6 +169,82 @@ test("desktop live edits preserve a renamed owner, replace a changed transport a
   assert.equal(remote.hosts.saved.releasedWindows.length, 1);
 });
 
+test("same-host reattach updates runtime in-place without reload and ssh auth pause keeps status disconnected with metadata", async t => {
+  const { remote, broadcasts, record, reloads } = desktopFixture(t);
+  await remote.save({ id: "live", kind: "ssh", displayName: "Reattach Host", sshHost: "reattach.example" });
+  let nextPort = 9001;
+  remote.hosts.connect = async id => {
+    const connection = remote.hosts.catalog.find(item => item.id === id);
+    const host = ownedHost(connection, "old-generation");
+    host.backendPort = nextPort++;
+    remote.hosts.hosts.set(id, host);
+    return host;
+  };
+  const beforeReloads = reloads();
+  await remote.connectHost("live", { isReconnect: true });
+  assert.equal(reloads(), beforeReloads, "same-host reattach must not call reloadWindow");
+  const runtimeChangedMsg = broadcasts.find(([channel]) => channel === "minicode:runtime:changed");
+  assert.ok(runtimeChangedMsg, "same-host reattach sends minicode:runtime:changed");
+  assert.equal(runtimeChangedMsg[1].reattach, true);
+  assert.equal(runtimeChangedMsg[1].revision, 2);
+
+  // Verify preload.js handles reattach without window.location.reload() and dispatches minicode:runtime-updated
+  const ipc = new EventEmitter();
+  ipc.sendSync = () => ({ revision: 1, apiBaseUrl: "http://127.0.0.1:9000", wsBaseUrl: "ws://127.0.0.1:9000", runtimeToken: "t0" });
+  ipc.invoke = async () => null;
+  let preloadReloads = 0;
+  const windowEvents = [];
+  let exposed;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({ ipcRenderer: ipc, contextBridge: { exposeInMainWorld(_k, v) { exposed = v; } } }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
+    window: {
+      location: { reload() { preloadReloads += 1; } },
+      dispatchEvent(evt) { windowEvents.push(evt); },
+    },
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    console,
+  });
+  const callbackUpdates = [];
+  const off = exposed.desktop.onRuntimeUpdated(detail => callbackUpdates.push(detail));
+  ipc.emit("minicode:runtime:changed", {}, runtimeChangedMsg[1]);
+  assert.equal(preloadReloads, 0, "reattach must NOT reload the window");
+  assert.equal(windowEvents.length, 1);
+  assert.equal(windowEvents[0].type, "minicode:runtime-updated");
+  assert.equal(windowEvents[0].detail.apiBaseUrl, runtimeChangedMsg[1].apiBaseUrl);
+  assert.equal(callbackUpdates.length, 1);
+  assert.equal(exposed.desktop.getRuntimeConfig().revision, 2);
+  assert.equal(exposed.desktop.getRuntimeConfig().apiBaseUrl, runtimeChangedMsg[1].apiBaseUrl);
+  // Explicit forceReload or non-reattach revision bump still triggers reload
+  ipc.emit("minicode:runtime:changed", {}, { revision: 3, apiBaseUrl: "http://127.0.0.1:9999" });
+  assert.equal(preloadReloads, 1);
+  off();
+
+  // Verify SSH authentication pause keeps status: "disconnected" while exposing disconnectReason/authPaused/error
+  const pausedProfile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-ssh-auth-pause-"));
+  t.after(() => fs.rmSync(pausedProfile, { recursive: true, force: true }));
+  const pausedBroadcasts = [];
+  const pausedRemote = new RemoteDesktop({
+    userData: pausedProfile,
+    log() {},
+    windowManager: { getMainWindows: () => [{ webContents: { send: (...args) => pausedBroadcasts.push(args) } }], getWindowRecord: () => ({ remoteHostId: null }) },
+    browserBridge: { registerRemoteHost() {}, unregisterRemoteHost() {} },
+  });
+  await pausedRemote.save({ id: "auth-fail", kind: "ssh", displayName: "Auth Fail Host", sshHost: "auth.example" });
+  pausedRemote.hosts.connect = async () => { throw new Error("Permission denied (publickey)."); };
+  await assert.rejects(pausedRemote.connect("auth-fail"), /Permission denied/);
+  const lastConnections = pausedBroadcasts.filter(([ch]) => ch === "minicode:connections:changed").at(-1)[1];
+  const entry = lastConnections.find(c => c.id === "auth-fail");
+  assert.equal(entry.status, "disconnected");
+  assert.equal(entry.disconnectReason, "ssh_authentication_paused");
+  assert.equal(entry.authPaused, true);
+  assert.match(entry.error, /Permission denied/);
+  // Must remain removable because status is "disconnected"
+  await pausedRemote.remove("auth-fail");
+  assert.equal((await pausedRemote.list()).length, 0);
+});
+
 async function releaseHttpFixture(t) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-release-disconnect-"));
   const connection = { id: "release-owner", kind: "ssh", displayName: "Release owner", sshHost: "owned.example" };

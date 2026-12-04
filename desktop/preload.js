@@ -41,11 +41,40 @@ const runtimeToken =
   mainRuntimeConfig?.runtimeToken ||
   process.env.MINICODE_RUNTIME_TOKEN ||
   "";
-const runtimeRevision = Number(mainRuntimeConfig?.revision) || 0;
+let runtimeRevision = Number(mainRuntimeConfig?.revision) || 0;
+const currentRuntimeSnapshot = {
+  revision: runtimeRevision,
+  apiBaseUrl,
+  wsBaseUrl,
+  runtimeToken,
+  remoteHost: mainRuntimeConfig?.remoteHost,
+  windowOwnerId: mainRuntimeConfig?.windowOwnerId || readRuntimeArgument("--minicode-window-owner-id="),
+  windowInstanceId: mainRuntimeConfig?.windowInstanceId || readRuntimeArgument("--minicode-window-instance-id="),
+  windowBindingToken: mainRuntimeConfig?.windowBindingToken || "",
+};
+const runtimeUpdatedListeners = new Set();
 const updateActivityRendererInstanceId = globalThis.crypto?.randomUUID?.()
   || `renderer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let updateActivityRevision = 0;
-let lastDeliveredDeepLinkId = null;
+const deliveredDeepLinkIds = new Set();
+const MAX_DELIVERED_DEEP_LINK_IDS = 128;
+
+function rememberDeliveredDeepLinkId(id) {
+  if (!id) return;
+  deliveredDeepLinkIds.add(id);
+  if (deliveredDeepLinkIds.size > MAX_DELIVERED_DEEP_LINK_IDS) {
+    const oldest = deliveredDeepLinkIds.values().next().value;
+    if (oldest !== undefined) deliveredDeepLinkIds.delete(oldest);
+  }
+}
+
+function dispatchWindowCustomEvent(type, detail) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  const event = typeof CustomEvent === "function"
+    ? new CustomEvent(type, { detail })
+    : Object.assign(typeof Event === "function" ? new Event(type) : { type }, { detail });
+  window.dispatchEvent(event);
+}
 
 async function connectionCommand(action, ...args) {
   const result = await ipcRenderer.invoke(`minicode:connections:${action}`, ...args);
@@ -142,15 +171,30 @@ const runtimeConfig = {
       },
     },
     mcpAppSandbox: {
-      prepare: frameUrl => ipcRenderer.invoke("minicode:mcpApp:prepare", frameUrl),
+      prepare: (frameUrl, options) => options === undefined
+        ? ipcRenderer.invoke("minicode:mcpApp:prepare", frameUrl)
+        : ipcRenderer.invoke("minicode:mcpApp:prepare", frameUrl, options),
       release: id => ipcRenderer.invoke("minicode:mcpApp:release", id),
       clearData: () => ipcRenderer.invoke("minicode:mcpApp:clearData"),
+      setPermissionDeclarations: (id, declarations) => ipcRenderer.invoke("minicode:mcpApp:setPermissionDeclarations", id, declarations),
+      getDiagnostics: id => ipcRenderer.invoke("minicode:mcpApp:getDiagnostics", id),
+      onNavigation: callback => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:sandbox:navigation", listener);
+        return () => ipcRenderer.removeListener("minicode:sandbox:navigation", listener);
+      },
+      onShortcut: callback => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:sandbox:shortcut", listener);
+        return () => ipcRenderer.removeListener("minicode:sandbox:shortcut", listener);
+      },
     },
     visualizationSandbox: {
       registration: () => ipcRenderer.invoke("minicode:visualization:registration"),
       prepare: request => ipcRenderer.invoke("minicode:visualization:prepare", request),
       release: id => ipcRenderer.invoke("minicode:visualization:release", id),
       consumeUserGesture: request => ipcRenderer.invoke("minicode:visualization:consume-user-gesture", request),
+      getDiagnostics: id => ipcRenderer.invoke("minicode:visualization:getDiagnostics", id),
     },
     browserPersonalData: {
       listPasswords: () => ipcRenderer.invoke("minicode:browserPersonalData:listPasswords"),
@@ -249,11 +293,16 @@ const runtimeConfig = {
     getNotificationPermissionStatus: () => ipcRenderer.invoke("minicode:notifications:getPermissionStatus"),
     openNotificationSettings: () => ipcRenderer.invoke("minicode:notifications:openSettings"),
     notificationPermissionsSupported: process.platform === "darwin" || process.platform === "win32",
+    getRuntimeConfig: () => ({ ...currentRuntimeSnapshot }),
+    onRuntimeUpdated: (callback) => {
+      runtimeUpdatedListeners.add(callback);
+      return () => runtimeUpdatedListeners.delete(callback);
+    },
     onDeepLink: (callback) => {
       let subscribed = true;
       const deliver = (payload) => {
-        if (!subscribed || !payload || payload.id === lastDeliveredDeepLinkId) return;
-        lastDeliveredDeepLinkId = payload.id;
+        if (!subscribed || !payload || !payload.id || deliveredDeepLinkIds.has(payload.id)) return;
+        rememberDeliveredDeepLinkId(payload.id);
         callback(payload);
       };
       const handler = (_event, payload) => deliver(payload);
@@ -376,6 +425,16 @@ const runtimeConfig = {
     },
     sandbox: {
       setup: () => ipcRenderer.invoke("minicode:sandbox:setup"),
+      onNavigation: (callback) => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:sandbox:navigation", listener);
+        return () => ipcRenderer.removeListener("minicode:sandbox:navigation", listener);
+      },
+      onShortcut: (callback) => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:sandbox:shortcut", listener);
+        return () => ipcRenderer.removeListener("minicode:sandbox:shortcut", listener);
+      },
     },
     menu: {
       popup: (key) => ipcRenderer.invoke("minicode:menu:popup", key),
@@ -385,10 +444,15 @@ const runtimeConfig = {
     browserProfileImport: {
       listImportableBrowserProfiles: () => ipcRenderer.invoke("minicode:browserProfileImport:list"),
       importBrowserProfile: (request) => ipcRenderer.invoke("minicode:browserProfileImport:import", request),
+      isImportAllowed: () => ipcRenderer.invoke("minicode:browserProfileImport:isAllowed"),
+      listBookmarks: (query) => ipcRenderer.invoke("minicode:browser:bookmarks", query),
     },
     browser: {
       history: (query) => ipcRenderer.invoke("minicode:browser:history", query),
       removeHistory: (ids) => ipcRenderer.invoke("minicode:browser:removeHistory", ids),
+      bookmarks: (query) => ipcRenderer.invoke("minicode:browser:bookmarks", query),
+      addBookmark: (item) => ipcRenderer.invoke("minicode:browser:addBookmark", item),
+      removeBookmarks: (ids) => ipcRenderer.invoke("minicode:browser:removeBookmarks", ids),
       discover: (endpoint) => ipcRenderer.invoke("minicode:browser:discover", endpoint),
       captureScreenshot: (endpoint, targetId) => ipcRenderer.invoke("minicode:browser:captureScreenshot", endpoint, targetId),
       navigate: (endpoint, targetId, url) => ipcRenderer.invoke("minicode:browser:navigate", endpoint, targetId, url),
@@ -444,6 +508,38 @@ const runtimeConfig = {
 ipcRenderer.on("minicode:runtime:changed", (_event, payload) => {
   const nextRevision = Number(payload?.revision) || 0;
   if (nextRevision <= runtimeRevision) return;
+  const isReattach = payload?.reattach === true && payload?.forceReload !== true;
+  if (isReattach) {
+    runtimeRevision = nextRevision;
+    currentRuntimeSnapshot.revision = nextRevision;
+    if (typeof payload.apiBaseUrl === "string" && payload.apiBaseUrl) {
+      currentRuntimeSnapshot.apiBaseUrl = payload.apiBaseUrl;
+    }
+    if (typeof payload.wsBaseUrl === "string" && payload.wsBaseUrl) {
+      currentRuntimeSnapshot.wsBaseUrl = payload.wsBaseUrl;
+    }
+    if (typeof payload.runtimeToken === "string") {
+      currentRuntimeSnapshot.runtimeToken = payload.runtimeToken;
+    }
+    if (payload.remoteHost && typeof payload.remoteHost === "object") {
+      currentRuntimeSnapshot.remoteHost = payload.remoteHost;
+    }
+    if (!process.contextIsolated && typeof window !== "undefined" && window.__MINICODE_RUNTIME__) {
+      Object.assign(window.__MINICODE_RUNTIME__, {
+        apiBaseUrl: currentRuntimeSnapshot.apiBaseUrl,
+        wsBaseUrl: currentRuntimeSnapshot.wsBaseUrl,
+        runtimeToken: currentRuntimeSnapshot.runtimeToken,
+        remoteHost: currentRuntimeSnapshot.remoteHost,
+      });
+    }
+    const detail = { ...currentRuntimeSnapshot, reattach: true };
+    dispatchWindowCustomEvent("minicode:runtime-updated", detail);
+    for (const listener of [...runtimeUpdatedListeners]) {
+      try { listener(detail); } catch {}
+    }
+    return;
+  }
+  runtimeRevision = nextRevision;
   window.location.reload();
 });
 
@@ -454,6 +550,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 if (process.contextIsolated) {
+  ipcRenderer.on("minicode:sandbox:navigation", (_event, detail) => dispatchWindowCustomEvent("minicode:sandbox-navigation", detail));
+  ipcRenderer.on("minicode:sandbox:shortcut", (_event, detail) => dispatchWindowCustomEvent("minicode:sandbox-shortcut", detail));
   ipcRenderer.on("minicode:menu:new-chat", () => window.dispatchEvent(new Event("new-conversation")));
   ipcRenderer.on("minicode:menu:quick-chat", () => window.dispatchEvent(new Event("quick-chat")));
   ipcRenderer.on("minicode:menu:open-folder", () => window.dispatchEvent(new Event("open-import-modal")));

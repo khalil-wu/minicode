@@ -200,9 +200,13 @@ test("IPC derives the actual secondary owner for controls, dialogs, resources an
   assert.equal(terminalCalls[0][2], instance);
   handlers.get("minicode:update:activity")(sender, { requestIds: ["foreign-request"] });
   assert.equal(activityCalls[0][0], instance);
-  assert.throws(() => handlers.get("minicode:runtime:get")({ ...sender, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const foreignRuntimeEvent = { ...sender, senderFrame: {} };
+  assert.doesNotThrow(() => handlers.get("minicode:runtime:get")(foreignRuntimeEvent));
+  assert.equal(foreignRuntimeEvent.returnValue, null);
   secondary.close();
-  assert.throws(() => handlers.get("minicode:runtime:get")(sender), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const closedRuntimeEvent = { ...sender };
+  assert.doesNotThrow(() => handlers.get("minicode:runtime:get")(closedRuntimeEvent));
+  assert.equal(closedRuntimeEvent.returnValue, null);
 });
 
 test("opening an existing conversation creates a distinct window and consumes its initial route once", async (t) => {

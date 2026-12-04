@@ -192,6 +192,154 @@ test("preload relays only the child frame and keeps host-to-app messages inside 
   assert.deepEqual(received, [["minicode:mcpApp:message", message]]);
   receive({}, message);
   assert.deepEqual(sent, [[message, "http://mcp-app-real.localhost:8799"]]);
+
+  // Mouse side buttons fire once per press (only on mouseup), preventing double triggers
+  for (const [button, direction] of [[3, "back"], [4, "forward"]]) {
+    const before = received.length;
+    for (const type of ["mousedown", "mouseup", "auxclick"]) {
+      let prevented = false, stopped = false;
+      events[type]({
+        type,
+        button,
+        isTrusted: true,
+        preventDefault() { prevented = true; },
+        stopImmediatePropagation() { stopped = true; },
+      });
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(received.slice(before))), [["minicode:mcpApp:mouseNavigation", { direction }]]);
+  }
+});
+
+test("sandbox-services enforces MCP egress gating by permissionDeclarations and allowedOrigins and bridges IPC/preload", async () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const path = require("node:path");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        protocol: { handle() {} },
+        webRequest: { onBeforeRequest(handler) { this.checkRequest = handler; } },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        async clearData() {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const ipcListeners = new Map();
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on(ch, fn) { ipcListeners.set(ch, fn); } },
+    logger() {},
+  });
+  const owner = new EventEmitter();
+  owner.id = 88;
+  owner.mainFrame = {};
+  owner.isDestroyed = () => false;
+  const ownerSent = [];
+  owner.send = (ch, payload) => ownerSent.push({ ch, payload });
+  services.attachOwner(owner);
+
+  const frameUrl = `http://mcp-app-${"c".repeat(48)}.localhost:8799/mcp-app/frame/gate_1`;
+  const mcp = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", {
+    permissionDeclarations: { "local-network": false, "loopback-network": false },
+    allowedOrigins: ["https://api.allowed.test"],
+  });
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: mcp.src, partition: mcp.partition, instanceId: 12,
+  });
+  const guest = new EventEmitter();
+  guest.id = 701;
+  guest.viewInstanceId = 12;
+  guest.session = prefs.session;
+  guest.getURL = () => "";
+  guest.setWindowOpenHandler = () => {};
+  owner.emit("did-attach-webview", {}, guest);
+
+  const check = (url, resourceType = "xhr") => {
+    let outcome;
+    prefs.session.webRequest.checkRequest({ url, resourceType, webContentsId: guest.id }, v => { outcome = v; });
+    return outcome;
+  };
+  // Same origin and allowed public origin pass; loopback/private/disallowed public are blocked
+  assert.deepEqual(check(frameUrl, "subFrame"), { cancel: false });
+  assert.deepEqual(check("https://api.allowed.test/v1/data"), { cancel: false });
+  assert.deepEqual(check("http://127.0.0.1:8799/api/secret"), { cancel: true });
+  assert.deepEqual(check("http://192.168.1.25/internal"), { cancel: true });
+  assert.deepEqual(check("https://evil.example/exfil"), { cancel: true });
+  const diags = services.mcpAppSandbox.getDiagnostics(owner.id, mcp.id);
+  assert.equal(diags.filter(d => d.type === "network-blocked").length, 3);
+
+  // Updating permission declarations dynamically unlocks authorized targets
+  assert.equal(services.mcpAppSandbox.setPermissionDeclarations(owner.id, mcp.id, {
+    "loopback-network": true,
+    "local-network": true,
+    allowedOrigins: ["https://api.allowed.test", "http://127.0.0.1:8799", "http://192.168.1.25"],
+  }), true);
+  assert.deepEqual(check("http://127.0.0.1:8799/api/ok"), { cancel: false });
+  assert.deepEqual(check("http://192.168.1.25/ok"), { cancel: false });
+  assert.deepEqual(check("https://evil.example/still-blocked"), { cancel: true });
+
+  // End-to-end IPC + preload wiring for prepare options, setPermissionDeclarations, getDiagnostics, navigation & shortcut
+  const ipcHandlersMap = new Map();
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require: name => name === "electron"
+      ? { ipcMain: { on() {}, handle(ch, fn) { ipcHandlersMap.set(ch, fn); } } }
+      : require(name),
+  });
+  const win = { webContents: owner, isDestroyed: () => false };
+  moduleBox.exports.init({
+    getWindowForSender: s => s === owner ? win : null,
+    getWindowRecord: () => ({ windowInstanceId: "sandbox-ipc-win" }),
+    getRuntimeConfig: () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" }),
+    getMcpAppSandbox: () => services.mcpAppSandbox,
+    getVisualizationSandbox: () => services.visualizations,
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  const preloadIpc = new EventEmitter();
+  const event = { sender: owner, senderFrame: owner.mainFrame };
+  preloadIpc.sendSync = () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" });
+  preloadIpc.invoke = (ch, ...args) => Promise.resolve(ipcHandlersMap.get(ch)(event, ...args));
+  const dispatchedEvents = [];
+  let exposed;
+  vm.runInNewContext(readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({ ipcRenderer: preloadIpc, contextBridge: { exposeInMainWorld(_k, v) { exposed = v; } } }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
+    window: { dispatchEvent: e => dispatchedEvents.push(e) },
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    console,
+  });
+  const prepared = await exposed.desktop.mcpAppSandbox.prepare(frameUrl, {
+    permissionDeclarations: { "local-network": true },
+    allowedOrigins: ["https://api.allowed.test"],
+  });
+  assert.equal(await exposed.desktop.mcpAppSandbox.setPermissionDeclarations(prepared.id, { "loopback-network": true }), true);
+  assert.ok(Array.isArray(await exposed.desktop.mcpAppSandbox.getDiagnostics(prepared.id)));
+
+  const navEvents = [], shortcutEvents = [];
+  const offNav = exposed.desktop.mcpAppSandbox.onNavigation(p => navEvents.push(p));
+  const offShortcut = exposed.desktop.mcpAppSandbox.onShortcut(p => shortcutEvents.push(p));
+  preloadIpc.emit("minicode:sandbox:navigation", {}, { surfaceId: prepared.id, direction: "back" });
+  preloadIpc.emit("minicode:sandbox:shortcut", {}, { surfaceId: prepared.id, key: "k", shift: false });
+  assert.equal(navEvents.length, 1);
+  assert.equal(navEvents[0].direction, "back");
+  assert.equal(shortcutEvents.length, 1);
+  assert.equal(shortcutEvents[0].key, "k");
+  assert.ok(dispatchedEvents.some(e => e.type === "minicode:sandbox-navigation"));
+  assert.ok(dispatchedEvents.some(e => e.type === "minicode:sandbox-shortcut"));
+  offNav();
+  offShortcut();
 });
 
 test("sandbox-services binds visualization and mcp guests via viewInstanceId without additionalArguments", () => {

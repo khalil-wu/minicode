@@ -70,14 +70,117 @@ test("imports a live WAL snapshot, preserves native history and deduplicates aft
   assert.deepEqual(fs.readdirSync(directory).filter(name => name.startsWith("minicode-browser-import-")), []);
 });
 
-test("rejects undiscovered paths and unsupported secret imports before reading their files", async t => {
+test("rejects undiscovered paths and returns unsupported_encrypted_storage gracefully for cookies and passwords", async t => {
   const { service, request } = fixture(t);
   await assert.rejects(service.importBrowserProfile({ ...request, profilePath: path.join(os.tmpdir(), "unselected-profile") }), /no longer importable/);
-  await assert.rejects(service.importBrowserProfile({ ...request, importCookies: true }), /not supported/);
-  await assert.rejects(service.importBrowserProfile({ ...request, importPasswords: true }), /not supported/);
   await assert.rejects(service.importBrowserProfile({ ...request, importHistory: false }), /Select at least one/);
   await assert.rejects(service.importBrowserProfile({ ...request, importHistory: false, importExtensions: true }), /allowUnverifiedExtensions/);
+  const encryptedResult = await service.importBrowserProfile({
+    ...request,
+    importHistory: false,
+    importCookies: true,
+    importPasswords: true,
+    cookieDomainAllowlist: ["Example.com"],
+  });
+  assert.equal(encryptedResult.cookies.status, "unsupported_encrypted_storage");
+  assert.deepEqual(encryptedResult.cookies.allowlist, ["example.com"]);
+  assert.equal(encryptedResult.cookies.imported, 0);
+  assert.equal(encryptedResult.passwords.status, "unsupported_encrypted_storage");
+  assert.equal(encryptedResult.passwords.imported, 0);
   assert.deepEqual(history.search(), []);
+});
+
+test("persists imported bookmarks to disk atomically, enforces managed import policy, and exposes bookmark IPC", async t => {
+  const bookmarks = require("./browser-bookmarks");
+  const { createBrowserProfileImporter: makeImporter, isExternalBrowserImportAllowed } = require("./browser-profile-import");
+  const { directory, rootPath, profilePath, request } = fixture(t);
+  const bookmarksPath = path.join(directory, "browser-bookmarks.json");
+  bookmarks.init(bookmarksPath);
+  fs.writeFileSync(path.join(profilePath, "Bookmarks"), JSON.stringify({
+    roots: {
+      bookmark_bar: {
+        type: "folder",
+        name: "Bookmarks Bar",
+        children: [
+          { type: "url", name: "MiniCode Docs", url: "https://docs.example.com/guide" },
+          { type: "url", name: "Blocked Scheme", url: "javascript:alert(1)" },
+          {
+            type: "folder",
+            name: "Work",
+            children: [
+              { type: "url", name: "Repo", url: "https://github.com/example/repo" },
+            ],
+          },
+        ],
+      },
+    },
+  }));
+  let allowed = true;
+  const service = makeImporter({ history, bookmarks, rootPath, temporaryRoot: directory, isImportAllowed: () => allowed });
+  const first = await service.importBrowserProfile({
+    ...request,
+    importHistory: false,
+    importBookmarks: true,
+    importPasswords: true,
+  });
+  assert.equal(first.bookmarks.status, "completed");
+  assert.equal(first.bookmarks.discovered, 2);
+  assert.equal(first.bookmarks.imported, 2);
+  assert.equal(first.passwords.status, "unsupported_encrypted_storage");
+  assert.equal(fs.existsSync(bookmarksPath), true);
+
+  // Cold restart reload from disk
+  bookmarks.init(bookmarksPath);
+  const loaded = bookmarks.list();
+  assert.equal(loaded.length, 2);
+  assert.ok(loaded.some(b => b.url === "https://docs.example.com/guide" && b.folder === "Bookmarks Bar"));
+  assert.ok(loaded.some(b => b.url === "https://github.com/example/repo" && b.folder === "Bookmarks Bar/Work"));
+
+  // Re-importing deduplicates
+  const second = await service.importBrowserProfile({ ...request, importHistory: false, importBookmarks: true });
+  assert.equal(second.bookmarks.imported, 0);
+  assert.equal(second.bookmarks.skippedExisting, 2);
+
+  // Managed policy blocks list & import
+  allowed = false;
+  assert.equal(service.isImportAllowed(), false);
+  assert.deepEqual(service.listImportableBrowserProfiles(), []);
+  await assert.rejects(service.importBrowserProfile({ ...request, importHistory: false, importBookmarks: true }), /disabled by policy/);
+  allowed = true;
+
+  // Managed policy helper checks managed-settings.json and env
+  const managedDir = path.join(directory, "managed");
+  fs.mkdirSync(managedDir, { recursive: true });
+  assert.equal(isExternalBrowserImportAllowed({ env: {}, managedSettingsDir: managedDir }), true);
+  fs.writeFileSync(path.join(managedDir, "managed-settings.json"), JSON.stringify({ allowBrowserProfileImport: false }));
+  assert.equal(isExternalBrowserImportAllowed({ env: {}, managedSettingsDir: managedDir }), false);
+
+  // IPC exposure for bookmarks & import policy
+  const handlers = new Map();
+  const mainFrame = {};
+  const contents = { mainFrame };
+  const window = { webContents: contents, isDestroyed: () => false };
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require(name) { return name === "electron" ? { ipcMain: { on() {}, handle(channel, handler) { handlers.set(channel, handler); } } } : require(name); },
+  });
+  moduleBox.exports.init({
+    browserProfileImport: service,
+    browserHistory: history,
+    browserBookmarks: bookmarks,
+    getWindowForSender: sender => sender === contents ? window : null,
+    getWindowRecord: () => ({ windowInstanceId: "owned-bookmark-window" }),
+  });
+  moduleBox.exports.registerIpcHandlers();
+  const event = { sender: contents, senderFrame: mainFrame };
+  assert.equal(handlers.get("minicode:browserProfileImport:isAllowed")(event), true);
+  assert.equal(handlers.get("minicode:browser:bookmarks")(event, { text: "MiniCode" }).length, 1);
+  const added = handlers.get("minicode:browser:addBookmark")(event, { url: "https://added.example.com", title: "Added" });
+  assert.equal(added.title, "Added");
+  assert.equal(handlers.get("minicode:browser:bookmarks")(event).length, 3);
+  assert.equal(handlers.get("minicode:browser:removeBookmarks")(event, [added.id]), true);
+  assert.equal(handlers.get("minicode:browser:bookmarks")(event).length, 2);
 });
 
 test("owned native IPC reaches persisted history and blocks a foreign frame", async t => {

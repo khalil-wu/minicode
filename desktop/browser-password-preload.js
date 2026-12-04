@@ -49,7 +49,9 @@ const handleMouseSideButton = event => {
   if (!event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  if (event.type === "mousedown" || event.type === "auxclick") {
+  // Codex parity (browser-page-preload.js): suppress mousedown/auxclick and
+  // emit mouse navigation exactly once on mouseup to avoid double navigation.
+  if (event.type === "mouseup") {
     ipcRenderer.send("minicode:browserNav:mouseNavigation", {
       direction: event.button === 3 ? "back" : "forward",
       documentUrl: location.href,

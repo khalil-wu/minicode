@@ -74,9 +74,17 @@ test("Mini preload authenticates its exact auxiliary main frame and exposes only
   await native.miniQuickChat.hide(); await native.miniQuickChat.resize({ width: 362.25, height: 148.5 });
   await native.appshots.publishRoute({ canAccept: false });
   assert.equal(calls.at(-1)[0], "release"); assert.equal(calls.at(-1)[1], contents.id);
-  for (const [channel, handler] of [...sync, ...handles].filter(([name]) => name.startsWith("minicode:miniQuickChat:"))) {
+  for (const [channel, handler] of [...handles].filter(([name]) => name.startsWith("minicode:miniQuickChat:"))) {
     assert.throws(() => handler({ ...event, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" }, channel);
     assert.throws(() => handler({ sender: mainContents, senderFrame: mainContents.mainFrame }), { code: "ERR_UNTRUSTED_IPC_SENDER" }, channel);
+  }
+  for (const [channel, handler] of [...sync].filter(([name]) => name.startsWith("minicode:miniQuickChat:"))) {
+    const foreignFrame = { ...event, senderFrame: {} };
+    assert.doesNotThrow(() => handler(foreignFrame), channel);
+    assert.equal(foreignFrame.returnValue, null, channel);
+    const foreignWindow = { sender: mainContents, senderFrame: mainContents.mainFrame };
+    assert.doesNotThrow(() => handler(foreignWindow), channel);
+    assert.equal(foreignWindow.returnValue, null, channel);
   }
   for (const channel of ["minicode:appshots:setHotkey", "minicode:preferences:set", "minicode:fs:readFile",
     "minicode:quickChat:open", "minicode:mcpApp:prepare"]) {

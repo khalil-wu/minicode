@@ -25,7 +25,8 @@ const { setupWindowsSandbox } = require("./windows-sandbox-setup");
 const { popupApplicationMenu } = require("./menu-popup");
 const desktopPreferences = require("./preferences");
 const browserHistory = require("./browser-history");
-const { createBrowserProfileImporter } = require("./browser-profile-import");
+const browserBookmarks = require("./browser-bookmarks");
+const { createBrowserProfileImporter, isExternalBrowserImportAllowed } = require("./browser-profile-import");
 const { createBrowserPersonalData } = require("./browser-personal-data");
 const { registerSandboxSchemes, createSandboxServices } = require("./sandbox-services");
 const { startGeneralMaintenance } = require("./general-maintenance");
@@ -264,6 +265,7 @@ desktopPreferences.init(path.join(app.getPath("userData"), "desktop-preferences.
   defaultTaskDirectory: process.env.MINICODE_DEFAULT_TASK_DIRECTORY || path.join(app.getPath("documents"), "MiniCode"),
 });
 browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"));
+browserBookmarks.init(path.join(app.getPath("userData"), "browser-bookmarks.json"));
 const threadCatalogStore = createThreadCatalogStore({ userData: app.getPath("userData") });
 const browserPersonalData = createBrowserPersonalData({ filePath: path.join(app.getPath("userData"), "browser-personal-data.enc"), safeStorage });
 crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
@@ -670,16 +672,20 @@ function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow()) {
     target: normalizedTarget,
     windowInstanceId: win ? windowManager.getWindowRecord(win)?.windowInstanceId ?? null : null,
   };
+  let isQueueHead = true;
   if (entry.windowInstanceId) {
     const queue = pendingDeepLinksByWindow.get(entry.windowInstanceId) || [];
     queue.push(entry);
     pendingDeepLinksByWindow.set(entry.windowInstanceId, queue);
+    isQueueHead = queue.length === 1;
   } else {
     unassignedPendingDeepLinks.push(entry);
   }
   if (win && !win.isDestroyed()) {
     windowManager.focusMainWindow(win);
-    win.webContents.send("minicode:deep-link", { id: entry.id, target: entry.target });
+    if (isQueueHead && typeof win.webContents?.send === "function") {
+      win.webContents.send("minicode:deep-link", { id: entry.id, target: entry.target });
+    }
   }
   return true;
 }
@@ -710,6 +716,10 @@ function acknowledgeDeepLink(id, win) {
   if (idx < 0) return false;
   queue.splice(idx, 1);
   if (queue.length === 0) pendingDeepLinksByWindow.delete(windowInstanceId);
+  const next = getPendingDeepLink(win);
+  if (next && win && !win.isDestroyed() && typeof win.webContents?.send === "function") {
+    win.webContents.send("minicode:deep-link", next);
+  }
   return true;
 }
 
@@ -1437,9 +1447,14 @@ ipcHandlers.init({
   onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); },
   popoutWindow,
   browserHistory,
+  browserBookmarks,
   threadCatalogStore,
   getMainWindows: windowManager.getMainWindows,
-  browserProfileImport: createBrowserProfileImporter({ history: browserHistory }),
+  browserProfileImport: createBrowserProfileImporter({
+    history: browserHistory,
+    bookmarks: browserBookmarks,
+    isImportAllowed: () => isExternalBrowserImportAllowed({ preferences: desktopPreferences.getPreferences() }),
+  }),
   createNewWindow: windowManager.createNewWindow,
   focusMainWindow: windowManager.focusMainWindow,
   requestCloseWindow: windowManager.requestCloseWindow,
@@ -1592,11 +1607,11 @@ async function attemptAppStartup(source = "startup") {
 // ---------------------------------------------------------------------------
 
 app.on("second-instance", (_event, argv) => {
-  const deepLink = argv.find(
+  const deepLinks = argv.filter(
     (arg) => typeof arg === "string" && arg.startsWith("minicode://"),
   );
-  if (deepLink) {
-    dispatchDeepLink(deepLink);
+  if (deepLinks.length > 0) {
+    for (const deepLink of deepLinks) dispatchDeepLink(deepLink);
   } else {
     const launchFile = extractLaunchFileTarget(argv);
     if (launchFile) dispatchDeepLink(launchFile);
@@ -1677,6 +1692,7 @@ app.on("before-quit", (event) => {
   if (rollbackPreparationInProgress) return;
   appQuitRequested = true;
   try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
+  try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
   backendSidecar.requestBackendStop();
   const windows = [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()];
   if (windows.length > 0) {
@@ -1758,11 +1774,11 @@ app.whenReady().then(async () => {
     remoteDesktop?.retrySshAuthenticationPausedConnections?.();
   });
   appendDesktopLog("[desktop] app ready");
-  const initialDeepLink = process.argv.find(
+  const initialDeepLinks = process.argv.filter(
     (arg) => typeof arg === "string" && arg.startsWith("minicode://"),
   );
-  if (initialDeepLink) {
-    dispatchDeepLink(initialDeepLink);
+  if (initialDeepLinks.length > 0) {
+    for (const initialDeepLink of initialDeepLinks) dispatchDeepLink(initialDeepLink);
   } else {
     const launchFile = extractLaunchFileTarget(process.argv);
     if (launchFile) dispatchDeepLink(launchFile);
