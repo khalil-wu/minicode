@@ -21,6 +21,7 @@ interface DeliveryStatus extends Partial<WorkspaceRequestOwner> {
   stashes?: Array<{ ref: string; summary: string }>;
   detached: boolean; error?: string;
   rebase_in_progress?: boolean;
+  cherry_pick_in_progress?: boolean;
   github?: { eligible: boolean; host: string; available: boolean; authenticated: boolean | null; message: string; remote?: boolean };
   preferences: GitPreferences;
 }
@@ -40,7 +41,7 @@ export function GitDelivery(props: GitDeliveryProps) {
   return <GitDeliveryPanel key={props.workspaceRoot} {...props} />;
 }
 function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 0, active = true }: GitDeliveryProps) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const [draft] = useState(() => safeJsonParse<Record<string, string>>(readLS("minicode.git.draft:" + workspaceRoot) ?? "{}", {}));
   const [status, setStatus] = useState<DeliveryStatus | null>(null);
   const [message, setMessage] = useState(draft.message ?? "");
@@ -271,7 +272,13 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         const msg = reason instanceof Error ? reason.message : String(reason);
         appendOutputLog("Git", "error", `${action}: ${msg}`);
         setError(msg);
-        if (action.startsWith("rebase_")) {
+        if (
+          action.startsWith("rebase_")
+          || action === "cherry_pick"
+          || action.startsWith("cherry_pick_")
+          || action === "stash_apply"
+          || action === "stash_pop"
+        ) {
           setRevision((value) => value + 1);
           onChanged();
         }
@@ -358,6 +365,19 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         <div className="mc-git-delivery-row"><SelectMenu ariaLabel={tr("推送远端")} value={remote} onValueChange={setRemote} disabled={Boolean(busy) || !status?.remotes?.length} style={{ flex: 1, minWidth: 0 }}>{!status?.remotes?.length && <option value="">{tr("没有远端")}</option>}{status?.remotes?.map((item) => <option key={item} value={item}>{item}</option>)}</SelectMenu>
           <button type="button" disabled={!remote || Boolean(busy) || status?.detached} onClick={() => void run("push")}><Upload size={13} />{tr("推送")}</button></div>
       </details>
+      {status?.cherry_pick_in_progress && (
+        <details open>
+          <summary>{locale === "en-US" ? "Cherry-pick (in progress)" : "Cherry-pick（进行中）"}</summary>
+          <div className="mc-git-delivery-row">
+            <button type="button" disabled={Boolean(busy)} onClick={() => void run("cherry_pick_continue")}>
+              {locale === "en-US" ? "Continue cherry-pick" : "继续 Cherry-pick"}
+            </button>
+            <button type="button" disabled={Boolean(busy)} onClick={() => void run("cherry_pick_abort")}>
+              {locale === "en-US" ? "Abort cherry-pick" : "中止 Cherry-pick"}
+            </button>
+          </div>
+        </details>
+      )}
       <details open={Boolean(status?.rebase_in_progress)}>
         <summary>{status?.rebase_in_progress ? tr("变基（进行中）") : tr("变基（Rebase）")}</summary>
         {status?.rebase_in_progress ? (

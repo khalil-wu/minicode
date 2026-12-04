@@ -281,7 +281,7 @@ export const fromLspRange = (range: Range): Monaco.IRange => ({
 });
 
 function isWorkspaceLanguageModel(model: Monaco.editor.ITextModel, root: string): boolean {
-  return model.uri.scheme === "file" && Boolean(root) && workspacePathWithin(model.uri.fsPath, root);
+  return model.uri.scheme === "file" && !model.uri.fragment && Boolean(root) && workspacePathWithin(model.uri.fsPath, root);
 }
 
 interface EditorLanguageDetailedResponse<T> {
@@ -315,9 +315,18 @@ async function requestEditorLanguageDetailed<T>(
   }
   const owner = languageOwner(monaco);
   const requestOwner = workspaceRequestOwner();
-  const documents = [model, ...monaco.editor.getModels().filter((candidate) => candidate !== model && (candidate.getLanguageId() === model.getLanguageId()
-    || (isCpp(model.getLanguageId()) && isCpp(candidate.getLanguageId())))
-    && candidate.uri.scheme === "file" && workspacePathWithin(candidate.uri.fsPath, root))];
+  const seenPaths = new Set<string>([workspaceRequestPath(model.uri.fsPath, root)]);
+  const peerModels: Monaco.editor.ITextModel[] = [];
+  for (const candidate of monaco.editor.getModels()) {
+    if (candidate === model) continue;
+    if (candidate.getLanguageId() !== model.getLanguageId() && !(isCpp(model.getLanguageId()) && isCpp(candidate.getLanguageId()))) continue;
+    if (!isWorkspaceLanguageModel(candidate, root)) continue;
+    const reqPath = workspaceRequestPath(candidate.uri.fsPath, root);
+    if (seenPaths.has(reqPath)) continue;
+    seenPaths.add(reqPath);
+    peerModels.push(candidate);
+  }
+  const documents = [model, ...peerModels];
   const records = documents.map((doc) => ownedModel(owner, doc));
   const snapshot = documents.map((doc, index) => ({ document_id: records[index].documentId, model_version: doc.getVersionId(),
     path: workspaceRequestPath(doc.uri.fsPath, root), content: doc.getValue(), language: doc.getLanguageId() }));

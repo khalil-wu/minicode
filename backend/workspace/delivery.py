@@ -234,6 +234,8 @@ class GitDeliveryRequest(BaseModel):
         "stash_drop",
         "tag_create",
         "cherry_pick",
+        "cherry_pick_continue",
+        "cherry_pick_abort",
         "reset",
         "rebase_start",
         "rebase_continue",
@@ -304,13 +306,24 @@ async def _is_rebase_in_progress(root: Path) -> bool:
     return False
 
 
+async def _is_cherry_pick_in_progress(root: Path) -> bool:
+    raw_path, code, _ = await run_delivery_command(
+        root, ["git", "rev-parse", "--git-path", "CHERRY_PICK_HEAD"], allow_failure=True
+    )
+    if code != 0 or not raw_path.strip():
+        return False
+    candidate = Path(raw_path.strip())
+    resolved = candidate if candidate.is_absolute() else (root / candidate)
+    return resolved.exists()
+
+
 async def git_delivery_status(root: Path, *, include_github: bool = True):
     repo, status, error = await run_delivery_command(
         root, ["git", "rev-parse", "--show-toplevel"], allow_failure=True
     )
     if status:
         return {"is_git_repo": False, "error": error, "preferences": get_git_preferences().model_dump()}
-    branch, remotes, upstream, log, stashes, rebase_in_progress = await asyncio.gather(
+    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress = await asyncio.gather(
         run_delivery_command(root, ["git", "branch", "--show-current"]),
         run_delivery_command(root, ["git", "remote"]),
         run_delivery_command(
@@ -325,6 +338,7 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
             root, ["git", "stash", "list", "--format=%gd%x09%gs"], allow_failure=True
         ),
         _is_rebase_in_progress(root),
+        _is_cherry_pick_in_progress(root),
     )
     result = {
         "is_git_repo": True,
@@ -339,6 +353,7 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
         "stashes": parse_stash_list_output(stashes[0]) if stashes[1] == 0 else [],
         "detached": not branch[0],
         "rebase_in_progress": rebase_in_progress,
+        "cherry_pick_in_progress": cherry_pick_in_progress,
         "preferences": get_git_preferences().model_dump(),
     }
     if include_github:
@@ -427,6 +442,13 @@ async def git_delivery_action(root: Path, request: GitDeliveryRequest):
     elif request.action == "cherry_pick":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         output, _, _ = await run_delivery_command(root, ["git", "cherry-pick", commit_hash])
+    elif request.action in {"cherry_pick_continue", "cherry_pick_abort"}:
+        if not status.get("cherry_pick_in_progress"):
+            raise HTTPException(status_code=409, detail="当前没有正在进行的 Cherry-pick 操作。")
+        flag = "--continue" if request.action == "cherry_pick_continue" else "--abort"
+        output, _, _ = await run_delivery_command(
+            root, ["git", "-c", "core.editor=true", "cherry-pick", flag]
+        )
     elif request.action == "reset":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         mode = "mixed" if request.reset_mode == "mixed" else "soft"

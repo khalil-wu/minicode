@@ -231,6 +231,7 @@ export async function runWorkspaceTest(
   markWorkspaceTestRunning(workingDirectory, normalizedPath, options.caseName ?? null);
 
   const url = new URL("/api/workspace/tests/run", apiBase());
+  url.searchParams.set("workspace_root", workingDirectory);
   appendWorkspaceOwner(url, workspaceRequestOwner());
   try {
     const response = await fetchWithTimeout(

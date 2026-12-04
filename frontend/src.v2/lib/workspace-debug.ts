@@ -177,6 +177,7 @@ export async function launchDebugSession(
   options: { program: string; args?: string[]; stopOnEntry?: boolean },
 ): Promise<DebugSessionSnapshot> {
   const url = new URL("/api/workspace/debug/launch", apiBase());
+  url.searchParams.set("workspace_root", workingDirectory);
   appendWorkspaceOwner(url, workspaceRequestOwner());
   const response = await fetchWithTimeout(url, {
     method: "POST",

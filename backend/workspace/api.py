@@ -921,13 +921,14 @@ def create_workspace_router() -> APIRouter:
         service=Depends(_request_service),
     ) -> dict[str, object]:
         """Return a bounded paginated binary slice encoded as base64 for Hex viewer."""
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="远端执行环境暂不支持分页十六进制读取。")
+        local = _local_service(service)
 
         def _read_page() -> dict[str, object]:
-            resolved = service.resolve_workspace_path(path, follow_final_symlink=False)
-            service.ensure_editor_file_allowed(
-                service.workspace_root_path() / service.normalize_workspace_relative(path),
+            resolved = local.resolve_workspace_path(path, follow_final_symlink=False)
+            local.ensure_editor_file_allowed(
+                local.workspace_root_path() / local.normalize_workspace_relative(path),
                 operation="read",
                 resolved_path=resolved,
             )
@@ -1149,7 +1150,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .delivery import workspace_git_blame
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             return {"available": False, "lines": []}
         root, _ = await asyncio.to_thread(_resolve_git_root, path, workspace_root)
         local_service = _service(str(root))
@@ -1171,7 +1172,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .delivery import workspace_git_log
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             return {"is_git_repo": False, "commits": [], "has_more": False, "tags": []}
         root, _ = await asyncio.to_thread(_resolve_git_root, path, workspace_root)
         return await workspace_git_log(root, limit=limit, skip=skip)
@@ -1184,7 +1185,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .timeline import list_file_snapshots
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             return {"available": False, "snapshots": []}
         local = _local_service(service)
         target = local.resolve_workspace_path(path)
@@ -1209,7 +1210,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .timeline import read_file_snapshot
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote executor does not support local file timeline.")
         local = _local_service(service)
         target = local.resolve_workspace_path(path)

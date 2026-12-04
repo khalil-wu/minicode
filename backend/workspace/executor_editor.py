@@ -364,6 +364,22 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 raise HTTPException(409, {"message": "File has changed on disk.", "path": self.display(target),
                     "expected_hash": expected_hash, "actual_hash": actual, **self.identity(target)})
             encoded = content.encode("utf-8")
+            if (
+                not self.context.turn_environment.is_remote
+                and current is not None
+                and current != content
+            ):
+                try:
+                    from .timeline import record_file_snapshot
+
+                    record_file_snapshot(
+                        Path(self.cwd.native),
+                        self.display(target),
+                        current,
+                        source="save",
+                    )
+                except Exception:
+                    pass
             if launch_write:
                 await self._write_launch_config_bytes(target, encoded, exists=info is not None)
             else:

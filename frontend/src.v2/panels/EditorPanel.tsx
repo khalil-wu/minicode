@@ -98,6 +98,7 @@ import {
   focusEditorGroup,
   INITIAL_EDITOR_SPLIT_STATE,
   openInSecondaryGroup,
+  renameSplitGroupPath,
   swapSplitGroups,
   syncSplitStateWithTabs,
   type EditorSplitState,
@@ -850,12 +851,34 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const loadingTabsRef = useRef(new Map<string, { tab: EditorTab; workspace: string }>());
   const openingRequestsRef = useRef(new WeakSet<EditorOpenRequest>());
 
+  const prevTabPathsByIdRef = useRef<Map<string, string>>(new Map());
+  const splitSecondaryPathRef = useRef<string | null>(null);
+  splitSecondaryPathRef.current = splitState.secondaryPath;
+
   useEffect(() => {
+    prevTabPathsByIdRef.current = new Map();
     setSplitState(INITIAL_EDITOR_SPLIT_STATE);
   }, [workingDirectory]);
 
   useEffect(() => {
-    setSplitState((prev) => syncSplitStateWithTabs(prev, tabs, activeTabPath, workingDirectory));
+    const prevById = prevTabPathsByIdRef.current;
+    const renames: Array<[string, string]> = [];
+    const nextById = new Map<string, string>();
+    for (const tab of tabs) {
+      nextById.set(tab.id, tab.path);
+      const oldPath = prevById.get(tab.id);
+      if (oldPath && !editorPathsEqual(oldPath, tab.path, workingDirectory)) {
+        renames.push([oldPath, tab.path]);
+      }
+    }
+    prevTabPathsByIdRef.current = nextById;
+    setSplitState((prev) => {
+      let next = prev;
+      for (const [oldPath, newPath] of renames) {
+        next = renameSplitGroupPath(next, oldPath, newPath, workingDirectory);
+      }
+      return syncSplitStateWithTabs(next, tabs, activeTabPath, workingDirectory);
+    });
   }, [tabs, activeTabPath, workingDirectory]);
 
   const secondaryTab = useMemo(
@@ -1685,8 +1708,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           && saveOwner.path_uri !== currentOwner.path_uri,
         );
         const currentPath = currentTab.path;
+        const isSecondaryVisible = Boolean(
+          splitSecondaryPathRef.current
+          && editorPathsEqual(splitSecondaryPathRef.current, currentPath, saveWorkspace),
+        );
         const saveIsVisible = workspaceRootsEqual(state.workingDirectory, saveWorkspace)
-          && editorPathsEqual(state.activeTabPath, currentPath, saveWorkspace);
+          && (editorPathsEqual(state.activeTabPath, currentPath, saveWorkspace) || isSecondaryVisible);
         if (result.ok) {
           const nextSavedOwner = (pathRenamed || ownerUriMoved)
             ? (registeredSettingsEditorOwner(currentPath, saveWorkspace) ?? currentTab.workspaceOwner)
@@ -1730,8 +1757,14 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const workspace = workspaceRootsEqual(current.workingDirectory, saveWorkspace)
           ? current : editorStateForWorkspace(saveWorkspace);
         const currentTab = workspace.editorTabs.find((candidate) => candidate.id === saveEpochKey);
+        const isSecondaryVisible = Boolean(
+          currentTab
+          && splitSecondaryPathRef.current
+          && editorPathsEqual(splitSecondaryPathRef.current, currentTab.path, saveWorkspace),
+        );
         if (workspaceRootsEqual(current.workingDirectory, saveWorkspace)
-          && currentTab && editorPathsEqual(current.activeTabPath, currentTab.path, saveWorkspace)) {
+          && currentTab
+          && (editorPathsEqual(current.activeTabPath, currentTab.path, saveWorkspace) || isSecondaryVisible)) {
           setSaveStatus("error");
           if (announce) pushToast(tr("保存失败：{v0}", { v0: errorMessage(tr, error) }), "error", 3500);
         }
@@ -1775,25 +1808,32 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return () => { timers.forEach((id) => window.clearTimeout(id)); };
   }, [preferences.autoSave, preferences.autoSaveDelay, tabs, workingDirectory]);
 
-  const save = async () => {
-    if (!activeTab) {
+  const saveTargetTab = async (targetTab: EditorTab | null) => {
+    if (!targetTab) {
       pushToast(tr("当前未打开文件。"), "info", 1600);
       return;
     }
-    if (activeTab.readOnly) {
+    if (targetTab.readOnly) {
       pushToast(tr("该文件由 MiniCode 生成，仅供只读查看。"), "info", 2400);
       return;
     }
-    if (activeTab.largeFile) {
-      pushToast(tr("{v0} 未加载到编辑器中。", { v0: basename(activeTab.path) }), "warning", 2400);
+    if (targetTab.largeFile) {
+      pushToast(tr("{v0} 未加载到编辑器中。", { v0: basename(targetTab.path) }), "warning", 2400);
       return;
     }
-    if (!dirty) {
-      setSaveStatus("saved");
-      pushToast(tr("{v0} 已保存。", { v0: basename(activeTab.path) }), "info", 1400);
+    const targetDirty = !targetTab.readOnly && targetTab.content !== targetTab.original;
+    if (!targetDirty) {
+      if (activeTab && editorPathsEqual(activeTab.path, targetTab.path, workingDirectory)) {
+        setSaveStatus("saved");
+      }
+      pushToast(tr("{v0} 已保存。", { v0: basename(targetTab.path) }), "info", 1400);
       return;
     }
-    await saveTab(activeTab, workingDirectory, true);
+    await saveTab(targetTab, workingDirectory, true);
+  };
+
+  const save = async () => {
+    await saveTargetTab(activeTab);
   };
 
   const saveAll = async () => {
@@ -3348,7 +3388,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 }}
                 onClose={() => setSplitState(closeSecondaryGroup())}
                 onChangeContent={(path, content) => updateTabContent(path, content)}
-                onSaveTab={(tab) => { void saveTab(tab, workingDirectory, true); }}
+                onSaveTab={(tab) => { void saveTargetTab(tab); }}
+                onBlurSave={(path) => { saveTabOnBlurRef.current(path); }}
               />
             </Suspense>
           </div>

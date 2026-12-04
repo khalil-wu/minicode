@@ -1,9 +1,9 @@
-import type { ComponentType } from "react";
+import { useEffect, useRef, type ComponentType } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
+import type * as Monaco from "monaco-editor";
 import { RefreshCcw, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { basename } from "../lib/workspace-display";
-import { editorPathsEqual } from "../stores/shared-helpers";
 import type { EditorTab } from "../stores/types";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
 import { isPreviewableMediaPath } from "../lib/media-types";
@@ -34,6 +34,7 @@ interface EditorSplitPaneProps {
   onClose: () => void;
   onChangeContent: (path: string, content: string) => void;
   onSaveTab: (tab: EditorTab) => void;
+  onBlurSave?: (path: string) => void;
 }
 
 export function EditorSplitPane({
@@ -41,7 +42,7 @@ export function EditorSplitPane({
   secondaryTab,
   editable,
   workingDirectory,
-  primaryPath,
+  primaryPath: _primaryPath,
   active,
   monacoTheme,
   codeFontSize,
@@ -56,17 +57,30 @@ export function EditorSplitPane({
   onClose,
   onChangeContent,
   onSaveTab,
+  onBlurSave,
 }: EditorSplitPaneProps) {
   const { t: tr } = useI18n();
-  const sameAsPrimary = Boolean(primaryPath && editorPathsEqual(secondaryTab.path, primaryPath, workingDirectory));
-  const baseUri = editorModelUri(secondaryTab.path, workingDirectory);
-  const splitModelUri = sameAsPrimary ? `${baseUri}#split` : baseUri;
+  // Share the canonical file:// ITextModel across split views (no synthetic #split URI)
+  // so both groups share one undo stack and LSP always tracks a single document_id per file.
+  const splitModelUri = editorModelUri(secondaryTab.path, workingDirectory);
   const language = secondaryTab.language ?? guessEditorLanguage(secondaryTab.path);
   const supportedText = !secondaryTab.loading
     && !secondaryTab.error
     && !secondaryTab.largeFile
     && !isPreviewableMediaPath(secondaryTab.path)
     && editable;
+  const secondaryPathRef = useRef(secondaryTab.path);
+  secondaryPathRef.current = secondaryTab.path;
+  const onFocusRef = useRef(onFocus);
+  onFocusRef.current = onFocus;
+  const onBlurSaveRef = useRef(onBlurSave);
+  onBlurSaveRef.current = onBlurSave;
+  const disposablesRef = useRef<Monaco.IDisposable[]>([]);
+
+  useEffect(() => () => {
+    disposablesRef.current.forEach((d) => d.dispose());
+    disposablesRef.current = [];
+  }, []);
 
   return (
     <section
@@ -136,11 +150,19 @@ export function EditorSplitPane({
           <MonacoEditorComponent
             key={splitModelUri}
             fileLoading={secondaryTab.loading}
+            keepCurrentModel
             height="100%"
             language={language}
             theme={monacoTheme}
             path={splitModelUri}
             value={secondaryTab.content}
+            onMount={(editor) => {
+              disposablesRef.current.forEach((d) => d.dispose());
+              disposablesRef.current = [
+                editor.onDidFocusEditorWidget(() => onFocusRef.current()),
+                editor.onDidBlurEditorWidget(() => onBlurSaveRef.current?.(secondaryPathRef.current)),
+              ];
+            }}
             onChange={(value) => onChangeContent(secondaryTab.path, value ?? "")}
             options={{
               ...miniCodeCodeEditingOptions,
