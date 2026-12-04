@@ -3176,3 +3176,70 @@ test("W10DW5-03 & W10DW5-05: embedded browser onBeforeRequest enforces managed b
   assert.equal(timedOutImg, null);
   assert.equal(fetchSignals[1].aborted, true, "timed-out async drag read must abort its AbortController");
 });
+
+test("NAT-06: native-browser-proxy starts minicode-network browser proxy, attaches Chromium setProxy, syncs targets, and releases cleanly", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const { createNativeBrowserProxy, originsToBrowserTargets } = require("./native-browser-proxy");
+
+  assert.deepEqual(
+    originsToBrowserTargets(["http://127.0.0.1:3000/foo", "https://[::1]:8443", "http://127.0.0.1:3000/bar", "ftp://ignored"]),
+    [
+      { host: "127.0.0.1", port: 3000, protocol: "http" },
+      { host: "::1", port: 8443, protocol: "https_connect" },
+    ],
+  );
+
+  const rpcCalls = [];
+  const fakeChild = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null,
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); },
+  });
+  let buf = "";
+  fakeChild.stdin.on("data", chunk => {
+    buf += chunk.toString("utf8");
+    let idx = buf.indexOf("\n");
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) {
+        const req = JSON.parse(line);
+        rpcCalls.push(req);
+        let result = {};
+        if (req.method === "identity") result = { identity: "minicode-network", protocol: 1, sourceCommit: "970111f6cb" };
+        else if (req.method === "network/startBrowser") result = { proxyUrl: "http://127.0.0.1:45123", allowLocalBinding: false, sourceCommit: "970111f6cb" };
+        else if (req.method === "network/setBrowserTargets") result = { applied: true };
+        else if (req.method === "network/release") result = { released: true };
+        fakeChild.stdout.write(`${JSON.stringify({ id: req.id, result })}\n`);
+      }
+      idx = buf.indexOf("\n");
+    }
+  });
+
+  const proxy = createNativeBrowserProxy({
+    executionId: "embedded-browser-test",
+    binaryPath: "/fake/minicode-network",
+    spawnProcess: () => fakeChild,
+  });
+
+  const appliedProxies = [];
+  const fakeSession = {
+    async setProxy(cfg) { appliedProxies.push(cfg); },
+  };
+  const info = await proxy.attachSession(fakeSession);
+  assert.equal(info?.proxyUrl, "http://127.0.0.1:45123");
+  assert.deepEqual(appliedProxies, [{ proxyRules: "http://127.0.0.1:45123", proxyBypassRules: "<-loopback>" }]);
+
+  await proxy.setApprovedOrigins(["http://127.0.0.1:5173"]);
+  await proxy.setApprovedOrigins([]);
+  await proxy.release();
+
+  const methods = rpcCalls.map(r => r.method);
+  assert.deepEqual(methods, ["identity", "network/startBrowser", "network/setBrowserTargets", "network/setBrowserTargets", "network/release"]);
+  assert.deepEqual(rpcCalls[2].params.targets, [{ host: "127.0.0.1", port: 5173, protocol: "http" }]);
+  assert.deepEqual(rpcCalls[3].params.targets, []);
+  assert.equal(proxy.getState().active, false);
+});

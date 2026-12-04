@@ -37,7 +37,7 @@ def _owner_namespace_edits(source_dir: Path, texts: dict[Path, str]) -> None:
             raise RuntimeError(f"Owner namespace anchor changed: {file}: {old[:80]!r}")
         texts[path] = text.replace(old, new)
 
-    replace("lib.rs", 'mod runtime_ownership;', 'mod runtime_ownership;\n#[cfg(target_os = "windows")]\nmod owner_identity;\n#[cfg(target_os = "windows")]\npub use owner_identity::{OwnerIdentity, windows_sandbox_owner_identity, bind_windows_sandbox_runner, windows_sandbox_read_acl_mutex};\n#[cfg(target_os = "windows")]\npub use owner_identity::bind_for_user as bind_windows_sandbox_owner;\n#[cfg(target_os = "windows")]\npub use runtime_ownership::current_setup_user;\n#[cfg(target_os = "windows")]\npub use wfp::windows_sandbox_owner_resources;')
+    replace("lib.rs", 'mod runtime_ownership;', 'mod runtime_ownership;\n#[cfg(target_os = "windows")]\nmod owner_identity;\n#[cfg(target_os = "windows")]\nmod minicode_environment_transport;\n#[cfg(target_os = "windows")]\npub use owner_identity::{OwnerIdentity, windows_sandbox_owner_identity, bind_windows_sandbox_runner, windows_sandbox_read_acl_mutex};\n#[cfg(target_os = "windows")]\npub use owner_identity::bind_for_user as bind_windows_sandbox_owner;\n#[cfg(target_os = "windows")]\npub use runtime_ownership::current_setup_user;\n#[cfg(target_os = "windows")]\npub use wfp::windows_sandbox_owner_resources;')
     replace("runtime_ownership.rs", 'pub(crate) fn current_setup_user()', 'pub fn current_setup_user()')
     replace("lib.rs", 'pub use stdio_bridge::forward_sandbox_session_stdio;',
         'pub use stdio_bridge::{forward_sandbox_session_stdio, forward_sandbox_session_stdio_with_session};')
@@ -400,7 +400,16 @@ fn revoking_absent_sid_preserves_child_null_dacl()''')
     replace("service_identity.rs", 'format!("{}.{}", crate::SANDBOX_PROVISIONING_PIPE_NAME, family)', 'format!("{}.{family}", crate::owner_identity::owner().pipe)')
     replace("service_identity.rs", 'None => crate::SANDBOX_PROVISIONING_PIPE_NAME.into()', 'None => crate::owner_identity::owner().pipe.clone()')
 
-    replace("wrapper.rs", '    let request = parse_windows_sandbox_wrapper_args(args)?;', '    let request = parse_windows_sandbox_wrapper_args(args)?;\n    crate::owner_identity::bind_current(&request.codex_home)?;')
+    replace("wrapper.rs", '    let request = parse_windows_sandbox_wrapper_args(args)?;', '''    let args = if args.len() == 1 && args[0] == crate::minicode_environment_transport::LAUNCH_PAYLOAD_ENV_ARG {
+        let payload = crate::minicode_environment_transport::decode(std::env::vars_os())?;
+        serde_json::from_str::<Vec<String>>(&payload)
+            .context("failed to parse Windows sandbox launch arguments")?
+    } else {
+        args
+    };
+    let mut request = parse_windows_sandbox_wrapper_args(args)?;
+    request.env_map.retain(|key, _| !crate::minicode_environment_transport::is_key(key.as_ref()));
+    crate::owner_identity::bind_current(&request.codex_home)?;''')
     # UnifiedExec exposes tty in the resolved request. Keep its actual ConPTY
     # sandbox spawn; attaching only the outer wrapper to a PTY is insufficient.
     replace("wrapper.rs", '    command: Vec<String>,\n}', '    command: Vec<String>,\n    tty: bool,\n}')
@@ -586,7 +595,7 @@ def main() -> int:
                 target = workspace / relative
                 if hashlib.sha256(target.read_bytes()).hexdigest() != previous_hash:
                     raise RuntimeError(f"Generated native source has local changes: {target}")
-            texts = {path: path.read_text(encoding="utf-8") for path in source_dir.rglob("*.rs") if path.name not in {"owner_identity.rs", "owner_identity_tests.rs"}}
+            texts = {path: path.read_text(encoding="utf-8") for path in source_dir.rglob("*.rs") if path.name not in {"owner_identity.rs", "owner_identity_tests.rs", "minicode_environment_transport.rs"}}
             _owner_namespace_edits(source_dir, texts)
             for path, text in texts.items():
                 if path.read_text(encoding="utf-8") != text:
@@ -678,6 +687,7 @@ def _copy_native_sources(native: Path, workspace: Path, identity: dict) -> None:
         native / "Cargo.toml": workspace / "minicode-sandbox-launcher" / "Cargo.toml",
         native / "src" / "main.rs": workspace / "minicode-sandbox-launcher" / "src" / "main.rs",
         native / "owner_identity.rs": workspace / "windows-sandbox-rs" / "src" / "owner_identity.rs",
+        native / "src" / "environment_transport.rs": workspace / "windows-sandbox-rs" / "src" / "minicode_environment_transport.rs",
     }
     for source in (native / "src").glob("*.rs"):
         mappings[source] = workspace / "minicode-sandbox-launcher" / "src" / source.name

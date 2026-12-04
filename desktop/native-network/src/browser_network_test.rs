@@ -113,3 +113,40 @@ async fn browser_release_closes_a_tunnel_already_open_when_its_target_is_revoked
     assert_eq!(timeout(Duration::from_secs(5), client.read(&mut bytes)).await.unwrap().unwrap(), 0);
     assert_eq!(timeout(Duration::from_secs(5), upstream.read(&mut bytes)).await.unwrap().unwrap(), 0);
 }
+
+#[tokio::test]
+async fn nat04_concurrent_prepare_local_reuses_shared_root_without_addr_in_use() {
+    let peer = Arc::new(Peer::new());
+    let executions: Executions = Arc::new(AsyncMutex::new(HashMap::new()));
+    let policy = json!({
+        "controller": {
+            "enabled": true,
+            "proxy_url": "http://127.0.0.1:0",
+            "socks_url": "socks5://127.0.0.1:0",
+            "domains": {"example.com": "allow"},
+            "allow_local_binding": false,
+            "allow_upstream_proxy": false
+        },
+        "permissionProfile": {
+            "type": "managed",
+            "file_system": {"type": "restricted", "entries": []},
+            "network": "restricted"
+        },
+        "platformOs": std::env::consts::OS,
+        "windowsSandbox": "none"
+    });
+    let first = handle("network/prepareLocal", json!({
+        "policy": policy,
+        "environmentId": "env-a",
+        "executionId": "exec-1",
+        "attributionToken": "tok-1"
+    }), Arc::clone(&peer), Arc::clone(&executions)).await.unwrap();
+    let second = handle("network/prepareLocal", json!({
+        "policy": policy,
+        "environmentId": "env-a",
+        "executionId": "exec-2",
+        "attributionToken": "tok-2"
+    }), Arc::clone(&peer), Arc::clone(&executions)).await.unwrap();
+    assert_eq!(first["provisioningSettings"]["proxy_ports"], second["provisioningSettings"]["proxy_ports"]);
+    close(&executions).await.unwrap();
+}

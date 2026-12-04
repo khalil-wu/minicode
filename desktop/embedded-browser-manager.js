@@ -51,6 +51,7 @@ let lookupHostAddresses = (host) => dns.lookup(host, { all: true, verbatim: true
 let getManagedBlockedHosts = () => readManagedBlockedHosts({
   userDataDir: typeof app?.getPath === "function" ? app.getPath("userData") : "",
 });
+let nativeBrowserProxy = null;
 const DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS = 10_000;
 let draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
 let views = new Map();
@@ -630,6 +631,7 @@ function init(deps = {}) {
   if (typeof deps.isOwnedPreviewUrl === "function") isOwnedPreviewUrl = deps.isOwnedPreviewUrl;
   if (typeof deps.lookupHostAddresses === "function") lookupHostAddresses = deps.lookupHostAddresses;
   if (typeof deps.getManagedBlockedHosts === "function") getManagedBlockedHosts = deps.getManagedBlockedHosts;
+  if (deps.nativeBrowserProxy !== undefined) nativeBrowserProxy = deps.nativeBrowserProxy || null;
   if (Number.isFinite(deps.draggedImageFetchTimeoutMs) && deps.draggedImageFetchTimeoutMs > 0) {
     draggedImageFetchTimeoutMs = Math.floor(deps.draggedImageFetchTimeoutMs);
   } else if (deps.draggedImageFetchTimeoutMs === null) {
@@ -2087,6 +2089,27 @@ function approvedPrivateOrigin(entry, value) {
   return Boolean(origin && entry?.approvedPrivateOrigins instanceof Set && entry.approvedPrivateOrigins.has(origin));
 }
 
+function collectApprovedBrowserOrigins() {
+  const origins = new Set();
+  for (const entry of views.values()) {
+    if (entry?.approvedPrivateOrigins instanceof Set) {
+      for (const origin of entry.approvedPrivateOrigins) {
+        if (origin) origins.add(origin);
+      }
+    }
+    if (entry?.url && ownedPreviewTarget(entry.url, entry.conversationId)) {
+      const origin = normalizeOrigin(entry.url);
+      if (origin) origins.add(origin);
+    }
+  }
+  return origins;
+}
+
+function syncNativeBrowserTargets() {
+  if (!nativeBrowserProxy || typeof nativeBrowserProxy.setApprovedOrigins !== "function") return;
+  void Promise.resolve(nativeBrowserProxy.setApprovedOrigins(collectApprovedBrowserOrigins())).catch(() => {});
+}
+
 function ownedPreviewTarget(value, conversationId) {
   try { return Boolean(isOwnedPreviewUrl(value, conversationId)); } catch { return false; }
 }
@@ -2455,6 +2478,11 @@ function configureGuestSession(session) {
   configuredSessions.add(session);
   markManagedNetworkSession(session);
   try { session.setWebsiteReportingEnabled?.(false); } catch {}
+  if (nativeBrowserProxy && typeof nativeBrowserProxy.attachSession === "function") {
+    void Promise.resolve(nativeBrowserProxy.attachSession(session)).catch(error => {
+      appendDesktopLog(`[desktop] embedded browser native proxy attach failed: ${error?.message || error}`);
+    });
+  }
   attachCookieChangeTracker(session);
   void restoreManagedExtensions(session).catch(() => {});
   if (ipcMain && typeof ipcMain.on === "function") {
@@ -2607,7 +2635,10 @@ function configureGuestSession(session) {
             || (request && pendingNavigations.get(entry.key) !== request)) {
             throw new Error("Browser navigation was cancelled.");
           }
-          if (navigation.privateNetworkApproved) entry.approvedPrivateOrigins.add(normalizeOrigin(navigation.url));
+          if (navigation.privateNetworkApproved) {
+            entry.approvedPrivateOrigins.add(normalizeOrigin(navigation.url));
+            syncNativeBrowserTargets();
+          }
           // Continue the original Chromium request after approval. Replacing it
           // with loadURL would drop POST bodies, referrers and redirect methods.
           callback({ cancel: false });
@@ -3776,6 +3807,7 @@ async function create(payload = {}, control = {}) {
     if (navigation.privateNetworkApproved) {
       entry.approvedPrivateOrigins.add(normalizeOrigin(requestedUrl));
     }
+    syncNativeBrowserTargets();
     if (control.manualNavigation === true) entry.manualNavigation = true;
     claimAgentControl(entry, control);
     control.signal?.throwIfAborted();
@@ -3890,7 +3922,10 @@ async function clearSiteData(payload = {}) {
     storages: ["cookies", "filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage"],
   });
   removeSitePermissions({ origin });
-  if (entry.approvedPrivateOrigins instanceof Set) entry.approvedPrivateOrigins.delete(origin);
+  if (entry.approvedPrivateOrigins instanceof Set) {
+    entry.approvedPrivateOrigins.delete(origin);
+    syncNativeBrowserTargets();
+  }
   return true;
 }
 
@@ -5781,6 +5816,7 @@ function closeEntry(entry) {
     try { mainWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
   }
   views.delete(entry.key);
+  syncNativeBrowserTargets();
   if (entry.view?.webContents) entriesByWebContentsId.delete(entry.view.webContents.id);
   if (activeViewIds.get(entry.windowInstanceId) === requestedId) activeViewIds.delete(entry.windowInstanceId);
   if (entry.view?.webContents && !entry.view.webContents.isDestroyed()) entry.view.webContents.close();
@@ -5891,6 +5927,9 @@ function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, to
 }
 
 function disposeAll() {
+  if (nativeBrowserProxy && typeof nativeBrowserProxy.release === "function") {
+    void Promise.resolve(nativeBrowserProxy.release()).catch(() => {});
+  }
   if (downloadBroadcastTimer) {
     clearTimeout(downloadBroadcastTimer);
     downloadBroadcastTimer = null;

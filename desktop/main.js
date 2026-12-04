@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, contentTracing, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, webContents } = require("electron");
+const { app, BrowserWindow, clipboard, contentTracing, crashReporter, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, webContents } = require("electron");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
@@ -38,6 +38,7 @@ const security = require("./security");
 const backendSidecar = require("./backend-sidecar");
 const cdpBridge = require("./cdp-bridge");
 const embeddedBrowserManager = require("./embedded-browser-manager");
+const { createNativeBrowserProxy } = require("./native-browser-proxy");
 const embeddedBrowserBridge = require("./embedded-browser-bridge");
 const { RealtimeVoiceManager, stopBackendRealtimeSession, stopBackendRealtimeViaWebSocket } = require("./realtime-voice-manager");
 const ptyManager = require("./pty-manager");
@@ -62,7 +63,7 @@ const { createPetManager } = require("./pet-manager");
 const { createPetActionBridge } = require("./pet-action-bridge");
 const { createDictationHotkeys } = require("./dictation-hotkeys");
 const { createDictationSetupWindow } = require("./dictation-setup-window");
-const { createAppshots, createRegionScreenshotController } = require("./appshots");
+const { createAppshots, createWindowsAppshotBridge, createRegionScreenshotController } = require("./appshots");
 const { createCuaPipWindowController } = require("./cua-pip-window");
 const { createMiniQuickChat } = require("./mini-quick-chat");
 const { createPopoutWindow } = require("./popout-window");
@@ -123,6 +124,7 @@ const miniQuickChat = createMiniQuickChat({ BrowserWindow, screen, windowManager
 const appshots = createAppshots({ app, getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow, focusMainWindow: windowManager.focusMainWindow,
   getPreferences: desktopPreferences.getPreferences, logger: appendDesktopLog,
+  windowsCaptureBridge: process.platform === "win32" ? createWindowsAppshotBridge({ desktopCapturer }) : null,
   getQuickChatEnabled: miniQuickChat.isEnabled,
   handleQuickChatAppshotShortcut: (...args) => miniQuickChat.handleQuickChatAppshotShortcut(...args),
   onError: error => { appendDesktopLog(`[appshots] ${error.message}`); dialog.showErrorBox("Appshots", error.message); },
@@ -1773,6 +1775,11 @@ windowManager.init({
   onDiagnosticIncident: recordDiagnosticIncident,
 });
 
+const nativeBrowserProxy = createNativeBrowserProxy({
+  executionId: "embedded-browser",
+  logger: appendDesktopLog,
+});
+
 embeddedBrowserManager.init({
   appendDesktopLog,
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
@@ -1780,6 +1787,7 @@ embeddedBrowserManager.init({
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
   getMainWindows: windowManager.getMainWindows,
   getManagedBlockedHosts: () => readManagedBlockedHosts(),
+  nativeBrowserProxy,
   assessBrowserNavigationPolicy: cdpBridge.assessBrowserNavigationPolicy,
   browserHistory,
   browserPersonalData,

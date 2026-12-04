@@ -434,3 +434,50 @@ test("W10DW4-01: cancelled region capture creates zero hidden windows, cold star
   assert.equal(fs.existsSync(spawnedArgs[2].args[2]), false, "temp screenshot PNG must be unlinked in finally");
   assert.equal(focused.length, 1);
 });
+
+test("NAT-10: createWindowsAppshotBridge captures Windows window metadata + PNG with screen_recording_granted state", async () => {
+  const { createWindowsAppshotBridge } = require("./appshots");
+  const samplePng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const bridge = createWindowsAppshotBridge({
+    desktopCapturer: {
+      async getSources() {
+        return [
+          { id: "window:1:0", name: "MiniCode", thumbnail: { toPNG: () => samplePng }, appIcon: { toPNG: () => samplePng } },
+          { id: "window:42:0", name: "Visual Studio Code", thumbnail: { toPNG: () => samplePng }, appIcon: { toPNG: () => samplePng } },
+        ];
+      },
+    },
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-win-appshots-"));
+  const sent = [];
+  const win = { webContents: { id: 19, send: (ch, payload) => sent.push({ ch, payload }) }, isDestroyed: () => false };
+  const service = createAppshots({
+    app: { getPath: () => dir, isPackaged: false },
+    getMainWindows: () => [win],
+    getFocusedMainWindow: () => win,
+    focusMainWindow: () => {},
+    readRequirements: async () => ({ allow_appshots: true }),
+    getPreferences: () => ({ appshotDestination: "automatic", appshotSoundEnabled: false }),
+    onError: err => { throw err; },
+    logger: () => {},
+    platform: "win32",
+    windowsCaptureBridge: bridge,
+  });
+  const initState = await service.initialize();
+  assert.equal(initState.supported, true);
+  assert.equal(initState.isActive, true);
+  const front = await service.frontmostWindow();
+  assert.equal(front.appName, "Visual Studio Code");
+  assert.equal(front.windowNumber, 42);
+  const captured = await service.capture(win, { id: "win-cap-1", target: front, workspaceRoot: dir });
+  assert.equal(captured.permissionGrantState, "screen_recording_granted");
+  assert.equal(captured.axTree, null);
+  assert.ok(captured.imageDataUrl.startsWith("data:image/png;base64,"));
+  assert.ok(captured.appIconDataUrl.startsWith("data:image/png;base64,"));
+  const phases = sent.filter(e => e.ch === "minicode:appshots:captureEvent").map(e => e.payload.phase);
+  assert.deepEqual(phases, ["metadata", "accessibility", "screenshot"]);
+  await service.dispose();
+});

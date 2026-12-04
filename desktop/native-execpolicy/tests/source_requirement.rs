@@ -226,3 +226,50 @@ fn powershell_literal_parameters_do_not_borrow_launch_semantics() {
         assert_eq!(value["requirement"]["kind"], "needs_approval", "{script}");
     }
 }
+
+#[test]
+fn nat01_prompt_user_requirements_canonical_matching_and_granular_dangerous_prompt() {
+    // 1. Managed requirements.toml prompt-user with canonical_matching forces NeedsHumanApproval
+    // even across case/Unicode NFD variants, without proposing reusable amendments.
+    let mut value = request(&["bash", "-lc", "GIT PUſH origin"], "bash");
+    value["requirements_rules"] = json!({
+        "prefix_rules": [{
+            "canonical_matching": true,
+            "pattern": [{"token": "git"}, {"any_of": ["push", "send-pack"]}],
+            "decision": "prompt-user",
+            "justification": "human review mandatory"
+        }]
+    });
+    let res = run(value);
+    assert_eq!(res["evaluation"]["decision"], "prompt-user");
+    assert_eq!(res["requirement"]["kind"], "needs_human_approval");
+    assert!(res["requirement"]["reason"].as_str().unwrap().contains("human review mandatory"));
+    assert!(res["requirement"].get("proposed_execpolicy_amendment").is_none());
+
+    // 2. Starlark prefix_rule(..., canonical_matching=True) matches Unicode NFD + case-folded tokens.
+    let mut canon = request(&["bash", "-lc", "caf\u{0065}\u{0301} RUN"], "bash");
+    policy(&mut canon, "prefix_rule(pattern=[\"CAF\u{00C9}\", \"run\"], decision=\"forbidden\", canonical_matching=True)");
+    let canon_res = run(canon);
+    assert_eq!(canon_res["requirement"]["kind"], "forbidden");
+
+    // 3. Granular(sandbox_approval=false) allows single-use dangerous-command prompt without amendment.
+    let mut gran = request(&["bash", "-lc", "rm -rf scratch"], "bash");
+    restricted(&mut gran);
+    gran["approval_policy"] = granular(true, false);
+    let gran_res = run(gran);
+    assert_eq!(gran_res["requirement"]["kind"], "needs_approval");
+    assert_eq!(gran_res["requirement"]["proposed_execpolicy_amendment"], Value::Null);
+
+    // 4. PreservesManagedRequirements rejects weakening a managed requirement.
+    let check = execute(serde_json::from_value::<Request>(json!({
+        "operation": "preserves_managed_requirements",
+        "sources": [],
+        "managed_requirements": {
+            "prefix_rules": [{
+                "pattern": [{"token": "git"}, {"token": "push"}],
+                "decision": "forbidden"
+            }]
+        }
+    })).unwrap()).unwrap();
+    assert_eq!(check["preserves_managed_requirements"], false);
+}
