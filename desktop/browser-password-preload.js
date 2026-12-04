@@ -4,42 +4,140 @@ const { ipcRenderer } = require("electron");
 const editedPasswords = new WeakSet();
 
 document.addEventListener("click", event => {
-  if (!event.isTrusted || event.defaultPrevented || event.button !== 0
-    || !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) return;
-  const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement || node instanceof SVGAElement);
-  if (!anchor) return;
-  const svg = anchor instanceof SVGAElement;
-  if (svg ? !anchor.hasAttribute("href") && !anchor.hasAttributeNS("http://www.w3.org/1999/xlink", "href") : !anchor.hasAttribute("href")) return;
-  const url = svg ? URL.parse(anchor.href.baseVal, anchor.baseURI)?.href : anchor.href;
-  if (!url || !/^https?:/i.test(url)) return;
-  const accepted = ipcRenderer.sendSync("minicode:browserLink:click", {
-    documentUrl: location.href,
-    url,
-    modifiers: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey },
-  });
-  if (accepted) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
+  if (!event.isTrusted || event.button !== 0) return;
+  if (!event.defaultPrevented && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) {
+    const anchor = typeof event.composedPath === "function"
+      ? event.composedPath().find(node => (
+          (typeof HTMLAnchorElement === "function" && node instanceof HTMLAnchorElement)
+          || (typeof HTMLAreaElement === "function" && node instanceof HTMLAreaElement)
+          || (typeof SVGAElement === "function" && node instanceof SVGAElement)
+        ))
+      : null;
+    if (anchor) {
+      const svg = typeof SVGAElement === "function" && anchor instanceof SVGAElement;
+      if (svg ? (anchor.hasAttribute("href") || anchor.hasAttributeNS("http://www.w3.org/1999/xlink", "href")) : anchor.hasAttribute("href")) {
+        const url = svg ? URL.parse(anchor.href.baseVal, anchor.baseURI)?.href : anchor.href;
+        if (url && /^https?:/i.test(url)) {
+          const accepted = ipcRenderer.sendSync("minicode:browserLink:click", {
+            documentUrl: location.href,
+            url,
+            modifiers: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey },
+          });
+          if (accepted) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+          }
+        }
+      }
+    }
+  }
+  // SPA / fetch-based login capture: when a user clicks an explicit submit control
+  // without firing native <form> submit. Strictly exclude non-submit buttons such as
+  // password visibility toggles (eye icons), reset/clear/cancel buttons, and type="button".
+  if (typeof document.querySelectorAll === "function") {
+    const target = event.target;
+    if (target && typeof target === "object") {
+      const buttonLike = typeof target.closest === "function"
+        ? target.closest("button, input[type='submit'], [role='button']")
+        : null;
+      if (buttonLike && isLikelyPasswordSubmitControl(buttonLike) && typeof setTimeout === "function") {
+        const container = buttonLike.form || document;
+        setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+      }
+    }
   }
 }, true);
 
+const NON_SUBMIT_BUTTON_LABEL_RE = /\b(?:show|hide|toggle|reveal|eye|visibility|visible|mask|unmask|clear|reset|cancel|close|back|forgot|help)\b/i;
+
+function isLikelyPasswordSubmitControl(el) {
+  if (!el || typeof el !== "object") return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  const rawType = typeof el.getAttribute === "function"
+    ? el.getAttribute("type")
+    : el.type;
+  const type = String(rawType || "").trim().toLowerCase();
+  // Explicitly reject button/reset controls (e.g. eye-icon visibility toggles).
+  if (tag === "BUTTON" && (type === "button" || type === "reset")) return false;
+  if (tag === "INPUT" && type !== "submit") return false;
+  // Reject toggle buttons with aria-pressed / aria-expanded.
+  const ariaPressed = typeof el.getAttribute === "function" ? el.getAttribute("aria-pressed") : el.ariaPressed;
+  const ariaExpanded = typeof el.getAttribute === "function" ? el.getAttribute("aria-expanded") : el.ariaExpanded;
+  if (ariaPressed != null && ariaPressed !== "") return false;
+  if (ariaExpanded != null && ariaExpanded !== "") return false;
+  // Reject controls whose accessible label/title/name/id/class indicates show/hide/clear/etc.
+  const metaParts = [
+    typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : el.ariaLabel,
+    typeof el.getAttribute === "function" ? el.getAttribute("title") : el.title,
+    el.name,
+    el.id,
+    typeof el.className === "string" ? el.className : "",
+  ].filter(Boolean).join(" ");
+  if (metaParts && NON_SUBMIT_BUTTON_LABEL_RE.test(metaParts)) return false;
+  if (tag === "INPUT" && type === "submit") return true;
+  if (tag === "BUTTON") {
+    // HTML <button> without type attribute defaults to submit inside a form, or explicit type="submit".
+    return type === "submit" || type === "";
+  }
+  // Custom [role="button"] elements must carry explicit submit/login semantics.
+  const text = String(el.textContent || "").trim();
+  return /\b(?:sign\s*in|log\s*in|login|submit|continue|next|enter)\b|登录|提交|继续/i.test(`${text} ${metaParts}`);
+}
+
 // This runs in the sandboxed isolated preload world. No IPC function or saved
 // credential data is exposed to the page. Programmatic DOM input is excluded.
+let lastPasswordSubmittedKey = "";
+let lastPasswordSubmittedAt = 0;
+
+function collectAndEmitPasswordSubmission(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return false;
+  if (!["http:", "https:"].includes(location.protocol)) return false;
+  const inputs = [...container.querySelectorAll("input")];
+  const passwords = inputs.filter(input => input.type === "password" && !input.disabled && editedPasswords.has(input) && input.value);
+  const password = passwords.find(input => input.autocomplete === "new-password") ?? passwords[0];
+  if (!password) return false;
+  const username = inputs.find(input => input.autocomplete === "username" && !input.disabled)
+    ?? inputs.slice(0, inputs.indexOf(password)).findLast(input => !input.disabled && ["email", "text"].includes(input.type));
+  const oldPassword = password.autocomplete === "new-password"
+    ? inputs.find(input => input.type === "password" && input.autocomplete === "current-password")?.value
+    : undefined;
+  const usernameVal = username?.value ?? "";
+  const dedupKey = `${location.origin}\0${usernameVal}\0${password.value}`;
+  const now = Date.now();
+  if (dedupKey === lastPasswordSubmittedKey && now - lastPasswordSubmittedAt < 2500) return false;
+  lastPasswordSubmittedKey = dedupKey;
+  lastPasswordSubmittedAt = now;
+  ipcRenderer.send("minicode:browserPassword:submitted", {
+    origin: location.origin,
+    documentUrl: location.href,
+    username: usernameVal,
+    password: password.value,
+    ...(oldPassword ? { oldPassword } : {}),
+  });
+  return true;
+}
+
 document.addEventListener("input", event => {
   if (event.isTrusted && event.target instanceof HTMLInputElement && event.target.type === "password") editedPasswords.add(event.target);
 }, true);
 
 document.addEventListener("submit", event => {
   if (!event.isTrusted || !(event.target instanceof HTMLFormElement) || !["http:", "https:"].includes(location.protocol)) return;
-  const inputs = [...event.target.querySelectorAll("input")];
-  const passwords = inputs.filter(input => input.type === "password" && !input.disabled && editedPasswords.has(input) && input.value);
-  const password = passwords.find(input => input.autocomplete === "new-password") ?? passwords[0];
-  if (!password) return;
-  const username = inputs.find(input => input.autocomplete === "username" && !input.disabled)
-    ?? inputs.slice(0, inputs.indexOf(password)).findLast(input => !input.disabled && ["email", "text"].includes(input.type));
-  const oldPassword = password.autocomplete === "new-password" ? inputs.find(input => input.type === "password" && input.autocomplete === "current-password")?.value : undefined;
-  ipcRenderer.send("minicode:browserPassword:submitted", { origin: location.origin, documentUrl: location.href, username: username?.value ?? "", password: password.value,
-    ...(oldPassword ? { oldPassword } : {}) });
+  collectAndEmitPasswordSubmission(event.target);
+}, true);
+
+// SPA / fetch-based login capture: when a user submits a trusted edited password
+// via Enter key without firing a native <form> submit (button clicks are handled
+// in the unified capture click listener above).
+document.addEventListener("keydown", event => {
+  if (!event.isTrusted || event.key !== "Enter") return;
+  if (!(event.target instanceof HTMLInputElement) || event.target.type !== "password" || !editedPasswords.has(event.target)) return;
+  const container = event.target.form || (typeof document.querySelectorAll === "function" ? document : null);
+  if (!container) return;
+  if (typeof setTimeout === "function") {
+    setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+  }
 }, true);
 
 // ---------------------------------------------------------------------------
@@ -362,6 +460,50 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
         requestId: command.requestId || null,
         selection: captureTextSelection(),
       });
+      return;
+    }
+    if (command.type === "highlight-anchor") {
+      if (!ensureOverlay() || !highlightBox || !highlightBadge) return;
+      let rect = null;
+      let labelText = command.label || "";
+      if (typeof command.selector === "string" && command.selector.trim()) {
+        try {
+          const el = document.querySelector(command.selector.trim());
+          if (el) {
+            const box = el.getBoundingClientRect();
+            rect = { x: box.left, y: box.top, width: box.width, height: box.height };
+            if (!labelText) labelText = el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "");
+          }
+        } catch {}
+      }
+      if (!rect && command.rect && typeof command.rect === "object") {
+        rect = {
+          x: Number(command.rect.x) || 0,
+          y: Number(command.rect.y) || 0,
+          width: Math.max(0, Number(command.rect.width) || 0),
+          height: Math.max(0, Number(command.rect.height) || 0),
+        };
+      }
+      if (!rect) return;
+      highlightBox.dataset.mode = command.mode === "design" ? "design" : "comment";
+      highlightBox.style.display = "block";
+      highlightBox.style.left = `${rect.x}px`;
+      highlightBox.style.top = `${rect.y}px`;
+      highlightBox.style.width = `${rect.width}px`;
+      highlightBox.style.height = `${rect.height}px`;
+      if (labelText) {
+        highlightBadge.style.display = "block";
+        highlightBadge.textContent = labelText;
+        highlightBadge.style.left = `${Math.max(4, rect.x)}px`;
+        highlightBadge.style.top = `${Math.max(4, rect.y - 22)}px`;
+      } else {
+        highlightBadge.style.display = "none";
+      }
+      return;
+    }
+    if (command.type === "clear-highlight") {
+      if (highlightBox) highlightBox.style.display = "none";
+      if (highlightBadge) highlightBadge.style.display = "none";
       return;
     }
     if (command.type === "start-design-scrub" && typeof command.selector === "string" && typeof command.property === "string") {

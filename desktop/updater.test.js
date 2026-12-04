@@ -597,3 +597,86 @@ test("updater accepts IPv6 [::1] loopback feed, blocks preflight during active v
   assert.deepEqual(await Promise.all([first, second]), [true, true]);
   updater.dispose();
 });
+
+test("W10APP-11: IdleUpdateInstaller honors preference, powerMonitor events, idle threshold, blockers, attempt caps, and disposes cleanly", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { IdleUpdateInstaller } = require("./updater");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-idle-upd-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateFile = path.join(dir, "idle-update-attempt.json");
+
+  let enabled = false;
+  let idleTime = 0;
+  let ready = true;
+  let version = "0.2.5";
+  let preflightResult = { allowed: true, fingerprint: "fp-1", blockers: [] };
+  let installResult = { installed: true };
+  const installedFingerprints = [];
+  const pm = Object.assign(new EventEmitter(), {
+    getSystemIdleTime: () => idleTime,
+  });
+
+  const installer = new IdleUpdateInstaller({
+    powerMonitor: pm,
+    getPreferences: () => ({ autoInstallUpdatesWhenIdle: enabled }),
+    isUpdateReady: () => ready,
+    getReadyVersion: () => version,
+    preflight: async () => preflightResult,
+    install: async ({ fingerprint }) => {
+      installedFingerprints.push(fingerprint);
+      return installResult;
+    },
+    stateFile,
+    pollIntervalMs: 0,
+    idleThresholdSeconds: 600,
+    maxAttemptsPerVersion: 2,
+  });
+  t.after(() => installer.dispose());
+  installer.start();
+
+  // 1) Disabled preference skips install
+  idleTime = 1200;
+  assert.equal((await installer.checkForIdleUpdate()).status, "disabled");
+
+  // 2) Enabled but below idle threshold skips
+  enabled = true;
+  idleTime = 120;
+  assert.equal((await installer.checkForIdleUpdate()).status, "not_idle");
+
+  // 3) Suspended pauses checks until resumed
+  idleTime = 900;
+  pm.emit("suspend");
+  assert.equal((await installer.checkForIdleUpdate()).status, "suspended");
+  pm.emit("resume");
+
+  // 4) Active preflight blocker prevents restart without burning attempt count
+  preflightResult = { allowed: false, fingerprint: "fp-blocked", blockers: ["voice.active"] };
+  const blocked = await installer.checkForIdleUpdate();
+  assert.equal(blocked.status, "blocked");
+  assert.equal(installedFingerprints.length, 0);
+
+  // 5) Failed installs increment persisted attempt counter and halt at maxAttemptsPerVersion
+  preflightResult = { allowed: true, fingerprint: "fp-retry", blockers: [] };
+  installResult = { installed: false, reason: "install_failed", message: "disk full" };
+  assert.equal((await installer.checkForIdleUpdate()).status, "install_failed");
+  assert.equal((await installer.checkForIdleUpdate()).status, "install_failed");
+  assert.equal((await installer.checkForIdleUpdate()).status, "max_attempts_reached");
+  const persisted = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.equal(persisted.version, "0.2.5");
+  assert.equal(persisted.attempts, 2);
+
+  // 6) Newer downloaded version resets attempt counter and installs cleanly
+  version = "0.2.6";
+  installResult = { installed: true };
+  preflightResult = { allowed: true, fingerprint: "fp-2", blockers: [] };
+  const ok = await installer.checkForIdleUpdate();
+  assert.equal(ok.status, "installed");
+  assert.equal(installedFingerprints.at(-1), "fp-2");
+
+  // 7) dispose removes powerMonitor listeners
+  installer.dispose();
+  assert.equal(pm.listenerCount("suspend"), 0);
+  assert.equal(pm.listenerCount("resume"), 0);
+  assert.equal(pm.listenerCount("lock-screen"), 0);
+  assert.equal(pm.listenerCount("unlock-screen"), 0);
+});

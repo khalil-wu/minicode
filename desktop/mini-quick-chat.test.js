@@ -67,10 +67,13 @@ function fixture(t, options = {}) {
   return { manager, windowManager, windows, control, calls, sent, closed, errors, released };
 }
 
-test("the real gate and platform are required; pet/popout visibility cannot enable QuickChat", async t => {
+test("the real gate and supported platforms are required; pet/popout visibility cannot enable QuickChat", async t => {
   assert.equal(quickChatEnabled("darwin", () => undefined), false);
   assert.equal(quickChatEnabled("darwin", () => "true"), false);
-  assert.equal(quickChatEnabled("win32", () => true), false);
+  assert.equal(quickChatEnabled("win32", () => true), true);
+  assert.equal(quickChatEnabled("linux", () => true), true);
+  assert.equal(quickChatEnabled("win32", () => false), false);
+  assert.equal(quickChatEnabled("freebsd", () => true), false);
   const f = fixture(t); f.control.gate = false;
   assert.equal(await f.manager.open(), false); assert.equal(f.windows.length, 0); assert.deepEqual(f.calls, []);
   assert.equal(f.manager.handleQuickChatAppshotShortcut(null, { preferVisibleMini: true }), false);
@@ -187,4 +190,156 @@ test("main.js wires readFeatureGate to desktopPreferences.readDesktopFeatureGate
   const preferences = require("./preferences");
   assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: true }, env: {} })), true);
   assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: false }, env: {} })), false);
+});
+
+test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS conflict fallback, runs 3-state toggle, restores external focus, and guards resize()", async t => {
+  const { detectMacQuickChatHotkeyConflicts, DEFAULT_MAC_HOTKEY, MAC_FALLBACK_HOTKEYS } = require("./mini-quick-chat");
+
+  // 1) macOS conflict detector spots Raycast Option+Space plist
+  const conflict = detectMacQuickChatHotkeyConflicts({
+    platform: "darwin",
+    readPlistText: (p) => p.includes("raycast") ? "<key>raycastGlobalHotkey</key><string>Option-49</string>" : "",
+  });
+  assert.equal(conflict.conflicted, true);
+  assert.deepEqual(conflict.conflicts, ["Raycast"]);
+
+  // 2) Registration falls back cleanly on conflict and wires 3-state toggleFromHotkey + external focus restore
+  const registered = new Map();
+  const unregistered = [];
+  const restoredTargets = [];
+  const globalShortcut = {
+    register(acc, cb) { registered.set(acc, cb); return true; },
+    unregister(acc) { unregistered.push(acc); registered.delete(acc); },
+  };
+  const f = fixture(t, {
+    globalShortcut,
+    detectHotkeyConflicts: () => ({ conflicted: true, conflicts: ["Raycast"] }),
+    restoreExternalFocus: (extTarget) => { restoredTargets.push(extTarget); },
+  });
+
+  // resize() safely returns false before window creation or on invalid bounds
+  assert.equal(f.manager.resize({ width: 300, height: 100 }), false);
+
+  const hkState = f.manager.registerGlobalHotkey(null);
+  assert.equal(hkState.registeredAccelerator, MAC_FALLBACK_HOTKEYS[0]);
+  assert.equal(hkState.conflict.desired, DEFAULT_MAC_HOTKEY);
+  assert.deepEqual(hkState.conflict.conflicts, ["Raycast"]);
+
+  // State 1: Closed -> Open & focus
+  const r1 = await f.manager.toggleFromHotkey();
+  assert.equal(r1.state, "opened");
+  assert.equal(f.manager.isOpen(), true);
+  assert.equal(f.manager.resize({ width: -10, height: 100 }), false);
+  assert.equal(f.manager.resize({ width: 350, height: 120 }), true);
+
+  // State 2: Visible but unfocused -> Focus without hiding
+  f.control.focused = null;
+  const r2 = await f.manager.toggleFromHotkey();
+  assert.equal(r2.state, "focused");
+  assert.equal(f.manager.isOpen(), true);
+
+  // State 3: Visible and focused -> Hide and restore external foreground focus
+  f.control.focused = f.windows[0];
+  const r3 = await f.manager.toggleFromHotkey();
+  assert.equal(r3.state, "hidden");
+  assert.equal(r3.restoredExternalFocus, true);
+  assert.equal(f.manager.isOpen(), false);
+  assert.deepEqual(restoredTargets, [target]);
+  assert.ok(f.sent.some(m => m.channel === "minicode:miniQuickChat:overlayAction" && m.payload.action === "toggle-quick-chat"));
+
+  // dispose unregisters OS global hotkey
+  await f.manager.dispose();
+  assert.deepEqual(unregistered, [MAC_FALLBACK_HOTKEYS[0]]);
+});
+
+test("W10DW3-06: cross-platform Super+Alt+P, async plutil binary-plist Alfred/Raycast detection, and clearing stale previousExternalTarget to never hide MiniCode main window", async t => {
+  const {
+    detectMacQuickChatHotkeyConflictsAsync,
+    DEFAULT_OTHER_HOTKEY,
+    MAC_FALLBACK_HOTKEYS,
+  } = require("./mini-quick-chat");
+
+  // 1) Cross-platform win32/linux registerGlobalHotkeyAsync registers Super+Alt+P
+  for (const plat of ["win32", "linux"]) {
+    const registered = [];
+    const f = fixture(t, {
+      platform: plat,
+      globalShortcut: {
+        register(acc) { registered.push(acc); return true; },
+        unregister() {},
+      },
+    });
+    const st = await f.manager.registerGlobalHotkeyAsync(null);
+    assert.equal(st.enabled, true, `${plat} must enable Quick Chat`);
+    assert.equal(st.defaultHotkey, DEFAULT_OTHER_HOTKEY);
+    assert.equal(st.registeredAccelerator, DEFAULT_OTHER_HOTKEY);
+    assert.deepEqual(registered, [DEFAULT_OTHER_HOTKEY]);
+    await f.manager.dispose();
+  }
+
+  // 2) Async plutil JSON parsing accurately catches BOTH Alfred binary plist (key:49, mod:524288) and Raycast
+  const plutilCalls = [];
+  const conflictResult = await detectMacQuickChatHotkeyConflictsAsync({
+    platform: "darwin",
+    fsModule: { promises: { access: async () => {} } },
+    execFile: (cmd, args, _opts, cb) => {
+      assert.equal(cmd, "plutil");
+      assert.deepEqual(args.slice(0, 4), ["-convert", "json", "-o", "-"]);
+      const plistPath = args[4];
+      plutilCalls.push(plistPath);
+      if (plistPath.includes("Alfred")) {
+        cb(null, JSON.stringify({ "hotkey.default": { key: 49, mod: 524288 } }));
+      } else if (plistPath.includes("raycast")) {
+        cb(null, JSON.stringify({ raycastGlobalHotkey: "Option-49" }));
+      } else {
+        cb(null, "{}");
+      }
+    },
+  });
+  assert.equal(plutilCalls.length, 2);
+  assert.equal(conflictResult.conflicted, true);
+  assert.deepEqual(conflictResult.conflicts, ["Raycast", "Alfred"]);
+
+  // Async macOS registration uses detectHotkeyConflictsAsync and falls back cleanly
+  const macRegistered = [];
+  const fMac = fixture(t, {
+    platform: "darwin",
+    globalShortcut: {
+      register(acc) { macRegistered.push(acc); return true; },
+      unregister() {},
+    },
+    detectHotkeyConflictsAsync: async () => ({ conflicted: true, conflicts: ["Alfred"] }),
+  });
+  const macHk = await fMac.manager.registerGlobalHotkeyAsync(null);
+  assert.equal(macHk.registeredAccelerator, MAC_FALLBACK_HOTKEYS[0]);
+  assert.deepEqual(macHk.conflict.conflicts, ["Alfred"]);
+  assert.deepEqual(macRegistered, [MAC_FALLBACK_HOTKEYS[0]]);
+  await fMac.manager.dispose();
+
+  // 3) Stale previousExternalTarget must be cleared when reopened from MiniCode main window so closing NEVER calls app.hide()
+  let appHideCalls = 0;
+  const fFocus = fixture(t, {
+    platform: "darwin",
+    app: { hide() { appHideCalls++; } },
+  });
+  // First open from external app (frontmostWindow returns `target`)
+  fFocus.control.frontmost = async () => target;
+  await fFocus.manager.toggleFromHotkey(); // opened from external
+  fFocus.control.focused = fFocus.windows[0];
+  const hideExternal = await fFocus.manager.toggleFromHotkey();
+  assert.equal(hideExternal.restoredExternalFocus, true);
+  assert.equal(appHideCalls, 1, "closing after external launch may hide app to return focus to external app");
+
+  // Second open from inside MiniCode main window (frontmostWindow returns null)
+  fFocus.control.frontmost = async () => null;
+  await fFocus.manager.toggleFromHotkey(); // opened from MiniCode itself
+  fFocus.control.focused = fFocus.windows[0];
+  const hideInternal = await fFocus.manager.toggleFromHotkey();
+  assert.equal(hideInternal.state, "hidden");
+  assert.equal(hideInternal.restoredExternalFocus, false, "must NOT report restoring external focus when opened from MiniCode");
+  assert.equal(appHideCalls, 1, "closing Quick Chat opened from MiniCode must NEVER call app.hide() on the main window");
+
+  // 4) main.js uses async hotkey registration at startup
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /miniQuickChat\.registerGlobalHotkeyAsync\(/);
 });

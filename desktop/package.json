@@ -91,6 +91,8 @@
     ],
     "files": [
       "main.js",
+      "about-window.js",
+      "about-preload.js",
       "startup-env.js",
       "task-presence.js",
       "build/trayTemplate.png",

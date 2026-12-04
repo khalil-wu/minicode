@@ -67,3 +67,81 @@ test("side mouse button navigation suppresses mousedown/auxclick and emits exact
     assert.equal(emitted[0].payload.direction, expectedDirection);
   }
 });
+
+test("DTX-07 & W10DW3-07: SPA password submission captures trusted Enter and genuine submit buttons while excluding type=button, type=reset, and show-password toggles", () => {
+  const listeners = new Map();
+  const sent = [];
+  class Input {
+    constructor(type, value, autocomplete = "") {
+      this.type = type;
+      this.value = value;
+      this.autocomplete = autocomplete;
+      this.form = null;
+    }
+    closest() { return null; }
+  }
+  class Form { querySelectorAll() { return []; } }
+  const userInput = new Input("email", "spa@example.test", "username");
+  const passInput = new Input("password", "spa-secret-123");
+  const makeButton = (props) => ({
+    tagName: "BUTTON",
+    type: "submit",
+    attrs: {},
+    textContent: "Sign in",
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+    hasAttribute(name) { return name in this.attrs; },
+    closest(sel) { return sel.includes("button") ? this : null; },
+    ...props,
+  });
+  const submitBtn = makeButton({ type: "submit", attrs: { type: "submit" }, textContent: "Sign in" });
+  const plainBtn = makeButton({ type: "button", attrs: { type: "button" }, textContent: "Next" });
+  const resetBtn = makeButton({ type: "reset", attrs: { type: "reset" }, textContent: "Clear" });
+  const eyeToggleBtn = makeButton({ type: "", attrs: { "aria-label": "Show password", "aria-pressed": "false" }, textContent: "" });
+  const fakeDoc = {
+    addEventListener: (name, cb) => listeners.set(name, cb),
+    querySelectorAll: () => [userInput, passInput],
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "browser-password-preload.js"), "utf8"), {
+    document: fakeDoc,
+    HTMLInputElement: Input,
+    HTMLFormElement: Form,
+    location: { protocol: "https:", origin: "https://spa.example", href: "https://spa.example/signin" },
+    setTimeout: (fn) => { fn(); return 0; },
+    require: () => ({
+      ipcRenderer: {
+        send: (channel, payload) => sent.push({ channel, payload }),
+        sendSync: () => ({ enabled: false }),
+        on() {},
+      },
+    }),
+  });
+
+  // Untrusted Enter does not capture
+  listeners.get("input")({ isTrusted: true, target: passInput });
+  listeners.get("keydown")({ isTrusted: false, key: "Enter", target: passInput });
+  assert.equal(sent.length, 0);
+
+  // W10DW3-07: Non-submit buttons (type="button", type="reset", eye/show-password toggle) must NOT trigger password save
+  listeners.get("click")({ isTrusted: true, button: 0, target: plainBtn });
+  listeners.get("click")({ isTrusted: true, button: 0, target: resetBtn });
+  listeners.get("click")({ isTrusted: true, button: 0, target: eyeToggleBtn });
+  assert.equal(sent.length, 0, "type=button, type=reset, and password visibility toggle must not capture password");
+
+  // Trusted Enter captures SPA credentials
+  listeners.get("keydown")({ isTrusted: true, key: "Enter", target: passInput });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channel, "minicode:browserPassword:submitted");
+  assert.equal(sent[0].payload.username, "spa@example.test");
+  assert.equal(sent[0].payload.password, "spa-secret-123");
+
+  // Immediate duplicate submit-button click for identical credentials is deduplicated
+  listeners.get("click")({ isTrusted: true, button: 0, target: submitBtn });
+  assert.equal(sent.length, 1);
+
+  // Updated password + trusted submit-button click emits again
+  passInput.value = "spa-secret-456";
+  listeners.get("input")({ isTrusted: true, target: passInput });
+  listeners.get("click")({ isTrusted: true, button: 0, target: submitBtn });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].payload.password, "spa-secret-456");
+});

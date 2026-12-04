@@ -4,7 +4,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { RealtimeVoiceManager } = require("./realtime-voice-manager");
+const {
+  RealtimeVoiceManager,
+  VOICE_CONTROL_CHANNEL,
+  resolveBackendWsUrl,
+  buildBackendWsSubprotocols,
+  stopBackendRealtimeViaWebSocket,
+  stopBackendRealtimeSession,
+} = require("./realtime-voice-manager");
 const bridge = require("./embedded-browser-bridge");
 
 function fixture() {
@@ -315,4 +322,357 @@ test("transfer with handoff context refuses a pre-v3 destination before stopping
   await checked;
   assert.equal(f.manager.transfer, null);
   assert.equal(f.manager.active.claimId, f.claim.claimId);
+});
+
+test("DTX-08 & W11DESK-12: cross-platform screenContextEnabled, transfer stop rollback, orphan cleanup, remote disconnect, controlActive, and dictation auto-mute", { timeout: 5000 }, async () => {
+  const sent = [];
+  const orphanedStops = [];
+  let screenContextEnabled = true;
+  const records = [];
+  let focused = null;
+  const addWin = (id, remoteHostId = null) => {
+    const record = { windowInstanceId: id, windowOwnerId: id + "-owner", windowBindingToken: id + "-tok", remoteHostId };
+    record.window = {
+      destroyed: false,
+      isDestroyed() { return this.destroyed; },
+      isFocused: () => focused === record,
+      webContents: { send: (channel, payload) => sent.push({ record, channel, payload }) },
+    };
+    records.push(record);
+    return record;
+  };
+  const macWin = addWin("mac-win-1");
+  focused = macWin;
+  const windows = {
+    getMainWindows: () => records.filter(r => !r.window.destroyed).map(r => r.window),
+    getWindowRecord: w => records.find(r => r.window === w),
+    getFocusedMainWindow: () => focused?.window || null,
+    focusMainWindow: w => { focused = records.find(r => r.window === w); },
+  };
+  // 1) macOS (darwin) supports capture_screen_context gated by screenContextEnabled preference
+  const manager = new RealtimeVoiceManager({
+    windowManager: windows,
+    getRemoteDesktop: () => ({}),
+    getPreferences: () => ({ screenContextEnabled }),
+    stopBackendVoiceSession: async (info) => { orphanedStops.push(info); },
+    platform: "darwin",
+  });
+  manager.ready(macWin, { connected: true });
+  const claim = manager.claim(macWin, { threadId: "t-mac" });
+  assert.equal(claim.captureScreenContext, true, "darwin must allow captureScreenContext when screenContextEnabled=true");
+  manager.update(macWin, { claimId: claim.claimId, phase: "active" });
+
+  screenContextEnabled = false;
+  await assert.rejects(
+    manager.executeControl({ tool: "capture_screen_context", call_id: "c1", claim_id: claim.claimId, host_id: "local", conversation_id: "t-mac" }, macWin, new AbortController().signal),
+    /disabled in settings/,
+  );
+  screenContextEnabled = true;
+
+  // 2) W11DESK-12 + W10DW3-01: controlActive forwards toggleMicrophoneMute/toggleOutputMute/endCall
+  // on dedicated `minicode:realtimeVoice:control` channel (never polluting `minicode:realtimeVoice:request`)
+  for (const [cmd, expectedAction] of [
+    ["toggleMicrophoneMute", "toggle-microphone-mute"],
+    ["toggleOutputMute", "toggle-output-mute"],
+    ["endCall", "stop"],
+  ]) {
+    const res = manager.controlActive(cmd);
+    assert.equal(res.handled, true);
+    assert.equal(res.action, expectedAction);
+    const ctrlMsg = sent.filter(m => m.channel === VOICE_CONTROL_CHANNEL).at(-1);
+    assert.equal(ctrlMsg.payload.type, "control");
+    assert.equal(ctrlMsg.payload.action, expectedAction);
+  }
+  assert.equal(
+    sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload?.type === "control").length,
+    0,
+    "one-way control frames must NEVER be sent over minicode:realtimeVoice:request",
+  );
+  assert.ok(sent.some(m => m.channel === "minicode:realtimeVoice:controlState"));
+
+  // 3) W11DESK-12 + W10DW3-01: dictation active auto-mutes mic and restores on end via dedicated control channel
+  manager.setDictationActive(true);
+  const muteReq = sent.filter(m => m.channel === VOICE_CONTROL_CHANNEL).at(-1);
+  assert.equal(muteReq.payload.action, "set-dictation-mute");
+  assert.equal(muteReq.payload.muted, true);
+  assert.equal(manager.getState().mutedByDictation, true);
+
+  manager.setDictationActive(false);
+  const unmuteReq = sent.filter(m => m.channel === VOICE_CONTROL_CHANNEL).at(-1);
+  assert.equal(unmuteReq.payload.action, "set-dictation-mute");
+  assert.equal(unmuteReq.payload.muted, false);
+  assert.equal(manager.getState().mutedByDictation, false);
+  assert.equal(
+    sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload?.type === "control").length,
+    0,
+  );
+
+  // 4) DTX-08: transferCall stop rejection rolls back phase="active" instead of wedging voice permanently
+  const transferPromise = manager.executeControl({
+    tool: "transfer_voice_call",
+    arguments: { threadId: "t-next" },
+    call_id: "c-transfer",
+    claim_id: claim.claimId,
+    host_id: "local",
+    conversation_id: "t-mac",
+  }, macWin, new AbortController().signal);
+  await new Promise(setImmediate);
+  const prep = sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload.type === "prepare").at(-1);
+  manager.reply(macWin, { ...prep.payload, value: { prepared: true, capability: { version: "v3" } } });
+  await new Promise(setImmediate);
+  const stopReq = sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload.type === "stop").at(-1);
+  manager.reply(macWin, { ...stopReq.payload, error: "Renderer audio device busy" });
+  await assert.rejects(transferPromise, /Renderer audio device busy/);
+  assert.equal(manager.transfer, null);
+  assert.equal(manager.active.claimId, claim.claimId);
+  assert.equal(manager.active.phase, "active", "claim phase must roll back to active after stop failure");
+
+  // 5) DTX-08: releaseWindow reaps orphaned backend voice session
+  manager.releaseWindow(macWin.windowInstanceId);
+  assert.equal(manager.active, null);
+  assert.equal(orphanedStops.length, 1);
+  assert.equal(orphanedStops[0].threadId, "t-mac");
+  assert.equal(orphanedStops[0].reason, "window-released");
+
+  // 6) DTX-08: remote host disconnect terminates active remote voice call and reaps backend session
+  const remoteWin = addWin("remote-win-1", "ssh-prod");
+  manager.ready(remoteWin, { connected: true });
+  const remoteClaim = manager.claim(remoteWin, { threadId: "t-remote" });
+  manager.update(remoteWin, { claimId: remoteClaim.claimId, phase: "active" });
+  const affected = manager.handleHostDisconnected("ssh-prod");
+  assert.equal(affected, true);
+  assert.equal(manager.active, null);
+  assert.equal(orphanedStops.at(-1).hostId, "ssh-prod");
+  assert.equal(orphanedStops.at(-1).reason, "host-disconnected");
+  const disconnectCtrl = sent.filter(m => m.channel === VOICE_CONTROL_CHANNEL && m.payload.reason === "host-disconnected");
+  assert.equal(disconnectCtrl.length, 1);
+  assert.equal(disconnectCtrl[0].payload.action, "stop");
+  assert.equal(
+    sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload?.type === "control").length,
+    0,
+  );
+});
+
+test("W10DW3-01 & W10DW3-02: preload exposes realtimeVoice.onControl on dedicated channel and stopBackendRealtimeViaWebSocket speaks real /ws thread/realtime/stop", { timeout: 5000 }, async () => {
+  // 1) W10DW3-01: preload exposes realtimeVoice.onControl bound to minicode:realtimeVoice:control
+  const listeners = new Map();
+  let exposed = null;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: name => {
+      if (name === "electron") {
+        return {
+          contextBridge: { exposeInMainWorld: (_k, api) => { exposed = api; } },
+          ipcRenderer: {
+            invoke: async () => null,
+            send() {},
+            sendSync: () => ({}),
+            on: (channel, fn) => listeners.set(channel, fn),
+            removeListener: (channel) => listeners.delete(channel),
+          },
+          webUtils: { getPathForFile: () => "" },
+        };
+      }
+      return require(name);
+    },
+    process: { env: {}, argv: [], contextIsolated: true, platform: "darwin", arch: "arm64" },
+    window: {},
+    console,
+  });
+  assert.equal(typeof exposed.desktop.realtimeVoice.onControl, "function");
+  const receivedControls = [];
+  const receivedRequests = [];
+  const offControl = exposed.desktop.realtimeVoice.onControl(payload => receivedControls.push(payload));
+  const offRequest = exposed.desktop.realtimeVoice.onRequest(payload => receivedRequests.push(payload));
+  listeners.get(VOICE_CONTROL_CHANNEL)({}, { type: "control", action: "toggle-microphone-mute" });
+  assert.equal(receivedControls.length, 1);
+  assert.equal(receivedControls[0].action, "toggle-microphone-mute");
+  assert.equal(receivedRequests.length, 0, "control event must NOT trigger onRequest RPC handler");
+  offControl();
+  offRequest();
+
+  // 2) W10DW3-02: URL normalization, subprotocol auth encoding, and real /ws thread/realtime/stop protocol
+  assert.equal(resolveBackendWsUrl({ apiBaseUrl: "http://127.0.0.1:8765" }), "ws://127.0.0.1:8765/ws");
+  assert.equal(resolveBackendWsUrl({ wsBaseUrl: "wss://remote.example/prefix" }), "wss://remote.example/prefix/ws");
+  assert.equal(resolveBackendWsUrl({ wsBaseUrl: "ws://127.0.0.1:9000/ws" }), "ws://127.0.0.1:9000/ws");
+  const protos = buildBackendWsSubprotocols("tok+secret/==");
+  assert.equal(protos[0], "minicode");
+  assert.equal(protos[1], `minicode-token.${Buffer.from("tok+secret/==", "utf8").toString("base64url")}`);
+  assert.equal(protos[1].includes("="), false);
+
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /stopBackendRealtimeSession\(/, "main.js must wire stopBackendRealtimeSession for W10DW3-02");
+
+  const sockets = [];
+  class MockWebSocket {
+    constructor(url, protocols) {
+      this.url = url;
+      this.protocols = protocols;
+      this.readyState = 0;
+      this.sent = [];
+      this.closed = false;
+      this.handlers = new Map();
+      sockets.push(this);
+    }
+    addEventListener(type, fn) { this.handlers.set(type, fn); }
+    removeEventListener(type) { this.handlers.delete(type); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.closed = true; this.readyState = 3; }
+    emit(type, evt) { this.handlers.get(type)?.(evt); }
+  }
+
+  // Success receipt path
+  const okPromise = stopBackendRealtimeViaWebSocket({
+    wsBaseUrl: "ws://127.0.0.1:8123",
+    runtimeToken: "my-runtime-token",
+    threadId: "conv-voice-1",
+    WebSocketImpl: MockWebSocket,
+  });
+  const ws1 = sockets.at(-1);
+  assert.equal(ws1.url, "ws://127.0.0.1:8123/ws");
+  assert.deepEqual(ws1.protocols, buildBackendWsSubprotocols("my-runtime-token"));
+  ws1.readyState = 1;
+  ws1.emit("open", {});
+  assert.equal(ws1.sent.length, 1);
+  assert.equal(ws1.sent[0].type, "thread/realtime/stop");
+  assert.equal(ws1.sent[0].threadId, "conv-voice-1");
+  assert.equal(ws1.sent[0].conversation_id, "conv-voice-1");
+  assert.ok(ws1.sent[0].client_command_id);
+  ws1.emit("message", {
+    data: JSON.stringify({
+      type: "command.result",
+      data: { command: "thread/realtime/stop", level: "info", message: "", data: { conversation_id: "conv-voice-1" } },
+    }),
+  });
+  const okRes = await okPromise;
+  assert.equal(okRes.ok, true);
+  assert.equal(ws1.closed, true);
+
+  // Error command.result must reject loudly (never silently swallowed)
+  const errPromise = stopBackendRealtimeViaWebSocket({
+    apiBaseUrl: "http://127.0.0.1:8123",
+    runtimeToken: "tok",
+    threadId: "conv-missing",
+    WebSocketImpl: MockWebSocket,
+  });
+  const ws2 = sockets.at(-1);
+  ws2.readyState = 1;
+  ws2.emit("open", {});
+  ws2.emit("message", {
+    data: JSON.stringify({
+      type: "command.result",
+      data: { command: "thread/realtime/stop", level: "error", message: "The realtime thread was not found", data: { conversation_id: "conv-missing" } },
+    }),
+  });
+  await assert.rejects(errPromise, /realtime thread was not found/);
+
+  // Unexpected close before receipt must reject
+  const closePromise = stopBackendRealtimeViaWebSocket({
+    apiBaseUrl: "http://127.0.0.1:8123",
+    runtimeToken: "tok",
+    threadId: "conv-drop",
+    WebSocketImpl: MockWebSocket,
+  });
+  const ws3 = sockets.at(-1);
+  ws3.emit("close", { code: 1008 });
+  await assert.rejects(closePromise, /closed before thread\/realtime\/stop receipt.*1008/);
+
+  // 3) W10DW3-02 + Batch B5d-2 dual-protocol stopBackendRealtimeSession:
+  // (a) HTTP 200 OK sends exact { conversationId, threadId, sessionId, reason } + auth headers and parses { stopped, threadId }
+  const httpCalls = [];
+  const logs = [];
+  const httpOkRes = await stopBackendRealtimeSession({
+    apiBaseUrl: "http://127.0.0.1:8123/",
+    wsBaseUrl: "ws://127.0.0.1:8123",
+    runtimeToken: "b5d2-token",
+    threadId: "conv-http-1",
+    sessionId: "claim-99",
+    reason: "window-released",
+    logger: (msg) => logs.push(msg),
+    fetchImpl: async (url, init) => {
+      httpCalls.push({ url, init, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, async json() { return { stopped: true, threadId: "conv-http-1" }; } };
+    },
+    WebSocketImpl: MockWebSocket,
+  });
+  assert.equal(httpCalls.length, 1);
+  assert.equal(httpCalls[0].url, "http://127.0.0.1:8123/api/realtime/stop");
+  assert.equal(httpCalls[0].init.headers.Authorization, "Bearer b5d2-token");
+  assert.equal(httpCalls[0].init.headers["X-MiniCode-Token"], "b5d2-token");
+  assert.deepEqual(httpCalls[0].body, {
+    conversationId: "conv-http-1",
+    threadId: "conv-http-1",
+    sessionId: "claim-99",
+    reason: "window-released",
+  });
+  assert.equal(httpOkRes.ok, true);
+  assert.equal(httpOkRes.transport, "http");
+  assert.equal(httpOkRes.stopped, true);
+  assert.equal(httpOkRes.status, 200);
+
+  // (b) HTTP 200 OK idempotent { stopped: false, threadId } preserves honest stopped: false
+  const idempotentRes = await stopBackendRealtimeSession({
+    apiBaseUrl: "http://127.0.0.1:8123",
+    runtimeToken: "b5d2-token",
+    threadId: "conv-idle",
+    fetchImpl: async () => ({ ok: true, status: 200, async json() { return { stopped: false, threadId: "conv-idle" }; } }),
+  });
+  assert.equal(idempotentRes.ok, true);
+  assert.equal(idempotentRes.stopped, false);
+  assert.equal(idempotentRes.threadId, "conv-idle");
+
+  // (c) HTTP 404 falls back cleanly to authenticated /ws thread/realtime/stop
+  const socketsBeforeFallback = sockets.length;
+  const fallbackPromise = stopBackendRealtimeSession({
+    apiBaseUrl: "http://127.0.0.1:8123",
+    wsBaseUrl: "ws://127.0.0.1:8123",
+    runtimeToken: "b5d2-token",
+    threadId: "conv-fallback",
+    sessionId: "claim-fb",
+    reason: "host-disconnected",
+    logger: (msg) => logs.push(msg),
+    fetchImpl: async () => ({ ok: false, status: 404, async text() { return "Not Found"; } }),
+    WebSocketImpl: MockWebSocket,
+  });
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, socketsBeforeFallback + 1);
+  const wsFallback = sockets.at(-1);
+  wsFallback.readyState = 1;
+  wsFallback.emit("open", {});
+  wsFallback.emit("message", {
+    data: JSON.stringify({
+      type: "command.result",
+      data: { command: "thread/realtime/stop", level: "info", message: "", data: { conversation_id: "conv-fallback" } },
+    }),
+  });
+  const fallbackRes = await fallbackPromise;
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.transport, "ws-fallback");
+  assert.equal(fallbackRes.httpStatus, 404);
+  assert.equal(fallbackRes.stopped, true);
+
+  // (d) HTTP 500 rejects loudly without silently swallowing failure
+  await assert.rejects(
+    stopBackendRealtimeSession({
+      apiBaseUrl: "http://127.0.0.1:8123",
+      runtimeToken: "b5d2-token",
+      threadId: "conv-500",
+      logger: (msg) => logs.push(msg),
+      fetchImpl: async () => ({ ok: false, status: 500, async text() { return "internal failure"; } }),
+      WebSocketImpl: MockWebSocket,
+    }),
+    /HTTP 500.*internal failure/,
+  );
+
+  // (e) HTTP 404 with no WS client returns honest { ok: false, stopped: false, status: 404 }
+  const noWsRes = await stopBackendRealtimeSession({
+    apiBaseUrl: "http://127.0.0.1:8123",
+    runtimeToken: "b5d2-token",
+    threadId: "conv-nows",
+    logger: (msg) => logs.push(msg),
+    fetchImpl: async () => ({ ok: false, status: 404, async text() { return "Not Found"; } }),
+    WebSocketImpl: null,
+  });
+  assert.equal(noWsRes.ok, false);
+  assert.equal(noWsRes.stopped, false);
+  assert.equal(noWsRes.status, 404);
 });

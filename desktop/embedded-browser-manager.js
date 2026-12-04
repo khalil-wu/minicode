@@ -1,6 +1,6 @@
 "use strict";
 
-const { WebContentsView, app, dialog, ipcMain, session, shell, Menu } = require("electron");
+const { BrowserWindow, WebContentsView, app, clipboard, dialog, ipcMain, session, shell, Menu } = require("electron");
 const net = require("node:net");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
@@ -35,6 +35,7 @@ let getWindowByInstanceId = () => null;
 let getMainWindows = () => [];
 let getLocale = () => app.getLocale();
 let onDeepLink = null;
+let onOpenLinkInNewWindow = null;
 let getShortcutPreferences = require("./preferences").getPreferences;
 let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
@@ -91,26 +92,148 @@ const PERMISSION_LABELS = { camera: ["camera", "摄像头"], microphone: ["micro
   notifications: ["notifications", "通知"], "clipboard-read": ["clipboard", "剪贴板"], automaticDownloads: ["automatic downloads", "自动下载多个文件"],
   mediaKeySystem: ["protected content IDs", "受保护内容 ID"], usb: ["USB devices", "USB 设备"] };
 const getActiveDownloadIds = () => [...downloadItems.keys()];
+const MAX_DOWNLOAD_RECORDS = 200;
+const DOWNLOAD_PROGRESS_BROADCAST_MS = 120;
+const DOWNLOAD_EXISTS_TTL_MS = 5_000;
+const downloadFileExistsCache = new Map();
+let lastDownloadBroadcastAt = 0;
+let downloadBroadcastTimer = null;
 
 function downloadsPath() { return path.join(path.dirname(settingsPath()), "browser-downloads.json"); }
+function cachedFileExists(filePath, fallback = true) {
+  if (!filePath || typeof filePath !== "string") return false;
+  const cached = downloadFileExistsCache.get(filePath);
+  if (cached) return cached.exists;
+  return fallback;
+}
+function refreshDownloadFileExistsAsync(records = downloadRecords, { publishOnChange = true } = {}) {
+  if (!Array.isArray(records) || records.length === 0) return Promise.resolve(false);
+  const now = Date.now();
+  const stale = [];
+  for (const record of records) {
+    if (!record?.path || typeof record.path !== "string") continue;
+    const cached = downloadFileExistsCache.get(record.path);
+    if (!cached || now - cached.checkedAt >= DOWNLOAD_EXISTS_TTL_MS) {
+      const priorExists = cached ? cached.exists : (record.state !== "cancelled");
+      stale.push({ filePath: record.path, priorExists });
+    }
+  }
+  if (stale.length === 0) return Promise.resolve(false);
+  return Promise.all(stale.map(async ({ filePath, priorExists }) => {
+    let nextExists = false;
+    try {
+      await fs.promises.access(filePath);
+      nextExists = true;
+    } catch {
+      nextExists = false;
+    }
+    downloadFileExistsCache.set(filePath, { exists: nextExists, checkedAt: Date.now() });
+    return nextExists !== priorExists;
+  })).then((changes) => {
+    const changed = changes.some(Boolean);
+    if (changed && publishOnChange && downloadRecords !== null) {
+      publishDownloads();
+    }
+    return changed;
+  });
+}
+function pruneDownloadFileExistsCache(retainedRecords) {
+  const retainedPaths = new Set(
+    (Array.isArray(retainedRecords) ? retainedRecords : [])
+      .map(rec => rec?.path)
+      .filter(p => typeof p === "string" && p.length > 0),
+  );
+  for (const cachedPath of Array.from(downloadFileExistsCache.keys())) {
+    if (!retainedPaths.has(cachedPath)) {
+      downloadFileExistsCache.delete(cachedPath);
+    }
+  }
+}
+function trimDownloadRecords(records = downloadRecords) {
+  if (!Array.isArray(records) || records.length <= MAX_DOWNLOAD_RECORDS) return records;
+  const active = [];
+  const inactive = [];
+  for (const rec of records) {
+    if (downloadItems.has(rec.id)) active.push(rec);
+    else inactive.push(rec);
+  }
+  const keepInactive = Math.max(0, MAX_DOWNLOAD_RECORDS - active.length);
+  const retained = [...active, ...inactive.slice(0, keepInactive)];
+  pruneDownloadFileExistsCache(retained);
+  return retained;
+}
+function formatDownloadRecord(record) {
+  const item = downloadItems.get(record.id);
+  const paused = item ? Boolean(item.isPaused?.()) : false;
+  const exists = cachedFileExists(record.path, record.state !== "cancelled");
+  return {
+    ...record,
+    savePath: record.path,
+    mimeType: typeof record.mimeType === "string" ? record.mimeType : "",
+    speedBytesPerSec: Number.isFinite(Number(record.speedBytesPerSec)) ? Number(record.speedBytesPerSec) : 0,
+    remainingMs: Number.isFinite(Number(record.remainingMs)) ? Number(record.remainingMs) : null,
+    completedAt: Number.isFinite(Number(record.completedAt)) ? Number(record.completedAt) : null,
+    updatedAt: Number.isFinite(Number(record.updatedAt)) ? Number(record.updatedAt) : Number(record.startedAt || 0),
+    unacknowledged: Boolean(record.unacknowledged),
+    canPause: Boolean(item && record.state === "progressing" && !paused),
+    canResume: Boolean(item && (paused || record.state === "interrupted") && item.canResume?.()),
+    canCancel: Boolean(item),
+    fileExists: exists,
+    exists,
+  };
+}
 function listDownloads() {
   if (downloadRecords === null) {
     downloadRecords = fs.existsSync(downloadsPath()) ? JSON.parse(fs.readFileSync(downloadsPath(), "utf8")) : [];
     // Persisted entries have no DownloadItem after the owning app exited.
     downloadRecords = downloadRecords.map(record => ["progressing", "paused"].includes(record.state)
-      ? { ...record, state: "interrupted" } : record);
+      ? { ...record, state: "interrupted", speedBytesPerSec: 0, remainingMs: null } : record);
+    downloadRecords = trimDownloadRecords(downloadRecords);
+    void refreshDownloadFileExistsAsync(downloadRecords);
   }
-  return downloadRecords.map(record => {
-    const item = downloadItems.get(record.id);
-    const paused = item ? item.isPaused() : false;
-    return { ...record, canPause: Boolean(item && record.state === "progressing" && !paused),
-      canResume: Boolean(item && (paused || record.state === "interrupted") && item.canResume()), canCancel: Boolean(item),
-      fileExists: fs.existsSync(record.path) };
-  });
+  return downloadRecords.map(formatDownloadRecord);
 }
-function saveDownloads(records = downloadRecords) { atomicWriteTextSync(downloadsPath(), JSON.stringify(records)); }
-function publishDownloads() {
-  for (const window of getMainWindows()) window.webContents.send("minicode:embeddedBrowser:downloadsChanged", listDownloads());
+function saveDownloads(records = downloadRecords) {
+  const bounded = trimDownloadRecords(records);
+  atomicWriteTextSync(downloadsPath(), JSON.stringify(bounded));
+  if (records === downloadRecords) downloadRecords = bounded;
+}
+function publishDownloads({ throttled = false } = {}) {
+  if (throttled) {
+    const now = Date.now();
+    const elapsed = now - lastDownloadBroadcastAt;
+    if (elapsed < DOWNLOAD_PROGRESS_BROADCAST_MS) {
+      if (!downloadBroadcastTimer) {
+        downloadBroadcastTimer = setTimeout(() => {
+          downloadBroadcastTimer = null;
+          publishDownloads({ throttled: false });
+        }, DOWNLOAD_PROGRESS_BROADCAST_MS - elapsed);
+        downloadBroadcastTimer.unref?.();
+      }
+      return;
+    }
+  }
+  if (downloadBroadcastTimer) {
+    clearTimeout(downloadBroadcastTimer);
+    downloadBroadcastTimer = null;
+  }
+  lastDownloadBroadcastAt = Date.now();
+  // Build snapshot ONCE outside the window loop (eliminates O(W*D) work & sync stat storms).
+  const snapshot = listDownloads();
+  for (const window of getMainWindows()) {
+    if (window && !window.isDestroyed?.()) {
+      window.webContents.send("minicode:embeddedBrowser:downloadsChanged", snapshot);
+    }
+  }
+}
+function publishDownloadPeek(record) {
+  if (!record) return;
+  const payload = formatDownloadRecord(record);
+  for (const window of getMainWindows()) {
+    if (window && !window.isDestroyed?.()) {
+      window.webContents.send("minicode:embeddedBrowser:downloadPeek", payload);
+    }
+  }
 }
 function claimAgentControl(entry, control) {
   if (control.agentControl) {
@@ -186,22 +309,51 @@ function releaseAgentControl({ conversation_id, window_instance_id, control }) {
   return released;
 }
 
-async function runDownloadAction({ action, id }) {
-  if (action === "open-folder") return shell.openPath(getBrowserSettings().downloadDirectory ?? app.getPath("downloads"));
+async function runDownloadAction({ action, id } = {}) {
+  const normalizedAction = String(action || "").trim();
+  if (normalizedAction === "open-folder" || normalizedAction === "openFolder") {
+    return shell.openPath(getBrowserSettings().downloadDirectory ?? app.getPath("downloads"));
+  }
   listDownloads();
+  if (normalizedAction === "clear" || normalizedAction === "clearDownloads") {
+    const nextRecords = downloadRecords.filter(item => downloadItems.has(item.id));
+    saveDownloads(nextRecords);
+    downloadRecords = nextRecords;
+    pruneDownloadFileExistsCache(nextRecords);
+    publishDownloads();
+    return "";
+  }
+  if (normalizedAction === "acknowledge") {
+    let changed = false;
+    for (const rec of downloadRecords) {
+      if ((!id || rec.id === id) && rec.unacknowledged) {
+        rec.unacknowledged = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveDownloads();
+      publishDownloads();
+    }
+    return "";
+  }
   const record = downloadRecords.find(item => item.id === id);
   if (!record) throw new Error("Download record no longer exists");
-  if (["pause", "resume", "cancel"].includes(action)) {
+  if (["pause", "resume", "cancel", "pauseDownload", "resumeDownload", "cancelDownload"].includes(normalizedAction)) {
+    const method = normalizedAction.replace(/Download$/, "");
     const item = downloadItems.get(id);
     if (!item) throw new Error("Download is no longer active");
-    item[action]();
-    if (action !== "cancel") {
+    item[method]();
+    if (method !== "cancel") {
       const updatedRecord = {
         ...record,
         state: item.isPaused() ? "paused" : item.getState(),
         path: item.getSavePath(),
         filename: path.basename(item.getSavePath()),
         receivedBytes: item.getReceivedBytes(),
+        speedBytesPerSec: item.isPaused() ? 0 : record.speedBytesPerSec || 0,
+        remainingMs: item.isPaused() ? null : record.remainingMs ?? null,
+        updatedAt: Date.now(),
       };
       const nextRecords = downloadRecords.map(entry => (entry.id === id ? updatedRecord : entry));
       saveDownloads(nextRecords);
@@ -210,13 +362,25 @@ async function runDownloadAction({ action, id }) {
     }
     return "";
   }
-  if (action === "open") return shell.openPath(record.path);
-  if (action === "reveal") { shell.showItemInFolder(record.path); return ""; }
-  if (action === "remove") {
+  if (normalizedAction === "open") return shell.openPath(record.path);
+  if (normalizedAction === "reveal" || normalizedAction === "revealDownload") {
+    shell.showItemInFolder(record.path);
+    return "";
+  }
+  if (normalizedAction === "copy-url" || normalizedAction === "copyUrl" || normalizedAction === "copyDownloadUrl") {
+    if (clipboard && typeof clipboard.writeText === "function") clipboard.writeText(String(record.url || ""));
+    return String(record.url || "");
+  }
+  if (normalizedAction === "copy-path" || normalizedAction === "copyPath" || normalizedAction === "copyDownloadPath") {
+    if (clipboard && typeof clipboard.writeText === "function") clipboard.writeText(String(record.path || ""));
+    return String(record.path || "");
+  }
+  if (normalizedAction === "remove" || normalizedAction === "removeDownload") {
     if (downloadItems.has(id)) throw new Error("Cancel the active download before removing its history");
     const nextRecords = downloadRecords.filter(item => item.id !== id);
     saveDownloads(nextRecords);
     downloadRecords = nextRecords;
+    downloadFileExistsCache.delete(record.path);
     publishDownloads();
     return "";
   }
@@ -233,6 +397,7 @@ function init(deps = {}) {
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.onMenuStateChanged === "function") onMenuStateChanged = deps.onMenuStateChanged;
   if (typeof deps.onDeepLink === "function") onDeepLink = deps.onDeepLink;
+  if (typeof deps.onOpenLinkInNewWindow === "function") onOpenLinkInNewWindow = deps.onOpenLinkInNewWindow;
   if (typeof deps.assessBrowserNavigationPolicy === "function") {
     assessBrowserNavigationPolicy = deps.assessBrowserNavigationPolicy;
   }
@@ -789,15 +954,28 @@ async function selectUsbDevice(event, details, callback) {
 async function handlePasswordSubmission(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   const frame = event.senderFrame;
-  if (!entry || !browserPersonalData || !entry.presented || frame !== event.sender.mainFrame || !frame) return false;
+  if (!entry || !browserPersonalData || !entry.presented || !frame) return false;
+  const pageOrigin = normalizeOrigin(event.sender.getURL?.() || entry.url);
   const origin = normalizeOrigin(frame.url);
-  if (!origin || payload?.origin !== origin || payload.documentUrl !== frame.url
+  // Allow top-level mainFrame as well as verified same-origin embedded login iframes; never cross-origin or detached/synthetic frames.
+  const isSameOriginSubFrame = Boolean(
+    frame !== event.sender.mainFrame
+    && frame.top === event.sender.mainFrame
+    && frame.parent
+    && !frame.detached
+    && !frame.isDestroyed?.()
+    && pageOrigin
+    && origin === pageOrigin
+  );
+  const isAllowedFrame = frame === event.sender.mainFrame || isSameOriginSubFrame;
+  if (!isAllowedFrame || !origin || payload?.origin !== origin || payload.documentUrl !== frame.url
     || typeof payload.username !== "string" || typeof payload.password !== "string" || !payload.password
     || payload.oldPassword !== undefined && typeof payload.oldPassword !== "string" || entry.passwordSavePending) return false;
   entry.passwordSavePending = true;
   try {
     const status = browserPersonalData.listPasswords();
-    if (!status.available) return false;
+    // DTX-07: strictly respect passwordAutofillEnabled; silently ignore submissions when disabled.
+    if (!status.available || status.passwordAutofillEnabled === false) return false;
     let username = payload.username.trim();
     let previous = status.items.find(item => item.origin === origin && item.username === username);
     if (!previous && !username && payload.oldPassword) {
@@ -907,15 +1085,20 @@ function handleImageDragStarted(event, payload) {
   };
   activeDraggedImagesByOwnerWebContentsId.set(ownerId, record);
   if (!record.cached && /^https?:/i.test(url) && typeof entry.view?.webContents?.session?.fetch === "function") {
-    void entry.view.webContents.session.fetch(url).then(async (resp) => {
-      if (!resp.ok) return;
-      const contentType = String(resp.headers.get("content-type") || "image/png").split(";")[0].trim();
-      if (!contentType.startsWith("image/")) return;
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
-        record.cached = { type: contentType, bytes: new Uint8Array(buf) };
-      }
-    }).catch(() => {});
+    const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
+    const sameOriginAsPage = normalizeOrigin(url) && normalizeOrigin(url) === normalizeOrigin(entry.view.webContents.getURL?.() || entry.url);
+    if (decision.allowed || (sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      void entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined).then(async (resp) => {
+        if (!resp?.ok) return;
+        const contentType = String(resp.headers?.get?.("content-type") || "image/png").split(";")[0].trim();
+        if (!contentType.startsWith("image/")) return;
+        const buf = await readBoundedResponseBytes(resp, MAX_DRAGGED_IMAGE_BYTES, controller);
+        if (buf && buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+          record.cached = { type: contentType, bytes: new Uint8Array(buf) };
+        }
+      }).catch(() => {});
+    }
   } else if (!record.cached && /^blob:/i.test(url) && typeof entry.view?.webContents?.executeJavaScript === "function") {
     const readBlobScript = `(async () => {
       const resp = await fetch(${JSON.stringify(url)});
@@ -1400,24 +1583,92 @@ function resolveDownloadSavePath(entry, item, grant) {
 
 function registerDownloadRecord(entry, item, grant) {
   listDownloads();
-  const record = { id: randomUUID(), filename: path.basename(item.getSavePath()), url: item.getURL(), path: item.getSavePath(),
-    conversationId: entry.conversationId, windowInstanceId: entry.windowInstanceId, tabId: entry.id, isUserInitiated: grant === null,
-    state: "progressing", receivedBytes: 0, totalBytes: item.getTotalBytes(), startedAt: Date.now() };
+  const startedAt = Date.now();
+  const savePath = item.getSavePath();
+  const record = {
+    id: randomUUID(),
+    filename: path.basename(savePath),
+    url: item.getURL(),
+    path: savePath,
+    mimeType: typeof item.getMimeType === "function" ? String(item.getMimeType() || "") : "",
+    conversationId: entry.conversationId,
+    windowInstanceId: entry.windowInstanceId,
+    tabId: entry.id,
+    isUserInitiated: grant === null,
+    state: "progressing",
+    receivedBytes: 0,
+    totalBytes: item.getTotalBytes(),
+    speedBytesPerSec: 0,
+    remainingMs: null,
+    startedAt,
+    updatedAt: startedAt,
+    completedAt: null,
+    unacknowledged: false,
+  };
+  downloadFileExistsCache.set(savePath, { exists: true, checkedAt: startedAt });
   downloadRecords.unshift(record);
+  downloadRecords = trimDownloadRecords(downloadRecords);
   downloadItems.set(record.id, item);
   saveDownloads();
   publishDownloads();
+
+  let lastSampleAt = startedAt;
+  let lastSampleBytes = 0;
+  let smoothedSpeed = 0;
+
   item.on("updated", (_event, state) => {
-    Object.assign(record, { state: state === "progressing" && item.isPaused() ? "paused" : state,
-      path: item.getSavePath(), filename: path.basename(item.getSavePath()),
-      receivedBytes: item.getReceivedBytes(), totalBytes: item.getTotalBytes() });
-    publishDownloads();
+    const now = Date.now();
+    const receivedBytes = item.getReceivedBytes();
+    const totalBytes = item.getTotalBytes();
+    const paused = Boolean(item.isPaused?.());
+    const nextState = state === "progressing" && paused ? "paused" : state;
+    const elapsedSec = Math.max(0.001, (now - lastSampleAt) / 1000);
+    const deltaBytes = Math.max(0, receivedBytes - lastSampleBytes);
+    if (nextState === "progressing") {
+      const instant = deltaBytes / elapsedSec;
+      smoothedSpeed = smoothedSpeed > 0 ? Math.round(smoothedSpeed * 0.6 + instant * 0.4) : Math.round(instant);
+    } else {
+      smoothedSpeed = 0;
+    }
+    lastSampleAt = now;
+    lastSampleBytes = receivedBytes;
+    const remainingMs = nextState === "progressing" && totalBytes > receivedBytes && smoothedSpeed > 0
+      ? Math.round(((totalBytes - receivedBytes) / smoothedSpeed) * 1000)
+      : null;
+    const nextPath = item.getSavePath();
+    Object.assign(record, {
+      state: nextState,
+      path: nextPath,
+      filename: path.basename(nextPath),
+      receivedBytes,
+      totalBytes,
+      speedBytesPerSec: smoothedSpeed,
+      remainingMs,
+      updatedAt: now,
+    });
+    publishDownloads({ throttled: true });
   });
   item.once("done", (_event, state) => {
-    Object.assign(record, { state, path: item.getSavePath(), filename: path.basename(item.getSavePath()), receivedBytes: item.getReceivedBytes() });
+    const completedAt = Date.now();
+    const finalPath = item.getSavePath();
+    Object.assign(record, {
+      state,
+      path: finalPath,
+      filename: path.basename(finalPath),
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes?.() ?? record.totalBytes,
+      speedBytesPerSec: 0,
+      remainingMs: null,
+      updatedAt: completedAt,
+      completedAt,
+      unacknowledged: true,
+    });
     downloadItems.delete(record.id);
+    downloadFileExistsCache.set(finalPath, { exists: state === "completed", checkedAt: completedAt });
     saveDownloads();
     publishDownloads();
+    publishDownloadPeek(record);
+    void refreshDownloadFileExistsAsync([record]);
   });
 }
 
@@ -1648,6 +1899,9 @@ function navigationState(entry, type, extra = {}) {
     loading: webContents.isLoading(),
     canGoBack: Boolean(history?.canGoBack?.()),
     canGoForward: Boolean(history?.canGoForward?.()),
+    ...(entry.loadError ? { loadError: entry.loadError } : {}),
+    ...(entry.unresponsive ? { unresponsive: true } : {}),
+    ...(entry.crashed ? { crashed: entry.crashed } : {}),
     ...extra,
   };
 }
@@ -1664,6 +1918,9 @@ function targetState(entry) {
     loading: state.loading,
     canGoBack: state.canGoBack,
     canGoForward: state.canGoForward,
+    ...(entry.loadError ? { loadError: entry.loadError } : {}),
+    ...(entry.unresponsive ? { unresponsive: true } : {}),
+    ...(entry.crashed ? { crashed: entry.crashed } : {}),
   };
 }
 
@@ -2083,18 +2340,333 @@ function hasRecentUserActivation(entry, windowMs = 5000) {
     && Date.now() - (entry.lastUserActivationAt ?? 0) <= windowMs;
 }
 
+function classifyLoadError(errorCode, errorDescription = "", validatedURL = "") {
+  const code = Number(errorCode);
+  const desc = String(errorDescription || "").trim();
+  const upper = desc.toUpperCase();
+  let host = "";
+  try {
+    host = validatedURL ? new URL(validatedURL).hostname : "";
+  } catch {
+    host = "";
+  }
+
+  let category = "generic";
+  if (code === -105 || code === -137 || upper.includes("ERR_NAME_NOT_RESOLVED") || upper.includes("ERR_NAME_RESOLUTION_FAILED")) {
+    category = "dns";
+  } else if (code === -106 || code === -21 || upper.includes("ERR_INTERNET_DISCONNECTED") || upper.includes("ERR_NETWORK_CHANGED")) {
+    category = "offline";
+  } else if (
+    code === -102 || code === -109 || code === -101 || code === -100
+    || upper.includes("ERR_CONNECTION_REFUSED")
+    || upper.includes("ERR_ADDRESS_UNREACHABLE")
+    || upper.includes("ERR_CONNECTION_RESET")
+    || upper.includes("ERR_CONNECTION_CLOSED")
+  ) {
+    category = "refused";
+  } else if (code === -7 || code === -118 || upper.includes("ERR_TIMED_OUT") || upper.includes("ERR_CONNECTION_TIMED_OUT")) {
+    category = "timeout";
+  } else if ((Number.isFinite(code) && code <= -200 && code >= -219) || upper.includes("ERR_CERT_")) {
+    category = "certificate";
+  } else if (
+    code === -107 || code === -113 || code === -126 || code === -148
+    || upper.includes("ERR_SSL_") || upper.includes("ERR_TLS_")
+  ) {
+    category = "ssl";
+  }
+
+  const presets = {
+    dns: {
+      title: browserText("Site can't be reached", "无法访问此网站"),
+      message: browserText(
+        host ? `The server IP address for ${host} could not be found.` : "The server DNS address could not be resolved.",
+        host ? `找不到 ${host} 的服务器 IP 地址。` : "无法解析该网站的 DNS 地址。",
+      ),
+      suggestions: [
+        browserText("Check the URL for typos.", "检查网址拼写是否正确。"),
+        browserText("Check your DNS and network connection.", "检查网络连接或 DNS 设置。"),
+      ],
+    },
+    offline: {
+      title: browserText("No internet connection", "未连接到互联网"),
+      message: browserText("Your device appears to be offline.", "当前设备似乎处于离线状态。"),
+      suggestions: [
+        browserText("Reconnect to Wi-Fi or Ethernet and try again.", "请检查 Wi-Fi 或有线网络连接后重试。"),
+        browserText("Verify proxy or VPN settings.", "检查代理或 VPN 设置。"),
+      ],
+    },
+    refused: {
+      title: browserText("Connection refused", "连接被拒绝"),
+      message: browserText(
+        host ? `${host} refused to connect.` : "The remote server refused the connection.",
+        host ? `${host} 拒绝了连接请求。` : "目标服务器拒绝了连接请求。",
+      ),
+      suggestions: [
+        browserText("Verify the local dev server or remote service is running.", "确认本地开发服务或远程服务正在运行。"),
+        browserText("Check the port number and firewall settings.", "检查端口号与防火墙规则。"),
+      ],
+    },
+    timeout: {
+      title: browserText("Connection timed out", "连接超时"),
+      message: browserText(
+        host ? `${host} took too long to respond.` : "The server took too long to respond.",
+        host ? `${host} 响应时间过长。` : "服务器响应超时。",
+      ),
+      suggestions: [
+        browserText("Retry loading the page.", "尝试重新加载此页面。"),
+        browserText("Check network latency, proxy, or firewall.", "检查网络延迟、代理或防火墙设置。"),
+      ],
+    },
+    certificate: {
+      title: browserText("Certificate error", "证书无效"),
+      message: browserText(
+        host ? `The security certificate for ${host} is not trusted.` : "The site's security certificate could not be verified.",
+        host ? `${host} 的安全证书不受信任或已过期。` : "无法验证该网站的安全证书。",
+      ),
+      suggestions: [
+        browserText("Check your system date and time.", "检查系统日期和时间是否准确。"),
+        browserText("Avoid entering sensitive data on untrusted pages.", "请勿在证书异常的页面输入敏感信息。"),
+      ],
+    },
+    ssl: {
+      title: browserText("Secure connection failed", "安全连接失败"),
+      message: browserText(
+        host ? `Could not establish a secure TLS/SSL connection to ${host}.` : "Could not establish a secure TLS/SSL connection.",
+        host ? `无法与 ${host} 建立安全的 TLS/SSL 连接。` : "无法建立安全的 TLS/SSL 连接。",
+      ),
+      suggestions: [
+        browserText("Confirm the server supports modern TLS protocols.", "确认服务器支持受信任的 TLS 协议。"),
+        browserText("Check TLS inspection proxy or antivirus HTTPS scanning.", "检查代理或安全软件的 HTTPS 拦截设置。"),
+      ],
+    },
+    generic: {
+      title: browserText("Page failed to load", "页面加载失败"),
+      message: desc || browserText("The page could not be loaded.", "页面加载失败，请重试。"),
+      suggestions: [
+        browserText("Reload the page or verify the address.", "请刷新重试或检查地址是否有效。"),
+      ],
+    },
+  };
+  const preset = presets[category] || presets.generic;
+  return {
+    category,
+    errorCode: Number.isFinite(code) ? code : 0,
+    errorDescription: desc,
+    validatedURL: String(validatedURL || ""),
+    host,
+    title: preset.title,
+    message: preset.message,
+    suggestions: preset.suggestions,
+    retryable: true,
+    timestamp: Date.now(),
+  };
+}
+
+async function readBoundedResponseBytes(resp, maxBytes, abortController = null) {
+  const contentLengthHeader = resp.headers?.get?.("content-length");
+  if (contentLengthHeader != null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try { await resp.body?.cancel?.(); } catch { /* ignore */ }
+      try { abortController?.abort?.(); } catch { /* ignore */ }
+      return null;
+    }
+  }
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          try { abortController?.abort?.(); } catch { /* ignore */ }
+          return null;
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* ignore */ }
+    }
+    if (total === 0) return null;
+    return Buffer.concat(chunks, total);
+  }
+  // Fallback only for minimal test mocks lacking a ReadableStream body.
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.length === 0 || buf.length > maxBytes) return null;
+  return buf;
+}
+
+async function fetchImagePayloadForAttach(entry, imageInfo = {}) {
+  const url = typeof imageInfo?.url === "string" ? imageInfo.url.trim() : "";
+  if (!url || !/^(?:https?|data|blob):/i.test(url)) return null;
+  let decoded = decodeDataUrlImage(url);
+  if (!decoded && /^https?:/i.test(url) && typeof entry?.view?.webContents?.session?.fetch === "function") {
+    // W10DW3-07: Enforce navigation/SSRF policy (block unapproved private-network
+    // targets and credentialed URLs) and bound streaming reads to MAX_DRAGGED_IMAGE_BYTES.
+    const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
+    const sameOriginAsPage = normalizeOrigin(url) && normalizeOrigin(url) === normalizeOrigin(entry.view.webContents.getURL?.() || entry.url);
+    if (!decision.allowed && !(sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
+      appendDesktopLog(`[desktop] blocked unsafe attach-image fetch for ${url}: ${decision.reason || decision.risk || "denied"}`);
+      return null;
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const resp = await entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined);
+    if (resp?.ok) {
+      const contentType = String(resp.headers?.get?.("content-type") || "image/png").split(";")[0].trim();
+      if (contentType.startsWith("image/")) {
+        const buf = await readBoundedResponseBytes(resp, MAX_DRAGGED_IMAGE_BYTES, controller);
+        if (buf && buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES) {
+          decoded = { type: contentType, bytes: new Uint8Array(buf) };
+        }
+      }
+    }
+  } else if (!decoded && /^blob:/i.test(url) && typeof entry?.view?.webContents?.executeJavaScript === "function") {
+    const readBlobScript = `(async () => {
+      const resp = await fetch(${JSON.stringify(url)});
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob.size || blob.size > ${MAX_DRAGGED_IMAGE_BYTES}) return null;
+      const mime = (blob.type && blob.type.startsWith("image/")) ? blob.type : "image/png";
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return "data:" + mime + ";base64," + btoa(binary);
+    })()`;
+    const dataUrl = await entry.view.webContents.executeJavaScript(readBlobScript, true);
+    decoded = decodeDataUrlImage(dataUrl);
+  }
+  if (!decoded) return null;
+  const dataBase64 = Buffer.from(decoded.bytes).toString("base64");
+  return {
+    id: entry.id,
+    conversationId: entry.conversationId,
+    url,
+    alt: typeof imageInfo?.alt === "string" ? imageInfo.alt : "",
+    mimeType: decoded.type,
+    dataBase64,
+    dataUrl: `data:${decoded.type};base64,${dataBase64}`,
+    byteLength: decoded.bytes.byteLength,
+  };
+}
+
+function openContextLinkInNewWindow(entry, linkURL) {
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
+  if (!decision.allowed) return false;
+  if (typeof onOpenLinkInNewWindow === "function") {
+    try {
+      void Promise.resolve(onOpenLinkInNewWindow(entry, linkURL)).catch(error => {
+        appendDesktopLog(`[desktop] open link in new window handler failed: ${error?.message || error}`);
+      });
+      return true;
+    } catch (error) {
+      appendDesktopLog(`[desktop] open link in new window handler threw: ${error?.message || error}`);
+    }
+  }
+  if (typeof BrowserWindow === "function") {
+    const popup = new BrowserWindow({
+      width: 1120,
+      height: 760,
+      show: true,
+      autoHideMenuBar: true,
+      webPreferences: GUEST_WEB_PREFERENCES,
+    });
+    popup.webContents?.setWindowOpenHandler?.(({ url }) => {
+      if (isAllowedNavigationUrl(url)) return { action: "allow" };
+      return { action: "deny" };
+    });
+    void popup.loadURL(linkURL).catch(error => {
+      appendDesktopLog(`[desktop] new browser window navigation failed: ${error?.message || error}`);
+    });
+    return true;
+  }
+  return openContextLinkInNewTab(entry, linkURL);
+}
+
+function openContextLinkInNewTab(entry, linkURL) {
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
+  if (!decision.allowed) return false;
+  const child = createViewEntry({
+    id: randomUUID(),
+    conversationId: entry.conversationId,
+    windowInstanceId: entry.windowInstanceId,
+    mainWindow: entry.window,
+    url: linkURL,
+  });
+  child.manualNavigation = true;
+  if (approvedPrivateOrigin(entry, linkURL)) child.approvedPrivateOrigins.add(normalizeOrigin(linkURL));
+  emit(child, "page", { active: true, insertToRightOfTabId: entry.id });
+  void child.view.webContents.loadURL(linkURL).catch(error => {
+    appendDesktopLog(`[desktop] embedded browser context-menu new tab navigation failed: ${error?.message || error}`);
+  });
+  return true;
+}
+
 function attachViewEvents(entry) {
   const webContents = entry.view.webContents;
-  attachGuestAutofill(entry, () => browserPersonalData, { Menu, dialog, text: browserText, appendDesktopLog });
+  attachGuestAutofill(entry, () => browserPersonalData, {
+    Menu,
+    dialog,
+    clipboard,
+    shell,
+    text: browserText,
+    appendDesktopLog,
+    onOpenInNewTab: (ownerEntry, linkURL) => {
+      openContextLinkInNewTab(ownerEntry, linkURL);
+    },
+    onOpenInNewWindow: (ownerEntry, linkURL) => {
+      openContextLinkInNewWindow(ownerEntry, linkURL);
+    },
+    onOpenExternal: (ownerEntry, linkURL) => {
+      const decision = assessNavigationTarget(linkURL, ownerEntry.conversationId, ownerEntry, { manualNavigation: true });
+      if (!decision.allowed) return;
+      void shell.openExternal(linkURL);
+    },
+    onAttachImage: (ownerEntry, imageInfo) => {
+      void fetchImagePayloadForAttach(ownerEntry, imageInfo).then(payload => {
+        if (!payload || views.get(ownerEntry.key) !== ownerEntry) return;
+        const win = ownerEntry.window;
+        if (win && !win.isDestroyed?.()) {
+          win.webContents.send("minicode:embeddedBrowser:attachImage", payload);
+        }
+        emit(ownerEntry, "attach-image", {
+          url: payload.url,
+          alt: payload.alt,
+          mimeType: payload.mimeType,
+          byteLength: payload.byteLength,
+        });
+      }).catch(error => {
+        appendDesktopLog(`[desktop] attach image from browser context menu failed: ${error?.message || error}`);
+      });
+    },
+  });
   webContents.on("did-start-navigation", details => {
     entry.webMcpGeneration++;
     entry.webMcpRegistrations.clear();
     if (details.isMainFrame) {
+      entry.navigationGeneration++;
       entry.documentVersion++;
       entry.fileChoosers.clear();
       entry.pageLoaded = false;
+      entry.loadError = null;
+      entry.unresponsive = false;
+      entry.crashed = null;
       entry.downloadBurstCount = 0;
       entry.downloadBurstOrigin = "";
+      if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
+      if (entry.savedComments instanceof Map) entry.savedComments.clear();
+      if (entry.designOverlay?.changesets instanceof Map) {
+        entry.designOverlay.changesets.clear();
+        entry.designOverlay.activeSelector = null;
+      }
     }
   });
 
@@ -2233,13 +2805,36 @@ function attachViewEvents(entry) {
     emit(entry, "updated");
   });
   webContents.on("did-finish-load", () => {
+    const currentUrl = webContents.getURL?.() || "";
+    const finishedGen = entry.navigationGeneration;
     entry.pageLoaded = true;
+    // W10DW3-04: Do not wipe a fresh loadError when Chromium's internal error page
+    // finishes loading for the same failed navigation generation.
+    if (!currentUrl.startsWith("chrome-error://") && entry.lastFailedNavigationGeneration !== finishedGen) {
+      entry.loadError = null;
+      entry.unresponsive = false;
+      entry.crashed = null;
+    }
   });
   webContents.on("did-navigate", (_event, url) => {
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
     entry.documentGrants.clear();
+    entry.loadError = null;
+    entry.unresponsive = false;
+    entry.crashed = null;
+    // W10DW3-08: Clear document-scoped saved comments & overlay sessions on main-frame
+    // cross-document navigation so site A annotations can never leak onto site B.
+    if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
+    if (entry.savedComments instanceof Map && entry.savedComments.size > 0) {
+      entry.savedComments.clear();
+      syncGuestCommentMarkers(entry);
+    }
+    if (entry.designOverlay?.changesets instanceof Map) {
+      entry.designOverlay.changesets.clear();
+      entry.designOverlay.activeSelector = null;
+    }
     const decision = assessNavigationTarget(url, entry.conversationId, entry);
     if (!decision.allowed) {
       try { webContents.stop(); } catch { /* renderer may already be gone */ }
@@ -2280,14 +2875,61 @@ function attachViewEvents(entry) {
   });
   webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
-    appendDesktopLog(`[desktop] embedded browser failed to load ${validatedURL || "unknown URL"}: ${errorDescription}`);
-    emit(entry, "error", { error: errorDescription || "页面加载失败。" });
+    const failedGen = entry.navigationGeneration;
+    if (entry.loadError && Number(entry.loadError.navigationGeneration) > failedGen) return;
+    const loadError = {
+      ...classifyLoadError(errorCode, errorDescription, validatedURL),
+      navigationGeneration: failedGen,
+    };
+    entry.lastFailedNavigationGeneration = failedGen;
+    entry.loadError = loadError;
+    appendDesktopLog(`[desktop] embedded browser failed to load ${validatedURL || "unknown URL"} (${loadError.category}/${loadError.errorCode}): ${errorDescription}`);
+    emit(entry, "error", {
+      error: errorDescription || loadError.message || "页面加载失败。",
+      loadError,
+    });
+  });
+  webContents.on("unresponsive", () => {
+    entry.unresponsive = true;
+    appendDesktopLog(`[desktop] embedded browser page became unresponsive: ${webContents.getURL() || entry.url || "unknown URL"}`);
+    emit(entry, "unresponsive", {
+      unresponsive: true,
+      navigationGeneration: entry.navigationGeneration,
+    });
+  });
+  webContents.on("responsive", () => {
+    if (!entry.unresponsive) return;
+    entry.unresponsive = false;
+    emit(entry, "responsive", {
+      unresponsive: false,
+      navigationGeneration: entry.navigationGeneration,
+    });
   });
   webContents.on("render-process-gone", (_event, details) => {
     dismissGuestPermissions(entry);
     entry.blobDownload = null;
-    appendDesktopLog(`[desktop] embedded browser renderer exited: ${details?.reason || "unknown"}`);
-    emit(entry, "error", { error: "页面进程已退出，请刷新后重试。" });
+    const reason = details?.reason || "unknown";
+    appendDesktopLog(`[desktop] embedded browser renderer exited: ${reason}`);
+    if (reason === "clean-exit") return;
+    const crashGen = entry.navigationGeneration;
+    entry.lastFailedNavigationGeneration = crashGen;
+    entry.crashed = {
+      reason,
+      exitCode: Number.isFinite(Number(details?.exitCode)) ? Number(details.exitCode) : null,
+      url: webContents.getURL() || entry.url || "",
+      navigationGeneration: crashGen,
+      timestamp: Date.now(),
+    };
+    entry.unresponsive = false;
+    // W10DW3-04: Emit type="error" (keeping full compatibility with existing
+    // BrowserPanel.tsx crash banner) while carrying structured `crashed` +
+    // `errorKind: "render-process-gone"` + `navigationGeneration` for Wave 3 UI.
+    emit(entry, "error", {
+      errorKind: "render-process-gone",
+      crashed: entry.crashed,
+      navigationGeneration: crashGen,
+      error: "页面进程已退出，请刷新后重试。",
+    });
   });
   webContents.on("destroyed", () => { dismissGuestPermissions(entry); closeBrowserDebugger(entry); });
   webContents.on("console-message", ({ level, message, lineNumber: line, sourceId }) => {
@@ -2313,10 +2955,13 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
   const entry = {
     id, key: viewKey(windowInstanceId, id), windowInstanceId, window: mainWindow,
     conversationId, view, url, title: "新标签页", faviconUrl: "", visitSource: "other",
-    consoleLogs: [], networkLogs: [], navigationVersion: 0, documentVersion: 0, documentGrants: new Map(),
+    consoleLogs: [], networkLogs: [], navigationVersion: 0, navigationGeneration: 0, lastFailedNavigationGeneration: -1, documentVersion: 0, documentGrants: new Map(),
     fileChoosers: new Map(), webMcpGeneration: 0, webMcpRegistrations: new Map(),
     permissionRequests: new Set(), permissionPrompt: null, agentControls: new Map(), activeBrowserRequests: new Map(), manualNavigation: false, allowedDownload: null,
     blobDownload: null, browserDebugger: null,
+    loadError: null, unresponsive: false, crashed: null,
+    commentOverlaySessions: new Map(), savedComments: new Map(),
+    designOverlay: { enabled: false, activeSelector: null, changesets: new Map() },
     lastUserActivationAt: 0, userActivationRemaining: 0, userActivationSeq: 0, pageLoaded: false,
     downloadBurstSeq: -1, downloadBurstCount: 0, downloadBurstOrigin: "", downloadBurstAt: 0,
     approvedPrivateOrigins: new Set(),
@@ -2711,7 +3356,12 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
     }
   }
   if (types.includes("history") && browserHistory) {
-    await browserHistory.clear(cutoff > 0 ? { since: cutoff } : undefined);
+    const clearOpts = cutoff > 0 ? { since: cutoff } : undefined;
+    if (typeof browserHistory.clearAsync === "function") {
+      await browserHistory.clearAsync(clearOpts);
+    } else {
+      await browserHistory.clear(clearOpts);
+    }
   }
   if (types.includes("downloads")) {
     listDownloads();
@@ -3515,7 +4165,7 @@ function runMenuCommand(window, focusedContents, action) {
       : action === "zoom-in" ? levels.find(value => value > current) ?? 500
         : levels.findLast(value => value < current) ?? 25;
     contents.setZoomFactor(percent / 100);
-    emit(entry, "updated", { zoomFactor: percent / 100 });
+    emit(entry, "zoom-changed", { zoomFactor: percent / 100, zoomPercent: percent });
   } else if (action === "back" || action === "forward") {
     entry.manualNavigation = true;
     const history = contents.navigationHistory;
@@ -3530,18 +4180,498 @@ function runMenuCommand(window, focusedContents, action) {
 const DESIGN_CSS_PROPERTIES = new Set([
   "display",
   "position",
+  "top",
+  "right",
+  "bottom",
+  "left",
+  "zIndex",
+  "flexDirection",
+  "justifyContent",
+  "alignItems",
+  "flexWrap",
+  "gridTemplateColumns",
+  "gridTemplateRows",
   "width",
   "height",
+  "minWidth",
+  "maxWidth",
+  "minHeight",
+  "maxHeight",
+  "boxSizing",
+  "overflow",
+  "overflowX",
+  "overflowY",
   "margin",
+  "marginTop",
+  "marginRight",
+  "marginBottom",
+  "marginLeft",
   "padding",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
   "gap",
+  "rowGap",
+  "columnGap",
   "color",
   "backgroundColor",
+  "background",
+  "fontFamily",
   "fontSize",
   "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "textAlign",
+  "textDecoration",
+  "textTransform",
+  "border",
+  "borderWidth",
+  "borderStyle",
+  "borderColor",
+  "borderTop",
+  "borderRight",
+  "borderBottom",
+  "borderLeft",
   "borderRadius",
+  "borderTopLeftRadius",
+  "borderTopRightRadius",
+  "borderBottomRightRadius",
+  "borderBottomLeftRadius",
+  "boxShadow",
   "opacity",
+  "transform",
+  "cursor",
 ]);
+
+function camelToKebabCss(prop) {
+  return String(prop || "").replace(/[A-Z]/g, match => `-${match.toLowerCase()}`);
+}
+
+function serializeDesignOverlayState(entry) {
+  const overlay = entry.designOverlay || { enabled: false, activeSelector: null, changesets: new Map() };
+  const changesets = Array.from(overlay.changesets.values()).map(item => ({
+    selector: item.selector,
+    tagName: item.tagName || "",
+    className: item.className || "",
+    styles: { ...item.styles },
+    updatedAt: item.updatedAt,
+  }));
+  const cssSummary = changesets
+    .filter(item => Object.keys(item.styles).length > 0)
+    .map(item => {
+      const rules = Object.entries(item.styles)
+        .map(([prop, val]) => `  ${camelToKebabCss(prop)}: ${val};`)
+        .join("\n");
+      return `${item.selector} {\n${rules}\n}`;
+    })
+    .join("\n\n");
+  return {
+    enabled: Boolean(overlay.enabled),
+    activeSelector: overlay.activeSelector || null,
+    changesets,
+    count: changesets.length,
+    cssSummary,
+  };
+}
+
+function normalizeAnchorItem(anchor, fallbackIndex = 0) {
+  if (!anchor || typeof anchor !== "object") return null;
+  const selector = typeof anchor.selector === "string" ? anchor.selector.trim() : "";
+  const text = typeof anchor.text === "string" ? anchor.text.trim().slice(0, 500) : "";
+  const rect = anchor.rect && typeof anchor.rect === "object"
+    ? {
+        x: Number(anchor.rect.x) || 0,
+        y: Number(anchor.rect.y) || 0,
+        width: Math.max(0, Number(anchor.rect.width) || 0),
+        height: Math.max(0, Number(anchor.rect.height) || 0),
+      }
+    : null;
+  if (!selector && !rect && !text) return null;
+  return {
+    id: typeof anchor.id === "string" && anchor.id.trim() ? anchor.id.trim() : `anchor_${fallbackIndex}_${randomUUID().slice(0, 8)}`,
+    selector,
+    text,
+    rect,
+    source: anchor.source && typeof anchor.source === "object" ? { ...anchor.source } : undefined,
+  };
+}
+
+function serializeCommentSession(sessionRecord) {
+  if (!sessionRecord) return null;
+  return {
+    sessionId: sessionRecord.sessionId,
+    url: sessionRecord.url,
+    text: sessionRecord.text,
+    primaryAnchor: sessionRecord.primaryAnchor,
+    additionalAnchors: [...sessionRecord.additionalAnchors],
+    anchors: [sessionRecord.primaryAnchor, ...sessionRecord.additionalAnchors].filter(Boolean),
+    previewDataUrl: sessionRecord.previewDataUrl || null,
+    previewWidth: sessionRecord.previewWidth || 0,
+    previewHeight: sessionRecord.previewHeight || 0,
+    createdAt: sessionRecord.createdAt,
+    updatedAt: sessionRecord.updatedAt,
+  };
+}
+
+function syncGuestCommentMarkers(entry) {
+  const contents = entry?.view?.webContents;
+  if (!contents || contents.isDestroyed?.()) return;
+  const markers = Array.from(entry.savedComments.values()).map((item, idx) => ({
+    id: item.id,
+    index: idx + 1,
+    selector: item.primaryAnchor?.selector || "",
+    rect: item.primaryAnchor?.rect || null,
+    text: item.text,
+  }));
+  contents.send("minicode:browserAnnotation:command", {
+    type: "set-state",
+    markersVisible: markers.length > 0,
+    markers,
+  });
+}
+
+async function captureOverlayPreview(entry, rect, viewport) {
+  const contents = entry.view.webContents;
+  if (contents.isDestroyed?.()) return { previewDataUrl: null, width: 0, height: 0 };
+  try {
+    contents.send("minicode:browserAnnotation:command", { type: "prepare-comment-screenshot" });
+    let image = await contents.capturePage();
+    if (!image || image.isEmpty?.()) return { previewDataUrl: null, width: 0, height: 0 };
+    if (rect && Number(rect.width) > 0 && Number(rect.height) > 0) {
+      const size = image.getSize();
+      const vpW = Number(viewport?.width) > 0 ? Number(viewport.width) : size.width;
+      const vpH = Number(viewport?.height) > 0 ? Number(viewport.height) : size.height;
+      const pad = 12;
+      const x = Math.max(0, Math.floor((rect.x - pad) * size.width / vpW));
+      const y = Math.max(0, Math.floor((rect.y - pad) * size.height / vpH));
+      const right = Math.min(size.width, Math.ceil((rect.x + rect.width + pad) * size.width / vpW));
+      const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height + pad) * size.height / vpH));
+      if (right > x && bottom > y && typeof image.crop === "function") {
+        image = image.crop({ x, y, width: right - x, height: bottom - y });
+      }
+    }
+    const finalSize = image.getSize();
+    return {
+      previewDataUrl: `data:image/png;base64,${image.toPNG().toString("base64")}`,
+      width: finalSize.width,
+      height: finalSize.height,
+    };
+  } finally {
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-comment-screenshot" });
+    }
+  }
+}
+
+async function commentOverlay(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, destroyed: true };
+  }
+  const action = String(payload.action || "").trim().toLowerCase();
+
+  if (action === "list") {
+    return {
+      sessions: Array.from(entry.commentOverlaySessions.values()).map(serializeCommentSession),
+      comments: Array.from(entry.savedComments.values()),
+    };
+  }
+
+  if (action === "open" || action === "prepare") {
+    const startGen = entry.navigationGeneration;
+    const primaryAnchor = normalizeAnchorItem(payload.primaryAnchor ?? payload.anchor, 0);
+    if (!primaryAnchor) throw new Error("A primary anchor is required to open a comment overlay.");
+    const additionalAnchors = Array.isArray(payload.additionalAnchors)
+      ? payload.additionalAnchors.map((item, idx) => normalizeAnchorItem(item, idx + 1)).filter(Boolean)
+      : [];
+    const sessionId = typeof payload.sessionId === "string" && payload.sessionId.trim()
+      ? payload.sessionId.trim()
+      : `comment_${randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    let preview = { previewDataUrl: payload.previewDataUrl || null, width: 0, height: 0 };
+    if (payload.capturePreview !== false && !preview.previewDataUrl) {
+      preview = await captureOverlayPreview(entry, primaryAnchor.rect, payload.viewport);
+    }
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
+    }
+    const record = {
+      sessionId,
+      url: contents.getURL() || entry.url || "",
+      text: typeof payload.text === "string" ? payload.text : "",
+      primaryAnchor,
+      additionalAnchors,
+      previewDataUrl: preview.previewDataUrl,
+      previewWidth: preview.width,
+      previewHeight: preview.height,
+      createdAt: now,
+      updatedAt: now,
+    };
+    entry.commentOverlaySessions.set(sessionId, record);
+    const serialized = serializeCommentSession(record);
+    emit(entry, "comment-overlay-opened", { commentOverlay: serialized });
+    return serialized;
+  }
+
+  if (action === "hover-anchor") {
+    const anchor = payload.anchor ? normalizeAnchorItem(payload.anchor, 0) : null;
+    if (anchor) {
+      contents.send("minicode:browserAnnotation:command", {
+        type: "highlight-anchor",
+        selector: anchor.selector,
+        rect: anchor.rect,
+      });
+      return { highlighted: true, selector: anchor.selector };
+    }
+    contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    return { highlighted: false };
+  }
+
+  if (action === "clear-highlight") {
+    contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    return { highlighted: false };
+  }
+
+  if (action === "delete-comment") {
+    const commentId = String(payload.commentId || payload.sessionId || "").trim();
+    const deleted = entry.savedComments.delete(commentId);
+    if (deleted) {
+      syncGuestCommentMarkers(entry);
+      emit(entry, "comment-overlay-deleted", { commentId, comments: Array.from(entry.savedComments.values()) });
+    }
+    return { deleted, comments: Array.from(entry.savedComments.values()) };
+  }
+
+  const sessionId = String(payload.sessionId || "").trim();
+  const sessionRecord = entry.commentOverlaySessions.get(sessionId);
+  if (!sessionRecord) throw new Error(`Comment overlay session not found: ${sessionId || "(empty)"}`);
+
+  if (action === "add-anchor") {
+    const anchor = normalizeAnchorItem(payload.anchor, sessionRecord.additionalAnchors.length + 1);
+    if (!anchor) throw new Error("Valid anchor is required.");
+    const exists = sessionRecord.primaryAnchor?.selector && anchor.selector === sessionRecord.primaryAnchor.selector
+      || sessionRecord.additionalAnchors.some(item => item.id === anchor.id || (anchor.selector && item.selector === anchor.selector));
+    if (!exists) {
+      sessionRecord.additionalAnchors.push(anchor);
+      sessionRecord.updatedAt = Date.now();
+    }
+    const serialized = serializeCommentSession(sessionRecord);
+    emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
+    return serialized;
+  }
+
+  if (action === "remove-anchor") {
+    const targetId = String(payload.anchorId || "").trim();
+    const targetSelector = typeof payload.selector === "string" ? payload.selector.trim() : "";
+    const before = sessionRecord.additionalAnchors.length;
+    sessionRecord.additionalAnchors = sessionRecord.additionalAnchors.filter(item =>
+      (targetId ? item.id !== targetId : true) && (targetSelector ? item.selector !== targetSelector : true)
+    );
+    if (sessionRecord.additionalAnchors.length !== before) sessionRecord.updatedAt = Date.now();
+    const serialized = serializeCommentSession(sessionRecord);
+    emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
+    return serialized;
+  }
+
+  if (action === "update-text") {
+    sessionRecord.text = typeof payload.text === "string" ? payload.text : "";
+    sessionRecord.updatedAt = Date.now();
+    return serializeCommentSession(sessionRecord);
+  }
+
+  if (action === "capture-preview") {
+    const startGen = entry.navigationGeneration;
+    const preview = await captureOverlayPreview(entry, payload.rect || sessionRecord.primaryAnchor?.rect, payload.viewport);
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
+    }
+    sessionRecord.previewDataUrl = preview.previewDataUrl;
+    sessionRecord.previewWidth = preview.width;
+    sessionRecord.previewHeight = preview.height;
+    sessionRecord.updatedAt = Date.now();
+    return serializeCommentSession(sessionRecord);
+  }
+
+  if (action === "save" || action === "submit" || action === "submit-direct") {
+    const nextText = typeof payload.text === "string" ? payload.text : sessionRecord.text;
+    sessionRecord.text = nextText;
+    sessionRecord.updatedAt = Date.now();
+    const submitDirectly = action === "submit-direct" || payload.submitDirectly === true;
+    const comment = {
+      id: sessionRecord.sessionId,
+      url: sessionRecord.url,
+      text: sessionRecord.text,
+      primaryAnchor: sessionRecord.primaryAnchor,
+      additionalAnchors: [...sessionRecord.additionalAnchors],
+      anchors: [sessionRecord.primaryAnchor, ...sessionRecord.additionalAnchors].filter(Boolean),
+      previewDataUrl: sessionRecord.previewDataUrl || null,
+      previewWidth: sessionRecord.previewWidth || 0,
+      previewHeight: sessionRecord.previewHeight || 0,
+      createdAt: sessionRecord.createdAt,
+      updatedAt: sessionRecord.updatedAt,
+      submitDirectly,
+    };
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    }
+    entry.commentOverlaySessions.delete(sessionId);
+    if (submitDirectly) {
+      emit(entry, "comment-overlay-direct-submit", { comment });
+      return { submittedDirectly: true, comment, comments: Array.from(entry.savedComments.values()) };
+    }
+    entry.savedComments.set(comment.id, comment);
+    syncGuestCommentMarkers(entry);
+    const comments = Array.from(entry.savedComments.values());
+    emit(entry, "comment-overlay-saved", { comment, comments });
+    return { saved: true, submittedDirectly: false, comment, comments };
+  }
+
+  if (action === "close" || action === "cancel") {
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    }
+    entry.commentOverlaySessions.delete(sessionId);
+    emit(entry, "comment-overlay-closed", { sessionId });
+    return { closed: true, sessionId };
+  }
+
+  throw new Error(`Unsupported comment overlay action: ${action}`);
+}
+
+async function designOverlay(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, destroyed: true };
+  }
+  const action = String(payload.action || "").trim().toLowerCase();
+
+  if (action === "list" || action === "get-state" || action === "export-css") {
+    return serializeDesignOverlayState(entry);
+  }
+
+  if (action === "set-enabled") {
+    const enabled = Boolean(payload.enabled);
+    entry.designOverlay.enabled = enabled;
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", {
+        type: "set-state",
+        mode: enabled ? "design" : "idle",
+      });
+    }
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return state;
+  }
+
+  if (action === "select" || action === "inspect") {
+    const startGen = entry.navigationGeneration;
+    const inspected = await runPageCommand({ ...payload, action: "design-inspect" });
+    if (contents.isDestroyed?.() || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, designOverlay: serializeDesignOverlayState(entry) };
+    }
+    if (inspected?.found) {
+      entry.designOverlay.activeSelector = inspected.selector;
+    }
+    return {
+      inspected,
+      designOverlay: serializeDesignOverlayState(entry),
+    };
+  }
+
+  if (action === "upsert" || action === "apply") {
+    const startGen = entry.navigationGeneration;
+    const result = await runPageCommand({ ...payload, action: "design-apply" });
+    if (contents.isDestroyed?.() || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, designOverlay: serializeDesignOverlayState(entry) };
+    }
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return {
+      ...result,
+      designOverlay: state,
+    };
+  }
+
+  if (action === "delete" || action === "reset-selector") {
+    const selector = typeof payload.selector === "string" ? payload.selector.trim() : "";
+    if (!selector) throw new Error("selector is required");
+    const result = await runPageCommand({ ...payload, action: "design-reset", selector });
+    entry.designOverlay.changesets.delete(selector);
+    if (entry.designOverlay.activeSelector === selector) entry.designOverlay.activeSelector = null;
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return { ...result, designOverlay: state };
+  }
+
+  if (action === "clear" || action === "reset-all") {
+    const result = await runPageCommand({ ...payload, action: "design-reset", selector: "" });
+    entry.designOverlay.changesets.clear();
+    entry.designOverlay.activeSelector = null;
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return { ...result, designOverlay: state };
+  }
+
+  throw new Error(`Unsupported design overlay action: ${action}`);
+}
+
+async function recover(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, reason: "destroyed" };
+  }
+  const expectedGen = payload.navigationGeneration !== undefined
+    ? Number(payload.navigationGeneration)
+    : null;
+  if (expectedGen !== null && Number.isFinite(expectedGen) && expectedGen !== entry.navigationGeneration) {
+    return { ok: false, reason: "stale_generation", navigationGeneration: entry.navigationGeneration };
+  }
+  const explicitUrl = typeof payload.url === "string" && payload.url.trim() ? payload.url.trim() : "";
+  const failedUrl = entry.loadError?.validatedURL || entry.crashed?.url || "";
+  const currentUrl = contents.getURL?.() || "";
+  const targetUrl = explicitUrl || failedUrl || currentUrl || entry.url || "";
+  const beforeGen = entry.navigationGeneration;
+  entry.loadError = null;
+  entry.unresponsive = false;
+  entry.crashed = null;
+  entry.lastFailedNavigationGeneration = -1;
+  entry.manualNavigation = true;
+  // W10DW3-04: When retrying a failed navigation or crashed URL that differs from
+  // the currently displayed page (or when sitting on about:blank / chrome-error://),
+  // load the actual failed URL instead of blindly reloading the previous page.
+  const mustLoadUrl = Boolean(
+    targetUrl
+    && targetUrl !== "about:blank"
+    && (
+      explicitUrl
+      || (failedUrl && failedUrl !== currentUrl)
+      || !currentUrl
+      || currentUrl === "about:blank"
+      || currentUrl.startsWith("chrome-error://")
+    ),
+  );
+  if (mustLoadUrl) {
+    const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry, { manualNavigation: true });
+    if (!decision.allowed) throw new Error(decision.reason || "Blocked unsafe recovery URL.");
+    await contents.loadURL(targetUrl);
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry) {
+      return { ok: false, reason: "destroyed" };
+    }
+    // If a newer navigation superseded this recovery while loadURL was in flight,
+    // do not emit a stale "recovered" event.
+    if (entry.navigationGeneration > beforeGen + 1) {
+      return { ok: false, reason: "superseded", navigationGeneration: entry.navigationGeneration };
+    }
+  } else {
+    contents.reload();
+  }
+  emit(entry, "recovered", { navigationGeneration: entry.navigationGeneration, recoveredUrl: targetUrl });
+  return { ok: true, recoveredUrl: targetUrl, target: targetState(entry) };
+}
 
 function sanitizeDesignCssValue(value) {
   if (typeof value !== "string") return null;
@@ -3562,9 +4692,11 @@ async function runPageCommand(payload = {}) {
     if (payload.zoomFactor !== undefined) {
       if (!Number.isFinite(payload.zoomFactor) || payload.zoomFactor < .25 || payload.zoomFactor > 5) throw new Error("zoomFactor must be between .25 and 5");
       contents.setZoomFactor(payload.zoomFactor);
-      emit(entry, "updated", { zoomFactor: payload.zoomFactor });
+      const zoomPercent = Math.round(payload.zoomFactor * 100);
+      emit(entry, "zoom-changed", { zoomFactor: payload.zoomFactor, zoomPercent });
     }
-    return { zoomFactor: contents.getZoomFactor() };
+    const zoomFactor = contents.getZoomFactor();
+    return { zoomFactor, zoomPercent: Math.round(zoomFactor * 100) };
   }
   if (payload.action === "site-info") {
     const url = new URL(contents.getURL());
@@ -3579,6 +4711,38 @@ async function runPageCommand(payload = {}) {
     const result = await dialog.showSaveDialog(entry.window, { defaultPath: path.join(app.getPath("downloads"), "screenshot.png"), filters: [{ name: "PNG", extensions: ["png"] }] });
     if (!result.canceled) await fs.promises.writeFile(result.filePath, image.toPNG());
     return { saved: !result.canceled };
+  }
+  if (payload.action === "copy-screenshot") {
+    try {
+      let image = await contents.capturePage();
+      if (!image || image.isEmpty?.()) throw new Error("Captured screenshot is empty.");
+      if (payload.rect && Number(payload.rect.width) > 0 && Number(payload.rect.height) > 0) {
+        const size = image.getSize();
+        const vpW = Number(payload.viewport?.width) > 0 ? Number(payload.viewport.width) : size.width;
+        const vpH = Number(payload.viewport?.height) > 0 ? Number(payload.viewport.height) : size.height;
+        const x = Math.max(0, Math.floor(payload.rect.x * size.width / vpW));
+        const y = Math.max(0, Math.floor(payload.rect.y * size.height / vpH));
+        const right = Math.min(size.width, Math.ceil((payload.rect.x + payload.rect.width) * size.width / vpW));
+        const bottom = Math.min(size.height, Math.ceil((payload.rect.y + payload.rect.height) * size.height / vpH));
+        if (right > x && bottom > y && typeof image.crop === "function") {
+          image = image.crop({ x, y, width: right - x, height: bottom - y });
+        }
+      }
+      if (!clipboard || typeof clipboard.writeImage !== "function") {
+        throw new Error("Clipboard image API is unavailable.");
+      }
+      clipboard.writeImage(image);
+      const { width, height } = image.getSize();
+      emit(entry, "screenshot-copied", { width, height, url: contents.getURL() || entry.url || "" });
+      return { copied: true, width, height };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      emit(entry, "screenshot-copy-failed", { error: message });
+      return { copied: false, error: message };
+    }
+  }
+  if (payload.action === "recover") {
+    return recover(payload);
   }
   if (payload.action === "devtools") {
     const opened = Boolean(contents.isDevToolsOpened());
@@ -3613,6 +4777,21 @@ async function runPageCommand(payload = {}) {
         computed[prop] = cs[prop] ?? "";
         inline[prop] = el.style[prop] ?? "";
       }
+      const px = (val) => {
+        const n = parseFloat(val);
+        return Number.isFinite(n) ? n : 0;
+      };
+      const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+      const boxModel = {
+        margin: { top: px(cs.marginTop), right: px(cs.marginRight), bottom: px(cs.marginBottom), left: px(cs.marginLeft) },
+        border: { top: px(cs.borderTopWidth), right: px(cs.borderRightWidth), bottom: px(cs.borderBottomWidth), left: px(cs.borderLeftWidth) },
+        padding: { top: px(cs.paddingTop), right: px(cs.paddingRight), bottom: px(cs.paddingBottom), left: px(cs.paddingLeft) },
+        content: {
+          width: Math.max(0, (rect.width || 0) - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.borderLeftWidth) - px(cs.borderRightWidth)),
+          height: Math.max(0, (rect.height || 0) - px(cs.paddingTop) - px(cs.paddingBottom) - px(cs.borderTopWidth) - px(cs.borderBottomWidth)),
+        },
+        rect: { x: rect.x || 0, y: rect.y || 0, width: rect.width || 0, height: rect.height || 0 },
+      };
       return {
         found: true,
         selector: ${scriptValue(selector)},
@@ -3620,6 +4799,7 @@ async function runPageCommand(payload = {}) {
         className: typeof el.className === "string" ? el.className : "",
         computed,
         inline,
+        boxModel,
       };
     })()`);
   }
@@ -3636,7 +4816,7 @@ async function runPageCommand(payload = {}) {
       if (safeVal === null) continue;
       applied[prop] = safeVal;
     }
-    return evaluateInEntry(entry, `(() => {
+    const result = await evaluateInEntry(entry, `(() => {
       const el = document.querySelector(${scriptValue(selector)});
       if (!el) return { found: false, selector: ${scriptValue(selector)}, applied: {} };
       if (el.getAttribute("data-mc-design-orig-style") === null) {
@@ -3646,13 +4826,31 @@ async function runPageCommand(payload = {}) {
       for (const [prop, val] of Object.entries(next)) {
         el.style[prop] = val;
       }
-      return { found: true, selector: ${scriptValue(selector)}, applied: next };
+      return {
+        found: true,
+        selector: ${scriptValue(selector)},
+        tagName: el.tagName ? el.tagName.toLowerCase() : "",
+        className: typeof el.className === "string" ? el.className : "",
+        applied: next,
+      };
     })()`);
+    if (result?.found && Object.keys(applied).length > 0 && entry.designOverlay?.changesets instanceof Map) {
+      const existing = entry.designOverlay.changesets.get(selector);
+      entry.designOverlay.changesets.set(selector, {
+        selector,
+        tagName: result.tagName || existing?.tagName || "",
+        className: result.className || existing?.className || "",
+        styles: { ...(existing?.styles || {}), ...applied },
+        updatedAt: Date.now(),
+      });
+      entry.designOverlay.activeSelector = selector;
+    }
+    return result;
   }
   if (payload.action === "design-reset") {
     const selector = typeof payload.selector === "string" ? payload.selector.trim() : "";
     if (selector) {
-      return evaluateInEntry(entry, `(() => {
+      const res = await evaluateInEntry(entry, `(() => {
         const el = document.querySelector(${scriptValue(selector)});
         if (!el || el.getAttribute("data-mc-design-orig-style") === null) return { resetCount: 0 };
         const orig = el.getAttribute("data-mc-design-orig-style") || "";
@@ -3661,8 +4859,11 @@ async function runPageCommand(payload = {}) {
         el.removeAttribute("data-mc-design-orig-style");
         return { resetCount: 1 };
       })()`);
+      entry.designOverlay?.changesets?.delete(selector);
+      if (entry.designOverlay?.activeSelector === selector) entry.designOverlay.activeSelector = null;
+      return res;
     }
-    return evaluateInEntry(entry, `(() => {
+    const res = await evaluateInEntry(entry, `(() => {
       const nodes = Array.from(document.querySelectorAll("[data-mc-design-orig-style]"));
       for (const el of nodes) {
         const orig = el.getAttribute("data-mc-design-orig-style") || "";
@@ -3672,6 +4873,15 @@ async function runPageCommand(payload = {}) {
       }
       return { resetCount: nodes.length };
     })()`);
+    entry.designOverlay?.changesets?.clear();
+    if (entry.designOverlay) entry.designOverlay.activeSelector = null;
+    return res;
+  }
+  if (typeof payload.action === "string" && payload.action.startsWith("comment-overlay-")) {
+    return commentOverlay({ ...payload, action: payload.action.slice("comment-overlay-".length) });
+  }
+  if (typeof payload.action === "string" && payload.action.startsWith("design-overlay-")) {
+    return designOverlay({ ...payload, action: payload.action.slice("design-overlay-".length) });
   }
   if (payload.action === "annotation-set-state") {
     contents.send("minicode:browserAnnotation:command", {
@@ -3844,6 +5054,11 @@ function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, to
 }
 
 function disposeAll() {
+  if (downloadBroadcastTimer) {
+    clearTimeout(downloadBroadcastTimer);
+    downloadBroadcastTimer = null;
+  }
+  downloadFileExistsCache.clear();
   flushSitePolicyMeta();
   clearAllDraggedImages();
   clearBrowserOwnerPermissions();
@@ -3875,6 +5090,13 @@ module.exports = {
   canReloadVisiblePage,
   runMenuCommand,
   runPageCommand,
+  commentOverlay,
+  designOverlay,
+  recover,
+  classifyLoadError,
+  fetchImagePayloadForAttach,
+  openContextLinkInNewWindow,
+  refreshDownloadFileExistsAsync,
   listDownloads,
   getActiveDownloadIds,
   runDownloadAction,

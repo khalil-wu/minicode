@@ -24,6 +24,7 @@ const desktop = {
     resize: bounds => ipcRenderer.invoke("minicode:miniQuickChat:resize", bounds),
     onFocus: callback => listen("minicode:miniQuickChat:focus", callback),
     onVisibilityChanged: callback => listen("minicode:miniQuickChat:visibility", callback),
+    onOverlayAction: callback => listen("minicode:miniQuickChat:overlayAction", callback),
   },
   appshots: {
     get: () => ipcRenderer.invoke("minicode:miniQuickChat:appshots:get"),

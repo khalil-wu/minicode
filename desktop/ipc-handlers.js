@@ -498,6 +498,18 @@ function registerIpcHandlers() {
     }
   };
   ipcMain.handle("minicode:quickChat:open", withMainSender("minicode:quickChat:open", () => ctx.miniQuickChat.open()));
+  ipcMain.handle("minicode:quickChat:toggle", withMainSender("minicode:quickChat:toggle", () => ctx.miniQuickChat.toggleFromHotkey()));
+  ipcMain.handle("minicode:quickChat:getHotkeyState", withMainSender("minicode:quickChat:getHotkeyState", () => ctx.miniQuickChat.getHotkeyState()));
+  ipcMain.handle("minicode:quickChat:setHotkey", withMainSender("minicode:quickChat:setHotkey", async (_event, hotkey) => {
+    const normalized = hotkey === null || hotkey === undefined ? null : String(hotkey).trim();
+    ctx.desktopPreferences.setPreferences({ miniQuickChatHotkey: normalized });
+    const state = typeof ctx.miniQuickChat.registerGlobalHotkeyAsync === "function"
+      ? await ctx.miniQuickChat.registerGlobalHotkeyAsync(normalized)
+      : ctx.miniQuickChat.registerGlobalHotkey(normalized);
+    const snapshot = await preferencesSnapshot();
+    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
+    return state;
+  }));
   ipcMain.on("minicode:miniQuickChat:runtime", withMiniSyncSender("minicode:miniQuickChat:runtime", null, event => {
     event.returnValue = ctx.getRuntimeConfig(getMiniWin(event));
   }));
@@ -545,6 +557,29 @@ function registerIpcHandlers() {
     ipcMain.handle(channel, withMainSender(channel, (event, payload) =>
       ctx.realtimeVoiceManager[action](getWindowRecord(getWin(event)), payload)));
   }
+  ipcMain.handle("minicode:realtimeVoice:controlActive", withMainSender("minicode:realtimeVoice:controlActive", (_event, command) =>
+    ctx.realtimeVoiceManager.controlActive(command)));
+  ipcMain.handle("minicode:realtimeVoice:setDictationActive", withMainSender("minicode:realtimeVoice:setDictationActive", (_event, active) =>
+    ctx.realtimeVoiceManager.setDictationActive(Boolean(active))));
+  ipcMain.handle("minicode:realtimeVoice:getState", withMainSender("minicode:realtimeVoice:getState", () =>
+    ctx.realtimeVoiceManager.getState()));
+
+  ipcMain.handle("minicode:help:openAbout", withMainSender("minicode:help:openAbout", () => {
+    ctx.aboutWindow?.open?.();
+    return true;
+  }));
+  ipcMain.handle("minicode:help:openTaskManager", withMainSender("minicode:help:openTaskManager", () => {
+    ctx.taskManager?.open?.();
+    return true;
+  }));
+  ipcMain.handle("minicode:help:getTaskMetrics", withMainSender("minicode:help:getTaskMetrics", () =>
+    ctx.taskManager?.getMetricsSnapshot?.() ?? { capturedAt: new Date().toISOString(), mainPid: process.pid, processes: [] }));
+  ipcMain.handle("minicode:help:traceToggle", withMainSender("minicode:help:traceToggle", () =>
+    ctx.traceController?.toggle?.() ?? { state: "idle" }));
+  ipcMain.handle("minicode:help:traceGetState", withMainSender("minicode:help:traceGetState", () =>
+    ctx.traceController?.getState?.() ?? { state: "idle" }));
+  ipcMain.handle("minicode:help:restartRecordStartup", withMainSender("minicode:help:restartRecordStartup", () =>
+    ctx.traceController?.restartAndRecordStartup?.() ?? { scheduled: false }));
 
   ipcMain.handle("minicode:pets:getState", withMainSender("minicode:pets:getState", async () => (await ctx.getPetManager()).getState()));
   ipcMain.handle("minicode:pets:refresh", withMainSender("minicode:pets:refresh", () => ctx.refreshPets()));
@@ -915,7 +950,16 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:dictation:complete", withDictationSender("minicode:dictation:complete", (event, token) => ctx.dictationHotkeys.complete(event.sender.id, token)));
   ipcMain.handle("minicode:preferences:getStartupStatus", withMainSender("minicode:preferences:getStartupStatus", () => systemSettings.getStartupStatus(app)));
   ipcMain.handle("minicode:preferences:openStartupSettings", withMainSender("minicode:preferences:openStartupSettings", () => systemSettings.openStartupSettings(shell)));
-  ipcMain.handle("minicode:preferences:getOpenSourceLicenses", withMainSender("minicode:preferences:getOpenSourceLicenses", () => systemSettings.getOpenSourceLicenses(app)));
+  ipcMain.handle("minicode:preferences:getOpenSourceLicenses", withMainSender("minicode:preferences:getOpenSourceLicenses", async (_event, options) => {
+    if (typeof systemSettings.getOpenSourceLicensesAsync === "function") {
+      if (options && typeof options === "object") {
+        return systemSettings.getOpenSourceLicensesAsync(app, options);
+      }
+      const res = await systemSettings.getOpenSourceLicensesAsync(app, { full: true });
+      return res?.text ?? "";
+    }
+    return systemSettings.getOpenSourceLicenses(app);
+  }));
   ipcMain.handle("minicode:preferences:pickNotificationSound", withMainSender("minicode:preferences:pickNotificationSound", event => notificationSounds.pickSound(dialog, getWin(event))));
   ipcMain.handle("minicode:preferences:previewNotificationSound", withMainSender("minicode:preferences:previewNotificationSound", (_event, sound) => {
     if (!notificationSounds.isNotificationSound(sound)) throw new TypeError("Unsupported notification sound.");
@@ -935,6 +979,14 @@ function registerIpcHandlers() {
     if ("localeOverride" in patch) ctx.onLocaleChanged();
     if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
     if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
+    if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
+      const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
+      if (typeof ctx.miniQuickChat?.registerGlobalHotkeyAsync === "function") {
+        void ctx.miniQuickChat.registerGlobalHotkeyAsync(nextHotkey).catch(() => {});
+      } else {
+        ctx.miniQuickChat?.registerGlobalHotkey?.(nextHotkey);
+      }
+    }
     const snapshot = await preferencesSnapshot();
     for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
     return snapshot;
@@ -949,7 +1001,9 @@ function registerIpcHandlers() {
     return snapshot;
   }));
   ipcMain.handle("minicode:browser:history", withMainSender("minicode:browser:history", (_event, query) => ctx.browserHistory.search(query)));
-  ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => ctx.browserHistory.remove(ids)));
+  ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => (
+    typeof ctx.browserHistory.removeAsync === "function" ? ctx.browserHistory.removeAsync(ids) : ctx.browserHistory.remove(ids)
+  )));
   ipcMain.handle("minicode:browser:bookmarks", withMainSender("minicode:browser:bookmarks", (_event, query) => ctx.browserBookmarks?.list?.(query) ?? []));
   ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => ctx.browserBookmarks?.add?.(item) ?? null));
   ipcMain.handle("minicode:browser:removeBookmarks", withMainSender("minicode:browser:removeBookmarks", (_event, ids) => ctx.browserBookmarks?.remove?.(ids) ?? false));
@@ -1461,6 +1515,9 @@ function registerIpcHandlers() {
     return embeddedBrowser?.runNavigationAction(browserPayload(_event, payload), { manualNavigation: true }) ?? false;
   }));
   ipcMain.handle("minicode:embeddedBrowser:pageCommand", withMainSender("minicode:embeddedBrowser:pageCommand", (event, payload) => embeddedBrowser.runPageCommand(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:commentOverlay", withMainSender("minicode:embeddedBrowser:commentOverlay", (event, payload) => embeddedBrowser.commentOverlay(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:designOverlay", withMainSender("minicode:embeddedBrowser:designOverlay", (event, payload) => embeddedBrowser.designOverlay(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:recover", withMainSender("minicode:embeddedBrowser:recover", (event, payload) => embeddedBrowser.recover(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:downloads", withMainSender("minicode:embeddedBrowser:downloads", () => embeddedBrowser.listDownloads()));
   ipcMain.handle("minicode:embeddedBrowser:downloadAction", withMainSender("minicode:embeddedBrowser:downloadAction", (_event, payload) => embeddedBrowser.runDownloadAction(payload)));
   ipcMain.handle("minicode:embeddedBrowser:inspect", withMainSender("minicode:embeddedBrowser:inspect", async (_event, payload) => {

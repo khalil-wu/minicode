@@ -34,6 +34,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   popoutWindowProjectlessDefault: false,
   confettiEnabled: false,
   autoDownloadUpdates: false,
+  autoInstallUpdatesWhenIdle: false,
   defaultTerminalLocation: "bottom",
   macMenuBarEnabled: true,
   preventSleepWhileRunning: false,
@@ -46,6 +47,8 @@ const DEFAULT_PREFERENCES = Object.freeze({
   appshotAlwaysSendToMini: false,
   appshotSoundEnabled: true,
   miniQuickChatEnabled: true,
+  miniQuickChatHotkey: null,
+  screenContextEnabled: true,
   primaryNumberShortcutTarget: "tabs",
   externalBrowserLinkShortcut: "primary",
   dockIconPreference: "app-default",
@@ -79,6 +82,7 @@ const OPTIONS = {
   popoutWindowProjectlessDefault: [true, false],
   confettiEnabled: [true, false],
   autoDownloadUpdates: [true, false],
+  autoInstallUpdatesWhenIdle: [true, false],
   defaultTerminalLocation: ["bottom", "right"],
   macMenuBarEnabled: [true, false],
   preventSleepWhileRunning: [true, false],
@@ -93,6 +97,7 @@ const OPTIONS = {
   appshotAlwaysSendToMini: [true, false],
   appshotSoundEnabled: [true, false],
   miniQuickChatEnabled: [true, false],
+  screenContextEnabled: [true, false],
   primaryNumberShortcutTarget: ["tabs", "sidebar"],
   externalBrowserLinkShortcut: ["unassigned", "primary", "alt", "primaryShift"],
   dockIconPreference: ["app-default", "minicode-system"],
@@ -159,6 +164,7 @@ function setPreferences(patch) {
   for (const [key, value] of Object.entries(patch)) {
     if (key === "sidebarWidth" && Number.isFinite(value) && value >= 240 && value <= 520) continue;
     if (key === "popoutWindowShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
+    if (key === "miniQuickChatHotkey" && (value === null || typeof value === "string")) continue;
     if (key === "defaultTaskDirectory" && (value === null || typeof value === "string" && path.isAbsolute(value))) continue;
     if (key === "notificationSound" && isNotificationSound(value)) continue;
     if (key === "preferredViewers" && isPlainStringMap(value)) continue;

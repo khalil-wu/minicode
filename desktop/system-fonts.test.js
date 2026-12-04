@@ -148,3 +148,65 @@ test("disk catalog reads retain collection faces without reading glyph data and 
   assert.deepEqual(await readFontFaces(file), []);
   assert.equal(closed, 3);
 });
+
+test("DTX-10: Windows isolates corrupt font files, macOS guards null NSFont, Linux parses fc-list, and results are cached", async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "minicode-dtx10-fonts-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const goodFile = path.join(dir, "good.ttf");
+  const badFile = path.join(dir, "corrupt.ttf");
+  const missingFile = path.join(dir, "vanished.ttf");
+  await fs.writeFile(goodFile, sfnt({ family: "Resilient Sans", style: "Regular", postscriptName: "Resilient-Regular" }));
+  const corrupt = sfnt(); corrupt.writeUInt32BE(corrupt.length + 100, 20);
+  await fs.writeFile(badFile, corrupt);
+
+  // 1) Windows: 1 corrupt + 1 missing file do NOT abort enumeration of valid font; second call uses cache
+  const source = await fs.readFile(path.join(__dirname, "system-fonts.js"), "utf8");
+  let winExecCalls = 0;
+  const winBox = { exports: {} };
+  vm.runInNewContext(source, {
+    module: winBox, Buffer, TextDecoder, process: { platform: "win32" },
+    require: name => name === "node:child_process" ? {
+      execFile(_cmd, _args, _opts, done) {
+        winExecCalls++;
+        done(null, JSON.stringify([badFile, missingFile, goodFile]));
+      },
+    } : require(name),
+  }, { filename: "system-fonts.js" });
+  const winFonts1 = await winBox.exports.listFontFamilies();
+  assert.equal(winFonts1.length, 1);
+  assert.equal(winFonts1[0].family, "Resilient Sans");
+  const winFonts2 = await winBox.exports.listFontFamilies();
+  assert.equal(winExecCalls, 1, "subsequent listFontFamilies() must serve from main-process cache");
+  assert.equal(winFonts2[0].family, "Resilient Sans");
+
+  // 2) macOS: null NSFont member is safely skipped without throwing
+  const macResult = await nativeCatalog("darwin", (_cmd, args, _opts, done) => {
+    const output = vm.runInNewContext(args[3], {
+      ObjC: { import() {}, deepUnwrap: v => v, unwrap: v => v },
+      $: {
+        NSFontManager: {
+          sharedFontManager: {
+            availableFontFamilies: ["Safe Family"],
+            availableMembersOfFontFamily: () => [["NullFont", "Regular", 5, 0], ["Valid-Reg", "Regular", 5, 0]],
+          },
+        },
+        NSFont: { fontWithNameSize: (name) => name === "NullFont" ? null : { fontName: name, displayName: "Safe Family Regular" } },
+        NSItalicFontMask: 1, NSFixedPitchFontMask: 1024,
+      },
+    });
+    done(null, output);
+  });
+  assert.equal(macResult.length, 1);
+  assert.equal(macResult[0].faces.length, 1);
+  assert.equal(macResult[0].faces[0].postscriptName, "Valid-Reg");
+
+  // 3) Linux: fc-list output parses into real families and monospace traits
+  const linuxResult = await nativeCatalog("linux", (cmd, _args, _opts, done) => {
+    assert.equal(cmd, "fc-list");
+    done(null, "JetBrains Mono\tRegular\tJetBrains Mono Regular\tJetBrainsMono-Regular\t80\t0\t100\nUbuntu\tItalic\tUbuntu Italic\tUbuntu-Italic\t80\t100\t0\n");
+  });
+  assert.equal(linuxResult.length, 2);
+  const jb = linuxResult.find(f => f.family === "JetBrains Mono");
+  assert.equal(jb.faces[0].isMonospaced, true);
+  assert.equal(linuxResult.find(f => f.family === "Ubuntu").faces[0].style, "italic");
+});

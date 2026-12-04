@@ -377,6 +377,11 @@ const IPC_CAPABILITIES = new Set([
   "minicode:power:setDisplaySleepBlock",
   "minicode:realtimeVoice:claim", "minicode:realtimeVoice:update", "minicode:realtimeVoice:release",
   "minicode:realtimeVoice:ready", "minicode:realtimeVoice:reply",
+  "minicode:realtimeVoice:controlActive", "minicode:realtimeVoice:setDictationActive", "minicode:realtimeVoice:getState",
+  "minicode:quickChat:toggle", "minicode:quickChat:getHotkeyState", "minicode:quickChat:setHotkey",
+  "minicode:help:openAbout", "minicode:help:openTaskManager", "minicode:help:getTaskMetrics",
+  "minicode:help:traceToggle", "minicode:help:traceGetState", "minicode:help:restartRecordStartup",
+  "minicode:about:copyBuildInfo", "minicode:about:close",
   "minicode:preferences:get", "minicode:preferences:getTargets", "minicode:preferences:set", "minicode:openPreferredPath", "minicode:saveFile",
   "minicode:preferences:getDockIconPreviews",
   "minicode:preferences:initializeSidebarWidth",
@@ -388,6 +393,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:embeddedBrowser:getBrowsingDataSummary", "minicode:embeddedBrowser:clearBrowsingData", "minicode:embeddedBrowser:capture",
   "minicode:embeddedBrowser:pageCommand", "minicode:embeddedBrowser:downloads",
   "minicode:embeddedBrowser:downloadAction",
+  "minicode:embeddedBrowser:commentOverlay", "minicode:embeddedBrowser:designOverlay", "minicode:embeddedBrowser:recover",
   "minicode:workspace:pickDirectory", "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:attachments:importRemoteFile", "minicode:attachments:pickFiles", "minicode:attachments:countFolderFiles",
 ]);
 
