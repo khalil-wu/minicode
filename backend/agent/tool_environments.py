@@ -74,7 +74,11 @@ class ToolEnvironmentBindings:
                 legacy_unavailable_message="No usable execution environment is available.")
         key = call.id, id(environment.environment)
         if key not in self.bound:
-            self.bound[key] = bind_tool_execution_environment(context, environment)
+            bound_env = bind_tool_execution_environment(context, environment)
+            from backend.hooks.environment import with_tool_environment_hooks
+
+            bound_env.environment_hook_manager = with_tool_environment_hooks(bound_env, (bound_env.turn_environment,))
+            self.bound[key] = bound_env
         bound = self.bound[key]
         self.selected[call.id] = bound
         return replace(context, turn_environment=bound.turn_environment, environment_id=bound.environment_id,

@@ -18,6 +18,7 @@ const util = require('node:util');
 const vm = require('node:vm');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const acorn = require('internal/deps/acorn/acorn/dist/acorn');
+const fs = require('node:fs');
 const cwd = process.cwd();
 const moduleDirs = [...workerData.moduleDirs];
 const executions = new AsyncLocalStorage();
@@ -26,19 +27,105 @@ const emit = item => {
   if (!call) throw new Error('nodeRepl output requires a js execution');
   parentPort.postMessage({ kind: call.completed ? 'late_output' : 'output', id: call.id, requestId: call.requestId, requestMeta: call.meta, item });
 };
-async function importModule(specifier, options) {
-  if (specifier === 'node:process' || specifier === 'process') throw new Error('node:process is unavailable in node_repl');
-  if (isBuiltin(specifier) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(specifier)) return import(specifier, options);
-  if (specifier.startsWith('.') || path.isAbsolute(specifier)) return import(pathToFileURL(path.resolve(cwd, specifier)).href, options);
-  const resolvers = [createRequire(path.join(cwd, '__node_repl__.cjs')), ...moduleDirs.map(dir => createRequire(path.join(dir, '__node_repl__.cjs')))];
-  let missing;
-  for (const resolve of resolvers) {
-    let resolved;
-    try { resolved = resolve.resolve(specifier); }
-    catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; missing = error; continue; }
-    return import(pathToFileURL(resolved).href, options);
+const BLOCKED_MODULES = new Set(['process', 'node:process', 'module', 'node:module', 'inspector', 'node:inspector']);
+function pickExportTarget(entry) {
+  if (typeof entry === 'string') return entry;
+  if (Array.isArray(entry)) {
+    for (const item of entry) { const picked = pickExportTarget(item); if (picked) return picked; }
+    return null;
   }
-  throw missing;
+  if (entry && typeof entry === 'object') {
+    for (const cond of ['import', 'node', 'default']) {
+      if (Object.prototype.hasOwnProperty.call(entry, cond)) {
+        const picked = pickExportTarget(entry[cond]);
+        if (picked) return picked;
+      }
+    }
+  }
+  return null;
+}
+function resolveEsmPackage(baseDir, specifier) {
+  const parts = specifier.split('/');
+  const pkgName = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+  const subpath = specifier.slice(pkgName.length);
+  const subKey = subpath ? '.' + subpath : '.';
+  const candidates = [];
+  let dir = path.resolve(baseDir);
+  while (true) {
+    candidates.push(path.basename(dir) === 'node_modules' ? path.join(dir, pkgName) : path.join(dir, 'node_modules', pkgName));
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const pkgDir of candidates) {
+    const pkgJson = path.join(pkgDir, 'package.json');
+    if (!fs.existsSync(pkgJson)) continue;
+    let pkg;
+    try { pkg = JSON.parse(fs.readFileSync(pkgJson, 'utf8')); } catch { continue; }
+    let rel = null;
+    if (pkg.exports != null) {
+      if (typeof pkg.exports === 'string' && subKey === '.') rel = pkg.exports;
+      else if (typeof pkg.exports === 'object') {
+        const keys = Object.keys(pkg.exports);
+        const isCondMap = keys.length > 0 && !keys.some(k => k.startsWith('.'));
+        if (isCondMap && subKey === '.') rel = pickExportTarget(pkg.exports);
+        else if (Object.prototype.hasOwnProperty.call(pkg.exports, subKey)) rel = pickExportTarget(pkg.exports[subKey]);
+        else {
+          for (const k of keys) {
+            if (!k.includes('*')) continue;
+            const [pre, post] = k.split('*');
+            if (subKey.startsWith(pre) && subKey.endsWith(post) && subKey.length >= pre.length + post.length) {
+              const star = subKey.slice(pre.length, subKey.length - post.length);
+              const target = pickExportTarget(pkg.exports[k]);
+              if (target) { rel = target.replace('*', star); break; }
+            }
+          }
+        }
+      }
+    } else if (subKey === '.' && (pkg.module || pkg.main)) {
+      rel = pkg.module || pkg.main;
+    } else if (subpath) {
+      rel = '.' + subpath;
+    }
+    if (rel) {
+      const full = path.resolve(pkgDir, rel);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return null;
+}
+async function importModule(specifier, options) {
+  if (typeof specifier !== 'string' || !specifier.trim()) throw new TypeError('import() requires a non-empty module specifier');
+  const norm = specifier.trim();
+  if (BLOCKED_MODULES.has(norm) || /^(?:node:)?internal(?:\/|$)/i.test(norm) || /^(?:data|blob):/i.test(norm)) {
+    throw new Error(norm + ' is unavailable in node_repl');
+  }
+  if (isBuiltin(norm) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(norm)) return import(norm, options);
+  if (norm.startsWith('.') || path.isAbsolute(norm)) return import(pathToFileURL(path.resolve(cwd, norm)).href, options);
+  const searchDirs = [cwd, ...moduleDirs];
+  let missing;
+  for (const dir of searchDirs) {
+    const resolver = createRequire(path.join(dir, '__node_repl__.cjs'));
+    try {
+      const resolved = resolver.resolve(norm);
+      return import(pathToFileURL(resolved).href, options);
+    } catch (error) {
+      if (error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
+        const esmResolved = resolveEsmPackage(dir, norm);
+        if (esmResolved) return import(pathToFileURL(esmResolved).href, options);
+        missing = error;
+        continue;
+      }
+      if (error.code === 'MODULE_NOT_FOUND') {
+        const esmResolved = resolveEsmPackage(dir, norm);
+        if (esmResolved) return import(pathToFileURL(esmResolved).href, options);
+        missing = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw missing || new Error('Cannot find module ' + norm);
 }
 function prepare(code, callId) {
   const tree = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowAwaitOutsideFunction: true });
@@ -85,17 +172,42 @@ const userConsole = Object.freeze({ log: (...args) => nodeRepl.write(util.format
   info: (...args) => nodeRepl.write(util.format(...args)), warn: (...args) => nodeRepl.write(util.format(...args)),
   error: (...args) => nodeRepl.write(util.format(...args)), debug: (...args) => nodeRepl.write(util.format(...args)) });
 const calls = new Map();
-const globals = { nodeRepl: Object.freeze(nodeRepl), console: userConsole, __minicodeNodeImport: importModule,
+const rawGlobals = { nodeRepl: Object.freeze(nodeRepl), console: userConsole, __minicodeNodeImport: importModule,
   __minicodeNodeEnter: id => {
     executions.enterWith(calls.get(id));
     // Let Runtime.evaluate register its awaited execution before user code can
     // occupy the thread, so Inspector can dispatch terminateExecution as well.
     return new Promise(resolve => setImmediate(resolve));
   } };
+const globals = {};
+const context = vm.createContext(globals, { name: 'MiniCode Node REPL' });
+// Wrap injected host functions/constructors in VM-realm proxies so user code
+// cannot reach the host Worker Function constructor (e.g. Buffer.constructor('return process')()).
+const wrapHost = vm.runInContext(
+  '(() => { const seen = new WeakMap(); function wrap(value) {'
+  + ' if (typeof value === "function") {'
+  + ' if (seen.has(value)) return seen.get(value);'
+  + ' const proxy = new Proxy(function() {}, {'
+  + ' apply(_t, thisArg, args) { return Reflect.apply(value, thisArg, args); },'
+  + ' construct(_t, args) { return Reflect.construct(value, args); },'
+  + ' get(_t, prop) { if (prop === "constructor") return Function; const v = Reflect.get(value, prop); return typeof v === "function" ? wrap(v.bind(value)) : v; },'
+  + ' has(_t, prop) { return prop in value; },'
+  + ' ownKeys() { return Reflect.ownKeys(value); },'
+  + ' }); seen.set(value, proxy); return proxy; }'
+  + ' if (value && typeof value === "object") {'
+  + ' if (seen.has(value)) return seen.get(value);'
+  + ' const proxy = new Proxy({}, {'
+  + ' get(_t, prop) { if (prop === "constructor") return Object; const v = Reflect.get(value, prop); return typeof v === "function" ? wrap(v.bind(value)) : v; },'
+  + ' has(_t, prop) { return prop in value; },'
+  + ' ownKeys() { return Reflect.ownKeys(value); },'
+  + ' }); seen.set(value, proxy); return proxy; }'
+  + ' return value; } return wrap; })()',
+  context,
+);
+for (const [k, v] of Object.entries(rawGlobals)) globals[k] = wrapHost(v);
 for (const name of ['Buffer','URL','URLSearchParams','TextEncoder','TextDecoder','Blob','fetch','FormData','Headers','Request','Response',
     'AbortController','AbortSignal','setTimeout','clearTimeout','setInterval','clearInterval','setImmediate','clearImmediate',
-    'queueMicrotask','structuredClone','atob','btoa','crypto']) globals[name] = globalThis[name];
-const context = vm.createContext(globals, { name: 'MiniCode Node REPL' });
+    'queueMicrotask','structuredClone','atob','btoa','crypto']) globals[name] = wrapHost(globalThis[name]);
 if (workerData.extension) {
   const { createCuaApi } = await import(workerData.extension.apiModule);
   let nativeSequence = 0;
@@ -341,17 +453,38 @@ function createKernel() {
   kernel.stderr.on('data', chunk => send({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'warning', data: chunk.toString() } }));
   return current;
 }
+const INTERRUPT_TIMEOUT_MS = 1500;
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(label + ' timed out after ' + ms + ' ms')), ms);
+      timer.unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 async function interruptKernel(previous) {
+  let forced = false;
   if (!previous.closed) {
-    await previous.ready;
-    await postInspector(previous, 'Runtime.terminateExecution');
-    await postInspector(previous, 'Runtime.disable');
-    // Both Inspector replies precede the Worker's own exit turn. Reset completes
-    // only after the native Worker exit event, before another kernel is admitted.
-    previous.kernel.postMessage({ kind: 'retire' });
+    try {
+      await withTimeout(previous.ready, INTERRUPT_TIMEOUT_MS, 'Kernel bootstrap');
+      await withTimeout(postInspector(previous, 'Runtime.terminateExecution'), INTERRUPT_TIMEOUT_MS, 'Runtime.terminateExecution');
+      await withTimeout(postInspector(previous, 'Runtime.disable'), INTERRUPT_TIMEOUT_MS, 'Runtime.disable');
+      // Both Inspector replies precede the Worker's own exit turn. Reset completes
+      // only after the native Worker exit event, before another kernel is admitted.
+      previous.kernel.postMessage({ kind: 'retire' });
+      await withTimeout(previous.exited.promise, INTERRUPT_TIMEOUT_MS, 'Kernel retirement');
+    } catch {
+      forced = true;
+      if (!previous.closed) {
+        try { await withTimeout(previous.kernel.terminate(), INTERRUPT_TIMEOUT_MS, 'Kernel terminate'); } catch {}
+      }
+      try { await withTimeout(previous.exited.promise, INTERRUPT_TIMEOUT_MS, 'Kernel exit'); } catch {}
+    }
   }
-  const code = await previous.exited.promise;
-  if (previous.failure || code !== 0) throw previous.failure || new Error('Node kernel retirement exited with code ' + code);
+  const code = previous.closed ? await previous.exited.promise : 0;
+  if (!forced && (previous.failure || code !== 0)) throw previous.failure || new Error('Node kernel retirement exited with code ' + code);
 }
 async function resetKernel(reason) {
   generation++;
@@ -399,41 +532,64 @@ async function execute(request, signal, expectedGeneration) {
 }
 const { instructions: common, tools } = /*__MINICODE_NODE_REPL_CATALOG__*/ {};
 async function handle(request) {
-  if (request.method === 'notifications/cancelled') { requests.get(request.params.requestId)?.abort(); return; }
+  const params = request && typeof request.params === 'object' && request.params !== null ? request.params : {};
+  if (request.method === 'notifications/cancelled') {
+    if (params.requestId !== undefined) requests.get(params.requestId)?.abort();
+    return;
+  }
   if (request.id === undefined) return;
   let result, cancelled = false;
   try {
     switch (request.method) {
-      case 'initialize': result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: extension?.name || 'MiniCode local Node companion', version: '1' }, instructions: extension?.instructions || common }; break;
+      case 'initialize': result = { protocolVersion: params.protocolVersion || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: extension?.name || 'MiniCode local Node companion', version: '1' }, instructions: extension?.instructions || common }; break;
       case 'ping': result = {}; break;
       case 'tools/list': result = { tools }; break;
       case 'tools/call': {
-        const name = request.params.name;
-        const extended = await extension?.callTool(name, request.params.arguments || {});
-        if (extended !== undefined) { result = extended; break; }
-        if (name === 'js_reset') { await resetKernel('JavaScript kernel reset by js_reset.'); result = { content: [text('JavaScript kernel reset.')] }; break; }
-        if (name === 'js_add_node_module_dir') {
-          const dir = request.params.arguments?.path;
-          if (typeof dir !== 'string' || !path.isAbsolute(dir) || !(await stat(dir)).isDirectory()) throw new Error('path must be an absolute node_modules directory');
-          if (!moduleDirs.includes(dir)) { moduleDirs.push(dir); worker?.kernel.postMessage({ kind: 'add_module_dir', path: dir }); }
-          result = { content: [text('Added node_modules directory: ' + dir)] }; break;
+        const name = params.name;
+        if (typeof name !== 'string' || !name) {
+          send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'tools/call requires a non-empty tool name' } });
+          return;
         }
-        if (name !== 'js') { result = errorResult('Unknown Node companion tool: ' + name); break; }
-        const controller = new AbortController(); requests.set(request.id, controller);
-        const admittedGeneration = generation;
-        const operation = queue.then(() => admittedGeneration === generation ? execute(request, controller.signal, admittedGeneration) : errorResult('Kernel was reset before this queued execution.'));
-        queue = operation.then(() => {}, () => {});
-        try { result = await operation; } finally { cancelled = controller.signal.aborted; requests.delete(request.id); }
+        try {
+          const extended = await extension?.callTool(name, params.arguments || {});
+          if (extended !== undefined) { result = extended; break; }
+          if (name === 'js_reset') { await resetKernel('JavaScript kernel reset by js_reset.'); result = { content: [text('JavaScript kernel reset.')] }; break; }
+          if (name === 'js_add_node_module_dir') {
+            const dir = params.arguments?.path;
+            if (typeof dir !== 'string' || !path.isAbsolute(dir) || !(await stat(dir)).isDirectory()) throw new Error('path must be an absolute node_modules directory');
+            if (!moduleDirs.includes(dir)) { moduleDirs.push(dir); worker?.kernel.postMessage({ kind: 'add_module_dir', path: dir }); }
+            result = { content: [text('Added node_modules directory: ' + dir)] }; break;
+          }
+          if (name !== 'js') { result = errorResult('Unknown Node companion tool: ' + name); break; }
+          const controller = new AbortController(); requests.set(request.id, controller);
+          const admittedGeneration = generation;
+          const operation = queue.then(() => admittedGeneration === generation ? execute(request, controller.signal, admittedGeneration) : errorResult('Kernel was reset before this queued execution.'));
+          queue = operation.then(() => {}, () => {});
+          try { result = await operation; } finally { cancelled = controller.signal.aborted; requests.delete(request.id); }
+        } catch (error) { result = errorResult(error.stack || String(error)); }
         break;
       }
       default: send({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unsupported MCP method: ' + request.method } }); return;
     }
-  } catch (error) { result = errorResult(error.stack || String(error)); }
+  } catch (error) {
+    send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: error.message || String(error) } });
+    return;
+  }
   if (!cancelled) send({ jsonrpc: '2.0', id: request.id, result });
 }
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on('line', line => {
-  const request = JSON.parse(line);
+  if (!line || !line.trim()) return;
+  let request;
+  try { request = JSON.parse(line); }
+  catch (error) {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: ' + (error.message || String(error)) } });
+    return;
+  }
+  if (!request || typeof request !== 'object') {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    return;
+  }
   if (!acceptHostResponse(request) && !extension?.acceptResponse(request)) void handle(request);
 });
 lines.on('close', () => {
@@ -442,5 +598,8 @@ lines.on('close', () => {
   // after its input channel closes, so release only these channel waiters.
   for (const call of hostRequests.values()) call.finished.resolve();
   hostRequests.clear();
-  void resetKernel('Node companion closed.').then(async () => { await extension?.close(); process.exit(0); });
+  void resetKernel('Node companion closed.').catch(logError).finally(async () => {
+    try { await extension?.close(); } catch (error) { logError(error); }
+    process.exit(0);
+  });
 });

@@ -852,6 +852,16 @@ async def _bootstrap_agent_loop_impl(
         tool_registry=request.tool_registry,
         tool_context=tool_context,
     )
+    if run_context.turn_environments is not None:
+        from backend.hooks.environment import with_environment_hooks
+
+        turn_hook_manager = with_environment_hooks(
+            tool_context,
+            run_context.turn_environments.turn_environments(),
+            parent=hook_manager,
+        )
+        if turn_hook_manager is not None:
+            hook_manager = turn_hook_manager
     run_context.hook_manager = hook_manager
     context.bind_hook_manager(hook_manager)
     from backend.network.approval import NetworkApprovalService
