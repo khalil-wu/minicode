@@ -1026,4 +1026,68 @@ describe("PluginsTab loading", () => {
     expect(pluginsCss).toContain(".plugin-switch:has(input:disabled) { cursor: not-allowed; }");
     expect(pluginsCss).toContain(".plugin-switch input:disabled + span { opacity: 0.45; cursor: not-allowed; }");
   });
+
+  it("F-W10b-1 (W5CSS/W6CSS/W7CSS): enforces semantic tokens, portal z-dialog, focus rings, reduced-motion guards, and zero ghost tokens", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const readCss = (rel: string) => readFileSync(resolve(__dirname, rel), "utf8");
+
+    // W5CSS-03..10
+    expect(readCss("./PullRequestsModal.css")).toContain("#root .unified-search-dialog.command-palette-surface.mc-pr-dialog");
+    expect(readCss("./PullRequestsModal.css")).toContain(".mc-pr-topbar .mc-icon-btn");
+    expect(readCss("../panels/LiveMarkdownEditor.css")).not.toContain("--hover-bg");
+    expect(readCss("../components/image-preview/image-view-dialog.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("../panels/EditorChrome.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./PluginsTab.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./PluginsTab.css")).not.toContain("#1878c4");
+    expect(readCss("./StorageTab.css")).not.toContain("#0285ff");
+    expect(readCss("./StorageTab.css")).toContain("var(--dialog-overlay)");
+    expect(readCss("./SkillsMarketplace.css")).toContain(".skills-search:focus-within");
+    expect(readCss("../chat/InlineAgentPrompt.css")).toContain(".inline-request-input:focus-within");
+    expect(readCss("../chat/visualizations/visualizations.css")).toContain("prefers-reduced-motion: reduce");
+    expect(readCss("../panels/BrowserPanel.css")).toContain("@media (hover: none), (pointer: coarse)");
+    expect(readCss("../shell/tabs/SourcesTab.css")).toContain("@media (hover: none), (pointer: coarse)");
+
+    // W6CSS-03/04/07/08/09
+    expect(readCss("./FileTypeHandlersTab.css")).not.toContain("--bg-hover");
+    expect(readCss("./FileTypeHandlersTab.css")).not.toContain("--text-danger");
+    expect(readCss("./BrowserIntegrationTab.css")).not.toContain("--surface-subtle");
+    expect(readCss("./BrowserIntegrationTab.css")).toContain('.settings-browser-permission-form input[aria-invalid="true"]');
+    expect(readCss("./ClearBrowsingDataDialog.css")).toContain(".mc-clear-data-dialog .settings-row-title");
+    expect(readCss("./thread-automation-panel.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./thread-automation-panel.css")).toContain("background: var(--dialog-overlay)");
+    expect(readCss("../chat/visualizations/visualization-prompt.css")).toContain(".mc-visualization-link-form:focus-within");
+    expect(readCss("./AppearanceThemeSharing.css")).not.toContain("prefers-reduced-motion: no-preference");
+    expect(readCss("./AppearanceThemeSharing.css")).toContain('html[data-reduced-motion="true"] .appearance-theme-import-spinner');
+    expect(readCss("../chat/components/turn-plan-progress.css")).toContain('html[data-reduced-motion="true"] .turn-plan-pill');
+    expect(readCss("./ImportSettingsTab.css")).not.toContain("#339cff");
+    expect(readCss("./ImportSettingsTab.css")).not.toContain("#da6a44");
+    expect(readCss("./GeneralTab.css")).toContain(".settings-open-source-back:hover:not(:disabled)");
+
+    // W7CSS-02/03/04/05/07/08
+    const sharedCss = readCss("../styles/shared-controls.css");
+    expect(sharedCss).toContain(".settings-inline-error");
+    expect(sharedCss).toContain(".settings-text-button");
+    expect(readCss("./ConnectionsTab.css")).toContain(".remote-connection-dialog .mc-icon-btn");
+    expect(readCss("./RemoteDirectoryPicker.css")).toContain(".remote-directory-dialog .mc-icon-btn");
+    expect(readCss("./SourcePetsTab.css")).toContain(".settings-pet-customize-dialog .mc-icon-btn");
+    expect(readCss("./BedrockSetup.css")).toContain('.bedrock-setup-content p[role="alert"]');
+    expect(readCss("../chat/components/AsyncUserMessage.css")).not.toContain("--prose-font-size");
+    expect(readCss("./HooksTab.css")).not.toContain("--motion-duration-fast");
+    expect(readCss("../chat/diff/ChangesBranchComparison.css")).not.toContain("--viewer-control-height");
+    const filesTreeCss = readCss("../shell/tabs/ConversationFilesTree.css");
+    expect(filesTreeCss).not.toContain("!important");
+    expect(filesTreeCss).toContain(".mc-file-tree-filter:focus-within");
+    expect(filesTreeCss).toContain("--diff-added-foreground");
+    expect(readCss("../panels/PreviewServerManager.css")).toContain("z-index: var(--z-context-menu)");
+    expect(readCss("./SkillDetailsDialog.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./SkillDetailsDialog.css")).not.toContain("background: white");
+    expect(readCss("../panels/WorkspaceSearchPanel.css")).toContain("z-index:var(--z-dialog)");
+    expect(readCss("../composer/CodeReviewMenu.css")).toContain("z-index: var(--z-dropdown)");
+    expect(readCss("../composer/GuardianApprovalMenu.css")).toContain("z-index: var(--z-dropdown)");
+    expect(readCss("../chat/components/user-image-attachments.css")).not.toContain("prefers-reduced-motion: no-preference");
+    expect(readCss("./SourceEnvironmentsTab.css")).toContain('html[data-reduced-motion="true"] .source-environment-project-loading > svg');
+    expect(readCss("../desktop/mini-quick-chat.css")).toContain("@media (hover: none), (pointer: coarse)");
+    expect(readCss("../chat/cells/guardian-review.css")).toContain("@media (hover: none), (pointer: coarse)");
+  });
 });

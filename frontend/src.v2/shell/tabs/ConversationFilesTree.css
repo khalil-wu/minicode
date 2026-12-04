@@ -6,9 +6,10 @@
 .mc-file-tree-root.mc-file-browser-root:hover { background:var(--surface-hover); }
 /* Codex kHmz filter row (gap-1 px-2 pt-2 pb-px) wrapping an xqgV.P "toolbar-action" search pill (gap-2 rounded-full px-3 border-primary-outline, text-sm leading-5 input). */
 .mc-file-tree-filter { display:flex; align-items:center; flex-shrink:0; gap:8px; height:28px; margin:8px 8px 1px; padding:0 12px; border:1px solid var(--border-soft); border-radius:999px; color:var(--text-secondary); }
+.mc-file-tree-filter:focus-within { border-color:var(--border-focus); box-shadow:0 0 0 2px color-mix(in oklab,var(--border-focus) 28%,transparent); }
 .mc-file-tree-filter > svg { flex-shrink:0; }
 .mc-file-tree-filter input { flex:1; width:100%; min-width:0; padding:0; color:var(--text-primary); background:transparent; border:0; outline:0; font:inherit; font-size:calc(14px * var(--app-text-scale)); line-height:20px; }
-#root .mc-file-tree-filter input:focus,#root .mc-file-tree-filter input:focus-visible { outline:none !important; border-color:transparent !important; box-shadow:none !important; }
+#root .mc-file-tree-filter input:focus,#root .mc-file-tree-filter input:focus-visible { outline:none; border-color:transparent; box-shadow:none; }
 .mc-file-tree-filter input::placeholder { color:var(--text-muted); opacity:1; }
 .mc-file-tree-filter-clear { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; width:18px; height:18px; padding:0; border:0; border-radius:999px; color:var(--text-secondary); background:transparent; cursor:var(--cursor-interaction,pointer); }
 .mc-file-tree-filter-clear:hover { color:var(--text-primary); }
@@ -30,12 +31,14 @@
 .mc-file-tree-label { flex:1; min-width:0; overflow:hidden; white-space:pre; font-family:var(--font-ui); font-size:inherit; line-height:20px; mask-image:linear-gradient(to right,#000 calc(100% - 12px),transparent); }
 .mc-file-tree-file-icon { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; width:16px; height:16px; }
 .mc-file-tree-change { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; width:20px; height:20px; color:var(--mc-file-change-color); }
-.mc-file-tree-row[data-change-status=added] { --mc-file-change-color:var(--app-color-decoration-added,var(--app-color-accent-green)); }
-.mc-file-tree-row[data-change-status=deleted] { --mc-file-change-color:var(--app-color-decoration-deleted,light-dark(#ba2623,#fa423e)); }
-.mc-file-tree-row[data-change-status=modified] { --mc-file-change-color:var(--app-color-decoration-modified,light-dark(#923b0f,#ff8549)); }
+.mc-file-tree-row[data-change-status=added] { --mc-file-change-color:var(--diff-added-foreground,var(--app-color-accent-green)); }
+.mc-file-tree-row[data-change-status=deleted] { --mc-file-change-color:var(--diff-removed-foreground,var(--state-danger)); }
+.mc-file-tree-row[data-change-status=modified] { --mc-file-change-color:var(--state-warning); }
 .mc-file-tree[data-sectioned="true"] .mc-file-tree-row[data-change-status=modified] { --mc-file-change-color:var(--app-color-accent-blue); }
 .mc-file-tree[data-sectioned="true"] .mc-file-tree-row[data-change-status] .mc-file-tree-label { color:var(--mc-file-change-color); }
 .mc-file-tree-change-dot { display:inline-flex; flex-shrink:0; width:6px; height:6px; margin:0 7px; border-radius:50%; color:var(--app-color-accent-blue); background:currentColor; opacity:.5; }
 .mc-file-tree-all-section { margin-top:0; border-top:1px solid var(--border-subtle); }
 .mc-file-tree-loading { display:grid; place-items:center; min-height:40px; color:var(--text-secondary); }
 .mc-file-tree-error { margin:4px 10px; color:var(--text-secondary); font-size:calc(12px * var(--app-text-scale)); line-height:18px; overflow-wrap:anywhere; }
+@media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .mc-file-tree-section > svg, html:not([data-reduced-motion="false"]) .mc-file-tree-guides { transition:none; } }
+html[data-reduced-motion="true"] .mc-file-tree-section > svg, html[data-reduced-motion="true"] .mc-file-tree-guides { transition:none; }

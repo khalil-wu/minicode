@@ -1,4 +1,4 @@
-.async-user-message { color: var(--text-primary); font-size: var(--prose-font-size); line-height: 1.6; margin: 16px 0; white-space: pre-wrap; }
+.async-user-message { color: var(--text-primary); font-size: var(--mc-font-reading, var(--text-base)); line-height: 1.6; margin: 16px 0; white-space: pre-wrap; }
 .agent-loop-persistent-apps:empty { display: none; }
 .async-user-message fieldset { border: 0; padding: 0; margin: 0 0 16px; min-width: 0; }
 .async-user-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }

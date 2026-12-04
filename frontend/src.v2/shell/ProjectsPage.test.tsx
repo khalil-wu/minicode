@@ -688,3 +688,27 @@ it("supports start-from-scratch blank project creation with empty source_folders
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }
 });
+
+it("AUDIT261204-W7CSS-08: ProjectMarker color swatches follow resolvedTheme dark/light palette", async () => {
+  const { ProjectMarker } = await import("../components/ProjectMarker");
+  const { PROJECT_COLORS } = await import("../lib/project-appearance");
+
+  act(() => useAppStore.setState({ resolvedTheme: "dark" }));
+  const { unmount } = render(<ProjectMarker name="Demo" appearance={null} onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "更改 Demo 的标记" }));
+  const darkBlue = screen.getByRole("button", { name: "blue" });
+  expect((darkBlue as HTMLElement).style.background).not.toBe("");
+  const probeDark = document.createElement("div");
+  probeDark.style.background = PROJECT_COLORS.blue[1];
+  expect((darkBlue as HTMLElement).style.background).toBe(probeDark.style.background);
+  unmount();
+
+  act(() => useAppStore.setState({ resolvedTheme: "light" }));
+  render(<ProjectMarker name="Demo" appearance={null} onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "更改 Demo 的标记" }));
+  const lightBlue = screen.getByRole("button", { name: "blue" });
+  const probeLight = document.createElement("div");
+  probeLight.style.background = PROJECT_COLORS.blue[0];
+  expect((lightBlue as HTMLElement).style.background).toBe(probeLight.style.background);
+  expect(probeLight.style.background).not.toBe(probeDark.style.background);
+});

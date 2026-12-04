@@ -51,5 +51,9 @@ button.mc-mcp-call-summary { cursor: pointer; }
 .mc-mcp-call-details .mc-conversation-source-empty { color: var(--text-muted); }
 .mc-mcp-call-details .mc-conversation-source-block-pre { font-size: var(--code-font-size); }
 .mc-mcp-call-details .mc-conversation-source-raw-trigger:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-mcp-call-original,
+  html:not([data-reduced-motion="false"]) .mc-mcp-call-summary > .mc-process-disclosure { transition: none; }
+}
 html[data-reduced-motion="true"] .mc-mcp-call-original,
 html[data-reduced-motion="true"] .mc-mcp-call-summary > .mc-process-disclosure { transition: none; }

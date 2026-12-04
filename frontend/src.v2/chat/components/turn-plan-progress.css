@@ -144,4 +144,11 @@
   html:not([data-reduced-motion="false"]) .turn-plan-spinner,
   html:not([data-reduced-motion="false"]) .turn-plan-step-spinner,
   html:not([data-reduced-motion="false"]) .turn-plan-popover { animation: none; }
+  html:not([data-reduced-motion="false"]) .turn-plan-pill { transition: none; }
 }
+
+html[data-reduced-motion="true"] .turn-plan-spinner,
+html[data-reduced-motion="true"] .turn-plan-step-spinner,
+html[data-reduced-motion="true"] .turn-plan-popover { animation: none; }
+
+html[data-reduced-motion="true"] .turn-plan-pill { transition: none; }

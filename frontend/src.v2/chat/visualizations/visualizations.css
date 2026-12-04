@@ -726,3 +726,13 @@
     transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-visualization-loading[data-animate]::before {
+    animation: none;
+  }
+}
+
+html[data-reduced-motion="true"] .mc-visualization-loading[data-animate]::before {
+  animation: none;
+}

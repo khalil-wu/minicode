@@ -729,17 +729,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-reduced-motion="false"]) .mc-browser-spin { animation: none; }
+  html:not([data-reduced-motion="false"]) .mc-browser-spin,
+  html:not([data-reduced-motion="false"]) .mc-browser-find { animation: none; }
 }
+html[data-reduced-motion="true"] .mc-browser-spin,
+html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-device, .mc-browser-viewport-controls, .mc-browser-diagnostic-filters { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-xs); }
 .mc-browser-device .mc-select-trigger { background: transparent; color: inherit; border: 0; padding: 4px 0; font: inherit; }
-.mc-browser-viewport-controls, .mc-browser-diagnostic-filters { padding: 8px 12px; border-bottom: 1px solid var(--border-subtle); }
+.mc-browser-viewport-controls, .mc-browser-diagnostic-filters { border-bottom: 1px solid var(--border-subtle); }
+.mc-browser-diagnostic-filters { padding: 8px 12px; }
 .mc-browser-viewport-controls small { flex: 1; color: var(--text-muted); }
-.mc-browser-viewport-controls input { width: 66px; }
-.mc-browser-viewport-controls input, .mc-browser-diagnostic-filters input, .mc-browser-diagnostic-filters .mc-select-trigger { border: 1px solid var(--border-subtle); border-radius: 5px; padding: 4px 6px; background: var(--surface-base); color: var(--text-primary); }
+.mc-browser-diagnostic-filters input, .mc-browser-diagnostic-filters .mc-select-trigger { border: 1px solid var(--border-subtle); border-radius: 5px; padding: 4px 6px; background: var(--surface-base); color: var(--text-primary); }
 .mc-browser-diagnostic-filters input { flex: 1; min-width: 0; }
 .mc-browser-selected-target button, .mc-browser-viewport-controls button { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
-.mc-browser-inspector-row { flex-wrap: wrap; }
 .mc-browser-diagnostic-detail { max-width: 100%; }
 .mc-browser-diagnostic-detail summary { cursor: pointer; color: var(--text-muted); }
 .mc-browser-diagnostic-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 5px; background: var(--surface-soft); }
@@ -817,6 +819,9 @@
 }
 .mc-browser-suggested-card:hover .mc-browser-suggested-dismiss,
 .mc-browser-suggested-dismiss:focus-visible { opacity: 1; }
+@media (hover: none), (pointer: coarse) {
+  .mc-browser-suggested-dismiss { opacity: 1; }
+}
 .mc-browser-suggested-dismiss:hover { background: var(--surface-hover); color: var(--text-primary); }
 .mc-browser-surface[data-empty="true"] .mc-browser-empty { display: block; padding: 32px 20px; }
 

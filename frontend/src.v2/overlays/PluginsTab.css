@@ -70,7 +70,7 @@
 .plugin-starter-prompts button { display: flex; gap: .375rem; align-items: center; max-width: 77%; padding-block: .5rem; padding-inline: .5rem .375rem; border: 0; border-radius: 1rem; background: color-mix(in oklab, var(--surface-sunken) 75%, transparent); color: var(--text-primary); font: inherit; font-size: var(--text-base); line-height: inherit; text-align: start; overflow-wrap: break-word; cursor: pointer; outline: none; }
 .plugin-starter-prompt-text { flex: 1; min-width: 0; text-wrap: pretty; overflow-wrap: break-word; }
 .plugin-starter-prompt-identity { display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; }
-.plugin-starter-prompts button strong { color: #1878c4; font-weight: var(--fw-semibold); }
+.plugin-starter-prompts button strong { color: var(--codex-link-primary-text, var(--text-info)); font-weight: var(--fw-semibold); }
 .plugin-starter-prompts button:is(:hover, :focus-visible):not(:disabled) { background: var(--surface-sunken); }
 .plugin-starter-prompts button:focus-visible:not(:disabled) { box-shadow: 0 0 0 2px var(--border-focus); }
 .plugin-starter-arrow { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 1.75rem; height: 1.75rem; border-radius: 9999px; background: color-mix(in oklab, var(--text-primary) 10%, transparent); }
@@ -231,7 +231,7 @@
 .plugins-settings .plugin-local-copy p { font-size: var(--mc-font-secondary); }
 .plugin-row-chevron { color: var(--text-muted); }
 
-.plugin-marketplace-backdrop { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 24px; background: var(--dialog-overlay); }
+.plugin-marketplace-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 24px; background: var(--dialog-overlay); }
 .plugin-marketplace-dialog { position: relative; width: min(600px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); overflow: auto; display: grid; gap: 16px; box-sizing: border-box; padding: 20px; border: 1px solid var(--border-subtle); border-radius: 20px; background: var(--surface-raised); color: var(--text-primary); box-shadow: var(--shadow-strong-overlay); }
 .plugin-marketplace-dialog h2 { margin: 0 28px 6px 0; font-size: 20px; font-weight: var(--fw-semibold); }
 .plugin-marketplace-dialog header p { margin: 0; color: var(--text-muted); font-size: var(--mc-font-secondary); line-height: var(--leading-normal); }
@@ -239,12 +239,13 @@
 .plugin-marketplace-close { position: absolute; right: 16px; top: 16px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--mc-control-radius); background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-chrome); line-height: 18px; cursor: pointer; }
 .plugin-marketplace-close > svg { width: 16px; height: 16px; }
 .plugin-marketplace-close:hover { background: var(--surface-hover); }
+.plugin-marketplace-close:focus-visible, .plugin-marketplace-dialog footer button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .plugin-marketplace-fields { display: grid; gap: 12px; }
 .plugin-marketplace-fields label { display: grid; gap: 6px; color: var(--text-muted); font-size: var(--mc-font-secondary); }
 .plugin-marketplace-fields input, .plugin-marketplace-fields textarea { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--border-subtle); border-radius: var(--mc-control-radius); background: var(--surface-base); color: var(--text-primary); padding: 8px 10px; font: inherit; outline: none; }
 .plugin-marketplace-fields input { height: 36px; }
 .plugin-marketplace-fields textarea { min-height: 96px; resize: vertical; }
-.plugin-marketplace-fields input:focus, .plugin-marketplace-fields textarea:focus { border-color: var(--accent-primary); }
+.plugin-marketplace-fields input:focus, .plugin-marketplace-fields textarea:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 30%, transparent); }
 .plugin-marketplace-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .plugin-marketplace-dialog footer button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 14px; border-radius: var(--mc-control-radius); font-family: inherit; font-size: var(--text-chrome); line-height: 18px; cursor: pointer; }
 .plugin-marketplace-dialog footer button > svg { width: 16px; height: 16px; }
@@ -291,7 +292,7 @@
 .plugin-catalog-page-header h1 { display: flex; flex: 0 1 max-content; align-items: center; min-width: 0; min-height: 60px; margin: 0; padding-block: 12px; box-sizing: border-box; color: var(--text-primary); font-size: calc(24px * var(--app-text-scale)); font-weight: var(--fw-medium); line-height: 1.2; }
 .plugin-catalog-toolbar { display: flex; flex: 1 1 max-content; justify-content: flex-end; align-items: center; min-width: 0; min-height: 60px; gap: 12px; padding-block: 12px; box-sizing: border-box; }
 .plugin-catalog-toolbar .skills-search { display: flex; flex: 0 1 240px; width: 240px; min-width: 160px; height: 32px; gap: 8px; margin: 0; padding: 0 12px; box-sizing: border-box; border: 1px solid var(--border-subtle); border-radius: var(--radius-full); background: transparent; color: var(--text-secondary); box-shadow: none; }
-.plugin-catalog-toolbar .skills-search:focus-within { border-color: var(--border-subtle); box-shadow: none; }
+.plugin-catalog-toolbar .skills-search:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .plugin-catalog-toolbar .skills-search > svg { width: 16px; height: 16px; flex-shrink: 0; }
 .plugin-catalog-toolbar .skills-search input { padding: 0; font: inherit; font-size: calc(13px * var(--app-text-scale)); line-height: 20px; }
 .plugin-catalog-toolbar .skills-search input::placeholder { color: var(--text-muted); opacity: 1; }
@@ -348,5 +349,11 @@
 }
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .plugin-discover-row,
-  html:not([data-reduced-motion="false"]) .plugin-catalog-heading h3 svg { transition: none; }
+  html:not([data-reduced-motion="false"]) .plugin-catalog-heading h3 svg,
+  html:not([data-reduced-motion="false"]) .plugin-switch > span,
+  html:not([data-reduced-motion="false"]) .plugin-switch i { transition: none; }
 }
+html[data-reduced-motion="true"] .plugin-discover-row,
+html[data-reduced-motion="true"] .plugin-catalog-heading h3 svg,
+html[data-reduced-motion="true"] .plugin-switch > span,
+html[data-reduced-motion="true"] .plugin-switch i { transition: none; }
