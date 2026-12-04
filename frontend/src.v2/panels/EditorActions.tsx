@@ -1,6 +1,28 @@
 import { useI18n } from "../i18n";
 import { useState } from "react";
-import { FoldVertical, ListOrdered, MoreHorizontal, SaveAll, Search, UnfoldVertical, WrapText } from "../lib/icons";
+import {
+  ArrowDown,
+  ArrowUp,
+  ClipboardCopy,
+  Code2,
+  Columns2,
+  Crosshair,
+  FileCode2,
+  FileSearch,
+  FoldVertical,
+  GitCompare,
+  History,
+  Link,
+  ListOrdered,
+  MoreHorizontal,
+  PencilLine,
+  SaveAll,
+  Search,
+  Sparkles,
+  UnfoldVertical,
+  WrapText,
+  Zap,
+} from "../lib/icons";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
@@ -76,6 +98,43 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
       ? [{ label: tr("自动换行"), icon: <WrapText size={15} />, shortcut: wordWrapShortcut || undefined, checked: wordWrap, checkType: "checkbox" as const, onClick: onToggleWordWrap }]
       : []),
   ];
+  const navigationGroup: ContextMenuItem[] = [
+    ...compactOverflowItems,
+    ...(supports("definition") ? [{ label: tr("转到定义"), icon: <Crosshair size={14} />, shortcut: definitionShortcut || undefined, onClick: () => onAction("definition") }] : []),
+    ...(supports("references") ? [{ label: tr("查找所有引用"), icon: <Link size={14} />, shortcut: referencesShortcut || undefined, onClick: () => onAction("references") }] : []),
+    ...(supports("rename") && !readOnly ? [{ label: tr("重命名符号"), icon: <PencilLine size={14} />, shortcut: renameShortcut || undefined, onClick: () => onAction("rename") }] : []),
+  ];
+  const editAndAiGroup: ContextMenuItem[] = [
+    ...(supports("replace") && !readOnly ? [{ label: tr("查找并替换"), icon: <FileSearch size={14} />, shortcut: replaceShortcut || undefined, onClick: () => onAction("replace") }] : []),
+    ...(supports("format") && !readOnly ? [{ label: tr("格式化文档"), icon: <Code2 size={14} />, shortcut: formatShortcut || undefined, onClick: () => onAction("format") }] : []),
+    ...(!readOnly && onInlineAiEdit ? [{ label: tr("行内 AI 编辑"), icon: <Sparkles size={14} />, onClick: onInlineAiEdit }] : []),
+    ...(!readOnly && onNextEditPrediction ? [{ label: tr("下一步编辑预测"), icon: <Zap size={14} />, shortcut: formatShortcutForDisplay("Alt+Shift+E"), onClick: onNextEditPrediction }] : []),
+    ...(supports("foldAll") ? [
+      { label: tr("折叠所有区域"), icon: <FoldVertical size={14} />, onClick: () => onAction("foldAll") },
+      { label: tr("展开所有区域"), icon: <UnfoldVertical size={14} />, onClick: () => onAction("unfoldAll") },
+    ] : []),
+  ];
+  const compareAndSplitGroup: ContextMenuItem[] = [
+    ...(onToggleSplitEditor ? [{ label: splitOpen ? tr("关闭拆分编辑器") : tr("在右侧拆分编辑器"), icon: <Columns2 size={14} />, onClick: onToggleSplitEditor }] : []),
+    ...(onCompareSaved ? [{ label: tr("与已保存内容对比"), icon: <GitCompare size={14} />, disabled: !canCompareSaved, onClick: onCompareSaved }] : []),
+    ...(onCompareClipboard ? [{ label: tr("与剪贴板对比"), icon: <ClipboardCopy size={14} />, onClick: onCompareClipboard }] : []),
+    ...(onCompareGitHead ? [{ label: tr("与 Git HEAD 对比"), icon: <GitCompare size={14} />, onClick: onCompareGitHead }] : []),
+    ...(gitChangeCount > 0 && onPrevGitChange ? [{ label: tr("上一处 Git 变更"), icon: <ArrowUp size={14} />, onClick: onPrevGitChange }] : []),
+    ...(gitChangeCount > 0 && onNextGitChange ? [{ label: tr("下一处 Git 变更"), icon: <ArrowDown size={14} />, onClick: onNextGitChange }] : []),
+  ];
+  const viewOptionsGroup: ContextMenuItem[] = [
+    ...(showMinimap ? [{ label: tr("显示代码缩略图"), checked: minimap, checkType: "checkbox" as const, onClick: onToggleMinimap }] : []),
+    ...(onToggleColumnSelection ? [{ label: tr("列选择模式"), checked: columnSelection, checkType: "checkbox" as const, onClick: onToggleColumnSelection }] : []),
+    ...(onToggleGitBlame ? [{ label: tr("显示行内 Git Blame"), checked: gitBlameInline, checkType: "checkbox" as const, onClick: onToggleGitBlame }] : []),
+    ...(showMarkdownSplit && onToggleMarkdownSplit ? [{ label: tr("分栏预览"), checked: markdownSplit, checkType: "checkbox" as const, onClick: onToggleMarkdownSplit }] : []),
+  ];
+  const fileGroup: ContextMenuItem[] = [
+    { label: tr("保存全部（{v0}）", { v0: dirtyCount }), icon: <SaveAll size={14} />, shortcut: saveAllShortcut || undefined, disabled: dirtyCount === 0, onClick: onSaveAll },
+    ...(onOpenTimeline ? [{ label: tr("本地时间线"), icon: <History size={14} />, onClick: onOpenTimeline }] : []),
+    ...(onCompileLatex ? [{ label: compilingLatex ? tr("正在编译 LaTeX...") : tr("编译 LaTeX (PDF)"), icon: <FileCode2 size={14} />, disabled: compilingLatex, onClick: onCompileLatex }] : []),
+  ];
+  const menuGroups = [fileGroup, navigationGroup, editAndAiGroup, compareAndSplitGroup, viewOptionsGroup].filter((group) => group.length > 0);
+  const menuItems: ContextMenuItem[] = menuGroups.flatMap((group, idx) => (idx > 0 ? [{ label: "", separator: true }, ...group] : group));
   return <div className="mc-editor-actions" role="toolbar" aria-label={tr("编辑器操作")}>
     {supports("find") && <button type="button" aria-label={tr("查找")} title={withShortcut(tr("查找"), findShortcut)} onClick={() => onAction("find")}><Search size={15} /></button>}
     {!compact && supports("gotoLine") && <button type="button" aria-label={tr("跳转到行")} title={withShortcut(tr("跳转到行"), gotoLineShortcut)} onClick={() => onAction("gotoLine")}><ListOrdered size={15} /></button>}
@@ -84,29 +143,6 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
       const target = event.currentTarget;
       setMenuAnchor((current) => (current ? null : target));
     }}><MoreHorizontal size={15} /></button>
-    {menuAnchor && <ContextMenu className="mc-editor-menu-surface" position={{ x: 0, y: 0 }} anchor={menuAnchor} returnFocusTo={menuAnchor} side="bottom" align="end" onClose={() => setMenuAnchor(null)} items={[
-      ...(compactOverflowItems.length > 0 ? [...compactOverflowItems, { label: "", separator: true }] : []),
-      { label: tr("保存全部（{v0}）", { v0: dirtyCount }), icon: <SaveAll size={15} />, shortcut: saveAllShortcut || undefined, disabled: dirtyCount === 0, onClick: onSaveAll },
-      ...(supports("definition") ? [{ label: tr("转到定义"), shortcut: definitionShortcut || undefined, onClick: () => onAction("definition") }] : []),
-      ...(supports("references") ? [{ label: tr("查找所有引用"), shortcut: referencesShortcut || undefined, onClick: () => onAction("references") }] : []),
-      ...(supports("rename") && !readOnly ? [{ label: tr("重命名符号"), shortcut: renameShortcut || undefined, onClick: () => onAction("rename") }] : []),
-      ...(supports("replace") && !readOnly ? [{ label: tr("查找并替换"), shortcut: replaceShortcut || undefined, onClick: () => onAction("replace") }] : []),
-      ...(supports("foldAll") ? [{ label: tr("折叠所有区域"), icon: <FoldVertical size={15} />, onClick: () => onAction("foldAll") }, { label: tr("展开所有区域"), icon: <UnfoldVertical size={15} />, onClick: () => onAction("unfoldAll") }] : []),
-      ...(supports("format") && !readOnly ? [{ label: tr("格式化文档"), shortcut: formatShortcut || undefined, onClick: () => onAction("format") }] : []),
-      ...(!readOnly && onInlineAiEdit ? [{ label: tr("行内 AI 编辑"), onClick: onInlineAiEdit }] : []),
-      ...(!readOnly && onNextEditPrediction ? [{ label: tr("下一步编辑预测"), shortcut: formatShortcutForDisplay("Alt+Shift+E"), onClick: onNextEditPrediction }] : []),
-      ...(showMinimap ? [{ label: tr("显示代码缩略图"), checked: minimap, checkType: "checkbox" as const, onClick: onToggleMinimap }] : []),
-      ...(onToggleColumnSelection ? [{ label: tr("列选择模式"), checked: columnSelection, checkType: "checkbox" as const, onClick: onToggleColumnSelection }] : []),
-      ...(onToggleGitBlame ? [{ label: tr("显示行内 Git Blame"), checked: gitBlameInline, checkType: "checkbox" as const, onClick: onToggleGitBlame }] : []),
-      ...(showMarkdownSplit && onToggleMarkdownSplit ? [{ label: tr("分栏预览"), checked: markdownSplit, checkType: "checkbox" as const, onClick: onToggleMarkdownSplit }] : []),
-      ...(onToggleSplitEditor ? [{ label: splitOpen ? tr("关闭拆分编辑器") : tr("在右侧拆分编辑器"), onClick: onToggleSplitEditor }] : []),
-      ...(onCompareSaved ? [{ label: tr("与已保存内容对比"), disabled: !canCompareSaved, onClick: onCompareSaved }] : []),
-      ...(onCompareClipboard ? [{ label: tr("与剪贴板对比"), onClick: onCompareClipboard }] : []),
-      ...(onCompareGitHead ? [{ label: tr("与 Git HEAD 对比"), onClick: onCompareGitHead }] : []),
-      ...(gitChangeCount > 0 && onPrevGitChange ? [{ label: tr("上一处 Git 变更"), onClick: onPrevGitChange }] : []),
-      ...(gitChangeCount > 0 && onNextGitChange ? [{ label: tr("下一处 Git 变更"), onClick: onNextGitChange }] : []),
-      ...(onCompileLatex ? [{ label: compilingLatex ? tr("正在编译 LaTeX...") : tr("编译 LaTeX (PDF)"), disabled: compilingLatex, onClick: onCompileLatex }] : []),
-      ...(onOpenTimeline ? [{ label: tr("本地时间线"), onClick: onOpenTimeline }] : []),
-    ]} />}
+    {menuAnchor && <ContextMenu className="mc-editor-menu-surface" position={{ x: 0, y: 0 }} anchor={menuAnchor} returnFocusTo={menuAnchor} side="bottom" align="end" onClose={() => setMenuAnchor(null)} items={menuItems} />}
   </div>;
 }

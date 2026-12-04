@@ -118,7 +118,8 @@ describe("toolbar dismissal preserves the clicked input's focus", () => {
     await ready(false);
     const trigger = screen.getByRole("button", { name: "更多文件操作" });
     fireEvent.click(trigger);
-    const items = screen.getAllByRole("menuitem"), menu = screen.getByRole("menu");
+    const menu = screen.getByRole("menu");
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)'));
     await waitFor(() => expect(document.activeElement).toBe(items[0]));
     fireEvent.keyDown(menu, { key: "End" }); expect(document.activeElement).toBe(items.at(-1));
     fireEvent.keyDown(menu, { key: "Home" }); expect(document.activeElement).toBe(items[0]);
@@ -144,10 +145,11 @@ describe("toolbar dismissal preserves the clicked input's focus", () => {
     const { resolve } = await import("node:path");
     await ready(false);
 
-    // 1. Toolbar More dropdown carries mc-dropdown-menu + mc-editor-menu-surface
+    // 1. Toolbar More dropdown portals to document.body and carries mc-dropdown-menu + mc-editor-menu-surface
     fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
     const toolbarMenu = document.getElementById("file-tree-actions-menu");
     expect(toolbarMenu).toBeTruthy();
+    expect(toolbarMenu?.parentElement).toBe(document.body);
     expect(toolbarMenu?.classList.contains("mc-dropdown-menu")).toBe(true);
     expect(toolbarMenu?.classList.contains("mc-editor-menu-surface")).toBe(true);
     fireEvent.keyDown(toolbarMenu!, { key: "Escape" });

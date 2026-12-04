@@ -89,6 +89,7 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children }:
   onAfterClose?: () => void;
   children: ReactNode;
 }) {
+  const appMode = useAppStore((s) => s.appMode);
   const dialogRef = useFocusTrap(true);
   const afterCloseRef = useRef(onAfterClose);
   afterCloseRef.current = onAfterClose;
@@ -98,7 +99,7 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children }:
     const afterClose = afterCloseRef.current;
     if (afterClose) queueMicrotask(afterClose);
   }, []);
-  return <div className="overlay-backdrop unified-search-backdrop" onClick={close}>
+  return <div className="overlay-backdrop unified-search-backdrop" data-code-quick-pick={appMode === "code" ? "true" : undefined} onClick={close}>
     <div ref={dialogRef} className="modal-content command-palette-surface unified-search-dialog" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
       onClick={event => event.stopPropagation()} onKeyDown={event => {
         if (event.key === "Escape") {

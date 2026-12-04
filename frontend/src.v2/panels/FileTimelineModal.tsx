@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Clock3, GitCompare, RotateCcw, X } from "../lib/icons";
 import { formatBytes } from "../lib/format-bytes";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
@@ -115,9 +116,10 @@ export function FileTimelineModal({
     return `${timeText} (${srcLabel})`;
   };
 
-  return (
+  return createPortal(
     <div
       role="presentation"
+      className="mc-editor-portal-scope"
       onClick={onClose}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -133,7 +135,7 @@ export function FileTimelineModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "rgba(0, 0, 0, 0.45)",
+        background: "var(--backdrop-subtle, rgba(0, 0, 0, 0.36))",
         padding: 16,
       }}
     >
@@ -147,11 +149,11 @@ export function FileTimelineModal({
           maxHeight: "80vh",
           display: "flex",
           flexDirection: "column",
-          background: "var(--surface-page)",
-          border: "1px solid var(--border-subtle)",
-          borderRadius: 10,
+          background: "var(--mc-code-widget-bg, var(--surface-page))",
+          border: "1px solid var(--mc-code-border-strong, var(--border-subtle))",
+          borderRadius: "var(--mc-code-radius-overlay, 8px)",
           overflow: "hidden",
-          boxShadow: "0 16px 40px rgba(0,0,0,0.3)",
+          boxShadow: "0 12px 32px rgba(0, 0, 0, 0.28)",
           fontSize: "var(--text-xs)",
         }}
       >
@@ -257,6 +259,7 @@ export function FileTimelineModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

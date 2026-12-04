@@ -50,10 +50,13 @@ describe("project search and selected replacement UI", () => {
     fireEvent.click(screen.getByRole("button", { name: "搜索", exact: true }));
     await screen.findByText(/已显示 2 处匹配/);
     expect(vi.mocked(searchWorkspaceText).mock.calls[0][2]).toEqual([{ path: "src/main.ts", content, original: "disk baseline", content_hash: "disk-hash", read_only: false }]);
+    // Default browse mode hides selection checkboxes and highlights matched keywords
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(mounted.container.querySelectorAll("mark.workspace-search-highlight").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: /1:4/ }));
     expect(useAppStore.getState().editorOpenRequests.at(-1)).toMatchObject({ path: "src/main.ts", line: 1, column: 4, endLine: 1, endColumn: 7 });
-    fireEvent.click(screen.getByRole("checkbox", { name: "选择 src/main.ts 第2行第1列" }));
     fireEvent.click(screen.getByText("替换", { selector: "summary" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 src/main.ts 第2行第1列" }));
     fireEvent.change(screen.getByRole("textbox", { name: "替换为" }), { target: { value: "bar" } });
     fireEvent.click(screen.getByRole("button", { name: /预览选中替换/ }));
     const dialog = await screen.findByRole("dialog", { name: "项目替换预览" });

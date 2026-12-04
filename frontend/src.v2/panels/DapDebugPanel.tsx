@@ -90,10 +90,6 @@ export function DapDebugPanel() {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const activeEditorPath = useAppStore((s) => s.activeEditorPath);
   const openEditorFile = useAppStore((s) => s.openEditorFile);
-  const messagesCount = useAppStore((s) => s.messages.length);
-  const toolCallCount = useAppStore((s) => s.toolCallCount);
-  const isStreaming = useAppStore((s) => s.isStreaming);
-  const isConnected = useAppStore((s) => s.isConnected);
 
   const [program, setProgram] = useState("");
   const [argsInput, setArgsInput] = useState("");
@@ -232,16 +228,15 @@ export function DapDebugPanel() {
   const visibleVariables = frameVarsOverride ?? session?.variables ?? [];
 
   return (
-    <div className="p-2.5 flex flex-col gap-2 text-xs h-full overflow-auto" style={{ color: "var(--text-primary)" }}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 font-medium" style={{ color: "var(--text-secondary)" }}>
+    <div className="mc-dap-panel">
+      <div className="mc-dap-toolbar">
+        <span className="mc-dap-brand">
           <Bug size={13} aria-hidden="true" />
           DAP
         </span>
         <input
           type="text"
-          className="px-2 py-1 rounded border text-xs flex-1 min-w-[160px]"
-          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)", fontFamily: "var(--font-mono)" }}
+          className="mc-dap-input mc-dap-program-input"
           placeholder={tr("脚本路径（如 app.py）")}
           aria-label={tr("调试脚本路径")}
           value={program}
@@ -249,14 +244,13 @@ export function DapDebugPanel() {
         />
         <input
           type="text"
-          className="px-2 py-1 rounded border text-xs w-36"
-          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)", fontFamily: "var(--font-mono)" }}
+          className="mc-dap-input mc-dap-args-input"
           placeholder={tr("参数（可选）")}
           aria-label={tr("调试参数")}
           value={argsInput}
           onChange={(e) => setArgsInput(e.target.value)}
         />
-        <label className="inline-flex items-center gap-1 cursor-pointer select-none" style={{ color: "var(--text-secondary)" }}>
+        <label className="mc-dap-checkbox">
           <input
             type="checkbox"
             checked={stopOnEntry}
@@ -266,82 +260,85 @@ export function DapDebugPanel() {
         </label>
         <button
           type="button"
-          className="px-2 py-1 rounded border inline-flex items-center gap-1 cursor-pointer"
-          style={{ borderColor: "var(--accent-primary)", background: "var(--accent-soft)", color: "var(--text-primary)" }}
+          className="mc-dap-launch-btn"
           disabled={busy || !workingDirectory}
           onClick={() => { void handleLaunch(); }}
         >
           <Play size={12} aria-hidden="true" />
           {tr("启动调试")}
         </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("继续")}
-          aria-label={tr("继续")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("continue"); }}
-        >
-          <Play size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("单步跳过")}
-          aria-label={tr("单步跳过")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("next"); }}
-        >
-          <ArrowRight size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("步入")}
-          aria-label={tr("步入")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("stepIn"); }}
-        >
-          <ArrowDown size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("步出")}
-          aria-label={tr("步出")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("stepOut"); }}
-        >
-          <ArrowUp size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("停止调试")}
-          aria-label={tr("停止调试")}
-          disabled={!canStop}
-          onClick={() => { void handleControl("terminate"); }}
-        >
-          <Square size={12} aria-hidden="true" />
-        </button>
+        <div className="mc-dap-step-controls">
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("继续")}
+            aria-label={tr("继续")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("continue"); }}
+          >
+            <Play size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("单步跳过")}
+            aria-label={tr("单步跳过")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("next"); }}
+          >
+            <ArrowRight size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("步入")}
+            aria-label={tr("步入")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("stepIn"); }}
+          >
+            <ArrowDown size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("步出")}
+            aria-label={tr("步出")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("stepOut"); }}
+          >
+            <ArrowUp size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("停止调试")}
+            aria-label={tr("停止调试")}
+            disabled={!canStop}
+            onClick={() => { void handleControl("terminate"); }}
+          >
+            <Square size={12} aria-hidden="true" />
+          </button>
+        </div>
         {session && (
-          <span style={{ color: session.status === "paused" ? "var(--accent-primary)" : "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+          <span className="mc-dap-status" data-paused={session.status === "paused" ? "true" : undefined}>
             [{session.status}{session.stop_reason ? ` · ${session.stop_reason}` : ""}]
           </span>
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 min-h-[110px]">
-        <div className="rounded border p-2 overflow-auto max-h-40" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-          <div className="flex items-center justify-between mb-1 font-medium" style={{ color: "var(--text-secondary)" }}>
+      <div className="mc-dap-sections">
+        <details open className="mc-dap-section">
+          <summary className="mc-dap-section-header">
             <span>{tr("断点")}</span>
             {Object.keys(breakpoints).length > 0 && workingDirectory && (
               <button
                 type="button"
-                className="mc-icon-btn"
+                className="mc-icon-button mc-icon-button-compact"
                 title={tr("清空断点")}
                 aria-label={tr("清空断点")}
-                onClick={() => {
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
                   const files = Object.keys(breakpoints);
                   clearWorkspaceDebugBreakpoints(workingDirectory);
                   if (session && (session.status === "paused" || session.status === "running")) {
@@ -354,9 +351,10 @@ export function DapDebugPanel() {
                 <Trash2 size={11} aria-hidden="true" />
               </button>
             )}
-          </div>
+          </summary>
+          <div className="mc-dap-section-body">
           {Object.keys(breakpoints).length === 0 ? (
-            <div style={{ color: "var(--text-muted)" }}>{tr("点击行号旁或按 F9 设置断点")}</div>
+            <div className="mc-dap-muted">{tr("点击行号旁或按 F9 设置断点")}</div>
           ) : (
             Object.entries(breakpoints).flatMap(([file, lines]) => {
               const conds = workingDirectory ? getFileBreakpointConditions(workingDirectory, file) : {};
@@ -405,8 +403,7 @@ export function DapDebugPanel() {
                     {editingCondKey === bpKey && workingDirectory && (
                       <input
                         type="text"
-                        className="px-1 py-0.5 rounded border text-[11px] font-mono"
-                        style={{ borderColor: "var(--border-subtle)", background: "var(--surface-sidebar)" }}
+                        className="mc-dap-input text-[11px]"
                         placeholder={tr("条件表达式（如 i == 3）")}
                         value={condDraft}
                         onChange={(e) => setCondDraft(e.target.value)}
@@ -433,12 +430,14 @@ export function DapDebugPanel() {
               });
             })
           )}
-        </div>
+          </div>
+        </details>
 
-        <div className="rounded border p-2 overflow-auto max-h-40" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-          <div className="mb-1 font-medium" style={{ color: "var(--text-secondary)" }}>{tr("调用栈")}</div>
+        <details open className="mc-dap-section">
+          <summary className="mc-dap-section-header"><span>{tr("调用栈")}</span></summary>
+          <div className="mc-dap-section-body">
           {!session || session.stack_frames.length === 0 ? (
-            <div style={{ color: "var(--text-muted)" }}>{tr("未暂停在栈帧")}</div>
+            <div className="mc-dap-muted">{tr("未暂停在栈帧")}</div>
           ) : (
             session.stack_frames.map((frame) => {
               const selected = (selectedFrameId ?? session.stack_frames[0]?.id) === frame.id;
@@ -458,15 +457,16 @@ export function DapDebugPanel() {
               );
             })
           )}
-        </div>
+          </div>
+        </details>
 
-        <div className="rounded border p-2 overflow-auto max-h-40 flex flex-col gap-1" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-          <div className="font-medium" style={{ color: "var(--text-secondary)" }}>{tr("变量与求值")}</div>
+        <details open className="mc-dap-section">
+          <summary className="mc-dap-section-header"><span>{tr("变量与求值")}</span></summary>
+          <div className="mc-dap-section-body flex flex-col gap-1">
           <div className="flex items-center gap-1">
             <input
               type="text"
-              className="px-1.5 py-0.5 rounded border text-xs flex-1 min-w-0 font-mono"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--surface-sidebar)" }}
+              className="mc-dap-input flex-1 min-w-0"
               placeholder={tr("表达式求值...")}
               value={evalInput}
               onChange={(e) => setEvalInput(e.target.value)}
@@ -476,8 +476,7 @@ export function DapDebugPanel() {
             />
             <button
               type="button"
-              className="px-1.5 py-0.5 rounded border cursor-pointer"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)" }}
+              className="mc-dap-eval-btn"
               disabled={!canStep || !evalInput.trim()}
               onClick={() => { void handleEvaluate(); }}
             >
@@ -503,24 +502,15 @@ export function DapDebugPanel() {
               />
             ))}
           </div>
-        </div>
+          </div>
+        </details>
       </div>
 
       {session?.output && (
-        <pre
-          className="max-h-24 overflow-auto m-0 p-1.5 rounded border text-[11px] font-mono"
-          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)", color: "var(--text-secondary)" }}
-        >
+        <pre className="mc-dap-output">
           {session.output.slice(-2000)}
         </pre>
       )}
-
-      <div className="flex flex-wrap gap-3 text-[11px] pt-1 border-t font-mono" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
-        <span>{tr("连接：")}{String(isConnected)}</span>
-        <span>{tr("流式输出：")}{String(isStreaming)}</span>
-        <span>{tr("消息：")}{messagesCount}</span>
-        <span>{tr("工具调用：")}{toolCallCount}</span>
-      </div>
     </div>
   );
 }

@@ -1,15 +1,19 @@
-.mc-problems-panel { min-height: 0; height: 100%; display: flex; flex-direction: column; color: var(--text-primary); font-size: var(--mc-font-secondary); }
-.mc-problems-toolbar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
-.mc-problems-toolbar input, .mc-problems-toolbar .mc-select-trigger { min-width: 0; height: 30px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: var(--mc-control-radius); background: var(--surface-base); color: var(--text-primary); font: inherit; }
-.mc-problems-toolbar input { width: min(240px, 34vw); }
-.mc-problems-count { margin-left: auto; color: var(--text-muted); font-size: var(--mc-font-caption); }
-.mc-problems-list { min-height: 0; flex: 1; overflow: auto; padding: 3px 8px 12px; }
-.mc-problems-file-heading { width: 100%; display: flex; align-items: center; gap: 7px; padding: 7px 5px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
+.mc-problems-panel { min-height: 0; height: 100%; display: flex; flex-direction: column; color: var(--text-primary); font-size: 12px; }
+.mc-problems-toolbar { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 8px; border-bottom: 1px solid var(--mc-code-border, var(--border-subtle)); flex-wrap: nowrap; }
+.mc-problems-toolbar .mc-select-menu { width: auto; flex: 0 0 auto; }
+.mc-problems-toolbar :is(input, .mc-select-trigger) { min-width: 0; min-height: 24px; height: 24px; padding: 0 8px; border: 1px solid var(--mc-code-border-strong, var(--border-subtle)); border-radius: var(--mc-code-radius-control, 4px); background: var(--mc-code-editor-bg, var(--surface-base)); color: var(--text-primary); font: inherit; font-size: 12px; line-height: 22px; white-space: nowrap; }
+.mc-problems-toolbar .mc-select-trigger { width: auto; grid-template-columns: auto 12px; gap: 4px; }
+.mc-problems-toolbar .mc-select-trigger-label { white-space: nowrap; overflow-wrap: normal; }
+.mc-problems-toolbar input { width: min(220px, 34vw); flex: 0 1 220px; }
+.mc-problems-count { margin-left: auto; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.mc-problems-list { min-height: 0; flex: 1; overflow: auto; padding: 2px 6px 8px; }
+.mc-problems-file-heading { width: 100%; height: 22px; min-height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 5px; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; line-height: 22px; text-align: left; cursor: pointer; }
+.mc-problems-file-heading:hover { background: var(--mc-code-list-hover, var(--surface-hover)); }
 .mc-problems-file-heading span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mc-problems-file-heading small { color: var(--text-muted); font-size: var(--mc-font-caption); }
-.mc-problem-row { display: flex; align-items: center; border-radius: var(--radius-sm); padding-right: 3px; }
-.mc-problem-row:hover { background: var(--surface-hover); }
-.mc-problem-location { width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 5px 6px 24px; border: 0; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.mc-problems-file-heading small { color: var(--text-muted); font-size: 11px; }
+.mc-problem-row { display: flex; align-items: center; border-radius: 4px; padding-right: 3px; }
+.mc-problem-row:hover { background: var(--mc-code-list-hover, var(--surface-hover)); }
+.mc-problem-location { width: 100%; min-width: 0; min-height: 22px; display: flex; align-items: center; gap: 6px; padding: 1px 5px 1px 22px; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; line-height: 20px; text-align: left; cursor: pointer; }
 .mc-problem-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mc-problem-meta { color: var(--text-muted); font-size: var(--mc-font-caption); white-space: nowrap; }
 .mc-problem-severity { flex: 0 0 auto; color: var(--text-muted); }

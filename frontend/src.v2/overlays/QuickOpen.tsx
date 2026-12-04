@@ -65,6 +65,7 @@ function parseQuickOpenQuery(rawQuery: string): QuickOpenParsed {
 
 export const QuickOpen = () => {
   const { t: tr } = useI18n();
+  const appMode = useAppStore((s) => s.appMode);
   const visible = useAppStore((s) => s.quickOpenVisible);
   const storeResults = useAppStore((s) => s.quickOpenResults);
   const storeLoading = useAppStore((s) => s.quickOpenLoading);
@@ -251,6 +252,7 @@ export const QuickOpen = () => {
   return (
     <div
       className="overlay-backdrop unified-search-backdrop"
+      data-code-quick-pick={appMode === "code" ? "true" : undefined}
       onClick={close}
     >
       <div
@@ -309,7 +311,7 @@ export const QuickOpen = () => {
           }}
           placeholder={tr("搜索文件…")}
         />
-        <button type="button" className="mc-icon-btn" onClick={close} title={tr("关闭快速打开")} aria-label={tr("关闭快速打开")} style={{ width: 28, height: 28, flexShrink: 0, marginRight: 10 }}>
+        <button type="button" className="mc-icon-button mc-icon-button-compact" onClick={close} title={tr("关闭快速打开")} aria-label={tr("关闭快速打开")} style={{ width: 28, height: 28, flexShrink: 0, marginRight: 10 }}>
           <X size={16} />
         </button>
         </div>
