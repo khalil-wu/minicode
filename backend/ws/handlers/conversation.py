@@ -2621,6 +2621,8 @@ async def handle_conversation_worktree_handoff_preflight(session: "WebSocketSess
         has_running_turn=_conversation_has_active_run(session, conversation_id),
         dirty_action=str(data.get("dirty_action") or "block"),
         local_branch=str(data.get("local_branch") or ""),
+        branch_name=str(data.get("branch_name") or ""),
+        existing_worktree_path=str(data.get("existing_worktree_path") or ""),
     )
     preflight = _apply_handoff_runtime_blockers(
         preflight,
@@ -2656,15 +2658,22 @@ async def handle_conversation_worktree_handoff_execute(session: "WebSocketSessio
         has_running_turn=_conversation_has_active_run(session, conversation_id),
         dirty_action=dirty_action,
         local_branch=str(data.get("local_branch") or ""),
+        branch_name=str(data.get("branch_name") or ""),
+        existing_worktree_path=str(data.get("existing_worktree_path") or ""),
     )
     preflight = _apply_handoff_runtime_blockers(
         preflight,
         _conversation_activity_blockers(session, conversation_id),
     )
-    if not preflight["allowed"] or str(data.get("fingerprint") or "") != preflight["fingerprint"]:
+    fingerprint_matches = str(data.get("fingerprint") or "") == preflight["fingerprint"]
+    if not preflight["allowed"] or not fingerprint_matches:
+        blocking_msg = next(
+            (str(check.get("message") or "").strip() for check in preflight.get("checks", []) if check.get("severity") == "blocking"),
+            "",
+        )
         await session.emit_command_result(
             "conversation.worktree.handoff.execute",
-            "Workspace changed after preflight; review the checks and try again.",
+            blocking_msg if (fingerprint_matches and blocking_msg) else "Workspace changed after preflight; review the checks and try again.",
             level="warning",
             data={**preflight, "stale": True},
         )
@@ -2813,36 +2822,145 @@ async def _handle_conversation_worktree_handoff_claimed(
                         "recovery_required": bool(rollback_errors)},
                 )
                 return True
-        creation = await asyncio.to_thread(
-            create_isolated_worktree_binding,
-            conversation,
-            current_workspace_root=source_path,
-            main_worktree_root=session.main_worktree_root,
-            **({"branch": preflight["destination"]["branch"], "new_branch": False} if reuse_branch else {}),
-        )
-        if not creation.created:
-            rollback_errors: list[str] = []
-            retained_removed = True
-            retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
-            if retained_path:
-                try:
-                    cleanup_manager = await to_thread_cancel_safe(WorktreeManager, base_root)
-                    retained_removed = bool(
-                        await to_thread_cancel_safe(
-                            cleanup_manager.remove_worktree,
-                            Path(retained_path).resolve(),
-                            force=True,
-                            run_environment=False,
+        if preflight.get("reuse_existing_worktree"):
+            dest_path = str(preflight["destination"]["path"])
+            dest_branch = str(preflight["destination"].get("branch") or "")
+            updated, binding_warning = await _persist_workspace_binding(
+                session,
+                conversation_id,
+                workspace_root=dest_path,
+                git_branch=dest_branch,
+                worktree_path=dest_path,
+                git_isolated=True,
+            )
+            if updated is None:
+                rollback_errors: list[str] = []
+                if stash_ref:
+                    restored, restore_error = await restore_stash_with_bytes(source_path)
+                    if not restored:
+                        rollback_errors.append(f"restore_source_stash:{restore_error}")
+                await session.emit_command_result(
+                    "conversation.worktree.handoff.execute",
+                    binding_warning or "Could not bind conversation to the selected existing worktree.",
+                    level="error",
+                    data={
+                        **preflight,
+                        "reason": "workspace_binding_failed",
+                        "binding_error": binding_warning,
+                        "stash_ref": stash_ref,
+                        "rollback_completed": not rollback_errors,
+                        "rollback_errors": rollback_errors,
+                        "recovery_required": bool(rollback_errors),
+                    },
+                )
+                return True
+            destination_root = Path(dest_path)
+        else:
+            target_branch = str((preflight.get("destination") or {}).get("branch") or "").strip() or None
+            creation = await asyncio.to_thread(
+                create_isolated_worktree_binding,
+                conversation,
+                current_workspace_root=source_path,
+                main_worktree_root=session.main_worktree_root,
+                branch=target_branch,
+                new_branch=not reuse_branch,
+            )
+            if not creation.created:
+                rollback_errors: list[str] = []
+                retained_removed = True
+                retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+                if retained_path:
+                    try:
+                        cleanup_manager = await to_thread_cancel_safe(WorktreeManager, base_root)
+                        retained_removed = bool(
+                            await to_thread_cancel_safe(
+                                cleanup_manager.remove_worktree,
+                                Path(retained_path).resolve(),
+                                force=True,
+                                run_environment=False,
+                            )
                         )
+                    except Exception as exc:
+                        retained_removed = False
+                        rollback_errors.append(f"remove_retained_worktree:{exc}")
+                    if not retained_removed and not any(
+                        err.startswith("remove_retained_worktree:") for err in rollback_errors
+                    ):
+                        rollback_errors.append("remove_retained_worktree:failed")
+                    if retained_removed and not reuse_branch and getattr(creation, "git_branch", ""):
+                        branch_deleted, branch_error = await to_thread_cancel_safe(
+                            delete_local_branch,
+                            base_root,
+                            creation.git_branch,
+                        )
+                        if not branch_deleted:
+                            rollback_errors.append(f"delete_created_branch:{branch_error}")
+                checkout_restored = True
+                if reuse_branch:
+                    if retained_removed:
+                        checkout_restored, checkout_error = await to_thread_cancel_safe(
+                            restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
+                        )
+                        if not checkout_restored:
+                            rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                    else:
+                        checkout_restored = False
+                    projection_errors = await _switch_active_sessions_to_conversation_workspace(
+                        session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_create",
                     )
+                    rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
+                if stash_ref and checkout_restored:
+                    restored, restore_error = await restore_stash_with_bytes(source_path)
+                    if not restored:
+                        rollback_errors.append(f"restore_source_stash:{restore_error}")
+                creation_error = getattr(creation, "error_event", None)
+                creation_data = getattr(creation_error, "data", {})
+                creation_message = (
+                    str(creation_data.get("message") or "").strip()
+                    if isinstance(creation_data, dict)
+                    else ""
+                )
+                await session.emit_command_result(
+                    "conversation.worktree.handoff.execute",
+                    creation_message or "Failed to create protected workspace.",
+                    level="error",
+                    data={
+                        **preflight,
+                        "reason": "worktree_creation_failed",
+                        "stash_ref": stash_ref,
+                        "rollback_completed": not rollback_errors,
+                        "rollback_errors": rollback_errors,
+                        "recovery_required": bool(rollback_errors),
+                    },
+                )
+                return True
+            updated, binding_warning = await _persist_workspace_binding(
+                session,
+                conversation_id,
+                workspace_root=creation.workspace_root,
+                git_branch=creation.git_branch,
+                worktree_path=creation.worktree_path,
+                git_isolated=True,
+            )
+            if updated is None:
+                rollback_errors: list[str] = []
+                manager = await to_thread_cancel_safe(WorktreeManager, base_root)
+                worktree_path = Path(creation.worktree_path or creation.workspace_root).resolve()
+                try:
+                    removed = bool(await to_thread_cancel_safe(
+                        manager.remove_worktree,
+                        worktree_path,
+                        force=True,
+                        run_environment=False,
+                    ))
                 except Exception as exc:
-                    retained_removed = False
-                    rollback_errors.append(f"remove_retained_worktree:{exc}")
-                if not retained_removed and not any(
-                    err.startswith("remove_retained_worktree:") for err in rollback_errors
+                    removed = False
+                    rollback_errors.append(f"remove_created_worktree:{exc}")
+                if not removed and not any(
+                    error.startswith("remove_created_worktree:") for error in rollback_errors
                 ):
-                    rollback_errors.append("remove_retained_worktree:failed")
-                if retained_removed and not reuse_branch and getattr(creation, "git_branch", ""):
+                    rollback_errors.append("remove_created_worktree:failed")
+                if removed and not reuse_branch:
                     branch_deleted, branch_error = await to_thread_cancel_safe(
                         delete_local_branch,
                         base_root,
@@ -2850,131 +2968,59 @@ async def _handle_conversation_worktree_handoff_claimed(
                     )
                     if not branch_deleted:
                         rollback_errors.append(f"delete_created_branch:{branch_error}")
-            checkout_restored = True
-            if reuse_branch:
-                if retained_removed:
+                checkout_restored = not reuse_branch
+                if reuse_branch and removed:
                     checkout_restored, checkout_error = await to_thread_cancel_safe(
                         restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
                     )
                     if not checkout_restored:
                         rollback_errors.append(f"restore_main_checkout:{checkout_error}")
-                else:
-                    checkout_restored = False
-                projection_errors = await _switch_active_sessions_to_conversation_workspace(
-                    session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_create",
+                if reuse_branch:
+                    projection_errors = await _switch_active_sessions_to_conversation_workspace(
+                        session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_binding",
+                    )
+                    rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
+                if stash_ref and checkout_restored:
+                    restored, restore_error = await restore_stash_with_bytes(source_path)
+                    if not restored:
+                        rollback_errors.append(f"restore_source_stash:{restore_error}")
+                await session.emit_command_result(
+                    "conversation.worktree.handoff.execute",
+                    (
+                        "The workspace binding could not be committed; the original local checkout was restored."
+                        if not rollback_errors
+                        else "The workspace binding failed and automatic rollback needs manual recovery."
+                    ),
+                    level="error",
+                    data={
+                        **preflight,
+                        "reason": "workspace_binding_failed",
+                        "binding_error": binding_warning,
+                        "stash_ref": stash_ref,
+                        "rollback_completed": not rollback_errors,
+                        "rollback_errors": rollback_errors,
+                        "recovery_required": bool(rollback_errors),
+                    },
                 )
-                rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
-            if stash_ref and checkout_restored:
-                restored, restore_error = await restore_stash_with_bytes(source_path)
-                if not restored:
-                    rollback_errors.append(f"restore_source_stash:{restore_error}")
-            creation_error = getattr(creation, "error_event", None)
-            creation_data = getattr(creation_error, "data", {})
-            creation_message = (
-                str(creation_data.get("message") or "").strip()
-                if isinstance(creation_data, dict)
-                else ""
-            )
-            await session.emit_command_result(
-                "conversation.worktree.handoff.execute",
-                creation_message or "Failed to create protected workspace.",
-                level="error",
-                data={
-                    **preflight,
-                    "reason": "worktree_creation_failed",
-                    "stash_ref": stash_ref,
-                    "rollback_completed": not rollback_errors,
-                    "rollback_errors": rollback_errors,
-                    "recovery_required": bool(rollback_errors),
-                },
-            )
-            return True
-        updated, binding_warning = await _persist_workspace_binding(
-            session,
-            conversation_id,
-            workspace_root=creation.workspace_root,
-            git_branch=creation.git_branch,
-            worktree_path=creation.worktree_path,
-            git_isolated=True,
-        )
-        if updated is None:
-            rollback_errors: list[str] = []
-            manager = await to_thread_cancel_safe(WorktreeManager, base_root)
-            worktree_path = Path(creation.worktree_path or creation.workspace_root).resolve()
-            try:
-                removed = bool(await to_thread_cancel_safe(
-                    manager.remove_worktree,
-                    worktree_path,
-                    force=True,
-                    run_environment=False,
-                ))
-            except Exception as exc:
-                removed = False
-                rollback_errors.append(f"remove_created_worktree:{exc}")
-            if not removed and not any(
-                error.startswith("remove_created_worktree:") for error in rollback_errors
-            ):
-                rollback_errors.append("remove_created_worktree:failed")
-            if removed and not reuse_branch:
-                branch_deleted, branch_error = await to_thread_cancel_safe(
-                    delete_local_branch,
-                    base_root,
-                    creation.git_branch,
-                )
-                if not branch_deleted:
-                    rollback_errors.append(f"delete_created_branch:{branch_error}")
-            checkout_restored = not reuse_branch
-            if reuse_branch and removed:
-                checkout_restored, checkout_error = await to_thread_cancel_safe(
-                    restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
-                )
-                if not checkout_restored:
-                    rollback_errors.append(f"restore_main_checkout:{checkout_error}")
-            if reuse_branch:
-                projection_errors = await _switch_active_sessions_to_conversation_workspace(
-                    session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_binding",
-                )
-                rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
-            if stash_ref and checkout_restored:
-                restored, restore_error = await restore_stash_with_bytes(source_path)
-                if not restored:
-                    rollback_errors.append(f"restore_source_stash:{restore_error}")
-            await session.emit_command_result(
-                "conversation.worktree.handoff.execute",
-                (
-                    "The workspace binding could not be committed; the original local checkout was restored."
-                    if not rollback_errors
-                    else "The workspace binding failed and automatic rollback needs manual recovery."
-                ),
-                level="error",
-                data={
-                    **preflight,
-                    "reason": "workspace_binding_failed",
-                    "binding_error": binding_warning,
-                    "stash_ref": stash_ref,
-                    "rollback_completed": not rollback_errors,
-                    "rollback_errors": rollback_errors,
-                    "recovery_required": bool(rollback_errors),
-                },
-            )
-            return True
+                return True
+            destination_root = Path(creation.workspace_root)
         if binding_warning:
             handoff_warnings.append(
                 "The workspace binding committed, but storage reported a recoverable warning."
             )
             preflight = {**preflight, "binding_warning": binding_warning}
         if stash_ref:
-            restored, error = await restore_stash_with_bytes(Path(creation.workspace_root))
+            restored, error = await restore_stash_with_bytes(destination_root)
             if not restored:
                 handoff_warnings.append(
-                    "The new worktree was created, but restoring stashed changes conflicted. "
+                    "The target worktree is ready, but restoring stashed changes conflicted. "
                     "The stash is retained for recovery."
                 )
                 preflight = {
                     **preflight,
                     "stash_ref": stash_ref,
                     "stash_error": error,
-                    "workspace_root": creation.workspace_root,
+                    "workspace_root": str(destination_root),
                 }
             else:
                 await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)

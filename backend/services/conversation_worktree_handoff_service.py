@@ -117,6 +117,8 @@ def build_handoff_preflight(
     has_running_turn: bool,
     dirty_action: str = "block",
     local_branch: str = "",
+    branch_name: str = "",
+    existing_worktree_path: str = "",
 ) -> dict[str, Any]:
     conversation_id = str(getattr(conversation, "id", "") or "")
     isolated = bool(getattr(conversation, "git_isolated", False))
@@ -130,13 +132,16 @@ def build_handoff_preflight(
             "main_checkout": {"path": "", "branch": "", "head": ""},
             "checks": [_check("source.missing", "blocking", "This conversation has no workspace to move.")],
             "allowed": False, "fingerprint": "", "dirty_action": dirty_action,
-            "reuse_branch": False, "local_branches": [], "local_checkout_branch": "",
+            "reuse_branch": False, "reuse_existing_worktree": False,
+            "local_branches": [], "local_checkout_branch": "",
+            "supports_custom_branch": True, "supports_reuse_worktree": True,
         }
     source_path = Path(source).resolve()
     base_root = main_worktree_root(source_path)
     source_policy = readonly_git_policy(source_path)
     main_policy = readonly_git_policy(base_root)
-    worktree_path = isolated_worktree_root(base_root) / conversation_id
+    managed_wt_root = isolated_worktree_root(base_root).resolve()
+    worktree_path = managed_wt_root / conversation_id
     checks: list[dict[str, Any]] = []
 
     if target not in {"local", "worktree"}:
@@ -153,7 +158,10 @@ def build_handoff_preflight(
     )
     source_snapshot = _workspace_snapshot(source_path, sandbox_policy=source_policy, relative_prefix=source_prefix) if source_path.exists() else HandoffGitSnapshot("<missing>", "", "", [])
     source_status, source_head, source_branch = source_snapshot.status, source_snapshot.head, source_snapshot.branch
-    worktree_branch = generated_branch_name(conversation_id) if target == "worktree" else source_branch
+    default_worktree_branch = generated_branch_name(conversation_id) if target == "worktree" else source_branch
+    clean_custom_branch = str(branch_name or "").strip() if direction == "local_to_worktree" else ""
+    clean_existing_wt = str(existing_worktree_path or "").strip() if direction == "local_to_worktree" else ""
+    worktree_branch = clean_custom_branch or default_worktree_branch
     if source_path == base_root:
         main_status, main_head, main_branch = source_status, source_head, source_branch
     else:
@@ -170,43 +178,139 @@ def build_handoff_preflight(
         checks.append(_check("source.status_unavailable", "blocking", "Could not verify source Git status."))
 
     reuse_branch = False
+    reuse_existing_worktree = False
+    existing_wt_head = ""
+    existing_wt_status = ""
     local_branches: list[str] = []
     local_checkout_branch = ""
     local_checkout_head = ""
     if direction == "local_to_worktree":
-        branch_error = validate_git_branch_name(worktree_branch)
-        if branch_error:
-            checks.append(_check("branch.invalid", "blocking", f"Invalid Git branch name '{worktree_branch}': {branch_error}", branch=worktree_branch))
-            ok, branch_ref = (False, "")
-        else:
-            ok, branch_ref = _git_snapshot(base_root, "show-ref", "--verify", f"refs/heads/{worktree_branch}", sandbox_policy=main_policy) if base_root.exists() else (False, "")
-        if ok and branch_ref:
-            reuse_branch = source_branch == worktree_branch == str(getattr(conversation, "git_branch", "") or "")
-            if reuse_branch:
-                refs_ok, refs = _git_snapshot(base_root, "for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(worktreepath)%00%(objectname)%00%(symref)", "refs/heads", "refs/remotes", sandbox_policy=main_policy)
-                available: dict[str, str] = {}
-                default_branch = ""
-                if refs_ok:
-                    for row in refs.splitlines():
-                        name, checked_out, head, symref = row.split("\0")
-                        if name.startswith("refs/heads/") and not checked_out:
-                            available[name.removeprefix("refs/heads/")] = head
-                        elif name == "refs/remotes/origin/HEAD":
-                            default_branch = symref.removeprefix("refs/remotes/origin/")
-                    local_branches = list(available)
-                    preferred = default_branch or next((name for name in ("main", "master") if name in available), "")
-                    if preferred in available:
-                        local_branches = [preferred, *[name for name in local_branches if name != preferred]]
-                    local_checkout_branch = local_branch or next(iter(local_branches), "")
-                    local_checkout_head = available.get(local_checkout_branch, "")
-                    if not local_checkout_head:
-                        checks.append(_check("local.branch_unavailable", "blocking", "Select another available local branch before moving this task.", branch=local_checkout_branch))
-                else:
-                    checks.append(_check("local.branches_unavailable", "blocking", "Could not load the available local checkout branches."))
+        if clean_existing_wt:
+            raw_wt = Path(clean_existing_wt).expanduser()
+            resolved_wt = raw_wt.resolve()
+            if resolved_wt == source_path:
+                checks.append(_check(
+                    "existing_worktree.same_as_source",
+                    "blocking",
+                    "Selected worktree is already the conversation's current workspace.",
+                    path=str(resolved_wt),
+                ))
+            elif raw_wt.is_symlink() or not resolved_wt.is_relative_to(managed_wt_root) or resolved_wt == managed_wt_root:
+                checks.append(_check(
+                    "existing_worktree.outside_managed_root",
+                    "blocking",
+                    "Selected worktree must be inside the repository's managed worktrees directory.",
+                    path=str(resolved_wt),
+                ))
+            elif not resolved_wt.is_dir():
+                checks.append(_check(
+                    "existing_worktree.missing",
+                    "blocking",
+                    "The selected existing worktree directory does not exist.",
+                    path=str(resolved_wt),
+                ))
             else:
-                checks.append(_check("branch.collision", "blocking", "The isolated branch already exists.", branch=worktree_branch))
-        if worktree_path.exists():
-            checks.append(_check("path.collision", "blocking", "The isolated workspace path already exists.", path=str(worktree_path)))
+                wt_ok, wt_list_out = _git_snapshot(base_root, "worktree", "list", "--porcelain", sandbox_policy=main_policy)
+                registered_wts: set[Path] = set()
+                if wt_ok:
+                    for line in wt_list_out.splitlines():
+                        if line.startswith("worktree "):
+                            try:
+                                registered_wts.add(Path(line.removeprefix("worktree ").strip()).resolve())
+                            except OSError:
+                                pass
+                if resolved_wt not in registered_wts:
+                    checks.append(_check(
+                        "existing_worktree.unregistered",
+                        "blocking",
+                        "The selected path is not a registered Git worktree of this repository.",
+                        path=str(resolved_wt),
+                    ))
+                else:
+                    in_use_ids: list[str] = []
+                    for item in conversation_repo.list_conversations(include_attached=True):
+                        if str(getattr(item, "id", "")) == conversation_id or getattr(item, "archived", False):
+                            continue
+                        item_wt = str(getattr(item, "worktree_path", "") or getattr(item, "workspace_root", "")).strip()
+                        if not item_wt:
+                            continue
+                        try:
+                            if Path(item_wt).resolve() == resolved_wt:
+                                in_use_ids.append(str(getattr(item, "id", "")))
+                        except OSError:
+                            continue
+                    if in_use_ids:
+                        checks.append(_check(
+                            "existing_worktree.in_use",
+                            "blocking",
+                            "The selected worktree is already attached to another active conversation.",
+                            conversation_ids=in_use_ids,
+                        ))
+                    wt_snap = _workspace_snapshot(resolved_wt, sandbox_policy=readonly_git_policy(resolved_wt), collect_ignored=False)
+                    existing_wt_head = wt_snap.head
+                    existing_wt_status = wt_snap.status
+                    if wt_snap.status and wt_snap.status not in {"<missing>", "<status unavailable>"}:
+                        checks.append(_check(
+                            "target.dirty",
+                            "blocking",
+                            "The target worktree must be clean before moving this task into it.",
+                            path=str(resolved_wt),
+                        ))
+                    elif wt_snap.status == "<status unavailable>":
+                        checks.append(_check(
+                            "target.status_unavailable",
+                            "blocking",
+                            "Could not verify target worktree Git status.",
+                            path=str(resolved_wt),
+                        ))
+                    worktree_path = resolved_wt
+                    worktree_branch = wt_snap.branch or worktree_branch
+                    reuse_existing_worktree = True
+        else:
+            branch_error = validate_git_branch_name(worktree_branch)
+            if branch_error:
+                checks.append(_check("branch.invalid", "blocking", f"Invalid Git branch name '{worktree_branch}': {branch_error}", branch=worktree_branch))
+                ok, branch_ref = (False, "")
+            else:
+                ok, branch_ref = _git_snapshot(base_root, "show-ref", "--verify", f"refs/heads/{worktree_branch}", sandbox_policy=main_policy) if base_root.exists() else (False, "")
+            if ok and branch_ref:
+                reuse_branch = (not clean_custom_branch) and (source_branch == worktree_branch == str(getattr(conversation, "git_branch", "") or ""))
+                if reuse_branch:
+                    refs_ok, refs = _git_snapshot(
+                        base_root,
+                        "for-each-ref",
+                        "--sort=-committerdate",
+                        "--format=%(refname)%00%(worktreepath)%00%(objectname)%00%(symref)",
+                        "refs/heads",
+                        "refs/remotes",
+                        sandbox_policy=main_policy,
+                    )
+                    if refs_ok:
+                        available: dict[str, str] = {}
+                        default_branch = ""
+                        for row in refs.splitlines():
+                            parts = row.split("\0")
+                            if len(parts) != 4:
+                                continue
+                            name, checked_out, head, symref = parts
+                            if name.startswith("refs/heads/") and not checked_out:
+                                available[name.removeprefix("refs/heads/")] = head
+                            elif name == "refs/remotes/origin/HEAD":
+                                default_branch = symref.removeprefix("refs/remotes/origin/")
+                        local_branches = list(available)
+                        preferred = default_branch or next((name for name in ("main", "master") if name in available), "")
+                        if preferred in available:
+                            local_branches = [preferred, *[name for name in local_branches if name != preferred]]
+                        local_checkout_branch = local_branch or next(iter(local_branches), "")
+                        local_checkout_head = available.get(local_checkout_branch, "")
+                        if not local_checkout_head:
+                            checks.append(_check("local.branch_unavailable", "blocking", "Select another available local branch before moving this task.", branch=local_checkout_branch))
+                    else:
+                        checks.append(_check("local.branches_unavailable", "blocking", "Could not load the available local checkout branches."))
+                else:
+                    checks.append(_check("branch.collision", "blocking", "The isolated branch already exists.", branch=worktree_branch))
+            if worktree_path.exists():
+                checks.append(_check("path.collision", "blocking", "The isolated workspace path already exists.", path=str(worktree_path)))
     else:
         if main_status and main_status not in {"<missing>", "<status unavailable>"}:
             checks.append(_check("target.dirty", "blocking", "The local checkout must be clean before switching branches."))
@@ -239,6 +343,9 @@ def build_handoff_preflight(
     if ignored:
         checks.append(_check("ignored.files", "warning", "Ignored dependencies and local files are not copied between workspaces.", sample=ignored))
 
+    # Keep fingerprint bound to immutable workspace Git state + default destination so
+    # execute() with a validated custom branch_name matches its preflight snapshot while
+    # still invalidating on any actual workspace/HEAD/dirty drift.
     fingerprint_payload = {
         "conversation_id": conversation_id,
         "direction": direction,
@@ -246,11 +353,11 @@ def build_handoff_preflight(
         "source_head": source_head,
         "source_branch": source_branch,
         "source_status": source_status,
-        "target_path": str(worktree_path if direction == "local_to_worktree" else base_root),
-        "target_head": main_head,
+        "target_path": str((managed_wt_root / conversation_id) if (direction == "local_to_worktree" and not reuse_existing_worktree) else (worktree_path if direction == "local_to_worktree" else base_root)),
+        "target_head": existing_wt_head if reuse_existing_worktree else main_head,
         "target_previous_branch": main_branch,
-        "target_branch": worktree_branch,
-        "target_status": main_status,
+        "target_branch": default_worktree_branch,
+        "target_status": existing_wt_status if reuse_existing_worktree else main_status,
         "dirty_action": dirty_action,
         "reuse_branch": reuse_branch,
         "local_checkout_branch": local_checkout_branch,
@@ -262,7 +369,10 @@ def build_handoff_preflight(
         "target": target,
         "direction": direction,
         "source": {"path": str(source_path), "branch": fingerprint_payload["source_branch"], "head": fingerprint_payload["source_head"]},
-        "destination": {"path": fingerprint_payload["target_path"], "branch": worktree_branch},
+        "destination": {
+            "path": str(worktree_path if direction == "local_to_worktree" else base_root),
+            "branch": worktree_branch,
+        },
         "main_checkout": {
             "path": str(base_root),
             "branch": main_branch,
@@ -273,8 +383,11 @@ def build_handoff_preflight(
         "fingerprint": fingerprint,
         "dirty_action": dirty_action,
         "reuse_branch": reuse_branch,
+        "reuse_existing_worktree": reuse_existing_worktree,
         "local_branches": local_branches,
         "local_checkout_branch": local_checkout_branch,
+        "supports_custom_branch": True,
+        "supports_reuse_worktree": True,
     }
 
 
