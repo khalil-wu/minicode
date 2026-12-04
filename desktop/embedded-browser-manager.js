@@ -1,6 +1,6 @@
 "use strict";
 
-const { WebContentsView, app, clipboard, dialog, ipcMain, session, shell, Menu } = require("electron");
+const { BrowserWindow, WebContentsView, app, clipboard, dialog, ipcMain, session, shell, Menu } = require("electron");
 const net = require("node:net");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
@@ -35,6 +35,7 @@ let getWindowByInstanceId = () => null;
 let getMainWindows = () => [];
 let getLocale = () => app.getLocale();
 let onDeepLink = null;
+let onOpenLinkInNewWindow = null;
 let getShortcutPreferences = require("./preferences").getPreferences;
 let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
@@ -105,26 +106,48 @@ function cachedFileExists(filePath, fallback = true) {
   if (cached) return cached.exists;
   return fallback;
 }
-function refreshDownloadFileExistsAsync(records = downloadRecords) {
-  if (!Array.isArray(records) || records.length === 0) return Promise.resolve();
+function refreshDownloadFileExistsAsync(records = downloadRecords, { publishOnChange = true } = {}) {
+  if (!Array.isArray(records) || records.length === 0) return Promise.resolve(false);
   const now = Date.now();
   const stale = [];
   for (const record of records) {
     if (!record?.path || typeof record.path !== "string") continue;
     const cached = downloadFileExistsCache.get(record.path);
     if (!cached || now - cached.checkedAt >= DOWNLOAD_EXISTS_TTL_MS) {
-      stale.push(record.path);
+      const priorExists = cached ? cached.exists : (record.state !== "cancelled");
+      stale.push({ filePath: record.path, priorExists });
     }
   }
-  if (stale.length === 0) return Promise.resolve();
-  return Promise.all(stale.map(async (filePath) => {
+  if (stale.length === 0) return Promise.resolve(false);
+  return Promise.all(stale.map(async ({ filePath, priorExists }) => {
+    let nextExists = false;
     try {
       await fs.promises.access(filePath);
-      downloadFileExistsCache.set(filePath, { exists: true, checkedAt: Date.now() });
+      nextExists = true;
     } catch {
-      downloadFileExistsCache.set(filePath, { exists: false, checkedAt: Date.now() });
+      nextExists = false;
     }
-  }));
+    downloadFileExistsCache.set(filePath, { exists: nextExists, checkedAt: Date.now() });
+    return nextExists !== priorExists;
+  })).then((changes) => {
+    const changed = changes.some(Boolean);
+    if (changed && publishOnChange && downloadRecords !== null) {
+      publishDownloads();
+    }
+    return changed;
+  });
+}
+function pruneDownloadFileExistsCache(retainedRecords) {
+  const retainedPaths = new Set(
+    (Array.isArray(retainedRecords) ? retainedRecords : [])
+      .map(rec => rec?.path)
+      .filter(p => typeof p === "string" && p.length > 0),
+  );
+  for (const cachedPath of Array.from(downloadFileExistsCache.keys())) {
+    if (!retainedPaths.has(cachedPath)) {
+      downloadFileExistsCache.delete(cachedPath);
+    }
+  }
 }
 function trimDownloadRecords(records = downloadRecords) {
   if (!Array.isArray(records) || records.length <= MAX_DOWNLOAD_RECORDS) return records;
@@ -135,7 +158,9 @@ function trimDownloadRecords(records = downloadRecords) {
     else inactive.push(rec);
   }
   const keepInactive = Math.max(0, MAX_DOWNLOAD_RECORDS - active.length);
-  return [...active, ...inactive.slice(0, keepInactive)];
+  const retained = [...active, ...inactive.slice(0, keepInactive)];
+  pruneDownloadFileExistsCache(retained);
+  return retained;
 }
 function formatDownloadRecord(record) {
   const item = downloadItems.get(record.id);
@@ -294,6 +319,7 @@ async function runDownloadAction({ action, id } = {}) {
     const nextRecords = downloadRecords.filter(item => downloadItems.has(item.id));
     saveDownloads(nextRecords);
     downloadRecords = nextRecords;
+    pruneDownloadFileExistsCache(nextRecords);
     publishDownloads();
     return "";
   }
@@ -371,6 +397,7 @@ function init(deps = {}) {
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.onMenuStateChanged === "function") onMenuStateChanged = deps.onMenuStateChanged;
   if (typeof deps.onDeepLink === "function") onDeepLink = deps.onDeepLink;
+  if (typeof deps.onOpenLinkInNewWindow === "function") onOpenLinkInNewWindow = deps.onOpenLinkInNewWindow;
   if (typeof deps.assessBrowserNavigationPolicy === "function") {
     assessBrowserNavigationPolicy = deps.assessBrowserNavigationPolicy;
   }
@@ -1058,15 +1085,20 @@ function handleImageDragStarted(event, payload) {
   };
   activeDraggedImagesByOwnerWebContentsId.set(ownerId, record);
   if (!record.cached && /^https?:/i.test(url) && typeof entry.view?.webContents?.session?.fetch === "function") {
-    void entry.view.webContents.session.fetch(url).then(async (resp) => {
-      if (!resp.ok) return;
-      const contentType = String(resp.headers.get("content-type") || "image/png").split(";")[0].trim();
-      if (!contentType.startsWith("image/")) return;
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
-        record.cached = { type: contentType, bytes: new Uint8Array(buf) };
-      }
-    }).catch(() => {});
+    const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
+    const sameOriginAsPage = normalizeOrigin(url) && normalizeOrigin(url) === normalizeOrigin(entry.view.webContents.getURL?.() || entry.url);
+    if (decision.allowed || (sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      void entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined).then(async (resp) => {
+        if (!resp?.ok) return;
+        const contentType = String(resp.headers?.get?.("content-type") || "image/png").split(";")[0].trim();
+        if (!contentType.startsWith("image/")) return;
+        const buf = await readBoundedResponseBytes(resp, MAX_DRAGGED_IMAGE_BYTES, controller);
+        if (buf && buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+          record.cached = { type: contentType, bytes: new Uint8Array(buf) };
+        }
+      }).catch(() => {});
+    }
   } else if (!record.cached && /^blob:/i.test(url) && typeof entry.view?.webContents?.executeJavaScript === "function") {
     const readBlobScript = `(async () => {
       const resp = await fetch(${JSON.stringify(url)});
@@ -2430,17 +2462,65 @@ function classifyLoadError(errorCode, errorDescription = "", validatedURL = "") 
   };
 }
 
+async function readBoundedResponseBytes(resp, maxBytes, abortController = null) {
+  const contentLengthHeader = resp.headers?.get?.("content-length");
+  if (contentLengthHeader != null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try { await resp.body?.cancel?.(); } catch { /* ignore */ }
+      try { abortController?.abort?.(); } catch { /* ignore */ }
+      return null;
+    }
+  }
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          try { abortController?.abort?.(); } catch { /* ignore */ }
+          return null;
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* ignore */ }
+    }
+    if (total === 0) return null;
+    return Buffer.concat(chunks, total);
+  }
+  // Fallback only for minimal test mocks lacking a ReadableStream body.
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.length === 0 || buf.length > maxBytes) return null;
+  return buf;
+}
+
 async function fetchImagePayloadForAttach(entry, imageInfo = {}) {
   const url = typeof imageInfo?.url === "string" ? imageInfo.url.trim() : "";
   if (!url || !/^(?:https?|data|blob):/i.test(url)) return null;
   let decoded = decodeDataUrlImage(url);
   if (!decoded && /^https?:/i.test(url) && typeof entry?.view?.webContents?.session?.fetch === "function") {
-    const resp = await entry.view.webContents.session.fetch(url);
+    // W10DW3-07: Enforce navigation/SSRF policy (block unapproved private-network
+    // targets and credentialed URLs) and bound streaming reads to MAX_DRAGGED_IMAGE_BYTES.
+    const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
+    const sameOriginAsPage = normalizeOrigin(url) && normalizeOrigin(url) === normalizeOrigin(entry.view.webContents.getURL?.() || entry.url);
+    if (!decision.allowed && !(sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
+      appendDesktopLog(`[desktop] blocked unsafe attach-image fetch for ${url}: ${decision.reason || decision.risk || "denied"}`);
+      return null;
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const resp = await entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined);
     if (resp?.ok) {
       const contentType = String(resp.headers?.get?.("content-type") || "image/png").split(";")[0].trim();
       if (contentType.startsWith("image/")) {
-        const buf = Buffer.from(await resp.arrayBuffer());
-        if (buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES) {
+        const buf = await readBoundedResponseBytes(resp, MAX_DRAGGED_IMAGE_BYTES, controller);
+        if (buf && buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES) {
           decoded = { type: contentType, bytes: new Uint8Array(buf) };
         }
       }
@@ -2476,6 +2556,40 @@ async function fetchImagePayloadForAttach(entry, imageInfo = {}) {
   };
 }
 
+function openContextLinkInNewWindow(entry, linkURL) {
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
+  if (!decision.allowed) return false;
+  if (typeof onOpenLinkInNewWindow === "function") {
+    try {
+      void Promise.resolve(onOpenLinkInNewWindow(entry, linkURL)).catch(error => {
+        appendDesktopLog(`[desktop] open link in new window handler failed: ${error?.message || error}`);
+      });
+      return true;
+    } catch (error) {
+      appendDesktopLog(`[desktop] open link in new window handler threw: ${error?.message || error}`);
+    }
+  }
+  if (typeof BrowserWindow === "function") {
+    const popup = new BrowserWindow({
+      width: 1120,
+      height: 760,
+      show: true,
+      autoHideMenuBar: true,
+      webPreferences: GUEST_WEB_PREFERENCES,
+    });
+    popup.webContents?.setWindowOpenHandler?.(({ url }) => {
+      if (isAllowedNavigationUrl(url)) return { action: "allow" };
+      return { action: "deny" };
+    });
+    void popup.loadURL(linkURL).catch(error => {
+      appendDesktopLog(`[desktop] new browser window navigation failed: ${error?.message || error}`);
+    });
+    return true;
+  }
+  return openContextLinkInNewTab(entry, linkURL);
+}
+
 function openContextLinkInNewTab(entry, linkURL) {
   if (!entry || views.get(entry.key) !== entry) return false;
   const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
@@ -2509,9 +2623,7 @@ function attachViewEvents(entry) {
       openContextLinkInNewTab(ownerEntry, linkURL);
     },
     onOpenInNewWindow: (ownerEntry, linkURL) => {
-      const decision = assessNavigationTarget(linkURL, ownerEntry.conversationId, ownerEntry, { manualNavigation: true });
-      if (!decision.allowed) return;
-      emit(ownerEntry, "open-link-in-new-window", { requestedUrl: linkURL });
+      openContextLinkInNewWindow(ownerEntry, linkURL);
     },
     onOpenExternal: (ownerEntry, linkURL) => {
       const decision = assessNavigationTarget(linkURL, ownerEntry.conversationId, ownerEntry, { manualNavigation: true });
@@ -2550,6 +2662,7 @@ function attachViewEvents(entry) {
       entry.downloadBurstCount = 0;
       entry.downloadBurstOrigin = "";
       if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
+      if (entry.savedComments instanceof Map) entry.savedComments.clear();
       if (entry.designOverlay?.changesets instanceof Map) {
         entry.designOverlay.changesets.clear();
         entry.designOverlay.activeSelector = null;
@@ -2692,10 +2805,16 @@ function attachViewEvents(entry) {
     emit(entry, "updated");
   });
   webContents.on("did-finish-load", () => {
+    const currentUrl = webContents.getURL?.() || "";
+    const finishedGen = entry.navigationGeneration;
     entry.pageLoaded = true;
-    entry.loadError = null;
-    entry.unresponsive = false;
-    entry.crashed = null;
+    // W10DW3-04: Do not wipe a fresh loadError when Chromium's internal error page
+    // finishes loading for the same failed navigation generation.
+    if (!currentUrl.startsWith("chrome-error://") && entry.lastFailedNavigationGeneration !== finishedGen) {
+      entry.loadError = null;
+      entry.unresponsive = false;
+      entry.crashed = null;
+    }
   });
   webContents.on("did-navigate", (_event, url) => {
     dismissGuestPermissions(entry);
@@ -2705,6 +2824,17 @@ function attachViewEvents(entry) {
     entry.loadError = null;
     entry.unresponsive = false;
     entry.crashed = null;
+    // W10DW3-08: Clear document-scoped saved comments & overlay sessions on main-frame
+    // cross-document navigation so site A annotations can never leak onto site B.
+    if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
+    if (entry.savedComments instanceof Map && entry.savedComments.size > 0) {
+      entry.savedComments.clear();
+      syncGuestCommentMarkers(entry);
+    }
+    if (entry.designOverlay?.changesets instanceof Map) {
+      entry.designOverlay.changesets.clear();
+      entry.designOverlay.activeSelector = null;
+    }
     const decision = assessNavigationTarget(url, entry.conversationId, entry);
     if (!decision.allowed) {
       try { webContents.stop(); } catch { /* renderer may already be gone */ }
@@ -2745,10 +2875,13 @@ function attachViewEvents(entry) {
   });
   webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
+    const failedGen = entry.navigationGeneration;
+    if (entry.loadError && Number(entry.loadError.navigationGeneration) > failedGen) return;
     const loadError = {
       ...classifyLoadError(errorCode, errorDescription, validatedURL),
-      navigationGeneration: entry.navigationGeneration,
+      navigationGeneration: failedGen,
     };
+    entry.lastFailedNavigationGeneration = failedGen;
     entry.loadError = loadError;
     appendDesktopLog(`[desktop] embedded browser failed to load ${validatedURL || "unknown URL"} (${loadError.category}/${loadError.errorCode}): ${errorDescription}`);
     emit(entry, "error", {
@@ -2778,16 +2911,23 @@ function attachViewEvents(entry) {
     const reason = details?.reason || "unknown";
     appendDesktopLog(`[desktop] embedded browser renderer exited: ${reason}`);
     if (reason === "clean-exit") return;
+    const crashGen = entry.navigationGeneration;
+    entry.lastFailedNavigationGeneration = crashGen;
     entry.crashed = {
       reason,
       exitCode: Number.isFinite(Number(details?.exitCode)) ? Number(details.exitCode) : null,
       url: webContents.getURL() || entry.url || "",
-      navigationGeneration: entry.navigationGeneration,
+      navigationGeneration: crashGen,
       timestamp: Date.now(),
     };
     entry.unresponsive = false;
-    emit(entry, "render-process-gone", {
+    // W10DW3-04: Emit type="error" (keeping full compatibility with existing
+    // BrowserPanel.tsx crash banner) while carrying structured `crashed` +
+    // `errorKind: "render-process-gone"` + `navigationGeneration` for Wave 3 UI.
+    emit(entry, "error", {
+      errorKind: "render-process-gone",
       crashed: entry.crashed,
+      navigationGeneration: crashGen,
       error: "页面进程已退出，请刷新后重试。",
     });
   });
@@ -2815,7 +2955,7 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
   const entry = {
     id, key: viewKey(windowInstanceId, id), windowInstanceId, window: mainWindow,
     conversationId, view, url, title: "新标签页", faviconUrl: "", visitSource: "other",
-    consoleLogs: [], networkLogs: [], navigationVersion: 0, navigationGeneration: 0, documentVersion: 0, documentGrants: new Map(),
+    consoleLogs: [], networkLogs: [], navigationVersion: 0, navigationGeneration: 0, lastFailedNavigationGeneration: -1, documentVersion: 0, documentGrants: new Map(),
     fileChoosers: new Map(), webMcpGeneration: 0, webMcpRegistrations: new Map(),
     permissionRequests: new Set(), permissionPrompt: null, agentControls: new Map(), activeBrowserRequests: new Map(), manualNavigation: false, allowedDownload: null,
     blobDownload: null, browserDebugger: null,
@@ -4227,6 +4367,9 @@ async function captureOverlayPreview(entry, rect, viewport) {
 async function commentOverlay(payload = {}) {
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, destroyed: true };
+  }
   const action = String(payload.action || "").trim().toLowerCase();
 
   if (action === "list") {
@@ -4237,6 +4380,7 @@ async function commentOverlay(payload = {}) {
   }
 
   if (action === "open" || action === "prepare") {
+    const startGen = entry.navigationGeneration;
     const primaryAnchor = normalizeAnchorItem(payload.primaryAnchor ?? payload.anchor, 0);
     if (!primaryAnchor) throw new Error("A primary anchor is required to open a comment overlay.");
     const additionalAnchors = Array.isArray(payload.additionalAnchors)
@@ -4249,6 +4393,9 @@ async function commentOverlay(payload = {}) {
     let preview = { previewDataUrl: payload.previewDataUrl || null, width: 0, height: 0 };
     if (payload.capturePreview !== false && !preview.previewDataUrl) {
       preview = await captureOverlayPreview(entry, primaryAnchor.rect, payload.viewport);
+    }
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
     }
     const record = {
       sessionId,
@@ -4335,7 +4482,11 @@ async function commentOverlay(payload = {}) {
   }
 
   if (action === "capture-preview") {
+    const startGen = entry.navigationGeneration;
     const preview = await captureOverlayPreview(entry, payload.rect || sessionRecord.primaryAnchor?.rect, payload.viewport);
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
+    }
     sessionRecord.previewDataUrl = preview.previewDataUrl;
     sessionRecord.previewWidth = preview.width;
     sessionRecord.previewHeight = preview.height;
@@ -4362,7 +4513,9 @@ async function commentOverlay(payload = {}) {
       updatedAt: sessionRecord.updatedAt,
       submitDirectly,
     };
-    contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    }
     entry.commentOverlaySessions.delete(sessionId);
     if (submitDirectly) {
       emit(entry, "comment-overlay-direct-submit", { comment });
@@ -4376,7 +4529,9 @@ async function commentOverlay(payload = {}) {
   }
 
   if (action === "close" || action === "cancel") {
-    contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    }
     entry.commentOverlaySessions.delete(sessionId);
     emit(entry, "comment-overlay-closed", { sessionId });
     return { closed: true, sessionId };
@@ -4388,6 +4543,9 @@ async function commentOverlay(payload = {}) {
 async function designOverlay(payload = {}) {
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, destroyed: true };
+  }
   const action = String(payload.action || "").trim().toLowerCase();
 
   if (action === "list" || action === "get-state" || action === "export-css") {
@@ -4397,17 +4555,23 @@ async function designOverlay(payload = {}) {
   if (action === "set-enabled") {
     const enabled = Boolean(payload.enabled);
     entry.designOverlay.enabled = enabled;
-    contents.send("minicode:browserAnnotation:command", {
-      type: "set-state",
-      mode: enabled ? "design" : "idle",
-    });
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", {
+        type: "set-state",
+        mode: enabled ? "design" : "idle",
+      });
+    }
     const state = serializeDesignOverlayState(entry);
     emit(entry, "design-overlay-changed", { designOverlay: state });
     return state;
   }
 
   if (action === "select" || action === "inspect") {
+    const startGen = entry.navigationGeneration;
     const inspected = await runPageCommand({ ...payload, action: "design-inspect" });
+    if (contents.isDestroyed?.() || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, designOverlay: serializeDesignOverlayState(entry) };
+    }
     if (inspected?.found) {
       entry.designOverlay.activeSelector = inspected.selector;
     }
@@ -4418,7 +4582,11 @@ async function designOverlay(payload = {}) {
   }
 
   if (action === "upsert" || action === "apply") {
+    const startGen = entry.navigationGeneration;
     const result = await runPageCommand({ ...payload, action: "design-apply" });
+    if (contents.isDestroyed?.() || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, designOverlay: serializeDesignOverlayState(entry) };
+    }
     const state = serializeDesignOverlayState(entry);
     emit(entry, "design-overlay-changed", { designOverlay: state });
     return {
@@ -4453,25 +4621,56 @@ async function designOverlay(payload = {}) {
 async function recover(payload = {}) {
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
-  if (contents.isDestroyed?.()) {
+  if (!contents || contents.isDestroyed?.()) {
     return { ok: false, reason: "destroyed" };
   }
-  const targetUrl = typeof payload.url === "string" && payload.url.trim()
-    ? payload.url.trim()
-    : (entry.loadError?.validatedURL || entry.crashed?.url || contents.getURL() || entry.url || "");
+  const expectedGen = payload.navigationGeneration !== undefined
+    ? Number(payload.navigationGeneration)
+    : null;
+  if (expectedGen !== null && Number.isFinite(expectedGen) && expectedGen !== entry.navigationGeneration) {
+    return { ok: false, reason: "stale_generation", navigationGeneration: entry.navigationGeneration };
+  }
+  const explicitUrl = typeof payload.url === "string" && payload.url.trim() ? payload.url.trim() : "";
+  const failedUrl = entry.loadError?.validatedURL || entry.crashed?.url || "";
+  const currentUrl = contents.getURL?.() || "";
+  const targetUrl = explicitUrl || failedUrl || currentUrl || entry.url || "";
+  const beforeGen = entry.navigationGeneration;
   entry.loadError = null;
   entry.unresponsive = false;
   entry.crashed = null;
+  entry.lastFailedNavigationGeneration = -1;
   entry.manualNavigation = true;
-  if (targetUrl && targetUrl !== "about:blank" && (!contents.getURL() || contents.getURL() === "about:blank" || payload.url)) {
+  // W10DW3-04: When retrying a failed navigation or crashed URL that differs from
+  // the currently displayed page (or when sitting on about:blank / chrome-error://),
+  // load the actual failed URL instead of blindly reloading the previous page.
+  const mustLoadUrl = Boolean(
+    targetUrl
+    && targetUrl !== "about:blank"
+    && (
+      explicitUrl
+      || (failedUrl && failedUrl !== currentUrl)
+      || !currentUrl
+      || currentUrl === "about:blank"
+      || currentUrl.startsWith("chrome-error://")
+    ),
+  );
+  if (mustLoadUrl) {
     const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry, { manualNavigation: true });
     if (!decision.allowed) throw new Error(decision.reason || "Blocked unsafe recovery URL.");
     await contents.loadURL(targetUrl);
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry) {
+      return { ok: false, reason: "destroyed" };
+    }
+    // If a newer navigation superseded this recovery while loadURL was in flight,
+    // do not emit a stale "recovered" event.
+    if (entry.navigationGeneration > beforeGen + 1) {
+      return { ok: false, reason: "superseded", navigationGeneration: entry.navigationGeneration };
+    }
   } else {
     contents.reload();
   }
-  emit(entry, "recovered", { navigationGeneration: entry.navigationGeneration });
-  return { ok: true, target: targetState(entry) };
+  emit(entry, "recovered", { navigationGeneration: entry.navigationGeneration, recoveredUrl: targetUrl });
+  return { ok: true, recoveredUrl: targetUrl, target: targetState(entry) };
 }
 
 function sanitizeDesignCssValue(value) {
@@ -4859,6 +5058,7 @@ function disposeAll() {
     clearTimeout(downloadBroadcastTimer);
     downloadBroadcastTimer = null;
   }
+  downloadFileExistsCache.clear();
   flushSitePolicyMeta();
   clearAllDraggedImages();
   clearBrowserOwnerPermissions();
@@ -4894,6 +5094,9 @@ module.exports = {
   designOverlay,
   recover,
   classifyLoadError,
+  fetchImagePayloadForAttach,
+  openContextLinkInNewWindow,
+  refreshDownloadFileExistsAsync,
   listDownloads,
   getActiveDownloadIds,
   runDownloadAction,

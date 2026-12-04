@@ -19,7 +19,7 @@ function wrapMenuItems(items, clicks = []) {
   return items;
 }
 
-function applicationMenuHarness(locale = "en-US", platform = "win32") {
+function applicationMenuHarness(locale = "en-US", platform = "win32", extraContext = {}) {
   const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   const start = source.indexOf("const applicationMenuStates = new WeakMap();");
   const end = source.indexOf("// Startup failure window", start);
@@ -68,6 +68,7 @@ function applicationMenuHarness(locale = "en-US", platform = "win32") {
     shell: { openExternal: (url) => { links.push(url); } },
     updater: { isAvailable: () => updaterAvailable, check: () => { updateChecks++; }, download: () => { updateDownloads++; },
       getStatus: () => ({ ...updaterStatus }) },
+    ...extraContext,
   });
   moduleValue.exports.buildApplicationMenu(owner);
   return {
@@ -694,7 +695,7 @@ test("W10DW2-02: minicode:menu:setState IPC accepts optional terminalFocused/edi
   );
 });
 
-test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Trace controller, and Help menu items", async (t) => {
+test("W11DESK-09 & W10DW3-03: custom 380x360 About dialog with preload IPC, macOS App Menu binding, incremental Task Manager IPC, and non-racy 6-state Trace controller", async (t) => {
   const os = require("node:os");
   const { EventEmitter } = require("node:events");
   const {
@@ -706,27 +707,70 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
     createTraceRecordingController,
     traceMenuDescriptorForState,
   } = require("./about-window");
+  const ABOUT_COPY_IPC_CHANNEL = "minicode:about:copyBuildInfo";
+  const ABOUT_CLOSE_IPC_CHANNEL = "minicode:about:close";
+  const TASK_MANAGER_METRICS_CHANNEL = "minicode:taskManager:metrics";
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-help-tools-"));
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-  // 1) Custom 380x360 About dialog with strict sandbox, theme updates, and copyable build info
+  // 0) Verify about-preload.js executes cleanly in sandboxed VM and exposes only minicodeAboutBridge
+  const preloadListeners = new Map();
+  const preloadInvokes = [];
+  let exposedBridge = null;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "about-preload.js"), "utf8"), {
+    require: name => {
+      assert.equal(name, "electron");
+      return {
+        contextBridge: { exposeInMainWorld: (key, api) => { assert.equal(key, "minicodeAboutBridge"); exposedBridge = api; } },
+        ipcRenderer: {
+          invoke: (ch, ...args) => { preloadInvokes.push({ ch, args }); return Promise.resolve({ ok: true }); },
+          on: (ch, fn) => preloadListeners.set(ch, fn),
+          removeListener: (ch) => preloadListeners.delete(ch),
+        },
+      };
+    },
+  });
+  assert.equal(typeof exposedBridge.copyBuildInfo, "function");
+  assert.equal(typeof exposedBridge.close, "function");
+  assert.equal(typeof exposedBridge.onTaskMetrics, "function");
+  await exposedBridge.copyBuildInfo();
+  await exposedBridge.close();
+  assert.deepEqual(preloadInvokes.map(i => i.ch), [ABOUT_COPY_IPC_CHANNEL, ABOUT_CLOSE_IPC_CHANNEL]);
+  const receivedMetrics = [];
+  const offMetrics = exposedBridge.onTaskMetrics(snap => receivedMetrics.push(snap));
+  preloadListeners.get(TASK_MANAGER_METRICS_CHANNEL)({}, { processes: [{ pid: 1 }] });
+  assert.equal(receivedMetrics.length, 1);
+  offMetrics();
+  assert.equal(preloadListeners.has(TASK_MANAGER_METRICS_CHANNEL), false);
+
+  // 1) Custom 380x360 About dialog with strict sandbox, about-preload.js, sender-checked IPC, and theme updates
   const createdWindows = [];
   const copied = [];
+  const ipcHandlers = new Map();
+  const fakeIpcMain = {
+    handle: (ch, fn) => ipcHandlers.set(ch, fn),
+    removeHandler: (ch) => ipcHandlers.delete(ch),
+  };
   class FakeBrowserWindow extends EventEmitter {
     constructor(opts) {
       super();
       this.opts = opts;
       this.destroyed = false;
+      this.closedCalls = 0;
       this.loadedUrls = [];
+      this.sentMessages = [];
       this.webContents = Object.assign(new EventEmitter(), {
+        id: createdWindows.length + 500,
         setWindowOpenHandler(fn) { this.openHandler = fn; },
+        send: (ch, payload) => { this.sentMessages.push({ ch, payload }); },
       });
       createdWindows.push(this);
     }
     isDestroyed() { return this.destroyed; }
     setMenuBarVisibility() {}
     focus() { this.focused = true; }
+    close() { this.closedCalls++; this.destroy(); }
     async loadURL(url) { this.loadedUrls.push(url); }
     destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
   }
@@ -743,6 +787,7 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
   };
   const about = createAboutWindowController({
     BrowserWindow: FakeBrowserWindow,
+    ipcMain: fakeIpcMain,
     app: fakeApp,
     clipboard: { writeText: (text) => copied.push(text) },
     nativeTheme: fakeTheme,
@@ -755,19 +800,42 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
   assert.equal(aboutWin.opts.height, ABOUT_WINDOW_HEIGHT);
   assert.equal(aboutWin.opts.webPreferences.sandbox, true);
   assert.equal(aboutWin.opts.webPreferences.nodeIntegration, false);
+  assert.match(aboutWin.opts.webPreferences.preload, /about-preload\.js$/);
   const decodedHtml = decodeURIComponent(aboutWin.loadedUrls[0].replace("data:text/html;charset=utf-8,", ""));
   assert.match(decodedHtml, /版本 0\.2\.4 • 发布于/);
   assert.match(decodedHtml, /Content-Security-Policy/);
+  assert.equal(decodedHtml.includes("navigator.clipboard"), false, "About dialog must NOT rely on broken navigator.clipboard in data: URL");
+  assert.match(decodedHtml, /window\.minicodeAboutBridge/);
+  assert.match(decodedHtml, /bridge\.copyBuildInfo\(\)/);
+  assert.match(decodedHtml, /bridge\.close\(\)/);
+
+  // IPC copy rejects foreign sender and succeeds for About window sender
+  assert.throws(
+    () => ipcHandlers.get(ABOUT_COPY_IPC_CHANNEL)({ sender: { id: 99999 } }),
+    { code: "ERR_UNTRUSTED_IPC_SENDER" },
+  );
+  const ipcCopyRes = ipcHandlers.get(ABOUT_COPY_IPC_CHANNEL)({ sender: aboutWin.webContents });
+  assert.equal(ipcCopyRes, true);
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /MiniCode 0\.2\.4/);
+
   fakeTheme.shouldUseDarkColors = true;
   fakeTheme.emit("updated");
   assert.equal(aboutWin.loadedUrls.length, 2, "nativeTheme update must re-render About dialog theme");
-  const buildInfo = about.copyBuildInfo();
-  assert.match(buildInfo, /MiniCode 0\.2\.4/);
-  assert.deepEqual(copied, [buildInfo]);
+
+  // IPC close closes the About dialog cleanly
+  assert.throws(
+    () => ipcHandlers.get(ABOUT_CLOSE_IPC_CHANNEL)({ sender: { id: 99999 } }),
+    { code: "ERR_UNTRUSTED_IPC_SENDER" },
+  );
+  const ipcCloseRes = ipcHandlers.get(ABOUT_CLOSE_IPC_CHANNEL)({ sender: aboutWin.webContents });
+  assert.equal(ipcCloseRes, true);
+  assert.equal(aboutWin.isDestroyed(), true);
   about.dispose();
   assert.equal(fakeTheme.listenerCount("updated"), 0);
+  assert.equal(ipcHandlers.size, 0);
 
-  // 2) Task Manager aggregates Electron app.getAppMetrics() + sidecar PID
+  // 2) Task Manager loads HTML once and pushes incremental updates via minicode:taskManager:metrics IPC
   const tm = createTaskManagerWindowController({
     BrowserWindow: FakeBrowserWindow,
     app: fakeApp,
@@ -776,12 +844,19 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
     getSidecarProcessInfo: () => ({ pid: 4242, name: "MiniCode Backend Sidecar" }),
   });
   t.after(() => tm.dispose());
-  const snap = tm.getMetricsSnapshot();
-  assert.equal(snap.processes.length, 2);
-  assert.equal(snap.processes[0].memoryMB, 100);
-  assert.equal(snap.processes[1].pid, 4242);
+  const tmWin = tm.open();
+  assert.match(tmWin.opts.webPreferences.preload, /about-preload\.js$/);
+  assert.equal(tmWin.loadedUrls.length, 1);
+  tm.pushMetricsUpdate();
+  tm.pushMetricsUpdate();
+  assert.equal(tmWin.loadedUrls.length, 1, "Task Manager refresh must NOT reload data: URL via loadURL()");
+  const metricPushes = tmWin.sentMessages.filter(m => m.ch === TASK_MANAGER_METRICS_CHANNEL);
+  assert.equal(metricPushes.length, 2);
+  assert.equal(metricPushes[0].payload.processes.length, 2);
+  assert.equal(metricPushes[0].payload.processes[0].memoryMB, 100);
+  assert.equal(metricPushes[0].payload.processes[1].pid, 4242);
 
-  // 3) 6-state Trace Recording controller broadcasts trace-recording-state-changed and handles startup trace
+  // 3) 6-state Trace Recording controller pauses at awaitingDetails and completes via finalizeExport()/3rd toggle
   const seenStates = [];
   const broadcasts = [];
   const revealed = [];
@@ -808,10 +883,21 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
   }
   await trace.toggle(); // idle -> awaitingStart -> recording
   assert.equal(trace.getState().state, "recording");
-  await trace.toggle(); // recording -> saving -> awaitingDetails -> uploading -> idle
+  await trace.toggle(); // recording -> saving -> awaitingDetails (MUST pause here!)
+  assert.equal(trace.getState().state, "awaitingDetails", "stopRecording must pause at awaitingDetails instead of racing synchronously to idle");
+  assert.equal(revealed.length, 0);
+  await trace.toggle(); // awaitingDetails -> uploading -> idle
   assert.equal(trace.getState().state, "idle");
   assert.deepEqual(seenStates, ["awaitingStart", "recording", "saving", "awaitingDetails", "uploading", "idle"]);
   assert.ok(broadcasts.every(b => b.ch === "minicode:trace:stateChanged"));
+  assert.equal(revealed.length, 1);
+
+  // Cancel path from awaitingDetails -> idle without revealing
+  await trace.startRecording();
+  await trace.stopRecording();
+  assert.equal(trace.getState().state, "awaitingDetails");
+  await trace.finalizeExport({ cancel: true });
+  assert.equal(trace.getState().state, "idle");
   assert.equal(revealed.length, 1);
 
   const scheduled = trace.restartAndRecordStartup();
@@ -820,9 +906,10 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
   assert.ok(fakeApp.relaunchCalls[0].args.includes("--record-startup-trace"));
   assert.equal(await trace.maybeStartPendingStartupTrace([]), true);
   assert.equal(trace.getState().startupTraceActive, true);
-  await trace.stopRecording({ reveal: false });
+  await trace.stopRecording({ autoFinalize: true, reveal: false });
+  assert.equal(trace.getState().state, "idle");
 
-  // 4) Help menu includes Task Manager, Send Feedback, 6-state Trace item, and Restart & Record Startup
+  // 4) Help menu on win32 + expanded macOS App Menu bound to custom About dialog
   const h = applicationMenuHarness("en-US", "win32");
   const help = submenu(h, "help");
   assert.ok(help.find(item => item.id === "minicode-help-task-manager"));
@@ -831,4 +918,15 @@ test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Tra
   assert.ok(help.find(item => item.id === "minicode-help-restart-record-startup"));
   help.find(item => item.id === "minicode-help-send-feedback").click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:send-feedback");
+
+  const macAboutOpened = [];
+  const hMac = applicationMenuHarness("en-US", "darwin", {
+    aboutWindow: { open: () => macAboutOpened.push("opened") },
+  });
+  const appMenu = submenu(hMac, "app");
+  assert.ok(Array.isArray(appMenu), "macOS must use expanded custom App Menu instead of opaque role: appMenu");
+  const macAboutItem = appMenu.find(item => item.id === "minicode-app-about");
+  assert.ok(macAboutItem, "macOS App Menu must include minicode-app-about");
+  macAboutItem.click();
+  assert.deepEqual(macAboutOpened, ["opened"]);
 });

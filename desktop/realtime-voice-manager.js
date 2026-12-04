@@ -12,6 +12,312 @@ const CONTROL_ACTION_ALIASES = Object.freeze({
   endCall: "stop",
 });
 
+const VOICE_CONTROL_CHANNEL = "minicode:realtimeVoice:control";
+
+function resolveBackendWsUrl({ wsBaseUrl = "", apiBaseUrl = "" } = {}) {
+  const raw = String(wsBaseUrl || "").trim() || String(apiBaseUrl || "").trim();
+  if (!raw) return "";
+  const parsed = new URL(raw);
+  if (parsed.protocol === "http:") parsed.protocol = "ws:";
+  else if (parsed.protocol === "https:") parsed.protocol = "wss:";
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return "";
+  if (!parsed.pathname || parsed.pathname === "/") {
+    parsed.pathname = "/ws";
+  } else if (!parsed.pathname.endsWith("/ws")) {
+    parsed.pathname = `${parsed.pathname.replace(/\/+$/, "")}/ws`;
+  }
+  return parsed.href;
+}
+
+function buildBackendWsSubprotocols(runtimeToken = "") {
+  const token = String(runtimeToken || "").trim();
+  if (!token) return ["minicode"];
+  const encoded = Buffer.from(token, "utf8").toString("base64url");
+  return ["minicode", `minicode-token.${encoded}`];
+}
+
+/**
+ * Send a real `thread/realtime/stop` command over the backend's authenticated `/ws`
+ * endpoint (`backend/ws/handlers/realtime.py`). Never calls a nonexistent HTTP route
+ * and never silently swallows protocol or transport errors.
+ */
+function stopBackendRealtimeViaWebSocket({
+  wsBaseUrl = "",
+  apiBaseUrl = "",
+  runtimeToken = "",
+  threadId = "",
+  timeoutMs = 4_000,
+  WebSocketImpl = globalThis.WebSocket,
+  logger = () => {},
+} = {}) {
+  if (!threadId || typeof threadId !== "string") {
+    return Promise.reject(new Error("threadId is required to stop a backend realtime session."));
+  }
+  const wsUrl = resolveBackendWsUrl({ wsBaseUrl, apiBaseUrl });
+  if (!wsUrl) {
+    return Promise.reject(new Error("Backend WebSocket URL is unavailable for realtime session cleanup."));
+  }
+  if (typeof WebSocketImpl !== "function") {
+    return Promise.reject(new Error("WebSocket client implementation is unavailable in main process."));
+  }
+  const commandId = crypto.randomUUID();
+  const protocols = buildBackendWsSubprotocols(runtimeToken);
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let ws = null;
+    const finish = (error, result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (ws) {
+        try {
+          if (typeof ws.removeEventListener === "function") {
+            ws.removeEventListener("open", onOpen);
+            ws.removeEventListener("message", onMessage);
+            ws.removeEventListener("error", onError);
+            ws.removeEventListener("close", onClose);
+          } else if (typeof ws.off === "function") {
+            ws.off("open", onOpen);
+            ws.off("message", onMessage);
+            ws.off("error", onError);
+            ws.off("close", onClose);
+          } else if (typeof ws.removeListener === "function") {
+            ws.removeListener("open", onOpen);
+            ws.removeListener("message", onMessage);
+            ws.removeListener("error", onError);
+            ws.removeListener("close", onClose);
+          }
+          if (ws.readyState === 0 || ws.readyState === 1) {
+            ws.close(1000, "realtime-stop-done");
+          }
+        } catch { /* ignore close cleanup errors */ }
+      }
+      if (error) {
+        logger(`[voice] backend thread/realtime/stop failed for ${threadId}: ${error.message}`);
+        reject(error);
+      } else {
+        resolve(result);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error(`Timed out after ${timeoutMs}ms waiting for backend thread/realtime/stop receipt.`));
+    }, timeoutMs);
+    timer.unref?.();
+
+    const onOpen = () => {
+      try {
+        ws.send(JSON.stringify({
+          type: "thread/realtime/stop",
+          threadId,
+          conversation_id: threadId,
+          client_command_id: commandId,
+        }));
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+
+    const onMessage = (event) => {
+      let msg;
+      try {
+        const raw = typeof event === "string" ? event : (event?.data ?? "");
+        msg = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8"));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+      const isCommandResult = msg.type === "command.result" || msg.type === "command_result";
+      if (!isCommandResult) return;
+      const data = msg.data && typeof msg.data === "object" ? msg.data : msg;
+      if (data.command !== "thread/realtime/stop") return;
+      const resultConvId = data.data?.conversation_id ?? data.conversation_id;
+      if (resultConvId && resultConvId !== threadId) return;
+      if (data.level === "error") {
+        finish(new Error(String(data.message || "Backend rejected thread/realtime/stop.")));
+      } else {
+        finish(null, { ok: true, threadId, message: String(data.message || "") });
+      }
+    };
+
+    const onError = (event) => {
+      const reason = event?.message || event?.error?.message || "WebSocket transport error";
+      finish(new Error(`Backend WS realtime stop failed: ${reason}`));
+    };
+
+    const onClose = (event) => {
+      if (!settled) {
+        const code = typeof event === "number" ? event : Number(event?.code);
+        finish(new Error(`Backend WS closed before thread/realtime/stop receipt (code ${Number.isFinite(code) ? code : "unknown"}).`));
+      }
+    };
+
+    try {
+      ws = new WebSocketImpl(wsUrl, protocols);
+      if (typeof ws.addEventListener === "function") {
+        ws.addEventListener("open", onOpen);
+        ws.addEventListener("message", onMessage);
+        ws.addEventListener("error", onError);
+        ws.addEventListener("close", onClose);
+      } else if (typeof ws.on === "function") {
+        ws.on("open", onOpen);
+        ws.on("message", onMessage);
+        ws.on("error", onError);
+        ws.on("close", onClose);
+      } else {
+        finish(new Error("Unsupported WebSocket event interface."));
+      }
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/**
+ * Stop an orphaned backend realtime session using the Batch B5d-2 authenticated
+ * `POST /api/realtime/stop` HTTP contract first (strictly checking `response.ok`
+ * and passing `{ conversationId, threadId, sessionId, reason }`), automatically
+ * falling back to the real `/ws` `thread/realtime/stop` command when the backend
+ * returns 404/405 (pre-B5d-2 or older remote host). Never silently swallows
+ * 4xx/5xx or transport errors.
+ */
+async function stopBackendRealtimeSession({
+  apiBaseUrl = "",
+  wsBaseUrl = "",
+  runtimeToken = "",
+  threadId = "",
+  sessionId = "",
+  reason = "cleanup",
+  timeoutMs = 4_000,
+  fetchImpl = globalThis.fetch,
+  WebSocketImpl = globalThis.WebSocket,
+  logger = () => {},
+} = {}) {
+  if (!threadId || typeof threadId !== "string") {
+    throw new Error("threadId is required to stop a backend realtime session.");
+  }
+  const normalizedApiBase = String(apiBaseUrl || "").trim().replace(/\/+$/, "");
+  const normalizedToken = String(runtimeToken || "").trim();
+  const payload = {
+    conversationId: threadId,
+    threadId,
+    sessionId: typeof sessionId === "string" ? sessionId : "",
+    reason: typeof reason === "string" && reason.trim() ? reason.trim() : "cleanup",
+  };
+
+  let httpStatus = null;
+  let httpFallbackReason = null;
+
+  if (normalizedApiBase && typeof fetchImpl === "function") {
+    const headers = { "Content-Type": "application/json" };
+    if (normalizedToken) {
+      headers.Authorization = `Bearer ${normalizedToken}`;
+      headers["X-MiniCode-Token"] = normalizedToken;
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    timer?.unref?.();
+    let response = null;
+    try {
+      response = await fetchImpl(`${normalizedApiBase}/api/realtime/stop`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } catch (error) {
+      httpFallbackReason = `POST /api/realtime/stop transport error: ${error?.message || error}`;
+      logger(`[voice] ${httpFallbackReason}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (response) {
+      httpStatus = Number(response.status);
+      if (response.ok) {
+        let body = null;
+        try {
+          if (typeof response.json === "function") body = await response.json();
+        } catch {
+          body = null;
+        }
+        const stopped = body && typeof body.stopped === "boolean" ? body.stopped : true;
+        const resolvedThreadId = typeof body?.threadId === "string" && body.threadId ? body.threadId : threadId;
+        logger(`[voice] POST /api/realtime/stop succeeded (status=${httpStatus}, stopped=${stopped}, threadId=${resolvedThreadId})`);
+        return {
+          ok: true,
+          transport: "http",
+          status: httpStatus,
+          stopped,
+          threadId: resolvedThreadId,
+        };
+      }
+      if (httpStatus === 404 || httpStatus === 405) {
+        httpFallbackReason = `POST /api/realtime/stop returned HTTP ${httpStatus}`;
+        logger(`[voice] ${httpFallbackReason} for ${threadId}; falling back to /ws thread/realtime/stop`);
+      } else {
+        let detail = "";
+        try {
+          if (typeof response.text === "function") {
+            detail = String(await response.text()).trim().slice(0, 200);
+          }
+        } catch { /* ignore body read error */ }
+        const msg = `POST /api/realtime/stop failed with HTTP ${httpStatus}${detail ? `: ${detail}` : ""}`;
+        logger(`[voice] ${msg}`);
+        const err = new Error(msg);
+        err.status = httpStatus;
+        err.stopped = false;
+        throw err;
+      }
+    }
+  }
+
+  // Fallback to authenticated `/ws` `thread/realtime/stop` when HTTP route is unavailable (404/405/transport)
+  // or only wsBaseUrl was provided.
+  const wsUrl = resolveBackendWsUrl({ wsBaseUrl, apiBaseUrl: normalizedApiBase });
+  if (wsUrl && typeof WebSocketImpl === "function") {
+    try {
+      const wsRes = await stopBackendRealtimeViaWebSocket({
+        wsBaseUrl,
+        apiBaseUrl: normalizedApiBase,
+        runtimeToken: normalizedToken,
+        threadId,
+        timeoutMs,
+        WebSocketImpl,
+        logger,
+      });
+      return {
+        ok: true,
+        transport: httpStatus ? "ws-fallback" : "ws",
+        ...(httpStatus ? { httpStatus } : {}),
+        stopped: true,
+        threadId,
+        message: wsRes.message || "",
+      };
+    } catch (wsError) {
+      const combined = httpFallbackReason
+        ? `${httpFallbackReason}; WS fallback failed: ${wsError?.message || wsError}`
+        : (wsError?.message || String(wsError));
+      const err = new Error(combined);
+      if (httpStatus) err.status = httpStatus;
+      err.stopped = false;
+      throw err;
+    }
+  }
+
+  const finalMessage = httpFallbackReason || "No backend HTTP or WebSocket transport available for realtime stop.";
+  logger(`[voice] ${finalMessage}`);
+  return {
+    ok: false,
+    transport: "none",
+    status: httpStatus ?? 0,
+    stopped: false,
+    threadId,
+    error: finalMessage,
+  };
+}
+
 // Media belongs to one renderer. The backend only receives this original
 // claim, never authority to reassign another window's media or thread owner.
 class RealtimeVoiceManager {
@@ -317,7 +623,10 @@ class RealtimeVoiceManager {
     }
     const reason = typeof command === "object" && command?.reason ? String(command.reason) : "user-command";
     try {
-      claim.record.window.webContents.send("minicode:realtimeVoice:request", {
+      // W10DW3-01: Dispatch one-way voice control frames on a dedicated channel
+      // (`minicode:realtimeVoice:control`) so they never collide with the
+      // bidirectional `minicode:realtimeVoice:request` RPC stream.
+      claim.record.window.webContents.send(VOICE_CONTROL_CHANNEL, {
         type: "control",
         action,
         claimId: claim.claimId,
@@ -344,7 +653,7 @@ class RealtimeVoiceManager {
     if (!claim || !claim.record || claim.record.window?.isDestroyed?.()) return false;
     claim.mutedByDictation = Boolean(muted);
     try {
-      claim.record.window.webContents.send("minicode:realtimeVoice:request", {
+      claim.record.window.webContents.send(VOICE_CONTROL_CHANNEL, {
         type: "control",
         action: "set-dictation-mute",
         muted: Boolean(muted),
@@ -414,7 +723,7 @@ class RealtimeVoiceManager {
       affected = true;
       if (claim.record?.window && !claim.record.window.isDestroyed?.()) {
         try {
-          claim.record.window.webContents.send("minicode:realtimeVoice:request", {
+          claim.record.window.webContents.send(VOICE_CONTROL_CHANNEL, {
             type: "control",
             action: "stop",
             reason: "host-disconnected",
@@ -465,4 +774,12 @@ class RealtimeVoiceManager {
   }
 }
 
-module.exports = { RealtimeVoiceManager, CONTROL_ACTION_ALIASES };
+module.exports = {
+  RealtimeVoiceManager,
+  CONTROL_ACTION_ALIASES,
+  VOICE_CONTROL_CHANNEL,
+  resolveBackendWsUrl,
+  buildBackendWsSubprotocols,
+  stopBackendRealtimeViaWebSocket,
+  stopBackendRealtimeSession,
+};

@@ -171,24 +171,32 @@ function buildAboutHtml({
   <script>
     (function () {
       var copyBtn = document.getElementById("copy-btn");
-      var infoEl = document.getElementById("build-info");
       var okBtn = document.getElementById("ok-btn");
-      if (copyBtn && infoEl) {
+      var bridge = window.minicodeAboutBridge;
+      if (copyBtn) {
         copyBtn.addEventListener("click", function () {
-          var text = infoEl.textContent || "";
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () {
-              copyBtn.textContent = ${JSON.stringify(copiedLabel)};
-              setTimeout(function () { copyBtn.textContent = ${JSON.stringify(copyLabel)}; }, 1400);
+          if (bridge && typeof bridge.copyBuildInfo === "function") {
+            Promise.resolve(bridge.copyBuildInfo()).then(function (ok) {
+              if (ok !== false) {
+                copyBtn.textContent = ${JSON.stringify(copiedLabel)};
+                setTimeout(function () { copyBtn.textContent = ${JSON.stringify(copyLabel)}; }, 1400);
+              }
             }).catch(function () {});
           }
         });
       }
+      var closeDialog = function () {
+        if (bridge && typeof bridge.close === "function") {
+          Promise.resolve(bridge.close()).catch(function () { window.close(); });
+        } else {
+          window.close();
+        }
+      };
       if (okBtn) {
-        okBtn.addEventListener("click", function () { window.close(); });
+        okBtn.addEventListener("click", closeDialog);
       }
       window.addEventListener("keydown", function (event) {
-        if (event.key === "Escape") window.close();
+        if (event.key === "Escape") closeDialog();
       });
     })();
   </script>
@@ -200,14 +208,22 @@ function createAboutWindowController({
   BrowserWindow,
   app,
   clipboard = null,
+  ipcMain = null,
   nativeTheme = null,
   getLocale = () => "en-US",
   getParentWindow = () => null,
   iconPath = path.join(__dirname, "build", "icon.png"),
+  preloadPath = path.join(__dirname, "about-preload.js"),
   platform = process.platform,
 } = {}) {
   let aboutWin = null;
   let themeListener = null;
+  let ipcRegistered = false;
+
+  const resolveIpcMain = () => {
+    if (ipcMain) return ipcMain;
+    try { return require("electron").ipcMain || null; } catch { return null; }
+  };
 
   const currentMetadata = () => {
     const appName = typeof app?.getName === "function" ? app.getName() : "MiniCode";
@@ -215,6 +231,48 @@ function createAboutWindowController({
     const releaseDate = resolveReleaseDate({ app });
     const buildInfo = formatBuildInfo({ app, releaseDate });
     return { appName, version, releaseDate, buildInfo };
+  };
+
+  const copyBuildInfo = () => {
+    const info = currentMetadata().buildInfo;
+    if (clipboard && typeof clipboard.writeText === "function") {
+      clipboard.writeText(info);
+    }
+    return info;
+  };
+
+  const ensureIpcHandlers = () => {
+    if (ipcRegistered) return;
+    const ipc = resolveIpcMain();
+    if (!ipc || typeof ipc.handle !== "function") return;
+    ipcRegistered = true;
+    const assertAboutSender = (event) => {
+      if (!aboutWin || aboutWin.isDestroyed?.() || !event?.sender || event.sender !== aboutWin.webContents) {
+        const error = new Error("Untrusted About dialog IPC sender.");
+        error.code = "ERR_UNTRUSTED_IPC_SENDER";
+        throw error;
+      }
+    };
+    ipc.handle("minicode:about:copyBuildInfo", (event) => {
+      assertAboutSender(event);
+      copyBuildInfo();
+      return true;
+    });
+    ipc.handle("minicode:about:close", (event) => {
+      assertAboutSender(event);
+      if (aboutWin && !aboutWin.isDestroyed?.()) aboutWin.close?.();
+      return true;
+    });
+  };
+
+  const removeIpcHandlers = () => {
+    if (!ipcRegistered) return;
+    ipcRegistered = false;
+    const ipc = resolveIpcMain();
+    if (ipc && typeof ipc.removeHandler === "function") {
+      try { ipc.removeHandler("minicode:about:copyBuildInfo"); } catch { /* ignore */ }
+      try { ipc.removeHandler("minicode:about:close"); } catch { /* ignore */ }
+    }
   };
 
   const renderInto = (win) => {
@@ -235,6 +293,7 @@ function createAboutWindowController({
       aboutWin.focus?.();
       return aboutWin;
     }
+    ensureIpcHandlers();
     const parent = getParentWindow?.();
     const hasParent = Boolean(parent && !parent.isDestroyed?.());
     const locale = getLocale();
@@ -253,6 +312,7 @@ function createAboutWindowController({
       backgroundColor: nativeTheme?.shouldUseDarkColors ? "#16181d" : "#ffffff",
       autoHideMenuBar: true,
       webPreferences: {
+        preload: preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -275,17 +335,10 @@ function createAboutWindowController({
       }
       themeListener = null;
       if (aboutWin === win) aboutWin = null;
+      removeIpcHandlers();
     });
     renderInto(win);
     return win;
-  };
-
-  const copyBuildInfo = () => {
-    const info = currentMetadata().buildInfo;
-    if (clipboard && typeof clipboard.writeText === "function") {
-      clipboard.writeText(info);
-    }
-    return info;
   };
 
   const dispose = () => {
@@ -297,6 +350,7 @@ function createAboutWindowController({
       aboutWin.destroy?.();
     }
     aboutWin = null;
+    removeIpcHandlers();
   };
 
   return {
@@ -315,6 +369,7 @@ function createTaskManagerWindowController({
   getLocale = () => "en-US",
   getParentWindow = () => null,
   getSidecarProcessInfo = () => null,
+  preloadPath = path.join(__dirname, "about-preload.js"),
 } = {}) {
   let taskWin = null;
   let refreshTimer = null;
@@ -358,7 +413,7 @@ function createTaskManagerWindowController({
     const fg = dark ? "#f3f4f6" : "#111827";
     const border = dark ? "#2f3542" : "#e5e7eb";
     const headBg = dark ? "#1f232b" : "#f9fafb";
-    const rows = snapshot.processes.map(proc => `<tr>
+    const rows = snapshot.processes.map(proc => `<tr data-pid="${escapeHtml(proc.pid)}">
       <td>${escapeHtml(proc.name)}</td>
       <td>${escapeHtml(proc.type)}</td>
       <td class="num">${escapeHtml(proc.pid)}</td>
@@ -390,23 +445,70 @@ function createTaskManagerWindowController({
         <th class="num">${escapeHtml(zh ? "内存" : "Memory")}</th>
       </tr>
     </thead>
-    <tbody>${rows}</tbody>
+    <tbody id="metrics-body">${rows}</tbody>
   </table>
-  <script>window.addEventListener("keydown", function (e) { if (e.key === "Escape") window.close(); });</script>
+  <script>
+    (function () {
+      var tbody = document.getElementById("metrics-body");
+      function renderRows(snapshot) {
+        if (!tbody || !snapshot || !Array.isArray(snapshot.processes)) return;
+        var existingByPid = new Map();
+        for (var i = 0; i < tbody.children.length; i++) {
+          var tr = tbody.children[i];
+          existingByPid.set(tr.getAttribute("data-pid"), tr);
+        }
+        var seen = new Set();
+        snapshot.processes.forEach(function (proc) {
+          var key = String(proc.pid);
+          seen.add(key);
+          var row = existingByPid.get(key);
+          if (!row) {
+            row = document.createElement("tr");
+            row.setAttribute("data-pid", key);
+            for (var c = 0; c < 5; c++) {
+              var td = document.createElement("td");
+              if (c >= 2) td.className = "num";
+              row.appendChild(td);
+            }
+            tbody.appendChild(row);
+          }
+          var cells = row.children;
+          var vals = [
+            String(proc.name || ""),
+            String(proc.type || ""),
+            String(proc.pid || 0),
+            Number(proc.cpuPercent || 0).toFixed(1) + "%",
+            Number(proc.memoryMB || 0).toFixed(1) + " MB"
+          ];
+          for (var j = 0; j < 5; j++) {
+            if (cells[j].textContent !== vals[j]) cells[j].textContent = vals[j];
+          }
+        });
+        existingByPid.forEach(function (row, key) {
+          if (!seen.has(key) && row.parentNode === tbody) tbody.removeChild(row);
+        });
+      }
+      if (window.minicodeAboutBridge && typeof window.minicodeAboutBridge.onTaskMetrics === "function") {
+        window.minicodeAboutBridge.onTaskMetrics(renderRows);
+      }
+      window.addEventListener("keydown", function (e) { if (e.key === "Escape") window.close(); });
+    })();
+  </script>
 </body>
 </html>`;
   };
 
-  const refresh = () => {
+  const pushMetricsUpdate = () => {
     if (!taskWin || taskWin.isDestroyed?.()) return;
-    const html = renderHtml(getMetricsSnapshot());
-    void taskWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    // W10DW3-03: Push incremental metrics over IPC instead of reloading the entire
+    // data:text/html document every 2s (preserves scroll position & text selection).
+    taskWin.webContents?.send?.("minicode:taskManager:metrics", getMetricsSnapshot());
   };
 
   const open = () => {
     if (taskWin && !taskWin.isDestroyed?.()) {
       taskWin.focus?.();
-      refresh();
+      pushMetricsUpdate();
       return taskWin;
     }
     const parent = getParentWindow?.();
@@ -423,6 +525,7 @@ function createTaskManagerWindowController({
       backgroundColor: nativeTheme?.shouldUseDarkColors ? "#16181d" : "#ffffff",
       autoHideMenuBar: true,
       webPreferences: {
+        preload: preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -439,8 +542,9 @@ function createTaskManagerWindowController({
       if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
       if (taskWin === win) taskWin = null;
     });
-    refresh();
-    refreshTimer = setInterval(refresh, 2_000);
+    const html = renderHtml(getMetricsSnapshot());
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    refreshTimer = setInterval(pushMetricsUpdate, 2_000);
     refreshTimer.unref?.();
     return win;
   };
@@ -451,7 +555,7 @@ function createTaskManagerWindowController({
     taskWin = null;
   };
 
-  return { open, getWindow: () => taskWin, getMetricsSnapshot, dispose };
+  return { open, getWindow: () => taskWin, getMetricsSnapshot, pushMetricsUpdate, dispose };
 }
 
 function traceMenuDescriptorForState(state, locale = "en-US") {
@@ -477,6 +581,7 @@ function createTraceRecordingController({
   contentTracing = null,
   app = null,
   shell = null,
+  exportTrace = null,
   getMainWindows = () => [],
   onStateChanged = () => {},
   logger = () => {},
@@ -541,7 +646,30 @@ function createTraceRecordingController({
     }
   };
 
-  const stopRecording = async ({ reveal = true } = {}) => {
+  const finalizeExport = async ({ reveal = true, cancel = false } = {}) => {
+    if (state !== "awaitingDetails") return getSnapshot();
+    if (cancel) {
+      return setState("idle", { lastError: null });
+    }
+    const targetPath = lastTracePath;
+    setState("uploading", { lastTracePath: targetPath, lastError: null });
+    try {
+      if (typeof exportTrace === "function" && targetPath) {
+        await exportTrace(targetPath);
+      }
+      if (reveal && targetPath && shell && typeof shell.showItemInFolder === "function") {
+        try { shell.showItemInFolder(targetPath); } catch { /* ignore */ }
+      }
+      logger(`[trace] finalized performance trace export at ${targetPath || "(unknown)"}`);
+      return setState("idle", { lastTracePath: targetPath, lastError: null });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || "unknown");
+      logger(`[trace] failed to finalize trace export: ${message}`);
+      return setState("idle", { lastTracePath: targetPath, lastError: message });
+    }
+  };
+
+  const stopRecording = async ({ autoFinalize = false, reveal = true } = {}) => {
     if (state !== "recording") return getSnapshot();
     if (!contentTracing || typeof contentTracing.stopRecording !== "function") {
       return setState("idle", { lastError: "Electron contentTracing is unavailable." });
@@ -556,13 +684,15 @@ function createTraceRecordingController({
       const savedPath = await contentTracing.stopRecording(targetPath);
       const finalPath = typeof savedPath === "string" && savedPath ? savedPath : targetPath;
       startupTraceActive = false;
-      setState("awaitingDetails", { lastTracePath: finalPath, startedAt: null });
-      setState("uploading", { lastTracePath: finalPath });
-      if (reveal && shell && typeof shell.showItemInFolder === "function") {
-        try { shell.showItemInFolder(finalPath); } catch { /* ignore */ }
+      // W10DW3-03: Pause cleanly at `awaitingDetails` so user/UI can confirm export
+      // (or cancel) via `finalizeExport()` / `toggle()` rather than tearing through
+      // `awaitingDetails -> uploading -> idle` synchronously in one microtask.
+      setState("awaitingDetails", { lastTracePath: finalPath, startedAt: null, lastError: null });
+      logger(`[trace] saved performance trace to ${finalPath}; awaiting export confirmation`);
+      if (autoFinalize) {
+        return finalizeExport({ reveal });
       }
-      logger(`[trace] saved performance trace to ${finalPath}`);
-      return setState("idle", { lastTracePath: finalPath, lastError: null });
+      return getSnapshot();
     } catch (error) {
       startupTraceActive = false;
       const message = error instanceof Error ? error.message : String(error || "unknown");
@@ -573,13 +703,8 @@ function createTraceRecordingController({
 
   const toggle = async () => {
     if (state === "idle") return startRecording({ startup: false });
-    if (state === "recording") return stopRecording({ reveal: true });
-    if (state === "awaitingDetails") {
-      if (lastTracePath && shell && typeof shell.showItemInFolder === "function") {
-        try { shell.showItemInFolder(lastTracePath); } catch { /* ignore */ }
-      }
-      return setState("idle");
-    }
+    if (state === "recording") return stopRecording({ autoFinalize: false });
+    if (state === "awaitingDetails") return finalizeExport({ reveal: true });
     return getSnapshot();
   };
 
@@ -630,6 +755,7 @@ function createTraceRecordingController({
     getMenuItemDescriptor: (locale) => traceMenuDescriptorForState(state, locale),
     startRecording,
     stopRecording,
+    finalizeExport,
     toggle,
     restartAndRecordStartup,
     consumePendingStartupTrace,

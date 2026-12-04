@@ -381,6 +381,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:quickChat:toggle", "minicode:quickChat:getHotkeyState", "minicode:quickChat:setHotkey",
   "minicode:help:openAbout", "minicode:help:openTaskManager", "minicode:help:getTaskMetrics",
   "minicode:help:traceToggle", "minicode:help:traceGetState", "minicode:help:restartRecordStartup",
+  "minicode:about:copyBuildInfo", "minicode:about:close",
   "minicode:preferences:get", "minicode:preferences:getTargets", "minicode:preferences:set", "minicode:openPreferredPath", "minicode:saveFile",
   "minicode:preferences:getDockIconPreviews",
   "minicode:preferences:initializeSidebarWidth",

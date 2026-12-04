@@ -68,7 +68,7 @@ test("side mouse button navigation suppresses mousedown/auxclick and emits exact
   }
 });
 
-test("DTX-07: SPA password submission captures trusted Enter and submit-button clicks with deduplication", () => {
+test("DTX-07 & W10DW3-07: SPA password submission captures trusted Enter and genuine submit buttons while excluding type=button, type=reset, and show-password toggles", () => {
   const listeners = new Map();
   const sent = [];
   class Input {
@@ -83,11 +83,20 @@ test("DTX-07: SPA password submission captures trusted Enter and submit-button c
   class Form { querySelectorAll() { return []; } }
   const userInput = new Input("email", "spa@example.test", "username");
   const passInput = new Input("password", "spa-secret-123");
-  const submitBtn = {
+  const makeButton = (props) => ({
     tagName: "BUTTON",
-    type: "button",
+    type: "submit",
+    attrs: {},
+    textContent: "Sign in",
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+    hasAttribute(name) { return name in this.attrs; },
     closest(sel) { return sel.includes("button") ? this : null; },
-  };
+    ...props,
+  });
+  const submitBtn = makeButton({ type: "submit", attrs: { type: "submit" }, textContent: "Sign in" });
+  const plainBtn = makeButton({ type: "button", attrs: { type: "button" }, textContent: "Next" });
+  const resetBtn = makeButton({ type: "reset", attrs: { type: "reset" }, textContent: "Clear" });
+  const eyeToggleBtn = makeButton({ type: "", attrs: { "aria-label": "Show password", "aria-pressed": "false" }, textContent: "" });
   const fakeDoc = {
     addEventListener: (name, cb) => listeners.set(name, cb),
     querySelectorAll: () => [userInput, passInput],
@@ -112,6 +121,12 @@ test("DTX-07: SPA password submission captures trusted Enter and submit-button c
   listeners.get("keydown")({ isTrusted: false, key: "Enter", target: passInput });
   assert.equal(sent.length, 0);
 
+  // W10DW3-07: Non-submit buttons (type="button", type="reset", eye/show-password toggle) must NOT trigger password save
+  listeners.get("click")({ isTrusted: true, button: 0, target: plainBtn });
+  listeners.get("click")({ isTrusted: true, button: 0, target: resetBtn });
+  listeners.get("click")({ isTrusted: true, button: 0, target: eyeToggleBtn });
+  assert.equal(sent.length, 0, "type=button, type=reset, and password visibility toggle must not capture password");
+
   // Trusted Enter captures SPA credentials
   listeners.get("keydown")({ isTrusted: true, key: "Enter", target: passInput });
   assert.equal(sent.length, 1);
@@ -119,11 +134,11 @@ test("DTX-07: SPA password submission captures trusted Enter and submit-button c
   assert.equal(sent[0].payload.username, "spa@example.test");
   assert.equal(sent[0].payload.password, "spa-secret-123");
 
-  // Immediate duplicate button click for identical credentials is deduplicated
+  // Immediate duplicate submit-button click for identical credentials is deduplicated
   listeners.get("click")({ isTrusted: true, button: 0, target: submitBtn });
   assert.equal(sent.length, 1);
 
-  // Updated password + trusted button click emits again
+  // Updated password + trusted submit-button click emits again
   passInput.value = "spa-secret-456";
   listeners.get("input")({ isTrusted: true, target: passInput });
   listeners.get("click")({ isTrusted: true, button: 0, target: submitBtn });

@@ -69,39 +69,113 @@ function commitSyncSnapshot(nextVisits, nextRevision) {
   dirty = false;
 }
 
-async function commitAsyncSnapshot(nextVisits, nextRevision) {
+function schedulePersistSoon() {
   clearPersistTimer();
-  const bounded = nextVisits.length > MAX_HISTORY_VISITS ? nextVisits.slice(0, MAX_HISTORY_VISITS) : nextVisits;
-  const payload = serializeVisits(bounded);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void flush().catch(() => {});
+  }, 0);
+  persistTimer.unref?.();
+}
+
+async function commitAsyncMutation(applyMutation) {
+  clearPersistTimer();
   const targetFile = historyFile;
   const opGen = generation;
   const opState = currentState;
-  if (!targetFile) {
-    visits = bounded;
-    rebuildIndex();
-    writeRevision = nextRevision;
-    dirty = false;
-    return true;
-  }
+
   const writeOp = async () => {
+    if (opGen !== generation) return false;
+    if (!targetFile) {
+      const rawNext = applyMutation(visits);
+      visits = rawNext.length > MAX_HISTORY_VISITS ? rawNext.slice(0, MAX_HISTORY_VISITS) : rawNext;
+      rebuildIndex();
+      writeRevision++;
+      dirty = false;
+      return true;
+    }
+
     const dir = path.dirname(targetFile);
-    const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${nextRevision}.tmp`);
-    try {
-      await fs.promises.writeFile(tempFile, payload, "utf8");
-      await fs.promises.rename(tempFile, targetFile);
-      if (opGen === generation) {
+    // W10DW3-05: Compute mutation dynamically inside the serialized writeChain against
+    // the latest authoritative `visits` and re-merge if concurrent recordVisit()/mutations
+    // arrive during async writeFile or rename. Never overwrite newer visits, never clear
+    // `dirty` while newer mutations remain unpersisted, and preserve `visits` on disk error.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (opGen !== generation) return false;
+      const baseRevision = writeRevision;
+      const rawNext = applyMutation(visits);
+      const bounded = rawNext.length > MAX_HISTORY_VISITS ? rawNext.slice(0, MAX_HISTORY_VISITS) : rawNext;
+      const targetRevision = baseRevision + 1;
+      const payload = serializeVisits(bounded);
+      const uniqueSuffix = crypto.randomBytes(4).toString("hex");
+      const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${targetRevision}.${uniqueSuffix}.tmp`);
+      try {
+        await fs.promises.writeFile(tempFile, payload, "utf8");
+        if (opGen !== generation) {
+          await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+          return false;
+        }
+        if (writeRevision !== baseRevision) {
+          await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+          continue;
+        }
+        await fs.promises.rename(tempFile, targetFile);
+        if (opGen !== generation) return false;
+        if (writeRevision !== baseRevision) {
+          const mergedRaw = applyMutation(visits);
+          const mergedBounded = mergedRaw.length > MAX_HISTORY_VISITS ? mergedRaw.slice(0, MAX_HISTORY_VISITS) : mergedRaw;
+          visits = mergedBounded;
+          rebuildIndex();
+          writeRevision++;
+          opState.committedRevision = Math.max(opState.committedRevision, targetRevision);
+          opState.lastSyncedPayload = payload;
+          dirty = true;
+          const mergedRevision = writeRevision;
+          const mergedPayload = serializeVisits(visits);
+          const syncSuffix = crypto.randomBytes(4).toString("hex");
+          const syncTemp = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${mergedRevision}.${syncSuffix}.tmp`);
+          try {
+            await fs.promises.writeFile(syncTemp, mergedPayload, "utf8");
+            if (opGen === generation) {
+              await fs.promises.rename(syncTemp, targetFile);
+              opState.committedRevision = Math.max(opState.committedRevision, mergedRevision);
+              opState.lastSyncedPayload = mergedPayload;
+              if (mergedRevision === writeRevision) {
+                dirty = false;
+              } else {
+                dirty = true;
+                schedulePersistSoon();
+              }
+            } else {
+              await fs.promises.rm(syncTemp, { force: true }).catch(() => {});
+            }
+          } catch {
+            await fs.promises.rm(syncTemp, { force: true }).catch(() => {});
+            schedulePersistSoon();
+          }
+          return true;
+        }
+
         visits = bounded;
         rebuildIndex();
-        writeRevision = Math.max(writeRevision, nextRevision);
-        opState.committedRevision = Math.max(opState.committedRevision, nextRevision);
+        writeRevision = targetRevision;
+        opState.committedRevision = Math.max(opState.committedRevision, targetRevision);
         opState.lastSyncedPayload = payload;
         dirty = false;
+        return true;
+      } catch (error) {
+        await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+        throw error;
       }
-      return true;
-    } catch (error) {
-      await fs.promises.rm(tempFile, { force: true }).catch(() => {});
-      throw error;
     }
+
+    const mergedRaw = applyMutation(visits);
+    visits = mergedRaw.length > MAX_HISTORY_VISITS ? mergedRaw.slice(0, MAX_HISTORY_VISITS) : mergedRaw;
+    rebuildIndex();
+    writeRevision++;
+    dirty = true;
+    schedulePersistSoon();
+    return true;
   };
   const opPromise = writeChain.then(writeOp, writeOp);
   writeChain = opPromise.catch(() => {});
@@ -143,7 +217,7 @@ async function flush() {
   const payload = serializeVisits(visits);
   const writeOp = async () => {
     if (opGen !== generation || revision <= opState.committedRevision || !parentExists(targetFile)) return;
-    const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${revision}.tmp`);
+    const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${revision}.${crypto.randomBytes(4).toString("hex")}.tmp`);
     try {
       await fs.promises.writeFile(tempFile, payload, "utf8");
       if (opGen !== generation || revision <= opState.committedRevision || !parentExists(targetFile)) {
@@ -262,10 +336,24 @@ function remove(ids) {
 }
 
 async function removeAsync(ids) {
-  const selectedDays = new Set(visits.filter((visit) => ids.includes(visit.id))
-    .map((visit) => `${visit.url}\0${new Date(visit.visitTime).toDateString()}`));
-  const nextVisits = visits.filter((visit) => !selectedDays.has(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`));
-  return commitAsyncSnapshot(nextVisits, writeRevision + 1);
+  const idSet = new Set(Array.isArray(ids) ? ids : []);
+  const initialSelectedDays = new Set(
+    visits
+      .filter((visit) => idSet.has(visit.id))
+      .map((visit) => `${visit.url}\0${new Date(visit.visitTime).toDateString()}`),
+  );
+  return commitAsyncMutation((currentVisits) => {
+    const selectedDays = new Set(initialSelectedDays);
+    for (const visit of currentVisits) {
+      if (idSet.has(visit.id)) {
+        selectedDays.add(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`);
+      }
+    }
+    if (selectedDays.size === 0 && idSet.size === 0) return currentVisits;
+    return currentVisits.filter(
+      (visit) => !idSet.has(visit.id) && !selectedDays.has(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`),
+    );
+  });
 }
 
 function clear(options = {}) {
@@ -279,10 +367,15 @@ function clear(options = {}) {
 
 async function clearAsync(options = {}) {
   const since = options && typeof options === "object" ? Number(options.since) : NaN;
-  const nextVisits = Number.isFinite(since) && since > 0
-    ? visits.filter((visit) => Number(visit.visitTime) < since)
-    : [];
-  return commitAsyncSnapshot(nextVisits, writeRevision + 1);
+  const hasSince = Number.isFinite(since) && since > 0;
+  const targetIds = new Set(
+    visits
+      .filter((visit) => !hasSince || Number(visit.visitTime) >= since)
+      .map((visit) => visit.id),
+  );
+  return commitAsyncMutation((currentVisits) =>
+    currentVisits.filter((visit) => !targetIds.has(visit.id)),
+  );
 }
 
 function importVisits(entries, { originBrowser = "" } = {}) {

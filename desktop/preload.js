@@ -147,6 +147,11 @@ const runtimeConfig = {
         ipcRenderer.on("minicode:realtimeVoice:request", listener);
         return () => ipcRenderer.removeListener("minicode:realtimeVoice:request", listener);
       },
+      onControl: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:realtimeVoice:control", listener);
+        return () => ipcRenderer.removeListener("minicode:realtimeVoice:control", listener);
+      },
       onControlState: callback => {
         const listener = (_event, value) => callback(value);
         ipcRenderer.on("minicode:realtimeVoice:controlState", listener);

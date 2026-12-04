@@ -503,7 +503,9 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:quickChat:setHotkey", withMainSender("minicode:quickChat:setHotkey", async (_event, hotkey) => {
     const normalized = hotkey === null || hotkey === undefined ? null : String(hotkey).trim();
     ctx.desktopPreferences.setPreferences({ miniQuickChatHotkey: normalized });
-    const state = ctx.miniQuickChat.registerGlobalHotkey(normalized);
+    const state = typeof ctx.miniQuickChat.registerGlobalHotkeyAsync === "function"
+      ? await ctx.miniQuickChat.registerGlobalHotkeyAsync(normalized)
+      : ctx.miniQuickChat.registerGlobalHotkey(normalized);
     const snapshot = await preferencesSnapshot();
     for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
     return state;
@@ -978,7 +980,12 @@ function registerIpcHandlers() {
     if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
     if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
     if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
-      ctx.miniQuickChat?.registerGlobalHotkey?.(ctx.desktopPreferences.getPreferences().miniQuickChatHotkey);
+      const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
+      if (typeof ctx.miniQuickChat?.registerGlobalHotkeyAsync === "function") {
+        void ctx.miniQuickChat.registerGlobalHotkeyAsync(nextHotkey).catch(() => {});
+      } else {
+        ctx.miniQuickChat?.registerGlobalHotkey?.(nextHotkey);
+      }
     }
     const snapshot = await preferencesSnapshot();
     for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);

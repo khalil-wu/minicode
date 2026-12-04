@@ -270,3 +270,106 @@ test("PERF-13: browser-history caps visits at MAX_HISTORY_VISITS (5000) and supp
   assert.equal(browserHistory.search({ text: "", source: "all" }).length, 0);
   assert.equal(JSON.parse(fs.readFileSync(filePath, "utf8")).length, 0);
 });
+
+test("W10DW3-05: browser-history concurrent removeAsync/clearAsync/recordVisit loses zero new visits and resurrects zero deletions", async (t) => {
+  const vm = require("node:vm");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-hist-race-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, "history.json");
+
+  let pauseNextWriteFile = false;
+  let releaseWriteFile = null;
+  let writeFileEnteredResolve = null;
+  let writeFileEntered = Promise.resolve();
+  let pauseNextRename = false;
+  let releaseRename = null;
+  let renameEnteredResolve = null;
+  let renameEntered = Promise.resolve();
+
+  const hookedFs = Object.create(fs);
+  Object.defineProperty(hookedFs, "promises", {
+    value: {
+      ...fs.promises,
+      async writeFile(...args) {
+        if (pauseNextWriteFile) {
+          pauseNextWriteFile = false;
+          const gate = new Promise(resolve => { releaseWriteFile = resolve; });
+          writeFileEnteredResolve?.();
+          await gate;
+        }
+        return fs.promises.writeFile(...args);
+      },
+      async rename(...args) {
+        if (pauseNextRename) {
+          pauseNextRename = false;
+          const gate = new Promise(resolve => { releaseRename = resolve; });
+          renameEnteredResolve?.();
+          await gate;
+        }
+        return fs.promises.rename(...args);
+      },
+    },
+  });
+
+  const histFilename = require.resolve("./browser-history");
+  const box = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(histFilename, "utf8"), {
+    module: box,
+    exports: box.exports,
+    __dirname: path.dirname(histFilename),
+    __filename: histFilename,
+    process,
+    console,
+    Buffer,
+    URL,
+    setTimeout,
+    clearTimeout,
+    require: (name) => (name === "node:fs" ? hookedFs : name === "./utils" ? require("./utils") : require(name)),
+  }, { filename: histFilename });
+  const history = box.exports;
+  t.after(() => { try { history.flushSync(); } catch {} });
+
+  history.init(filePath);
+  const id1 = history.recordVisit("https://one.example/page", "One", "user");
+  const id2 = history.recordVisit("https://two.example/page", "Two", "user");
+  const idKeep = history.recordVisit("https://keep.example/page", "Keep", "user");
+  history.flushSync();
+
+  // 1) Pause first removeAsync([id1]) inside writeFile, concurrently recordVisit + removeAsync([id2])
+  writeFileEntered = new Promise(resolve => { writeFileEnteredResolve = resolve; });
+  pauseNextWriteFile = true;
+  const pRemove1 = history.removeAsync([id1]);
+  await writeFileEntered;
+
+  const idDuring = history.recordVisit("https://during-write.example/page", "During Write", "user");
+  const pRemove2 = history.removeAsync([id2]);
+  releaseWriteFile();
+  await Promise.all([pRemove1, pRemove2]);
+
+  const memIds1 = new Set(history.search({ text: "", source: "all" }).map(v => v.id));
+  const diskIds1 = new Set(JSON.parse(fs.readFileSync(filePath, "utf8")).map(v => v.id));
+  for (const [label, set] of [["memory", memIds1], ["disk", diskIds1]]) {
+    assert.equal(set.has(id1), false, `${label} must not resurrect id1`);
+    assert.equal(set.has(id2), false, `${label} must not resurrect id2`);
+    assert.equal(set.has(idKeep), true, `${label} must keep untouched visit`);
+    assert.equal(set.has(idDuring), true, `${label} must not lose concurrent recordVisit`);
+  }
+
+  // 2) Pause clearAsync() inside rename, concurrently recordVisit("https://after-clear.example")
+  renameEntered = new Promise(resolve => { renameEnteredResolve = resolve; });
+  pauseNextRename = true;
+  const pClear = history.clearAsync();
+  await renameEntered;
+
+  const idAfterClear = history.recordVisit("https://after-clear.example/page", "After Clear", "user");
+  releaseRename();
+  await pClear;
+
+  const memIds2 = new Set(history.search({ text: "", source: "all" }).map(v => v.id));
+  const diskIds2 = new Set(JSON.parse(fs.readFileSync(filePath, "utf8")).map(v => v.id));
+  for (const [label, set] of [["memory", memIds2], ["disk", diskIds2]]) {
+    assert.equal(set.has(idKeep), false, `${label} must clear pre-clear visit`);
+    assert.equal(set.has(idDuring), false, `${label} must clear pre-clear visit`);
+    assert.equal(set.has(idAfterClear), true, `${label} must preserve visit recorded concurrently during clearAsync rename`);
+  }
+});

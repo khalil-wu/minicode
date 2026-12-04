@@ -39,7 +39,7 @@ const backendSidecar = require("./backend-sidecar");
 const cdpBridge = require("./cdp-bridge");
 const embeddedBrowserManager = require("./embedded-browser-manager");
 const embeddedBrowserBridge = require("./embedded-browser-bridge");
-const { RealtimeVoiceManager } = require("./realtime-voice-manager");
+const { RealtimeVoiceManager, stopBackendRealtimeSession, stopBackendRealtimeViaWebSocket } = require("./realtime-voice-manager");
 const ptyManager = require("./pty-manager");
 const windowManager = require("./window-manager");
 const { releaseEditorWindow, closeWindowsAfterDraftCommit } = require("./window-lifecycle");
@@ -614,21 +614,33 @@ const realtimeVoiceManager = new RealtimeVoiceManager({
   getRemoteDesktop,
   getPreferences: () => (typeof desktopPreferences !== "undefined" ? desktopPreferences.getPreferences() : {}),
   logger: appendDesktopLog,
-  stopBackendVoiceSession: async ({ threadId, record }) => {
+  stopBackendVoiceSession: async ({ threadId, claimId, reason, record }) => {
     const runtime = record?.remoteHostId
       ? record.runtime
       : (typeof getBackendRuntimeConfig === "function" ? getBackendRuntimeConfig() : null);
-    if (!runtime?.apiBaseUrl || !threadId) return;
-    const url = new URL("/api/realtime/stop", runtime.apiBaseUrl);
-    await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(runtime.runtimeToken ? { "X-MiniCode-Token": runtime.runtimeToken } : {}),
-      },
-      body: JSON.stringify({ conversation_id: threadId, thread_id: threadId }),
-      signal: AbortSignal.timeout(3_000),
-    }).catch(() => {});
+    if (!runtime || !threadId) return;
+    // W10DW3-02: Call authenticated POST /api/realtime/stop (strict response.ok
+    // verification + `{ conversationId, threadId, sessionId, reason }`) with automatic
+    // fallback to the real `/ws` `thread/realtime/stop` command on 404/405.
+    if (typeof stopBackendRealtimeSession === "function") {
+      await stopBackendRealtimeSession({
+        apiBaseUrl: runtime.apiBaseUrl,
+        wsBaseUrl: runtime.wsBaseUrl,
+        runtimeToken: runtime.runtimeToken,
+        threadId,
+        sessionId: claimId || "",
+        reason: reason || "cleanup",
+        logger: appendDesktopLog,
+      });
+    } else if (typeof stopBackendRealtimeViaWebSocket === "function") {
+      await stopBackendRealtimeViaWebSocket({
+        wsBaseUrl: runtime.wsBaseUrl,
+        apiBaseUrl: runtime.apiBaseUrl,
+        runtimeToken: runtime.runtimeToken,
+        threadId,
+        logger: appendDesktopLog,
+      });
+    }
   },
 });
 
@@ -1006,8 +1018,40 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   });
   const sidebarAccelerator = state?.editorFocused ? "Ctrl+B" : "Ctrl+Shift+S";
   const editorWorkspace = state?.bottomPanelToggleEnabled === true;
+  const openAboutAction = () => {
+    if (typeof aboutWindow !== "undefined" && typeof aboutWindow?.open === "function") {
+      aboutWindow.open();
+    } else {
+      app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion() });
+      app.showAboutPanel();
+    }
+  };
   const template = [
-    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+    ...(process.platform === "darwin" ? [{
+      id: "minicode-menu-app",
+      label: app.getName(),
+      submenu: [
+        {
+          id: "minicode-app-about",
+          label: label("关于 " + app.getName(), "About " + app.getName()),
+          click: openAboutAction,
+        },
+        { type: "separator" },
+        {
+          label: label("设置…", "Settings…"),
+          accelerator: "Command+,",
+          click: () => send("minicode:menu:settings"),
+        },
+        { type: "separator" },
+        { role: "services" },
+        { type: "separator" },
+        { role: "hide" },
+        { role: "hideOthers" },
+        { role: "unhide" },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    }] : []),
     {
       id: "minicode-menu-file",
       label: label("文件", "File"),
@@ -1237,14 +1281,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         ...updater.isAvailable() ? updateMenuItems(label) : [],
         {
           label: label("关于 " + app.getName(), "About " + app.getName()),
-          click: () => {
-            if (typeof aboutWindow !== "undefined" && typeof aboutWindow?.open === "function") {
-              aboutWindow.open();
-            } else {
-              app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion() });
-              app.showAboutPanel();
-            }
-          },
+          click: openAboutAction,
         },
       ],
     },
@@ -1508,6 +1545,7 @@ const aboutWindow = createAboutWindowController({
   BrowserWindow,
   app,
   clipboard,
+  ipcMain,
   nativeTheme,
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
   getParentWindow: windowManager.getFocusedMainWindow,
@@ -1620,6 +1658,27 @@ embeddedBrowserManager.init({
   browserHistory,
   browserPersonalData,
   onDeepLink: (url, win) => dispatchDeepLink(url, win),
+  onOpenLinkInNewWindow: (_ownerEntry, linkURL) => {
+    const popup = new BrowserWindow({
+      width: 1120,
+      height: 760,
+      show: true,
+      autoHideMenuBar: true,
+      webPreferences: {
+        contextIsolation: true,
+        preload: path.join(__dirname, "browser-password-preload.js"),
+        nodeIntegration: false,
+        sandbox: true,
+        partition: "persist:minicode-browser",
+      },
+    });
+    popup.webContents.setWindowOpenHandler(({ url }) => (
+      embeddedBrowserManager.isAllowedNavigationUrl(url) ? { action: "allow" } : { action: "deny" }
+    ));
+    void popup.loadURL(linkURL).catch(error => {
+      appendDesktopLog(`[desktop] open link in new window navigation failed: ${error?.message || error}`);
+    });
+  },
   onMenuStateChanged: (window) => {
     if (window === windowManager.getFocusedMainWindow()) buildApplicationMenu(window);
   },
@@ -2088,7 +2147,8 @@ app.whenReady().then(async () => {
       onStatusChanged: () => buildApplicationMenu(),
     });
     const startupTraceStarted = await traceController.maybeStartPendingStartupTrace(process.argv);
-    miniQuickChat.registerGlobalHotkey(desktopPreferences.getPreferences().miniQuickChatHotkey);
+    void miniQuickChat.registerGlobalHotkeyAsync(desktopPreferences.getPreferences().miniQuickChatHotkey)
+      .catch(error => appendDesktopLog(`[mini-quick-chat] async hotkey registration failed: ${error?.message || error}`));
     [rollbackLaunched] = await Promise.all([updaterInitPromise, loginShellEnvPromise]);
   } catch (error) {
     await createStartupFailureWindow(serializeError(error, "MiniCode could not safely prepare the previous version. Current user content was preserved."));
@@ -2098,6 +2158,6 @@ app.whenReady().then(async () => {
   const startupSucceeded = await attemptAppStartup("when-ready");
   if (startupSucceeded) updater.markHealthy();
   if (traceController.getState().startupTraceActive && traceController.getState().state === "recording") {
-    void traceController.stopRecording({ reveal: true });
+    void traceController.stopRecording({ autoFinalize: true, reveal: true });
   }
 });

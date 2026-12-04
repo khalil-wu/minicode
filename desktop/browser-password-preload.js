@@ -32,20 +32,58 @@ document.addEventListener("click", event => {
       }
     }
   }
-  // SPA / fetch-based login capture: when a user clicks a submit button without firing native <form> submit.
+  // SPA / fetch-based login capture: when a user clicks an explicit submit control
+  // without firing native <form> submit. Strictly exclude non-submit buttons such as
+  // password visibility toggles (eye icons), reset/clear/cancel buttons, and type="button".
   if (typeof document.querySelectorAll === "function") {
     const target = event.target;
     if (target && typeof target === "object") {
       const buttonLike = typeof target.closest === "function"
         ? target.closest("button, input[type='submit'], [role='button']")
         : null;
-      if (buttonLike && typeof setTimeout === "function") {
+      if (buttonLike && isLikelyPasswordSubmitControl(buttonLike) && typeof setTimeout === "function") {
         const container = buttonLike.form || document;
         setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
       }
     }
   }
 }, true);
+
+const NON_SUBMIT_BUTTON_LABEL_RE = /\b(?:show|hide|toggle|reveal|eye|visibility|visible|mask|unmask|clear|reset|cancel|close|back|forgot|help)\b/i;
+
+function isLikelyPasswordSubmitControl(el) {
+  if (!el || typeof el !== "object") return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  const rawType = typeof el.getAttribute === "function"
+    ? el.getAttribute("type")
+    : el.type;
+  const type = String(rawType || "").trim().toLowerCase();
+  // Explicitly reject button/reset controls (e.g. eye-icon visibility toggles).
+  if (tag === "BUTTON" && (type === "button" || type === "reset")) return false;
+  if (tag === "INPUT" && type !== "submit") return false;
+  // Reject toggle buttons with aria-pressed / aria-expanded.
+  const ariaPressed = typeof el.getAttribute === "function" ? el.getAttribute("aria-pressed") : el.ariaPressed;
+  const ariaExpanded = typeof el.getAttribute === "function" ? el.getAttribute("aria-expanded") : el.ariaExpanded;
+  if (ariaPressed != null && ariaPressed !== "") return false;
+  if (ariaExpanded != null && ariaExpanded !== "") return false;
+  // Reject controls whose accessible label/title/name/id/class indicates show/hide/clear/etc.
+  const metaParts = [
+    typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : el.ariaLabel,
+    typeof el.getAttribute === "function" ? el.getAttribute("title") : el.title,
+    el.name,
+    el.id,
+    typeof el.className === "string" ? el.className : "",
+  ].filter(Boolean).join(" ");
+  if (metaParts && NON_SUBMIT_BUTTON_LABEL_RE.test(metaParts)) return false;
+  if (tag === "INPUT" && type === "submit") return true;
+  if (tag === "BUTTON") {
+    // HTML <button> without type attribute defaults to submit inside a form, or explicit type="submit".
+    return type === "submit" || type === "";
+  }
+  // Custom [role="button"] elements must carry explicit submit/login semantics.
+  const text = String(el.textContent || "").trim();
+  return /\b(?:sign\s*in|log\s*in|login|submit|continue|next|enter)\b|登录|提交|继续/i.test(`${text} ${metaParts}`);
+}
 
 // This runs in the sandboxed isolated preload world. No IPC function or saved
 // credential data is exposed to the page. Programmatic DOM input is excluded.

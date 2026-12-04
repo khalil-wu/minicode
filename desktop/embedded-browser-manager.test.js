@@ -1876,7 +1876,10 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
           WebContentsView: MockWebContentsView,
           app: { getPath: () => root, getLocale: () => "en-US" },
           dialog: { showMessageBox: async () => { dialogCalls++; return { response: 1 }; } },
-          Menu: { buildFromTemplate: () => ({ popup() {} }), getApplicationMenu: () => null },
+          Menu: {
+            buildFromTemplate: (tpl) => { lastContextMenuTemplate = tpl; return { popup() {} }; },
+            getApplicationMenu: () => null,
+          },
           clipboard: {
             writeImage: (img) => clipboardImages.push(img),
             writeText: (txt) => clipboardTexts.push(txt),
@@ -1951,14 +1954,16 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   createdContents.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
   assert.equal(hostSends.length, beforeCleanExit, "clean-exit must not emit crash");
   createdContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
-  assert.equal(hostSends.at(-1).payload.type, "render-process-gone");
+  assert.equal(hostSends.at(-1).payload.type, "error");
+  assert.equal(hostSends.at(-1).payload.errorKind, "render-process-gone");
   assert.equal(hostSends.at(-1).payload.crashed.reason, "oom");
 
   const recovered = await manager.recover(target);
   assert.equal(recovered.ok, true);
   assert.equal(recovered.target.crashed, undefined);
   assert.equal(recovered.target.loadError, undefined);
-  assert.ok(reloadCount >= 1);
+  assert.equal(createdContents.getURL(), "https://missing.example/");
+  await createdContents.loadURL("https://app.example/dashboard");
 
   // 2) DTX-07: passwordAutofillEnabled === false silently skips save dialog; same-origin iframe allowed when enabled
   const subFrame = {
@@ -2113,4 +2118,287 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
 
   const afterClear = await manager.designOverlay({ ...target, action: "clear" });
   assert.equal(afterClear.designOverlay.count, 0);
+});
+
+test("W10DW3-04/07/08/09: recover loadURL + generation fencing, SSRF/5MB stream cap + new window link, cross-doc comment clear + isDestroyed guards, cold-start downloadFileExists broadcast", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-dw3c-browser-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const hostSends = [];
+  const openedLinksInNewWindow = [];
+  let lastContextMenuTemplate = [];
+  const fetchCalls = [];
+  let streamChunksRead = 0;
+  let streamCancelled = false;
+  let loadedUrls = [];
+  let reloadCalls = 0;
+  let createdContents = null;
+
+  const mockSession = {
+    cookies: { get: async () => [], on() {} },
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    setDevicePermissionHandler() {},
+    on() {},
+    webRequest: { onHeadersReceived() {}, onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} },
+    async fetch(url, opts) {
+      fetchCalls.push({ url, signal: opts?.signal });
+      if (url.includes("huge-stream.png")) {
+        // Simulate an unbounded streaming response with 1MB chunks (no Content-Length header)
+        let chunkIdx = 0;
+        const oneMb = new Uint8Array(1024 * 1024);
+        return {
+          ok: true,
+          headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "image/png" : null) },
+          body: {
+            getReader() {
+              return {
+                async read() {
+                  chunkIdx++;
+                  streamChunksRead++;
+                  if (chunkIdx > 20) return { done: true, value: undefined };
+                  return { done: false, value: oneMb };
+                },
+                async cancel() {
+                  streamCancelled = true;
+                },
+              };
+            },
+          },
+          async arrayBuffer() {
+            throw new Error("arrayBuffer() must NEVER be called for streaming response");
+          },
+        };
+      }
+      const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      return {
+        ok: true,
+        headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "image/png" : String(pngBytes.length)) },
+        body: {
+          getReader() {
+            let done = false;
+            return {
+              async read() {
+                if (done) return { done: true, value: undefined };
+                done = true;
+                return { done: false, value: pngBytes };
+              },
+              async cancel() {},
+            };
+          },
+        },
+      };
+    },
+  };
+
+  class MockWebContentsView {
+    constructor() {
+      this.bounds = { x: 0, y: 0, width: 800, height: 600 };
+      const wc = Object.assign(new EventEmitter(), {
+        id: Math.floor(Math.random() * 100000) + 100,
+        session: mockSession,
+        url: "about:blank",
+        destroyed: false,
+        mainFrame: { url: "https://site-a.example/", frameToken: "m1" },
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle: () => "Site A",
+        isLoading: () => false,
+        isDestroyed() { return this.destroyed; },
+        getZoomFactor: () => 1,
+        setZoomFactor() {},
+        getBackgroundThrottling: () => false,
+        setBackgroundThrottling() {},
+        reload() { reloadCalls++; },
+        close() { this.destroyed = true; },
+        send() {},
+        async loadURL(u) { loadedUrls.push(u); this.url = u; this.mainFrame.url = u; },
+        async capturePage() {
+          return { isEmpty: () => false, getSize: () => ({ width: 200, height: 100 }), toPNG: () => Buffer.from("png") };
+        },
+        async executeJavaScript() { return { ok: true, count: 0 }; },
+      });
+      this.webContents = wc;
+      createdContents = wc;
+    }
+    getBounds() { return this.bounds; }
+    setBounds(b) { this.bounds = { ...b }; }
+    setVisible() {}
+  }
+
+  const fakeWin = {
+    isDestroyed: () => false,
+    webContents: { id: 9101, getZoomFactor: () => 1, send: (ch, payload) => hostSends.push({ ch, payload }) },
+    getContentBounds: () => ({ width: 1200, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+
+  // Pre-seed a completed download whose file does NOT exist on disk (externally deleted before startup)
+  const downloadsFile = path.join(root, "browser-downloads.json");
+  const missingArtifact = path.join(root, "deleted-externally.zip");
+  fs.writeFileSync(downloadsFile, JSON.stringify([{
+    id: "dl-cold-1",
+    filename: "deleted-externally.zip",
+    url: "https://site-a.example/deleted-externally.zip",
+    path: missingArtifact,
+    conversationId: "conv-w10",
+    windowInstanceId: "win-w10",
+    state: "completed",
+    receivedBytes: 100,
+    totalBytes: 100,
+    startedAt: Date.now() - 5000,
+  }]), "utf8");
+
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox,
+    exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename),
+    __filename: managerFilename,
+    process,
+    console,
+    URL,
+    Buffer,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: MockWebContentsView,
+          app: { getPath: () => root, getLocale: () => "en-US" },
+          dialog: { showMessageBox: async () => ({ response: 0 }) },
+          Menu: {
+            buildFromTemplate: (tpl) => { lastContextMenuTemplate = tpl; return { popup() {} }; },
+            getApplicationMenu: () => null,
+          },
+          clipboard: { writeImage() {}, writeText() {} },
+          shell: { openPath: async () => "", showItemInFolder() {}, openExternal: async () => {} },
+          session: { fromPartition: () => mockSession },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+
+  manager.init({
+    browserSettingsPath: path.join(root, "browser-settings.json"),
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    onOpenLinkInNewWindow: async (entry, url) => { openedLinksInNewWindow.push({ id: entry.id, url }); },
+    lookupHostAddresses: async (host) => {
+      if (host === "127.0.0.1" || host === "localhost") return [{ address: "127.0.0.1", family: 4 }];
+      return [{ address: "93.184.216.34", family: 4 }];
+    },
+  });
+
+  // W10DW3-09: Cold-start async refresh detects externally deleted download and pushes downloadsChanged with fileExists: false
+  const initialDownloads = manager.listDownloads();
+  assert.equal(initialDownloads.length, 1);
+  assert.equal(initialDownloads[0].fileExists, true, "optimistic cache before async stat completes");
+  await manager.refreshDownloadFileExistsAsync();
+  const afterRefresh = manager.listDownloads();
+  assert.equal(afterRefresh[0].fileExists, false, "async access must flip fileExists to false");
+  const dlBroadcast = hostSends.filter(m => m.ch === "minicode:embeddedBrowser:downloadsChanged").at(-1);
+  assert.ok(dlBroadcast, "flipping fileExists must broadcast downloadsChanged to renderer");
+  assert.equal(dlBroadcast.payload[0].fileExists, false);
+
+  const target = { id: "tab_dw3c", conversation_id: "conv-w10", window_instance_id: "win-w10" };
+  await manager.create({ ...target, url: "https://site-a.example/" });
+
+  // W10DW3-04: did-fail-load on broken.example while current URL is site-a.example -> chrome-error did-finish-load
+  // preserves loadError, stale navigationGeneration is rejected, and recover() loads broken.example (not reload site-a)
+  loadedUrls = [];
+  reloadCalls = 0;
+  createdContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://broken.example/target" });
+  createdContents.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", "https://broken.example/target", true);
+  createdContents.url = "chrome-error://chromewebdata/";
+  createdContents.emit("did-finish-load");
+  const listAfterChromeErr = manager.listTargets("conv-w10", "win-w10");
+  assert.ok(listAfterChromeErr[0].loadError, "chrome-error:// did-finish-load must NOT wipe loadError");
+  assert.equal(listAfterChromeErr[0].loadError.validatedURL, "https://broken.example/target");
+
+  // Stale navigationGeneration must be rejected
+  const staleRecover = await manager.recover({ ...target, navigationGeneration: 0 });
+  assert.equal(staleRecover.ok, false);
+  assert.equal(staleRecover.reason, "stale_generation");
+
+  // Real recover() must loadURL(failedUrl) instead of reload()
+  const okRecover = await manager.recover(target);
+  assert.equal(okRecover.ok, true);
+  assert.equal(loadedUrls.at(-1), "https://broken.example/target");
+  assert.equal(reloadCalls, 0);
+
+  // W10DW3-07: context-menu "Open link in new window" opens a real window via onOpenLinkInNewWindow;
+  // fetchImagePayloadForAttach blocks SSRF & cancels >5MB stream
+  createdContents.emit("context-menu", {}, {
+    linkURL: "https://site-b.example/docs",
+    x: 10,
+    y: 10,
+    editFlags: {},
+  });
+  const openInNewWindowItem = lastContextMenuTemplate.find(item => /new window/i.test(String(item.label || "")));
+  assert.ok(openInNewWindowItem, "context menu must include Open link in new window item");
+  openInNewWindowItem.click();
+  await new Promise(setImmediate);
+  assert.equal(openedLinksInNewWindow.length, 1);
+  assert.equal(openedLinksInNewWindow[0].id, target.id);
+  assert.equal(openedLinksInNewWindow[0].url, "https://site-b.example/docs");
+
+  const entryObj = { id: target.id, view: { webContents: createdContents }, conversationId: "conv-w10", url: "https://site-a.example/" };
+  const ssrfRes = await manager.fetchImagePayloadForAttach(entryObj, { url: "http://127.0.0.1:9999/secret.png" });
+  assert.equal(ssrfRes, null, "SSRF private-network image URL must be rejected");
+  assert.equal(fetchCalls.length, 0, "SSRF URL must be blocked BEFORE calling session.fetch");
+
+  const hugeRes = await manager.fetchImagePayloadForAttach(entryObj, { url: "https://cdn.example/huge-stream.png" });
+  assert.equal(hugeRes, null, "streaming response exceeding 5MB cap must return null");
+  assert.equal(streamCancelled, true, "stream reader must be cancelled immediately on exceeding 5MB cap");
+  assert.ok(streamChunksRead <= 6, `must stop reading right after exceeding 5MB (read ${streamChunksRead} chunks)`);
+
+  const validImg = await manager.fetchImagePayloadForAttach(entryObj, { url: "https://cdn.example/ok.png", alt: "ok" });
+  assert.ok(validImg && validImg.dataUrl.startsWith("data:image/png;base64,"));
+
+  // W10DW3-08: savedComments must clear on cross-document navigation (prevent site A -> site B leak) & guard isDestroyed()
+  const cSess = await manager.commentOverlay({
+    ...target,
+    action: "open",
+    primaryAnchor: { selector: ".secret-a", text: "Private A" },
+    capturePreview: false,
+  });
+  await manager.commentOverlay({ ...target, action: "save", sessionId: cSess.sessionId, text: "Site A private note" });
+  assert.equal((await manager.commentOverlay({ ...target, action: "list" })).comments.length, 1);
+
+  createdContents.url = "https://site-b.example/";
+  createdContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://site-b.example/" });
+  createdContents.emit("did-navigate", {}, "https://site-b.example/");
+  assert.equal((await manager.commentOverlay({ ...target, action: "list" })).comments.length, 0, "cross-document navigation must clear savedComments");
+
+  // Mid-flight destruction during async executeJavaScript must bail out cleanly without crashing
+  const origExec = createdContents.executeJavaScript;
+  createdContents.executeJavaScript = async () => {
+    createdContents.destroyed = true;
+    return { found: true, selector: ".x" };
+  };
+  const midDestroyDesign = await manager.designOverlay({ ...target, action: "select", selector: ".x" });
+  assert.equal(midDestroyDesign.ok, false);
+  assert.equal(midDestroyDesign.stale, true);
+  createdContents.executeJavaScript = origExec;
+
+  // Already-destroyed tab fails cleanly at selectEntry without invoking any WebContents method
+  await assert.rejects(
+    manager.commentOverlay({ ...target, action: "open", primaryAnchor: { selector: ".x" } }),
+    /no longer available/i,
+  );
+  await assert.rejects(
+    manager.designOverlay({ ...target, action: "select", selector: ".x" }),
+    /no longer available/i,
+  );
 });

@@ -1,5 +1,6 @@
 "use strict";
 
+const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -10,46 +11,135 @@ const WINDOW_KIND = "mini-quick-chat";
 const DEFAULT_MAC_HOTKEY = "Alt+Space";
 const DEFAULT_OTHER_HOTKEY = "Super+Alt+P";
 const MAC_FALLBACK_HOTKEYS = Object.freeze(["CommandOrControl+Shift+Space", "Alt+Shift+Space"]);
+const SUPPORTED_QUICK_CHAT_PLATFORMS = new Set(["darwin", "win32", "linux"]);
+const MAC_OPTION_MODIFIER_MASK = 524288;
+const MAC_SPACE_KEY_CODE = 49;
 
-// pu3n.Pe / Quid.nb: this gate has an actual bootstrap owner in Codex.
+// W10DW3-06: Mini Quick Chat works cross-platform (macOS/Windows/Linux) whenever
+// the desktop feature gate explicitly resolves to boolean `true`.
 function quickChatEnabled(platform, readFeatureGate) {
-  return platform === "darwin" && readFeatureGate(QUICK_CHAT_GATE) === true;
+  return SUPPORTED_QUICK_CHAT_PLATFORMS.has(platform) && readFeatureGate(QUICK_CHAT_GATE) === true;
 }
 
 function defaultQuickChatHotkey(platform = process.platform) {
   return platform === "darwin" ? DEFAULT_MAC_HOTKEY : DEFAULT_OTHER_HOTKEY;
 }
 
+function parseRaycastOptionSpaceConflict(parsed) {
+  if (!parsed || typeof parsed !== "object") return false;
+  const raw = String(parsed.raycastGlobalHotkey ?? "");
+  return /(?:Option|Alt)[+-]49\b|(?:Option|Alt)\+Space/i.test(raw);
+}
+
+function parseAlfredOptionSpaceConflict(parsed) {
+  if (!parsed || typeof parsed !== "object") return false;
+  const candidate = parsed["hotkey.default"] ?? parsed.hotkey?.default ?? null;
+  if (!candidate || typeof candidate !== "object") return false;
+  const key = Number(candidate.key);
+  const mod = Number(candidate.mod);
+  return key === MAC_SPACE_KEY_CODE && (mod & MAC_OPTION_MODIFIER_MASK) === MAC_OPTION_MODIFIER_MASK;
+}
+
+function execPlutilJsonAsync(plistPath, execFileFn = childProcess.execFile) {
+  return new Promise((resolve) => {
+    try {
+      execFileFn(
+        "plutil",
+        ["-convert", "json", "-o", "-", plistPath],
+        { encoding: "utf8", timeout: 1_500, maxBuffer: 2 * 1024 * 1024 },
+        (error, stdout) => {
+          if (error || !stdout) { resolve(null); return; }
+          try { resolve(JSON.parse(stdout)); } catch { resolve(null); }
+        },
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 /**
- * Detect common macOS launcher/system hotkey conflicts for Option+Space (Alt+Space)
- * without requiring a proprietary native helper binary.
+ * Asynchronous non-blocking macOS Option+Space conflict detector that converts
+ * real binary `bplist00` preference files via `plutil -convert json -o -`
+ * (never calling synchronous `fs.readFileSync` on startup and never applying
+ * ASCII regexes to binary integer fields).
  */
-function detectMacQuickChatHotkeyConflicts({
+async function detectMacQuickChatHotkeyConflictsAsync({
   platform = process.platform,
   homeDir = os.homedir(),
   fsModule = fs,
+  execFile = childProcess.execFile,
+  readPlistObject = null,
   readPlistText = null,
 } = {}) {
   if (platform !== "darwin") return { conflicted: false, conflicts: [] };
   const conflicts = [];
-  const checkPlist = (label, plistPath, pattern) => {
-    try {
-      let text = "";
-      if (typeof readPlistText === "function") {
-        text = String(readPlistText(plistPath) || "");
-      } else if (fsModule.existsSync(plistPath)) {
-        text = fsModule.readFileSync(plistPath, "utf8");
-      }
-      if (text && pattern.test(text)) conflicts.push(label);
-    } catch {
-      // Ignore unreadable preference plists.
-    }
-  };
   const prefsDir = path.join(homeDir, "Library", "Preferences");
-  // Raycast stores "Option-49" (49 = macOS kVK_Space) in raycastGlobalHotkey.
-  checkPlist("Raycast", path.join(prefsDir, "com.raycast.macos.plist"), /raycastGlobalHotkey[\s\S]{0,120}(?:Option-49|Alt-49|Option\+Space)/i);
-  // Alfred default/custom Option+Space hotkey check (key 49 + Option mask 524288).
-  checkPlist("Alfred", path.join(prefsDir, "com.runningwithcrayons.Alfred-Preferences.plist"), /hotkey\.default[\s\S]{0,160}524288[\s\S]{0,80}49|49[\s\S]{0,80}524288/i);
+
+  const readObject = async (plistPath) => {
+    if (typeof readPlistObject === "function") {
+      try { return await readPlistObject(plistPath); } catch { return null; }
+    }
+    if (typeof readPlistText === "function") {
+      try {
+        const text = String((await readPlistText(plistPath)) || "");
+        if (!text) return null;
+        try { return JSON.parse(text); } catch { return { __rawText: text }; }
+      } catch {
+        return null;
+      }
+    }
+    try {
+      await fsModule.promises.access(plistPath);
+    } catch {
+      return null;
+    }
+    return execPlutilJsonAsync(plistPath, execFile);
+  };
+
+  const raycastPath = path.join(prefsDir, "com.raycast.macos.plist");
+  const raycastObj = await readObject(raycastPath);
+  if (raycastObj) {
+    const matched = typeof raycastObj.__rawText === "string"
+      ? /raycastGlobalHotkey[\s\S]{0,120}(?:Option-49|Alt-49|Option\+Space)/i.test(raycastObj.__rawText)
+      : parseRaycastOptionSpaceConflict(raycastObj);
+    if (matched) conflicts.push("Raycast");
+  }
+
+  const alfredPath = path.join(prefsDir, "com.runningwithcrayons.Alfred-Preferences.plist");
+  const alfredObj = await readObject(alfredPath);
+  if (alfredObj) {
+    const matched = typeof alfredObj.__rawText === "string"
+      ? /hotkey\.default[\s\S]{0,160}524288[\s\S]{0,80}49|49[\s\S]{0,80}524288/i.test(alfredObj.__rawText)
+      : parseAlfredOptionSpaceConflict(alfredObj);
+    if (matched) conflicts.push("Alfred");
+  }
+
+  return { conflicted: conflicts.length > 0, conflicts };
+}
+
+/**
+ * Synchronous helper retained ONLY for injected in-memory tests (never performs
+ * blocking disk I/O on binary plists in production).
+ */
+function detectMacQuickChatHotkeyConflicts({
+  platform = process.platform,
+  readPlistObject = null,
+  readPlistText = null,
+} = {}) {
+  if (platform !== "darwin") return { conflicted: false, conflicts: [] };
+  const conflicts = [];
+  if (typeof readPlistObject === "function") {
+    const raycastObj = readPlistObject("com.raycast.macos.plist");
+    if (parseRaycastOptionSpaceConflict(raycastObj)) conflicts.push("Raycast");
+    const alfredObj = readPlistObject("com.runningwithcrayons.Alfred-Preferences.plist");
+    if (parseAlfredOptionSpaceConflict(alfredObj)) conflicts.push("Alfred");
+  } else if (typeof readPlistText === "function") {
+    const rayText = String(readPlistText("com.raycast.macos.plist") || "");
+    if (/raycastGlobalHotkey[\s\S]{0,120}(?:Option-49|Alt-49|Option\+Space)/i.test(rayText)) conflicts.push("Raycast");
+    const alfText = String(readPlistText("com.runningwithcrayons.Alfred-Preferences.plist") || "");
+    if (/hotkey\.default[\s\S]{0,160}524288[\s\S]{0,80}49|49[\s\S]{0,80}524288/i.test(alfText)) conflicts.push("Alfred");
+  }
   return { conflicted: conflicts.length > 0, conflicts };
 }
 
@@ -78,7 +168,8 @@ function createMiniQuickChat({
   onError,
   globalShortcut = null,
   app = null,
-  detectHotkeyConflicts = detectMacQuickChatHotkeyConflicts,
+  detectHotkeyConflicts = null,
+  detectHotkeyConflictsAsync = detectMacQuickChatHotkeyConflictsAsync,
   restoreExternalFocus = null,
   platform = process.platform,
 }) {
@@ -89,9 +180,11 @@ function createMiniQuickChat({
   let disposing = false;
   let focusRequest = 0;
   let previousExternalTarget = null;
+  let openedFromExternalApp = false;
   let registeredAccelerator = null;
   let hotkeyConflict = null;
   let configuredHotkey = null;
+  let hotkeyRegistrationSeq = 0;
   const isEnabled = () => quickChatEnabled(platform, readFeatureGate);
   const isOpen = () => Boolean(window && !window.isDestroyed() && window.isVisible());
   const publishVisibility = () => window?.webContents.send("minicode:miniQuickChat:visibility", isOpen());
@@ -101,10 +194,14 @@ function createMiniQuickChat({
     }
   };
   const restorePreviousApplicationFocus = () => {
-    if (!previousExternalTarget) return false;
+    // W10DW3-06: Only restore external application focus when this Quick Chat
+    // session was actually opened from an external foreground app. Never call
+    // `app.hide()` when opened from inside MiniCode's own main window.
+    if (!openedFromExternalApp || !previousExternalTarget) return false;
+    const externalTarget = previousExternalTarget;
     if (typeof restoreExternalFocus === "function") {
       try {
-        restoreExternalFocus(previousExternalTarget);
+        restoreExternalFocus(externalTarget);
         return true;
       } catch (error) {
         onError?.(error);
@@ -112,7 +209,6 @@ function createMiniQuickChat({
       }
     }
     if (platform === "darwin" && app && typeof app.hide === "function") {
-      // Only hide the app to restore external foreground focus when no main window is focused.
       const mainFocused = windowManager?.getMainWindows?.()?.some(win => win && !win.isDestroyed?.() && win.isFocused?.());
       if (!mainFocused) {
         try {
@@ -134,7 +230,11 @@ function createMiniQuickChat({
     }
     window.hide();
     publishVisibility();
-    if (restoreFocus) restorePreviousApplicationFocus();
+    const shouldRestore = restoreFocus && openedFromExternalApp && Boolean(previousExternalTarget);
+    if (shouldRestore) {
+      restorePreviousApplicationFocus();
+    }
+    openedFromExternalApp = false;
     return true;
   };
   const unregisterGlobalHotkey = () => {
@@ -175,11 +275,15 @@ function createMiniQuickChat({
     route = null;
     win.setMenuBarVisibility(false);
     win.setAlwaysOnTop(true, "floating");
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    if (platform === "darwin") {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    } else if (typeof win.setVisibleOnAllWorkspaces === "function") {
+      win.setVisibleOnAllWorkspaces(true);
+    }
     win.on("close", event => { if (!disposing) { event.preventDefault(); hide(); } });
     win.on("closed", () => {
       if (window !== win) return;
-      window = null; ready = false; route = null; previousExternalTarget = null;
+      window = null; ready = false; route = null; previousExternalTarget = null; openedFromExternalApp = false;
       onClosed(record);
     });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -199,14 +303,21 @@ function createMiniQuickChat({
   const open = async () => {
     if (!isEnabled() || disposing) return false;
     const requestId = ++focusRequest;
+    // Check whether a MiniCode main window currently owns focus BEFORE taking focus.
+    const focusedNow = typeof BrowserWindow.getFocusedWindow === "function" ? BrowserWindow.getFocusedWindow() : null;
+    const focusedMainWindow = Boolean(
+      focusedNow && windowManager?.getMainWindows?.()?.includes(focusedNow),
+    );
     // Resolve the actual external target before this window can take focus.
-    const externalTarget = await frontmostWindow();
+    const externalTarget = focusedMainWindow ? null : await frontmostWindow();
     if (requestId !== focusRequest || disposing) return false;
     if (!window) creating ??= createWindow().finally(() => { creating = null; });
     const win = creating ? await creating : window;
     if (requestId !== focusRequest || disposing || win.isDestroyed()) return false;
-    if (externalTarget) previousExternalTarget = externalTarget;
-    // Reposition onto cursor display's top-right workArea when opening from hidden state.
+    // Always overwrite previousExternalTarget so a stale external app from a
+    // prior session can never cause `app.hide()` to hide MiniCode's main window.
+    previousExternalTarget = externalTarget || null;
+    openedFromExternalApp = Boolean(externalTarget) && !focusedMainWindow;
     if (!win.isVisible()) {
       const workArea = resolveDisplayWorkArea(screen);
       const bounds = win.getBounds();
@@ -241,28 +352,19 @@ function createMiniQuickChat({
       return { state: "focused", visible: true, focused: true };
     }
     publishOverlayAction("toggle-quick-chat");
-    const restoredExternalFocus = Boolean(previousExternalTarget);
+    const restoredExternalFocus = Boolean(openedFromExternalApp && previousExternalTarget);
     hide({ restoreFocus: true });
     return { state: "hidden", visible: false, focused: false, restoredExternalFocus };
   };
-  const registerGlobalHotkey = (customHotkey = configuredHotkey) => {
-    configuredHotkey = customHotkey === undefined ? null : customHotkey;
+  const applyHotkeyCandidates = (desired, conflictInfo) => {
     unregisterGlobalHotkey();
     hotkeyConflict = null;
     if (!isEnabled() || disposing || !globalShortcut || typeof globalShortcut.register !== "function") {
       return getHotkeyState();
     }
-    // Explicit empty string disables global hotkey binding.
-    if (configuredHotkey === "") return getHotkeyState();
-    const desired = typeof configuredHotkey === "string" && configuredHotkey.trim()
-      ? configuredHotkey.trim()
-      : defaultQuickChatHotkey(platform);
     const isDefaultMacAltSpace = platform === "darwin" && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
     const candidates = [desired];
     if (isDefaultMacAltSpace) {
-      const conflictInfo = typeof detectHotkeyConflicts === "function"
-        ? detectHotkeyConflicts({ platform })
-        : { conflicted: false, conflicts: [] };
       if (conflictInfo?.conflicted) {
         hotkeyConflict = {
           desired,
@@ -296,6 +398,48 @@ function createMiniQuickChat({
     }
     return getHotkeyState();
   };
+  const registerGlobalHotkey = (customHotkey = configuredHotkey) => {
+    configuredHotkey = customHotkey === undefined ? null : customHotkey;
+    hotkeyRegistrationSeq += 1;
+    unregisterGlobalHotkey();
+    hotkeyConflict = null;
+    if (!isEnabled() || disposing || !globalShortcut || typeof globalShortcut.register !== "function") {
+      return getHotkeyState();
+    }
+    if (configuredHotkey === "") return getHotkeyState();
+    const desired = typeof configuredHotkey === "string" && configuredHotkey.trim()
+      ? configuredHotkey.trim()
+      : defaultQuickChatHotkey(platform);
+    const isDefaultMacAltSpace = platform === "darwin" && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
+    const conflictInfo = isDefaultMacAltSpace && typeof detectHotkeyConflicts === "function"
+      ? detectHotkeyConflicts({ platform })
+      : { conflicted: false, conflicts: [] };
+    return applyHotkeyCandidates(desired, conflictInfo);
+  };
+  const registerGlobalHotkeyAsync = async (customHotkey = configuredHotkey) => {
+    configuredHotkey = customHotkey === undefined ? null : customHotkey;
+    const seq = ++hotkeyRegistrationSeq;
+    unregisterGlobalHotkey();
+    hotkeyConflict = null;
+    if (!isEnabled() || disposing || !globalShortcut || typeof globalShortcut.register !== "function") {
+      return getHotkeyState();
+    }
+    if (configuredHotkey === "") return getHotkeyState();
+    const desired = typeof configuredHotkey === "string" && configuredHotkey.trim()
+      ? configuredHotkey.trim()
+      : defaultQuickChatHotkey(platform);
+    const isDefaultMacAltSpace = platform === "darwin" && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
+    let conflictInfo = { conflicted: false, conflicts: [] };
+    if (isDefaultMacAltSpace) {
+      if (typeof detectHotkeyConflicts === "function") {
+        conflictInfo = await Promise.resolve(detectHotkeyConflicts({ platform }));
+      } else if (typeof detectHotkeyConflictsAsync === "function") {
+        conflictInfo = await detectHotkeyConflictsAsync({ platform });
+      }
+    }
+    if (seq !== hotkeyRegistrationSeq || disposing) return getHotkeyState();
+    return applyHotkeyCandidates(desired, conflictInfo);
+  };
   const getHotkeyState = () => ({
     enabled: isEnabled(),
     configuredHotkey,
@@ -312,6 +456,7 @@ function createMiniQuickChat({
     hide,
     toggleFromHotkey,
     registerGlobalHotkey,
+    registerGlobalHotkeyAsync,
     unregisterGlobalHotkey,
     getHotkeyState,
     publishRoute(next) {
@@ -367,6 +512,9 @@ module.exports = {
   quickChatEnabled,
   defaultQuickChatHotkey,
   detectMacQuickChatHotkeyConflicts,
+  detectMacQuickChatHotkeyConflictsAsync,
+  parseRaycastOptionSpaceConflict,
+  parseAlfredOptionSpaceConflict,
   QUICK_CHAT_GATE,
   WINDOW_KIND,
   DEFAULT_MAC_HOTKEY,
