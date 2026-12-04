@@ -1533,9 +1533,12 @@ class SandboxRunner:
             fs_profile = getattr(perm_profile, "file_system", None)
             for entry in getattr(fs_profile, "entries", ()) or ():
                 if getattr(entry, "access", None) is FileSystemAccessMode.WRITE:
-                    entry_path = getattr(getattr(entry, "path", None), "path", None)
-                    if entry_path is not None:
-                        raw_seatbelt_paths.append(Path(entry_path))
+                    fs_path = getattr(entry, "path", None)
+                    if (
+                        getattr(fs_path, "kind", None) == "path"
+                        and getattr(fs_path, "value", None) is not None
+                    ):
+                        raw_seatbelt_paths.append(Path(fs_path.value))
             for raw_root in raw_seatbelt_paths:
                 symlink_component = _seatbelt_nested_symlink_component(raw_root)
                 if symlink_component is not None:

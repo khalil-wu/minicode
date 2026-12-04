@@ -209,6 +209,28 @@ class CustomSettingsPayload(BaseModel):
     image_quality: str = ""
 
 
+class OSSSettingsPayload(BaseModel):
+    display_name: str = Field(default="", max_length=256)
+    api_key: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    base_url: str = ""
+    model: str = ""
+    available_models: list[str] = Field(default_factory=list)
+    models_source: str = ""
+    model_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    model_labels: dict[str, str] = Field(default_factory=dict)
+    reasoning_effort: str = ""
+    wire_api: str = "responses"
+    proxy_mode: Literal["inherit", "direct"] = "inherit"
+
+
+class OSSModelPrepareRequest(BaseModel):
+    provider: Literal["ollama", "lmstudio"] = "ollama"
+    model: str = ""
+    pull_if_missing: bool = False
+    preload: bool = False
+
+
 class LLMSettingsUpdateRequest(BaseModel):
     provider: str = "custom"
     profile_id: str = ""
@@ -216,6 +238,8 @@ class LLMSettingsUpdateRequest(BaseModel):
     openai: OpenAISettingsPayload = Field(default_factory=OpenAISettingsPayload)
     anthropic: AnthropicSettingsPayload = Field(default_factory=AnthropicSettingsPayload)
     custom: CustomSettingsPayload = Field(default_factory=CustomSettingsPayload)
+    ollama: OSSSettingsPayload = Field(default_factory=OSSSettingsPayload)
+    lmstudio: OSSSettingsPayload = Field(default_factory=OSSSettingsPayload)
     confirm_sensitive_change: bool = False
     validation_mode: Literal["create", "edit"] | None = None
 

@@ -59,6 +59,7 @@ from backend.llm.errors import (
     ProviderErrorType,
     classify_llm_error,
     retry_after_from_message,
+    retry_after_seconds,
     llm_error_raw as _adapter_error_raw,
     _provider_error_body_details,
     _provider_response_body,
@@ -2679,12 +2680,32 @@ class OpenAIAdapter(LLMAdapter):
             data["language"] = language
         if prompt:
             data["prompt"] = prompt
-        response = await self._http_client.post(
-            _normalized_openai_base_url(self._settings.base_url) + "/audio/transcriptions",
-            headers=headers, files={"file": (filename, content, "audio/webm" if filename.lower().endswith(".webm") else mimetypes.guess_type(filename)[0] or "application/octet-stream")}, data=data, timeout=90,
+        url = self._append_query_params(
+            _normalized_openai_base_url(self._settings.base_url) + "/audio/transcriptions"
         )
-        response.raise_for_status()
-        return str(response.json()["text"])
+        mime = "audio/webm" if filename.lower().endswith(".webm") else mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        max_retries = self._request_max_retries if self._request_max_retries is not None else 0
+        attempt = 0
+        while True:
+            try:
+                response = await self._http_client.post(
+                    url,
+                    headers=headers,
+                    files={"file": (filename, content, mime)},
+                    data=data,
+                    timeout=90,
+                )
+                response.raise_for_status()
+                return str(response.json()["text"])
+            except Exception as exc:
+                classification = classify_llm_error(exc)
+                if not classification.retryable or attempt >= max_retries:
+                    raise
+                delay = retry_after_seconds(exc, default=None)
+                if delay is None:
+                    delay = 0.25 * (2 ** attempt)
+                attempt += 1
+                await asyncio.sleep(min(float(delay), 30.0))
 
     async def aclose(self) -> None:
         """Close adapter-owned network resources exactly once.
@@ -2807,7 +2828,12 @@ class OpenAIAdapter(LLMAdapter):
             payload["instructions"] = instructions
         base_url = _normalized_openai_base_url(settings.base_url)
         headers = self._responses_headers()
-        options = SideQueryOptions(operation="compact", enable_prompt_cache=False, max_retries=2, query_source="compact")
+        options = SideQueryOptions(
+            operation="compact",
+            enable_prompt_cache=False,
+            max_retries=(self._request_max_retries if self._request_max_retries is not None else 2),
+            query_source="compact",
+        )
 
         async def complete(_messages: list[LLMMessage], *, context: LLMSideCallContext) -> LLMMessage:
             self.annotate_side_call(context, provider=settings.provider, model_id=settings.model)

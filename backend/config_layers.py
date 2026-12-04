@@ -236,6 +236,25 @@ class ConfigLayerStack:
             merged["approval_policy"] = ApprovalPolicy.parse(merged["approval_policy"]).to_wire()
         return merged
 
+    def resolve_configured_provider(self) -> str | None:
+        """Resolve active provider honoring layer precedence between `llm.provider` and `model_provider`."""
+        last_llm: tuple[int, str] | None = None
+        last_mp: tuple[int, str] | None = None
+        for idx, layer in enumerate(self.get_layers()):
+            raw_llm = layer.config.get("llm")
+            if isinstance(raw_llm, Mapping):
+                raw_provider = raw_llm.get("provider")
+                if isinstance(raw_provider, str) and raw_provider.strip():
+                    last_llm = (idx, raw_provider.strip())
+            raw_mp = layer.config.get("model_provider")
+            if isinstance(raw_mp, str) and raw_mp.strip():
+                last_mp = (idx, raw_mp.strip())
+        if last_mp is not None and (last_llm is None or last_mp[0] >= last_llm[0]):
+            return last_mp[1]
+        if last_llm is not None:
+            return last_llm[1]
+        return None
+
     def effective_user_config(self) -> dict[str, Any] | None:
         merged: dict[str, Any] = {}
         found = False

@@ -45,6 +45,7 @@ from .models import (
     LLMProviderHistoryDeleteRequest,
     LLMSettingsUpdateRequest,
     MCPConfigUpdateRequest,
+    OSSModelPrepareRequest,
     PersonalizationUpdateRequest,
 )
 
@@ -488,6 +489,27 @@ async def refresh_llm_models_api(request: LLMSettingsUpdateRequest) -> LLMModels
     except (SettingsError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return LLMModelsRefreshResponse(**result)
+
+
+@router.post("/api/llm/oss/prepare")
+async def prepare_local_oss_model_api(request: OSSModelPrepareRequest, response: Response) -> dict[str, Any]:
+    """Probe local Ollama/LM Studio server, enforce version gate, and optionally pull/load a model."""
+    from backend.llm.oss_providers import ensure_local_oss_model_ready
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await ensure_local_oss_model_ready(
+            request.provider,
+            request.model,
+            pull_if_missing=request.pull_if_missing,
+            preload=request.preload,
+        )
+    except ApplicationNetworkDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (SettingsError, ValueError, RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ── MCP configuration ──

@@ -257,7 +257,11 @@ class ModelRuntime:
 
     def _load_base_providers(self) -> dict[str, dict[str, Any]]:
         from backend.llm.gcp import base_provider
-        from backend.llm.oss_providers import configured_model_provider_definitions
+        from backend.llm.oss_providers import (
+            configured_model_provider_definitions,
+            extract_model_provider_overrides,
+            resolve_provider_headers,
+        )
         from backend.config_helpers import _load_effective_settings_json
         settings = self._settings_snapshot
         if settings is None:
@@ -269,6 +273,63 @@ class ModelRuntime:
             profiles=get_provider_profiles(settings, resolve_credentials=False),
         )
         providers["gcp"] = base_provider(settings)
+        # Apply Codex `[model_providers.<id>]` overrides onto built-in base definitions
+        # without expanding secret env vars into metadata definitions.
+        for builtin_id in ("openai", "anthropic", "custom", "gcp"):
+            definition = providers.get(builtin_id)
+            if not isinstance(definition, dict):
+                continue
+            overrides = extract_model_provider_overrides(builtin_id, settings)
+            if not overrides:
+                continue
+            if "base_url" in overrides:
+                definition["base_url"] = overrides["base_url"]
+                definition["models"] = tuple(
+                    replace(m, base_url=overrides["base_url"]) for m in definition.get("models", ())
+                )
+            if "wire_api" in overrides:
+                wire = overrides["wire_api"]
+                mapped_api = (
+                    "anthropic-messages"
+                    if wire == "anthropic"
+                    else "openai-responses"
+                    if wire == "responses"
+                    else "openai-completions"
+                )
+                definition["api"] = mapped_api
+                definition["models"] = tuple(
+                    replace(m, api=mapped_api) for m in definition.get("models", ())
+                )
+            if "http_headers" in overrides:
+                merged_static = resolve_provider_headers(
+                    overrides.get("http_headers"),
+                    None,
+                    base_headers=tuple((definition.get("headers") or {}).items()),
+                    resolve_env_headers=False,
+                )
+                definition["headers"] = dict(merged_static)
+            if "env_http_headers" in overrides:
+                definition["env_http_headers"] = dict(overrides["env_http_headers"])
+            if "query_params" in overrides:
+                definition["query_params"] = dict(overrides["query_params"])
+            for field_name in (
+                "request_max_retries",
+                "stream_max_retries",
+                "stream_idle_timeout_ms",
+                "websocket_connect_timeout_ms",
+                "supports_websockets",
+                "supports_standalone_web_search",
+                "command_auth",
+                "aws",
+                "env_key",
+                "env_key_instructions",
+            ):
+                if field_name in overrides:
+                    definition[field_name] = overrides[field_name]
+            if "external_web_access" in overrides:
+                definition["supports_hosted_web_search"] = bool(overrides["external_web_access"])
+            elif overrides.get("supports_standalone_web_search") and definition.get("supports_hosted_web_search") is None:
+                definition["supports_hosted_web_search"] = True
         providers.update(
             configured_model_provider_definitions(
                 settings,
@@ -2801,6 +2862,25 @@ class ModelRuntime:
                 source=f'Provider "{provider_id}"',
             )
             headers[name] = resolved
+        base = self._base_providers.get(provider_id, {})
+        raw_env_headers = base.get("env_http_headers") if isinstance(base, Mapping) else None
+        if isinstance(raw_env_headers, Mapping):
+            for header_name, env_var in raw_env_headers.items():
+                env_name = str(env_var or "").strip()
+                if not env_name:
+                    continue
+                env_value = (
+                    str(environment.get(env_name) or "")
+                    if isinstance(environment, Mapping) and env_name in environment
+                    else os.environ.get(env_name, "")
+                )
+                if env_value.strip():
+                    name, resolved = _validated_header_pair(
+                        header_name,
+                        env_value,
+                        source=f'Provider "{provider_id}"',
+                    )
+                    headers = _merge_headers(headers, {name: resolved})
         return headers
 
     def _provider_auth_status_source(
@@ -2883,9 +2963,20 @@ class ModelRuntime:
             if provider_id in self._resolved_api_key_auth:
                 return self._resolved_api_key_auth[provider_id] is not None
         raw_key = self._raw_api_key(provider_id)
-        if not raw_key:
-            return False
-        return _config_value_is_configured(raw_key)
+        if raw_key and _config_value_is_configured(raw_key):
+            return True
+        base = self._base_providers.get(provider_id, {})
+        if isinstance(base, Mapping):
+            if base.get("command_auth") is not None:
+                return True
+            from backend.llm.oss_providers import OSS_PROVIDER_IDS, _has_env_or_vault_key
+
+            if provider_id.lower() in OSS_PROVIDER_IDS:
+                return True
+            env_key = _clean_text(base.get("env_key"))
+            if env_key and _has_env_or_vault_key(env_key):
+                return True
+        return False
 
     def _compute_available(
         self,
@@ -3251,6 +3342,44 @@ class ModelRuntime:
             }
         raw_key = self._raw_api_key(clean_id)
         if not raw_key or not _config_value_is_configured(raw_key):
+            base = self._base_providers.get(clean_id, {})
+            if isinstance(base, Mapping) and (
+                base.get("dynamic_models_allowed")
+                or base.get("env_key")
+                or base.get("command_auth") is not None
+                or base.get("env_http_headers")
+            ):
+                from backend.llm.oss_providers import resolve_configured_model_provider_credentials
+
+                resolved_mp = resolve_configured_model_provider_credentials(
+                    clean_id,
+                    self._settings_snapshot,
+                )
+                if resolved_mp is not None:
+                    mp_api_key = str(resolved_mp.get("api_key") or "")
+                    headers = _merge_headers(
+                        self._resolve_provider_headers(clean_id),
+                        resolved_mp.get("headers") or {},
+                    )
+                    if self._auth_header_enabled(clean_id):
+                        if not mp_api_key:
+                            raise ProviderRegistrationError(
+                                "auth_header requires a resolved API key"
+                            )
+                        headers = _merge_headers(
+                            headers,
+                            {"Authorization": f"Bearer {mp_api_key}"},
+                        )
+                    auth: dict[str, Any] = {}
+                    if mp_api_key:
+                        auth["api_key"] = mp_api_key
+                    if headers:
+                        auth["headers"] = headers
+                    if auth:
+                        return {
+                            "auth": auth,
+                            "source": "configured model provider",
+                        }
             return None
         api_key = resolve_config_value(
             raw_key,
@@ -3330,6 +3459,21 @@ class ModelRuntime:
         model = self._adapter_models.get(model_key)
         if model is None:
             model = self.get_model(*model_key)
+        if model is None:
+            base_for_dynamic = self._base_providers.get(clean_provider)
+            if (
+                isinstance(base_for_dynamic, Mapping)
+                and base_for_dynamic.get("dynamic_models_allowed")
+                and model_key[1]
+            ):
+                model = _base_model(
+                    clean_provider,
+                    model_key[1],
+                    api=str(base_for_dynamic.get("api") or "openai-responses"),
+                    base_url=_clean_text(base_for_dynamic.get("base_url")),
+                    max_tokens=int(base_for_dynamic.get("max_tokens") or 0),
+                    settings=base_for_dynamic,
+                )
         if model is None:
             raise ProviderRegistrationError(
                 f"Unknown model '{clean_provider}/{_clean_text(model_id)}'"
@@ -3414,10 +3558,33 @@ class ModelRuntime:
             if resolved_base_url != model.base_url
             else model
         )
+        raw_query_params = base.get("query_params")
+        query_params_tuple = (
+            tuple((str(k), str(v)) for k, v in raw_query_params.items() if str(k).strip())
+            if isinstance(raw_query_params, Mapping)
+            else tuple((str(k), str(v)) for k, v in (raw_query_params or ()) if str(k).strip())
+        )
+        raw_env_headers = base.get("env_http_headers")
+        env_http_headers_tuple = (
+            tuple((str(k), str(v)) for k, v in raw_env_headers.items() if str(k).strip())
+            if isinstance(raw_env_headers, Mapping)
+            else tuple((str(k), str(v)) for k, v in (raw_env_headers or ()) if str(k).strip())
+        )
+        effective_responses_ws = (
+            bool(base["supports_websockets"])
+            if "supports_websockets" in base and base.get("supports_websockets") is not None
+            else model.responses_websocket
+        )
+        effective_hosted_web_search = (
+            base.get("supports_hosted_web_search")
+            if "supports_hosted_web_search" in base and base.get("supports_hosted_web_search") is not None
+            else model.supports_hosted_web_search
+        )
         return ProviderAdapterSpec(
             provider_id=clean_provider,
             request_auth=self._gcp_auth().request_auth if clean_provider == "gcp" else None,
             aws=self._provider_aws_config(clean_provider),
+            command_auth=base.get("command_auth") if isinstance(base.get("command_auth"), Mapping) else None,
             model_id=model.id,
             api=model.api,
             api_key=api_key,
@@ -3453,15 +3620,24 @@ class ModelRuntime:
             default_reasoning_effort=model.default_reasoning_effort,
             default_reasoning_summary=model.default_reasoning_summary,
             supports_custom_tools=model.supports_custom_tools,
-            supports_hosted_web_search=model.supports_hosted_web_search,
+            supports_hosted_web_search=effective_hosted_web_search,
             supports_search_tool=model.supports_search_tool,
-            responses_websocket=model.responses_websocket,
+            responses_websocket=effective_responses_ws,
             native_compaction=model.native_compaction,
             comp_hash=model.comp_hash,
             model_instructions=model.model_instructions,
             parallel_tool_calls=model.parallel_tool_calls,
             tool_mode=model.tool_mode,
             extension_defined=extension_defined,
+            query_params=query_params_tuple,
+            env_http_headers=env_http_headers_tuple,
+            request_max_retries=base.get("request_max_retries"),
+            stream_max_retries=base.get("stream_max_retries"),
+            stream_idle_timeout_ms=base.get("stream_idle_timeout_ms"),
+            websocket_connect_timeout_ms=base.get("websocket_connect_timeout_ms"),
+            supports_standalone_web_search=bool(base.get("supports_standalone_web_search", False)),
+            env_key=_clean_text(base.get("env_key")),
+            env_key_instructions=_clean_text(base.get("env_key_instructions")),
         )
 
     def provider_payload(

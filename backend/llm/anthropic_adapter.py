@@ -140,6 +140,11 @@ class AnthropicAdapter(LLMAdapter):
         input_modalities: tuple[str, ...] = (),
         parallel_tool_calls: bool | None = None,
         network_policy=None,
+        query_params: tuple[tuple[str, str], ...] | Mapping[str, str] = (),
+        command_auth: Mapping[str, Any] | None = None,
+        stream_idle_timeout_ms: int | None = None,
+        request_max_retries: int | None = None,
+        stream_max_retries: int | None = None,
     ) -> None:
         self._api_key = api_key
         self._provider_id = str(provider_id or "anthropic").strip() or "anthropic"
@@ -180,6 +185,38 @@ class AnthropicAdapter(LLMAdapter):
             for key, value in dict(default_headers or {}).items()
             if str(key).strip()
         }
+        if isinstance(query_params, Mapping):
+            self._query_params: tuple[tuple[str, str], ...] = tuple(
+                (str(key), str(value))
+                for key, value in query_params.items()
+                if str(key).strip()
+            )
+        else:
+            self._query_params = tuple(
+                (str(key), str(value))
+                for key, value in tuple(query_params or ())
+                if str(key).strip()
+            )
+        self._command_auth: dict[str, Any] | None = (
+            dict(command_auth) if isinstance(command_auth, Mapping) else None
+        )
+        self._stream_idle_timeout_seconds: float | None = (
+            max(0.001, float(stream_idle_timeout_ms) / 1000.0)
+            if isinstance(stream_idle_timeout_ms, (int, float))
+            and not isinstance(stream_idle_timeout_ms, bool)
+            and stream_idle_timeout_ms > 0
+            else None
+        )
+        self._request_max_retries: int | None = (
+            min(100, max(0, int(request_max_retries)))
+            if isinstance(request_max_retries, int) and not isinstance(request_max_retries, bool)
+            else None
+        )
+        self._stream_max_retries: int | None = (
+            min(100, max(0, int(stream_max_retries)))
+            if isinstance(stream_max_retries, int) and not isinstance(stream_max_retries, bool)
+            else None
+        )
         # Cache editing is enabled only when the caller supplies the exact
         # provider-declared beta header; MiniCode never guesses it.
         self._cache_editing_beta_header = str(cache_editing_beta_header or "").strip()
@@ -578,11 +615,26 @@ class AnthropicAdapter(LLMAdapter):
             await stream.aclose()
         return
 
+    def _append_query_params(self, url: str) -> str:
+        if not self._query_params:
+            return url
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+        parts = urlsplit(url)
+        existing = parse_qsl(parts.query, keep_blank_values=True)
+        existing_keys = {key for key, _ in existing}
+        merged = list(existing)
+        for key, value in self._query_params:
+            if key not in existing_keys:
+                merged.append((key, value))
+                existing_keys.add(key)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), parts.fragment))
+
     def _messages_url(self) -> str:
         endpoint = (self._base_url or "https://api.anthropic.com/v1").rstrip("/")
         if not endpoint.endswith("/v1"):
             endpoint = f"{endpoint}/v1"
-        return f"{endpoint}/messages"
+        return self._append_query_params(f"{endpoint}/messages")
 
     def _request_headers(self) -> dict[str, str]:
         headers = self._transport_headers()
@@ -605,10 +657,25 @@ class AnthropicAdapter(LLMAdapter):
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None:
             from backend.application_network import application_http_client
+            http_options: dict[str, Any] = {
+                "timeout": None,
+                "follow_redirects": False,
+            }
+            if self._command_auth is not None:
+                from backend.llm.command_auth import CommandBearerAuth
+
+                http_options["auth"] = CommandBearerAuth(
+                    dict(self._command_auth),
+                    network_policy=self._application_network,
+                )
             # Provider request liveness is owned by the turn/stream policy;
             # this transport must not introduce a second idle timeout.
-            self._http_client = application_http_client(self._messages_url(), policy=self._application_network,
-                proxy_mode=self._proxy_mode, timeout=None, follow_redirects=False)
+            self._http_client = application_http_client(
+                self._messages_url(),
+                policy=self._application_network,
+                proxy_mode=self._proxy_mode,
+                **http_options,
+            )
         return self._http_client
 
     async def _prepare_message_request(
@@ -704,7 +771,18 @@ class AnthropicAdapter(LLMAdapter):
                         await response.aread()
                         response.raise_for_status()
                     malformed_budget = SSEMalformedBudget()
-                    async for raw_payload in iter_sse_data(response):
+                    sse_iter = iter_sse_data(response).__aiter__()
+                    while True:
+                        try:
+                            if self._stream_idle_timeout_seconds is not None:
+                                raw_payload = await asyncio.wait_for(
+                                    sse_iter.__anext__(),
+                                    timeout=self._stream_idle_timeout_seconds,
+                                )
+                            else:
+                                raw_payload = await sse_iter.__anext__()
+                        except StopAsyncIteration:
+                            break
                         payload_text = raw_payload.strip()
                         if not payload_text:
                             continue

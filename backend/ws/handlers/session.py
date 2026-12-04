@@ -188,6 +188,11 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
                         return
                     if session.conversation_runtime.hydration_error is not None:
                         await session._on_conversation_hydration_complete(owner)
+                        await session.reemit_pending_state(
+                            conversation_id=owner,
+                            observe=True,
+                            send_observed_snapshot=False,
+                        )
                         return
                     generation = session.conversation_runtime._hydration_generation
                     conversation = await session.reconcile_persisted_ui_agent_state(owner)
@@ -347,9 +352,15 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
             )
     # Replay the frozen incremental window first, then replace it with the
     # authoritative accumulated stream snapshot. When hydration is in flight,
-    # the hydration callback emits the single authoritative reemit right after
-    # conversation.switched(is_hydrating=False) so reconnects never double-emit.
-    if not (is_hydrating and restored_conversation_id and not superseded):
+    # immediately reemit background conversations while deferring the hydrating
+    # active conversation to its completion callback so it never double-emits.
+    if is_hydrating and restored_conversation_id and not superseded:
+        await session.reemit_pending_state(
+            observe=False,
+            send_observed_snapshot=False,
+            exclude_conversation_id=restored_conversation_id,
+        )
+    else:
         await session.reemit_pending_state(send_observed_snapshot=False)
     if restored_conversation_id and not superseded and session.session_lifecycle.foreground_navigation_is_current():
         # Durable follow-ups survive a process/WebSocket restart. Dispatch only

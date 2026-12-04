@@ -38,6 +38,7 @@ from backend.config_helpers import (
     _image_scoped_vault_names,
     _is_api_key_replacement,
     _llm_history,
+    _load_effective_settings_json,
     _load_settings_json,
     _matching_profile_id_by_endpoint,
     _normalize_image_mode,
@@ -1047,13 +1048,106 @@ def _build_next_section_for_provider(
 
 
 @_serialized_settings_update
+def _build_next_oss_section(
+    provider_id: str,
+    updates: Mapping[str, Any],
+    current_section: Mapping[str, Any],
+    *,
+    validation_mode: Literal["create", "edit"] = "edit",
+) -> dict[str, Any]:
+    from backend.llm.oss_providers import (
+        OLLAMA_OSS_PROVIDER_ID,
+        normalize_model_provider_wire_api,
+        resolve_oss_base_url,
+    )
+
+    default_display = "Ollama" if provider_id == OLLAMA_OSS_PROVIDER_ID else "LM Studio"
+    raw_base_url = (
+        str(updates.get("base_url") or "").strip()
+        if "base_url" in updates
+        else str(current_section.get("base_url") or "").strip()
+    )
+    if raw_base_url:
+        raw_base_url = validate_provider_base_url(
+            raw_base_url,
+            field_name="Base URL",
+            mode=validation_mode,
+        )
+    else:
+        raw_base_url = resolve_oss_base_url(provider_id)
+    raw_headers = (
+        updates.get("headers")
+        if "headers" in updates
+        else dict(current_section.get("default_headers") or current_section.get("headers") or ())
+    )
+    clean_headers: dict[str, str] = {}
+    if isinstance(raw_headers, Mapping):
+        for k, v in raw_headers.items():
+            clean_key = str(k or "").strip()
+            if clean_key and v is not None:
+                clean_headers[clean_key] = str(v)
+    model = (
+        str(updates.get("model") or "").strip()
+        if "model" in updates
+        else str(current_section.get("model") or "").strip()
+    )
+    available_models = (
+        _coerce_model_list(updates.get("available_models"))
+        if "available_models" in updates
+        else _coerce_model_list(current_section.get("available_models"))
+    )
+    if model and model not in available_models:
+        available_models = [model, *available_models]
+    wire_api = normalize_model_provider_wire_api(
+        updates.get("wire_api") if "wire_api" in updates else current_section.get("wire_api"),
+        default="responses",
+    )
+    proxy_mode = _normalize_proxy_mode(
+        updates.get("proxy_mode") if "proxy_mode" in updates else current_section.get("proxy_mode"),
+        default="inherit",
+    )
+    return {
+        "display_name": str(
+            updates.get("display_name")
+            if "display_name" in updates
+            else current_section.get("display_name") or default_display
+        ).strip()
+        or default_display,
+        "base_url": raw_base_url,
+        "model": model,
+        "available_models": available_models,
+        "models_source": str(
+            updates.get("models_source")
+            if "models_source" in updates
+            else current_section.get("models_source") or "local"
+        ).strip()
+        or "local",
+        "reasoning_effort": str(
+            updates.get("reasoning_effort")
+            if "reasoning_effort" in updates
+            else current_section.get("reasoning_effort") or ""
+        ).strip(),
+        "wire_api": wire_api,
+        "proxy_mode": proxy_mode,
+        "headers": clean_headers,
+        "api_key": "",
+    }
+
+
 def save_llm_settings(
     payload: dict[str, Any],
     *,
     after_publish: Callable[[], None] | None = None,
     revoked_endpoints: list[str] | None = None,
 ) -> dict[str, Any]:
+    from backend.llm.oss_providers import (
+        OSS_PROVIDER_IDS,
+        get_configured_model_provider_settings,
+        lookup_configured_model_provider_entry,
+    )
+
     settings_data = _load_settings_json()
+    effective_settings_for_lookup = _load_effective_settings_json()
     settings_data.pop("prompt_persona", None)
     raw_llm = settings_data.get("llm")
     stored_llm = dict(raw_llm) if isinstance(raw_llm, dict) else {}
@@ -1077,6 +1171,12 @@ def save_llm_settings(
         "anthropic": dict(payload.get("anthropic")) if isinstance(payload.get("anthropic"), dict) and payload.get("anthropic") else {},
         "custom": dict(payload.get("custom")) if isinstance(payload.get("custom"), dict) and payload.get("custom") else {},
     }
+    oss_updates_by_provider = {
+        oss_id: dict(payload.get(oss_id))
+        if isinstance(payload.get(oss_id), dict) and payload.get(oss_id)
+        else {}
+        for oss_id in ("ollama", "lmstudio")
+    }
 
     requested_profile_id = str(payload.get("profile_id") or "").strip().lower()
     if not requested_profile_id:
@@ -1085,18 +1185,27 @@ def save_llm_settings(
                 requested_profile_id = str(upd.get("profile_id") or "").strip().lower()
                 break
 
+    custom_mp_provider_id = ""
     if raw_provider is not None and str(raw_provider).strip().lower() not in BUILTIN_PROVIDERS:
         clean_raw = str(raw_provider).strip().lower()
         if clean_raw in profiles:
             if not requested_profile_id:
                 requested_profile_id = clean_raw
             raw_provider = profiles[clean_raw]["provider"]
+        else:
+            matched_mp = lookup_configured_model_provider_entry(
+                str(raw_provider),
+                effective_settings_for_lookup,
+            )
+            if matched_mp is not None:
+                custom_mp_provider_id = matched_mp[0]
     current_base_provider = get_llm_provider(settings_data)
-    requested_base_provider = (
-        _normalize_provider(str(raw_provider))
-        if raw_provider is not None
-        else current_base_provider
-    )
+    if custom_mp_provider_id:
+        requested_base_provider = custom_mp_provider_id
+    elif raw_provider is not None:
+        requested_base_provider = _normalize_provider(str(raw_provider))
+    else:
+        requested_base_provider = current_base_provider
 
     next_llm = dict(stored_llm)
     next_llm["provider_history"] = _llm_history(settings_data)
@@ -1113,9 +1222,47 @@ def save_llm_settings(
 
     if raw_profile_mode in {"create", "edit", "activate"}:
         submitted_pairs = [(bp, upd) for bp, upd in section_updates_by_provider.items() if upd]
-        if len(submitted_pairs) > 1:
+        submitted_oss_pairs = [(bp, upd) for bp, upd in oss_updates_by_provider.items() if upd]
+        if len(submitted_pairs) + len(submitted_oss_pairs) > 1:
             raise SettingsError("Only one provider profile may be updated per profile operation.")
-        if raw_profile_mode == "create":
+        if submitted_oss_pairs or (
+            raw_profile_mode == "activate"
+            and not submitted_pairs
+            and (
+                requested_base_provider in OSS_PROVIDER_IDS
+                or requested_profile_id in OSS_PROVIDER_IDS
+                or bool(custom_mp_provider_id)
+            )
+        ):
+            if submitted_oss_pairs:
+                oss_id, oss_upd = submitted_oss_pairs[0]
+                current_oss = get_configured_model_provider_settings(
+                    oss_id, settings_data, resolve_credentials=False
+                ) or {}
+                raw_saved = effective_raw_llm.get(oss_id) if isinstance(effective_raw_llm.get(oss_id), dict) else {}
+                next_oss = _build_next_oss_section(
+                    oss_id,
+                    oss_upd,
+                    current_oss,
+                    validation_mode=_resolve_url_validation_mode(raw_validation_mode, raw_saved),
+                )
+                next_llm[oss_id] = next_oss
+                saved_profile_id = oss_id
+                if raw_provider is not None or raw_profile_mode == "activate":
+                    next_llm["provider"] = oss_id
+                    next_llm.pop("active_provider_profile_id", None)
+                else:
+                    next_llm["provider"] = stored_llm.get("provider", current_base_provider)
+            else:
+                target_oss_or_mp = (
+                    requested_profile_id
+                    if requested_profile_id in OSS_PROVIDER_IDS
+                    else requested_base_provider
+                )
+                next_llm["provider"] = target_oss_or_mp
+                next_llm.pop("active_provider_profile_id", None)
+                saved_profile_id = target_oss_or_mp
+        elif raw_profile_mode == "create":
             if not submitted_pairs:
                 raise SettingsError("Creating a provider profile requires configuration fields.")
             section_provider, updates = submitted_pairs[0]
@@ -1445,6 +1592,23 @@ def save_llm_settings(
                     else:
                         next_llm.pop(section_provider, None)
 
+            for oss_id in ("ollama", "lmstudio"):
+                oss_upd = oss_updates_by_provider[oss_id]
+                if oss_upd:
+                    current_oss = get_configured_model_provider_settings(
+                        oss_id, settings_data, resolve_credentials=False
+                    ) or {}
+                    raw_saved = effective_raw_llm.get(oss_id) if isinstance(effective_raw_llm.get(oss_id), dict) else {}
+                    next_llm[oss_id] = _build_next_oss_section(
+                        oss_id,
+                        oss_upd,
+                        current_oss,
+                        validation_mode=_resolve_url_validation_mode(raw_validation_mode, raw_saved),
+                    )
+                    if not saved_profile_id and requested_base_provider == oss_id:
+                        saved_profile_id = oss_id
+            if requested_base_provider in OSS_PROVIDER_IDS or custom_mp_provider_id:
+                next_llm.pop("active_provider_profile_id", None)
             if not updated_targets and raw_provider is not None:
                 active_section = next_sections.get(requested_base_provider)
                 if active_section is not None:
@@ -1452,10 +1616,11 @@ def save_llm_settings(
                     _upsert_llm_history(settings_data, requested_base_provider, active_section, profile_id=upsert_pid)
 
     # 统一清洗所有保留槽位与 profiles 注册表，保证密钥永不写盘
-    for builtin_slot in ("openai", "anthropic", "custom"):
+    for builtin_slot in ("openai", "anthropic", "custom", "ollama", "lmstudio"):
         if builtin_slot in next_llm and isinstance(next_llm[builtin_slot], dict):
             next_llm[builtin_slot]["api_key"] = ""
-            next_llm[builtin_slot]["image_api_key"] = ""
+            if "image_api_key" in next_llm[builtin_slot] or builtin_slot in ("openai", "anthropic", "custom"):
+                next_llm[builtin_slot]["image_api_key"] = ""
     if profiles:
         next_llm["provider_profiles"] = {
             pid: _serialize_stored_profile(str(entry.get("provider") or "custom"), entry)

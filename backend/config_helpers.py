@@ -2455,7 +2455,16 @@ def _load_effective_settings_json(
     session_flags: Mapping[str, Any] | None = None,
     cwd: Path | None | object = _CONFIG_CWD_UNSET,
 ) -> dict[str, Any]:
-    return load_config_layer_stack(session_flags=session_flags, cwd=cwd).effective_config()
+    stack = load_config_layer_stack(session_flags=session_flags, cwd=cwd)
+    merged = stack.effective_config()
+    layer_provider = stack.resolve_configured_provider()
+    if layer_provider:
+        raw_llm = merged.get("llm") if isinstance(merged.get("llm"), Mapping) else {}
+        if str(raw_llm.get("provider") or "").strip() != layer_provider:
+            llm_copy = dict(raw_llm)
+            llm_copy["provider"] = layer_provider
+            merged["llm"] = llm_copy
+    return merged
 
 
 
@@ -2608,12 +2617,15 @@ def get_llm_settings_payload(
         "openai": openai["model"],
     }
     from backend.llm.gcp import provider_config, GCP_MODELS, configured, vertex_base_url
-    from backend.llm.oss_providers import get_configured_model_provider_settings
+    from backend.llm.oss_providers import (
+        get_configured_model_provider_settings,
+        redact_sensitive_headers,
+    )
 
     gcp = provider_config(settings_data)
     active_by_provider["gcp"] = gcp.get("model", settings_data.get("model", ""))
-    ollama_section = get_configured_model_provider_settings("ollama", settings_data, resolve_credentials=False) or {}
-    lmstudio_section = get_configured_model_provider_settings("lmstudio", settings_data, resolve_credentials=False) or {}
+    ollama_section = get_configured_model_provider_settings("ollama", settings_data, resolve_credentials=include_api_keys) or {}
+    lmstudio_section = get_configured_model_provider_settings("lmstudio", settings_data, resolve_credentials=include_api_keys) or {}
     active_by_provider["ollama"] = str(ollama_section.get("model") or "")
     active_by_provider["lmstudio"] = str(lmstudio_section.get("model") or "")
     if provider not in active_by_provider and active_provider_id not in profiles:
@@ -2637,8 +2649,14 @@ def get_llm_settings_payload(
             "base_url": str(ollama_section.get("base_url") or ""),
             "wire_api": str(ollama_section.get("wire_api") or "responses"),
             "models_source": str(ollama_section.get("models_source") or "local"),
-            "has_api_key": bool(ollama_section.get("api_key")),
-            "headers": dict(ollama_section.get("default_headers") or ()),
+            "has_api_key": bool(ollama_section.get("has_api_key") or ollama_section.get("api_key")),
+            "api_key": str(ollama_section.get("api_key") or "") if include_api_keys else "",
+            "headers": (
+                dict(ollama_section.get("default_headers") or ())
+                if include_api_keys
+                else redact_sensitive_headers(ollama_section.get("default_headers") or ())
+            ),
+            "proxy_mode": str(ollama_section.get("proxy_mode") or "inherit"),
             "reasoning_effort": str(ollama_section.get("reasoning_effort") or ""),
             "image_mode": "disabled",
         },
@@ -2649,8 +2667,14 @@ def get_llm_settings_payload(
             "base_url": str(lmstudio_section.get("base_url") or ""),
             "wire_api": str(lmstudio_section.get("wire_api") or "responses"),
             "models_source": str(lmstudio_section.get("models_source") or "local"),
-            "has_api_key": bool(lmstudio_section.get("api_key")),
-            "headers": dict(lmstudio_section.get("default_headers") or ()),
+            "has_api_key": bool(lmstudio_section.get("has_api_key") or lmstudio_section.get("api_key")),
+            "api_key": str(lmstudio_section.get("api_key") or "") if include_api_keys else "",
+            "headers": (
+                dict(lmstudio_section.get("default_headers") or ())
+                if include_api_keys
+                else redact_sensitive_headers(lmstudio_section.get("default_headers") or ())
+            ),
+            "proxy_mode": str(lmstudio_section.get("proxy_mode") or "inherit"),
             "reasoning_effort": str(lmstudio_section.get("reasoning_effort") or ""),
             "image_mode": "disabled",
         },
@@ -2794,23 +2818,60 @@ def _apply_model_provider_overrides(
     llm: LLMSettings,
     provider_id: str,
     settings_data: Mapping[str, Any] | None,
+    *,
+    resolve_credentials: bool = True,
+    cwd: Path | None = None,
 ) -> LLMSettings:
-    """Apply Codex `[model_providers.<id>]` transport/capability overrides onto `LLMSettings`."""
+    """Apply Codex `[model_providers.<id>]` transport/auth/capability overrides onto `LLMSettings`."""
     from dataclasses import replace as _dc_replace
     from backend.llm.oss_providers import (
+        _resolve_env_or_vault_key,
         extract_model_provider_overrides,
         resolve_provider_headers,
+        validate_required_env_key,
     )
 
-    overrides = extract_model_provider_overrides(provider_id, settings_data)
+    overrides = extract_model_provider_overrides(provider_id, settings_data, cwd=cwd)
     if not overrides:
         return llm
     updates: dict[str, Any] = {}
+    if "base_url" in overrides:
+        updates["base_url"] = overrides["base_url"]
+    if "wire_api" in overrides:
+        updates["wire_api"] = overrides["wire_api"]
+    if "command_auth" in overrides:
+        updates["command_auth"] = overrides["command_auth"]
+    if "aws" in overrides:
+        updates["aws"] = overrides["aws"]
+    if "env_key" in overrides:
+        updates["env_key"] = overrides["env_key"]
+    if "env_key_instructions" in overrides:
+        updates["env_key_instructions"] = overrides["env_key_instructions"]
+    if resolve_credentials:
+        effective_command_auth = updates.get("command_auth", llm.command_auth)
+        effective_aws = updates.get("aws", llm.aws)
+        if "env_key" in overrides:
+            resolved_key = _resolve_env_or_vault_key(overrides["env_key"])
+            if not resolved_key and overrides.get("experimental_bearer_token"):
+                resolved_key = str(overrides["experimental_bearer_token"]).strip()
+            validate_required_env_key(
+                provider_id,
+                env_key=overrides["env_key"],
+                env_key_instructions=str(overrides.get("env_key_instructions") or ""),
+                api_key=resolved_key,
+                command_auth=effective_command_auth,
+                aws=effective_aws,
+            )
+            if resolved_key:
+                updates["api_key"] = resolved_key
+        elif overrides.get("experimental_bearer_token"):
+            updates["api_key"] = str(overrides["experimental_bearer_token"]).strip()
     if "http_headers" in overrides or "env_http_headers" in overrides:
         updates["default_headers"] = resolve_provider_headers(
             overrides.get("http_headers"),
             overrides.get("env_http_headers"),
             base_headers=tuple(llm.default_headers),
+            resolve_env_headers=resolve_credentials,
         )
     if "env_http_headers" in overrides:
         updates["env_http_headers"] = tuple(overrides["env_http_headers"])
@@ -2929,7 +2990,12 @@ def _build_llm_settings_from_section(
         env_key=str(section.get("env_key") or ""),
         env_key_instructions=str(section.get("env_key_instructions") or ""),
     )
-    return _apply_model_provider_overrides(result, provider_label, settings_data)
+    return _apply_model_provider_overrides(
+        result,
+        provider_label,
+        settings_data,
+        resolve_credentials=resolve_credentials,
+    )
 
 
 def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_credentials: bool = True, cwd: Path | None = None) -> LLMSettings:
@@ -2959,10 +3025,15 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
             llm_settings(settings_data, cwd=cwd if cwd is not None else STATE_ROOT),
             "gcp",
             settings_data,
+            resolve_credentials=resolve_credentials,
+            cwd=cwd,
         )
 
     if active_provider in {"ollama", "lmstudio"} or active_provider.lower() not in BUILTIN_PROVIDERS:
-        from backend.llm.oss_providers import get_configured_model_provider_settings
+        from backend.llm.oss_providers import (
+            get_configured_model_provider_settings,
+            validate_required_env_key,
+        )
 
         mp_section = get_configured_model_provider_settings(
             active_provider,
@@ -2971,6 +3042,15 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
             cwd=cwd,
         )
         if mp_section is not None:
+            if resolve_credentials:
+                validate_required_env_key(
+                    mp_section["provider_id"],
+                    env_key=str(mp_section.get("env_key") or ""),
+                    env_key_instructions=str(mp_section.get("env_key_instructions") or ""),
+                    api_key=str(mp_section.get("api_key") or ""),
+                    command_auth=mp_section.get("command_auth"),
+                    aws=mp_section.get("aws"),
+                )
             return _build_llm_settings_from_section(
                 mp_section,
                 provider_label=mp_section["provider_id"],
@@ -3027,7 +3107,7 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
             tool_mode=model_metadata["tool_mode"],
             default_headers=tuple(anthropic["default_headers"]),
             auth_header=bool(anthropic["auth_header"]),
-        ), "anthropic", settings_data)
+        ), "anthropic", settings_data, resolve_credentials=resolve_credentials, cwd=cwd)
 
     if active_provider == "custom":
         custom = get_custom_settings(settings_data, resolve_credentials=resolve_credentials)
@@ -3090,7 +3170,7 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
             image_model=str(image_config["model"] if image_config else ""),
             image_size=str(image_config["size"] if image_config else custom["image_size"]),
             image_quality=str(image_config["quality"] if image_config else custom["image_quality"]),
-        ), "custom", settings_data)
+        ), "custom", settings_data, resolve_credentials=resolve_credentials, cwd=cwd)
 
     openai = get_openai_settings(settings_data, resolve_credentials=resolve_credentials)
     model_metadata = get_provider_model_metadata(openai, openai["model"])
@@ -3151,6 +3231,6 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
         image_model=str(image_config["model"] if image_config else ""),
         image_size=str(image_config["size"] if image_config else openai["image_size"]),
         image_quality=str(image_config["quality"] if image_config else openai["image_quality"]),
-    ), "openai", settings_data)
+    ), "openai", settings_data, resolve_credentials=resolve_credentials, cwd=cwd)
 
 

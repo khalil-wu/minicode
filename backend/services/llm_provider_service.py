@@ -326,6 +326,147 @@ async def refresh_llm_models(
     """Discover candidates for a provider draft without changing saved settings."""
     provider = _normalize_provider_value(request.provider)
 
+    if provider in {"ollama", "lmstudio"}:
+        from backend.config_helpers import _load_effective_settings_json
+        from backend.llm.oss_providers import (
+            DEFAULT_OSS_MODEL,
+            LMStudioClient,
+            OLLAMA_OSS_PROVIDER_ID,
+            OllamaClient,
+            get_configured_model_provider_settings,
+            normalize_model_provider_wire_api,
+            resolve_oss_base_url,
+        )
+
+        effective_settings = _load_effective_settings_json()
+        current = (
+            get_configured_model_provider_settings(
+                provider, effective_settings, resolve_credentials=True
+            )
+            or {}
+        )
+        incoming = getattr(request, provider, None)
+        proxy_mode = _request_proxy_mode(incoming, current) if incoming is not None else str(current.get("proxy_mode") or "inherit")
+        headers = _request_headers(incoming, current) if incoming is not None else dict(current.get("default_headers") or ())
+        raw_base_url = (
+            _request_text_value(incoming, current, "base_url", blank_is_value=True)
+            if incoming is not None
+            else str(current.get("base_url") or "")
+        )
+        base_url = raw_base_url or resolve_oss_base_url(provider)
+        discovery_failure: dict[str, Any] = {}
+        raw_validation_mode = str(getattr(request, "validation_mode", None) or "").strip().lower()
+        validation_mode = raw_validation_mode if raw_validation_mode in {"create", "edit"} else "edit"
+        try:
+            validate_provider_base_url(base_url, field_name="Base URL", mode=validation_mode)
+        except SettingsError as exc:
+            discovery_failure = _invalid_base_url_discovery_failure(str(exc))
+        api_key = (
+            str(getattr(incoming, "api_key", "") or "").strip()
+            if incoming is not None and str(getattr(incoming, "api_key", "") or "").strip()
+            else str(current.get("api_key") or "")
+        )
+        command_auth = current.get("command_auth")
+        raw_saved_oss = (
+            (effective_settings.get("llm") or {}).get(provider)
+            if isinstance(effective_settings.get("llm"), Mapping)
+            else None
+        )
+        raw_mp_oss = (
+            (effective_settings.get("model_providers") or {}).get(provider)
+            if isinstance(effective_settings.get("model_providers"), Mapping)
+            else None
+        )
+        saved_explicit_model = str(
+            (raw_mp_oss.get("model") if isinstance(raw_mp_oss, Mapping) else "")
+            or (raw_saved_oss.get("model") if isinstance(raw_saved_oss, Mapping) else "")
+            or ""
+        ).strip()
+        current_model = (
+            _request_text_value(incoming, {"model": saved_explicit_model}, "model", blank_is_value=True)
+            if incoming is not None
+            else saved_explicit_model
+        )
+        wire_api = normalize_model_provider_wire_api(
+            getattr(incoming, "wire_api", None) if incoming is not None and _request_field_was_set(incoming, "wire_api") else current.get("wire_api"),
+            default="responses",
+        )
+        manual_models = _manual_models_from_payload(incoming) if incoming is not None else list(current.get("available_models") or [])
+        models: list[str] = []
+        source = "manual"
+        source_message = ""
+        if not discovery_failure:
+            try:
+                effective_proxy = proxy_mode if proxy_mode == "direct" else None
+                if provider == OLLAMA_OSS_PROVIDER_ID:
+                    async with OllamaClient(
+                        base_url,
+                        proxy_mode=effective_proxy,
+                        headers=headers,
+                        api_key=api_key,
+                        command_auth=command_auth,
+                    ) as ollama_client:
+                        await ollama_client.probe_server()
+                        await ollama_client.ensure_responses_supported()
+                        models = await ollama_client.fetch_models()
+                else:
+                    async with LMStudioClient(
+                        base_url,
+                        proxy_mode=effective_proxy,
+                        headers=headers,
+                        api_key=api_key,
+                        command_auth=command_auth,
+                    ) as lms_client:
+                        await lms_client.check_server()
+                        models = await lms_client.fetch_models()
+                if not models:
+                    discovery_failure = _model_discovery_failure(provider, empty=True)
+            except Exception as exc:
+                discovery_failure = _model_discovery_failure(provider, exc=exc)
+                logger.info(
+                    "%s model discovery failed kind=%s status=%s",
+                    provider,
+                    discovery_failure["failure_kind"],
+                    discovery_failure["status_code"],
+                )
+        if models:
+            source = "live"
+            source_message = (
+                "Fetched installed models from local Ollama server."
+                if provider == OLLAMA_OSS_PROVIDER_ID
+                else "Fetched available models from local LM Studio server."
+            )
+        else:
+            models = manual_models or [DEFAULT_OSS_MODEL]
+            source_message = discovery_failure.get(
+                "message",
+                "Local model discovery unavailable; keeping the configured model list.",
+            )
+        selected_model = _select_refreshed_model(provider, models, current_model)
+        final_models = _merge_models(models, selected_model)
+        model_metadata = dict(
+            getattr(incoming, "model_metadata", None) or {}
+            if incoming is not None and _request_field_was_set(incoming, "model_metadata")
+            else current.get("model_metadata", {})
+        )
+        return {
+            "provider": provider,
+            "provider_id": provider,
+            "models": final_models,
+            "selected_model": selected_model,
+            "proxy_mode": proxy_mode,
+            "source": source,
+            "source_message": source_message,
+            **discovery_failure,
+            **_selected_model_capability_payload(
+                current,
+                selected_model=selected_model,
+                model_metadata=model_metadata,
+                wire_api=wire_api,
+                live_refresh=source == "live",
+            ),
+        }
+
     raw_validation_mode = str(getattr(request, "validation_mode", None) or "").strip().lower()
     raw_profile_mode = str(getattr(request, "profile_mode", None) or "").strip().lower()
     raw_profile_id = str(getattr(request, "profile_id", None) or "").strip().lower()

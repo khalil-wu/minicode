@@ -155,7 +155,17 @@ def llm_model_updated_payload(
             settings_data,
             resolve_credentials=False,
         )
-        payload_section = profile_section if profile_section is not None else runtime_metadata
+        if profile_section is not None:
+            payload_section = profile_section
+        else:
+            from backend.llm.oss_providers import get_configured_model_provider_settings
+
+            mp_section = get_configured_model_provider_settings(
+                requested_provider,
+                settings_data,
+                resolve_credentials=False,
+            )
+            payload_section = mp_section if mp_section is not None else runtime_metadata
         provider_id = str(
             payload_section.get("provider_id")
             or payload_section.get("profile_id")

@@ -17,6 +17,7 @@ Mirrors Codex `model-provider-info`, `ollama`, and `lmstudio` crates:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -25,10 +26,12 @@ import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
-from backend.llm.command_auth import command_auth_config
+from backend.application_network import application_http_client, application_network_policy
+from backend.llm.command_auth import CommandBearerAuth, command_auth_config
 
 logger = logging.getLogger(__name__)
 
@@ -150,13 +153,38 @@ def _coerce_string_pairs(raw: Any) -> tuple[tuple[str, str], ...]:
     return ()
 
 
+_SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "cookie",
+})
+
+
+def redact_sensitive_headers(headers: Any) -> dict[str, str]:
+    """Return a copy of static headers excluding secret-bearing authorization headers."""
+    result: dict[str, str] = {}
+    for key, value in _coerce_string_pairs(headers):
+        if key.lower() in _SENSITIVE_HEADER_NAMES:
+            continue
+        result[key] = value
+    return result
+
+
 def resolve_provider_headers(
     http_headers: Any = None,
     env_http_headers: Any = None,
     *,
     base_headers: tuple[tuple[str, str], ...] = (),
+    resolve_env_headers: bool = True,
 ) -> tuple[tuple[str, str], ...]:
-    """Build effective request headers mirroring Codex `ModelProviderInfo::build_header_map`."""
+    """Build effective request headers mirroring Codex `ModelProviderInfo::build_header_map`.
+
+    When `resolve_env_headers` is False (redacted/metadata snapshots), environment-backed
+    headers are NOT expanded so secrets never leak into settings or health payloads.
+    """
     ordered: dict[str, tuple[str, str]] = {}
     for key, value in base_headers:
         clean_key = str(key or "").strip()
@@ -164,14 +192,111 @@ def resolve_provider_headers(
             ordered[clean_key.lower()] = (clean_key, str(value))
     for key, value in _coerce_string_pairs(http_headers):
         ordered[key.lower()] = (key, value)
-    for header_name, env_var in _coerce_string_pairs(env_http_headers):
-        env_name = str(env_var or "").strip()
-        if not env_name:
-            continue
-        env_value = os.environ.get(env_name, "")
-        if env_value.strip():
-            ordered[header_name.lower()] = (header_name, env_value)
+    if resolve_env_headers:
+        for header_name, env_var in _coerce_string_pairs(env_http_headers):
+            env_name = str(env_var or "").strip()
+            if not env_name:
+                continue
+            env_value = os.environ.get(env_name, "")
+            if env_value.strip():
+                ordered[header_name.lower()] = (header_name, env_value)
     return tuple(ordered.values())
+
+
+def validate_model_provider_conflicts(
+    provider_id: str,
+    entry: Mapping[str, Any],
+) -> None:
+    """Enforce Codex `ModelProviderInfo::validate` fail-closed auth/transport conflict rules."""
+    from backend.config_helpers import SettingsError
+
+    label = str(provider_id or "").strip() or "provider"
+    raw_aws = entry.get("aws")
+    raw_auth = entry.get("auth")
+    has_aws = raw_aws is not None
+    has_auth = raw_auth is not None
+    has_env_key = bool(str(entry.get("env_key") or "").strip())
+    has_bearer = bool(str(entry.get("experimental_bearer_token") or "").strip())
+    requires_openai_auth = bool(entry.get("requires_openai_auth", False))
+    supports_websockets = bool(entry.get("supports_websockets", False))
+
+    if has_aws:
+        if supports_websockets:
+            raise SettingsError(
+                f"Provider '{label}': aws cannot be combined with supports_websockets"
+            )
+        conflicts: list[str] = []
+        if has_env_key:
+            conflicts.append("env_key")
+        if has_bearer:
+            conflicts.append("experimental_bearer_token")
+        if has_auth:
+            conflicts.append("auth")
+        if requires_openai_auth:
+            conflicts.append("requires_openai_auth")
+        if conflicts:
+            raise SettingsError(
+                f"Provider '{label}': aws cannot be combined with {', '.join(conflicts)}"
+            )
+        if isinstance(raw_aws, Mapping):
+            if raw_aws.get("credential_export") is not None and raw_aws.get("profile") is not None:
+                raise SettingsError(
+                    f"Provider '{label}': aws.credential_export cannot be combined with aws.profile"
+                )
+            auth_refresh = raw_aws.get("auth_refresh")
+            if isinstance(auth_refresh, Mapping):
+                refresh_cmd = str(auth_refresh.get("command") or "").strip()
+                if not refresh_cmd:
+                    raise SettingsError(
+                        f"Provider '{label}': aws.auth_refresh.command must not be empty"
+                    )
+                if refresh_cmd != "aws":
+                    raise SettingsError(
+                        f"Provider '{label}': aws.auth_refresh.command must be `aws`"
+                    )
+
+    if has_auth:
+        if isinstance(raw_auth, Mapping):
+            auth_cmd = str(raw_auth.get("command") or "").strip()
+            if not auth_cmd:
+                raise SettingsError(
+                    f"Provider '{label}': auth.command must not be empty"
+                )
+        conflicts = []
+        if has_env_key:
+            conflicts.append("env_key")
+        if has_bearer:
+            conflicts.append("experimental_bearer_token")
+        if requires_openai_auth:
+            conflicts.append("requires_openai_auth")
+        if conflicts:
+            raise SettingsError(
+                f"Provider '{label}': auth cannot be combined with {', '.join(conflicts)}"
+            )
+
+
+def validate_required_env_key(
+    provider_id: str,
+    *,
+    env_key: str,
+    env_key_instructions: str = "",
+    api_key: str = "",
+    command_auth: Mapping[str, Any] | None = None,
+    aws: Mapping[str, Any] | None = None,
+) -> None:
+    """Fail with Codex-aligned env_key + env_key_instructions error when a declared env_key is unset."""
+    clean_env_key = str(env_key or "").strip()
+    if not clean_env_key:
+        return
+    if str(api_key or "").strip() or command_auth is not None or aws is not None:
+        return
+    from backend.config_helpers import SettingsError
+
+    instructions = str(env_key_instructions or "").strip()
+    message = f"Missing environment variable: `{clean_env_key}` for provider '{provider_id}'."
+    if instructions:
+        message = f"{message} {instructions}"
+    raise SettingsError(message)
 
 
 def normalize_model_provider_wire_api(raw: Any, *, default: str = "responses") -> str:
@@ -221,12 +346,15 @@ def lookup_configured_model_provider_entry(
 def extract_model_provider_overrides(
     provider_id: str,
     settings_data: Mapping[str, Any] | None,
+    *,
+    cwd: Path | None = None,
 ) -> dict[str, Any]:
-    """Extract Codex `[model_providers.<id>]` transport/capability overrides for any provider."""
+    """Extract Codex `[model_providers.<id>]` transport/auth/capability overrides for any provider."""
     matched = lookup_configured_model_provider_entry(provider_id, settings_data)
     if matched is None:
         return {}
-    _key, entry = matched
+    key, entry = matched
+    validate_model_provider_conflicts(key, entry)
     raw_http_headers = entry.get("http_headers") if "http_headers" in entry else entry.get("headers")
     raw_env_headers = entry.get("env_http_headers")
     raw_query_params = entry.get("query_params")
@@ -237,6 +365,27 @@ def extract_model_provider_overrides(
     remote_compaction = capabilities.get("remote_compaction") if isinstance(capabilities, Mapping) else None
 
     overrides: dict[str, Any] = {}
+    raw_base_url = str(entry.get("base_url") or "").strip()
+    if raw_base_url:
+        overrides["base_url"] = raw_base_url
+    if "wire_api" in entry and str(entry.get("wire_api") or "").strip():
+        overrides["wire_api"] = normalize_model_provider_wire_api(entry.get("wire_api"), default="responses")
+    raw_env_key = str(entry.get("env_key") or "").strip()
+    if raw_env_key:
+        overrides["env_key"] = raw_env_key
+    raw_env_key_instructions = str(entry.get("env_key_instructions") or "").strip()
+    if raw_env_key_instructions:
+        overrides["env_key_instructions"] = raw_env_key_instructions
+    raw_bearer = str(entry.get("experimental_bearer_token") or "").strip()
+    if raw_bearer:
+        overrides["experimental_bearer_token"] = raw_bearer
+    if entry.get("auth") is not None:
+        from backend.config_helpers import STATE_ROOT
+
+        resolved_cwd = cwd if isinstance(cwd, Path) else STATE_ROOT
+        overrides["command_auth"] = command_auth_config(entry.get("auth"), cwd=resolved_cwd)
+    if isinstance(entry.get("aws"), Mapping):
+        overrides["aws"] = dict(entry.get("aws"))
     if raw_http_headers is not None:
         overrides["http_headers"] = _coerce_string_pairs(raw_http_headers)
     if raw_env_headers is not None:
@@ -284,6 +433,10 @@ def _resolve_env_or_vault_key(env_key: str) -> str:
     return ""
 
 
+def _has_env_or_vault_key(env_key: str) -> bool:
+    return bool(_resolve_env_or_vault_key(env_key))
+
+
 def get_configured_model_provider_settings(
     provider_id: str,
     settings_data: Mapping[str, Any] | None = None,
@@ -325,6 +478,7 @@ def get_configured_model_provider_settings(
     mp_entry: Mapping[str, Any] = matched[1] if matched is not None else {}
     # Merge llm.<id> base with [model_providers.<id>] taking precedence (matching gcp.py)
     merged: dict[str, Any] = {**dict(llm_provider_entry), **dict(mp_entry)}
+    validate_model_provider_conflicts(canonical_id, merged)
 
     default_name = (
         "Ollama"
@@ -344,20 +498,7 @@ def get_configured_model_provider_settings(
     env_key = str(merged.get("env_key") or "").strip()
     env_key_instructions = str(merged.get("env_key_instructions") or "").strip()
     experimental_bearer = str(merged.get("experimental_bearer_token") or "").strip()
-
-    api_key = ""
-    if resolve_credentials:
-        if env_key:
-            api_key = _resolve_env_or_vault_key(env_key)
-        if not api_key and experimental_bearer:
-            api_key = experimental_bearer
-        if not api_key and isinstance(merged.get("api_key"), str):
-            api_key = str(merged.get("api_key") or "").strip()
-    else:
-        if env_key and os.environ.get(env_key, "").strip():
-            api_key = os.environ.get(env_key, "").strip()
-        elif experimental_bearer:
-            api_key = experimental_bearer
+    explicit_inline_key = str(merged.get("api_key") or "").strip() if isinstance(merged.get("api_key"), str) else ""
 
     raw_auth = merged.get("auth")
     command_auth: dict[str, Any] | None = None
@@ -368,9 +509,32 @@ def get_configured_model_provider_settings(
     raw_aws = merged.get("aws")
     aws_cfg = dict(raw_aws) if isinstance(raw_aws, Mapping) else None
 
+    api_key = ""
+    if resolve_credentials:
+        if env_key:
+            api_key = _resolve_env_or_vault_key(env_key)
+        if not api_key and experimental_bearer:
+            api_key = experimental_bearer
+        if not api_key and explicit_inline_key:
+            api_key = explicit_inline_key
+        has_api_key = bool(api_key or command_auth is not None)
+    else:
+        # Strict redaction invariant: NEVER place environment secrets or bearer
+        # tokens into `api_key` when resolve_credentials=False.
+        has_api_key = bool(
+            (env_key and _has_env_or_vault_key(env_key))
+            or experimental_bearer
+            or explicit_inline_key
+            or command_auth is not None
+        )
+
     raw_http_headers = merged.get("http_headers") if "http_headers" in merged else merged.get("headers")
     raw_env_http_headers = merged.get("env_http_headers")
-    default_headers = resolve_provider_headers(raw_http_headers, raw_env_http_headers)
+    default_headers = resolve_provider_headers(
+        raw_http_headers,
+        raw_env_http_headers,
+        resolve_env_headers=resolve_credentials,
+    )
     env_http_headers = _coerce_string_pairs(raw_env_http_headers)
     query_params = _coerce_string_pairs(merged.get("query_params"))
 
@@ -395,10 +559,24 @@ def get_configured_model_provider_settings(
         else (True if supports_standalone_web_search else None)
     )
 
-    model = str(merged.get("model") or settings_data.get("model") or "").strip()
+    raw_llm_for_hint = settings_data.get("llm") if isinstance(settings_data, Mapping) else None
+    active_hint = str(
+        (raw_llm_for_hint.get("provider") if isinstance(raw_llm_for_hint, Mapping) else "")
+        or (settings_data.get("model_provider") if isinstance(settings_data, Mapping) else "")
+        or ""
+    ).strip().lower()
+    top_level_model = (
+        str(settings_data.get("model") or "").strip()
+        if isinstance(settings_data, Mapping) and (not active_hint or active_hint in {lowered, canonical_id.lower()})
+        else ""
+    )
+    model = str(merged.get("model") or top_level_model or "").strip()
     small_fast_model = str(merged.get("small_fast_model") or "").strip()
     available_models = _coerce_model_list(merged.get("available_models"))
-    if model and model not in available_models:
+    if builtin_oss and not model and not available_models:
+        model = DEFAULT_OSS_MODEL
+        available_models = [DEFAULT_OSS_MODEL]
+    elif model and model not in available_models:
         available_models = [model, *available_models]
     model_metadata = _coerce_model_metadata(merged.get("model_metadata"))
     model_labels = _coerce_model_labels(merged.get("model_labels"))
@@ -413,6 +591,7 @@ def get_configured_model_provider_settings(
         "provider_id": canonical_id,
         "display_name": display_name,
         "api_key": api_key,
+        "has_api_key": has_api_key,
         "aws": aws_cfg,
         "command_auth": command_auth,
         "env_key": env_key,
@@ -421,6 +600,7 @@ def get_configured_model_provider_settings(
         "model": model,
         "small_fast_model": small_fast_model,
         "available_models": available_models,
+        "dynamic_models_allowed": True,
         "models_source": str(merged.get("models_source") or ("local" if builtin_oss else "")).strip(),
         "model_metadata": model_metadata,
         "model_labels": model_labels,
@@ -504,10 +684,131 @@ def configured_model_provider_definitions(
         definition["websocket_connect_timeout_ms"] = section["websocket_connect_timeout_ms"]
         definition["supports_websockets"] = section["supports_websockets"]
         definition["supports_standalone_web_search"] = section["supports_standalone_web_search"]
+        definition["supports_hosted_web_search"] = section["supports_hosted_web_search"]
+        definition["env_key"] = section["env_key"]
+        definition["env_key_instructions"] = section["env_key_instructions"]
+        definition["dynamic_models_allowed"] = True
         if section["command_auth"] is not None:
             definition["command_auth"] = section["command_auth"]
+        if section["aws"] is not None:
+            definition["aws"] = section["aws"]
         definitions[provider_id] = definition
     return definitions
+
+
+def resolve_configured_model_provider_credentials(
+    provider_id: str,
+    settings_data: Mapping[str, Any] | None = None,
+    *,
+    cwd: Path | None = None,
+) -> dict[str, Any] | None:
+    """Resolve execution-time credentials/headers for `ollama`/`lmstudio`/custom or overridden `[model_providers.*]`."""
+    section = get_configured_model_provider_settings(
+        provider_id,
+        settings_data,
+        resolve_credentials=True,
+        cwd=cwd,
+    )
+    if section is not None:
+        validate_required_env_key(
+            section["provider_id"],
+            env_key=section["env_key"],
+            env_key_instructions=section["env_key_instructions"],
+            api_key=section["api_key"],
+            command_auth=section["command_auth"],
+            aws=section["aws"],
+        )
+        return {
+            "api_key": section["api_key"],
+            "headers": dict(section["default_headers"]),
+            "command_auth": section["command_auth"],
+            "aws": section["aws"],
+            "env_key": section["env_key"],
+            "env_key_instructions": section["env_key_instructions"],
+        }
+    overrides = extract_model_provider_overrides(provider_id, settings_data, cwd=cwd)
+    if not overrides:
+        return None
+    env_key = str(overrides.get("env_key") or "").strip()
+    env_key_instructions = str(overrides.get("env_key_instructions") or "").strip()
+    api_key = ""
+    if env_key:
+        api_key = _resolve_env_or_vault_key(env_key)
+    if not api_key and overrides.get("experimental_bearer_token"):
+        api_key = str(overrides["experimental_bearer_token"]).strip()
+    validate_required_env_key(
+        provider_id,
+        env_key=env_key,
+        env_key_instructions=env_key_instructions,
+        api_key=api_key,
+        command_auth=overrides.get("command_auth"),
+        aws=overrides.get("aws"),
+    )
+    headers = dict(
+        resolve_provider_headers(
+            overrides.get("http_headers"),
+            overrides.get("env_http_headers"),
+            resolve_env_headers=True,
+        )
+    )
+    return {
+        "api_key": api_key,
+        "headers": headers,
+        "command_auth": overrides.get("command_auth"),
+        "aws": overrides.get("aws"),
+        "env_key": env_key,
+        "env_key_instructions": env_key_instructions,
+    }
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().strip("[]").rstrip(".")
+    if not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _build_oss_http_client(
+    base_url: str,
+    *,
+    timeout: float,
+    network_policy: Any = None,
+    proxy_mode: str | None = None,
+    headers: Mapping[str, str] | None = None,
+    api_key: str = "",
+    command_auth: Mapping[str, Any] | None = None,
+) -> httpx.AsyncClient:
+    """Create a policy-governed HTTP client for OSS probes/downloads without proxy-leaking loopback."""
+    resolved_policy = network_policy if network_policy is not None else application_network_policy()
+    effective_proxy_mode = (
+        str(proxy_mode).strip().lower()
+        if proxy_mode is not None and str(proxy_mode).strip()
+        else ("direct" if _is_loopback_url(base_url) else "inherit")
+    )
+    effective_headers: dict[str, str] = {
+        str(k): str(v) for k, v in (headers or {}).items() if str(k).strip()
+    }
+    clean_key = str(api_key or "").strip()
+    if clean_key and not any(k.lower() == "authorization" for k in effective_headers):
+        effective_headers["Authorization"] = f"Bearer {clean_key}"
+    http_options: dict[str, Any] = {
+        "timeout": httpx.Timeout(connect=timeout, read=60.0, write=10.0, pool=timeout),
+    }
+    if effective_headers:
+        http_options["headers"] = effective_headers
+    if command_auth is not None:
+        http_options["auth"] = CommandBearerAuth(dict(command_auth), network_policy=resolved_policy)
+    return application_http_client(
+        base_url,
+        policy=resolved_policy,
+        proxy_mode=effective_proxy_mode,
+        **http_options,
+    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -524,6 +825,11 @@ class OllamaClient:
         *,
         http_client: httpx.AsyncClient | None = None,
         timeout: float = OSS_CONNECTION_TIMEOUT_SECONDS,
+        network_policy: Any = None,
+        proxy_mode: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        api_key: str = "",
+        command_auth: Mapping[str, Any] | None = None,
     ) -> None:
         self.base_url = str(base_url or "").strip() or resolve_oss_base_url(OLLAMA_OSS_PROVIDER_ID)
         self.uses_openai_compat = is_openai_compatible_base_url(self.base_url)
@@ -532,7 +838,15 @@ class OllamaClient:
         self._client = (
             http_client
             if http_client is not None
-            else httpx.AsyncClient(timeout=httpx.Timeout(connect=timeout, read=60.0, write=10.0, pool=timeout))
+            else _build_oss_http_client(
+                self.base_url,
+                timeout=timeout,
+                network_policy=network_policy,
+                proxy_mode=proxy_mode,
+                headers=headers,
+                api_key=api_key,
+                command_auth=command_auth,
+            )
         )
 
     @classmethod
@@ -541,12 +855,21 @@ class OllamaClient:
         settings_data: Mapping[str, Any] | None = None,
         *,
         http_client: httpx.AsyncClient | None = None,
+        network_policy: Any = None,
     ) -> "OllamaClient":
         section = get_configured_model_provider_settings(
-            OLLAMA_OSS_PROVIDER_ID, settings_data, resolve_credentials=False
+            OLLAMA_OSS_PROVIDER_ID, settings_data, resolve_credentials=True
         )
         base_url = section["base_url"] if section else resolve_oss_base_url(OLLAMA_OSS_PROVIDER_ID)
-        client = cls(base_url, http_client=http_client)
+        client = cls(
+            base_url,
+            http_client=http_client,
+            network_policy=network_policy,
+            proxy_mode=(section.get("proxy_mode") if section and section.get("proxy_mode") == "direct" else None),
+            headers=dict(section.get("default_headers") or ()) if section else None,
+            api_key=str(section.get("api_key") or "") if section else "",
+            command_auth=section.get("command_auth") if section else None,
+        )
         try:
             await client.probe_server()
         except Exception:
@@ -690,13 +1013,26 @@ class LMStudioClient:
         *,
         http_client: httpx.AsyncClient | None = None,
         timeout: float = OSS_CONNECTION_TIMEOUT_SECONDS,
+        network_policy: Any = None,
+        proxy_mode: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        api_key: str = "",
+        command_auth: Mapping[str, Any] | None = None,
     ) -> None:
         self.base_url = (str(base_url or "").strip() or resolve_oss_base_url(LMSTUDIO_OSS_PROVIDER_ID)).rstrip("/")
         self._owns_client = http_client is None
         self._client = (
             http_client
             if http_client is not None
-            else httpx.AsyncClient(timeout=httpx.Timeout(connect=timeout, read=60.0, write=10.0, pool=timeout))
+            else _build_oss_http_client(
+                self.base_url,
+                timeout=timeout,
+                network_policy=network_policy,
+                proxy_mode=proxy_mode,
+                headers=headers,
+                api_key=api_key,
+                command_auth=command_auth,
+            )
         )
 
     @classmethod
@@ -705,12 +1041,21 @@ class LMStudioClient:
         settings_data: Mapping[str, Any] | None = None,
         *,
         http_client: httpx.AsyncClient | None = None,
+        network_policy: Any = None,
     ) -> "LMStudioClient":
         section = get_configured_model_provider_settings(
-            LMSTUDIO_OSS_PROVIDER_ID, settings_data, resolve_credentials=False
+            LMSTUDIO_OSS_PROVIDER_ID, settings_data, resolve_credentials=True
         )
         base_url = section["base_url"] if section else resolve_oss_base_url(LMSTUDIO_OSS_PROVIDER_ID)
-        client = cls(base_url, http_client=http_client)
+        client = cls(
+            base_url,
+            http_client=http_client,
+            network_policy=network_policy,
+            proxy_mode=(section.get("proxy_mode") if section and section.get("proxy_mode") == "direct" else None),
+            headers=dict(section.get("default_headers") or ()) if section else None,
+            api_key=str(section.get("api_key") or "") if section else "",
+            command_auth=section.get("command_auth") if section else None,
+        )
         try:
             await client.check_server()
         except Exception:
@@ -796,3 +1141,78 @@ class LMStudioClient:
                 f"Model download failed with exit code: {proc.returncode}"
                 + (f" ({detail})" if detail else "")
             )
+
+
+async def ensure_local_oss_model_ready(
+    provider_id: str,
+    model: str = "",
+    settings_data: Mapping[str, Any] | None = None,
+    *,
+    pull_if_missing: bool = False,
+    preload: bool = False,
+    on_event: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
+    network_policy: Any = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Probe local OSS runtime, verify version/models, and optionally pull/load the selected model."""
+    clean_provider = str(provider_id or "").strip().lower()
+    if clean_provider not in OSS_PROVIDER_IDS:
+        raise ValueError(f"Unsupported local OSS provider: '{provider_id}'")
+    section = get_configured_model_provider_settings(
+        clean_provider, settings_data, resolve_credentials=True
+    )
+    target_model = str(model or (section.get("model") if section else "") or DEFAULT_OSS_MODEL).strip()
+    if clean_provider == OLLAMA_OSS_PROVIDER_ID:
+        client = await OllamaClient.try_from_settings(
+            settings_data,
+            http_client=http_client,
+            network_policy=network_policy,
+        )
+        async with client:
+            version = await client.fetch_version()
+            if version is not None and not ollama_supports_responses(version):
+                min_ver = ".".join(str(part) for part in OLLAMA_MIN_RESPONSES_VERSION)
+                cur_ver = ".".join(str(part) for part in version)
+                raise RuntimeError(
+                    f"Ollama {cur_ver} is too old. Codex requires Ollama {min_ver} or newer."
+                )
+            installed = await client.fetch_models()
+            pulled = False
+            if target_model and target_model not in installed and pull_if_missing:
+                await client.pull_model(target_model, on_event=on_event)
+                pulled = True
+                installed = await client.fetch_models()
+            return {
+                "provider": OLLAMA_OSS_PROVIDER_ID,
+                "base_url": client.base_url,
+                "version": ".".join(str(part) for part in version) if version is not None else None,
+                "model": target_model,
+                "installed_models": installed,
+                "ready": bool(not target_model or target_model in installed or pulled),
+                "pulled": pulled,
+            }
+    client = await LMStudioClient.try_from_settings(
+        settings_data,
+        http_client=http_client,
+        network_policy=network_policy,
+    )
+    async with client:
+        installed = await client.fetch_models()
+        downloaded = False
+        loaded = False
+        if target_model and target_model not in installed and pull_if_missing:
+            await client.download_model(target_model)
+            downloaded = True
+            installed = await client.fetch_models()
+        if target_model and (preload or downloaded):
+            await client.load_model(target_model)
+            loaded = True
+        return {
+            "provider": LMSTUDIO_OSS_PROVIDER_ID,
+            "base_url": client.base_url,
+            "model": target_model,
+            "installed_models": installed,
+            "ready": bool(not target_model or target_model in installed or loaded),
+            "downloaded": downloaded,
+            "loaded": loaded,
+        }

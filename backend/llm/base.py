@@ -1306,12 +1306,17 @@ class LLMAdapter(ABC):
         )
         started = time.monotonic()
         attempt = 0
+        adapter_request_retries = getattr(self, "_request_max_retries", None)
         max_retries = (
             max(0, int(options.max_retries))
             if options.max_retries is not None
-            else int(
-                _SIDE_QUERY_OPERATION_MAX_RETRIES.get(
-                    operation, _SIDE_QUERY_MAX_RETRIES
+            else (
+                max(0, int(adapter_request_retries))
+                if isinstance(adapter_request_retries, int) and not isinstance(adapter_request_retries, bool)
+                else int(
+                    _SIDE_QUERY_OPERATION_MAX_RETRIES.get(
+                        operation, _SIDE_QUERY_MAX_RETRIES
+                    )
                 )
             )
         )

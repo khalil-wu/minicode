@@ -303,7 +303,17 @@ class ProviderAdapterSpec:
     supports_hosted_web_search: bool | None = None
     supports_search_tool: bool = False
     aws: Mapping[str, Any] | None = field(default=None, repr=False)
+    command_auth: Mapping[str, Any] | None = field(default=None, repr=False)
     request_auth: Any = field(default=None, repr=False)
+    query_params: tuple[tuple[str, str], ...] = ()
+    env_http_headers: tuple[tuple[str, str], ...] = ()
+    request_max_retries: int | None = None
+    stream_max_retries: int | None = None
+    stream_idle_timeout_ms: int | None = None
+    websocket_connect_timeout_ms: int | None = None
+    supports_standalone_web_search: bool = False
+    env_key: str = ""
+    env_key_instructions: str = ""
 
 
 @dataclass(frozen=True)

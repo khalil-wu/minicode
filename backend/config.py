@@ -1007,13 +1007,22 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # load_llm_settings raises only for contradictory provider configuration;
     # those errors must remain visible instead of being replaced with an empty
     # provider that silently changes the runtime boundary.
-    resolved_provider = get_llm_provider(settings_data)
+    llm_settings_data = settings_data
+    layer_provider = config_layer_stack.resolve_configured_provider()
+    if layer_provider:
+        raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
+        if str(raw_llm_tbl.get("provider") or "").strip() != layer_provider:
+            llm_settings_data = dict(settings_data)
+            llm_copy = dict(raw_llm_tbl)
+            llm_copy["provider"] = layer_provider
+            llm_settings_data["llm"] = llm_copy
+    resolved_provider = get_llm_provider(llm_settings_data)
     resolved_cwd = cwd if isinstance(cwd, Path) else STATE_ROOT
     if resolved_provider == "gcp" or resolved_provider in {"ollama", "lmstudio"} or resolved_provider.lower() not in BUILTIN_PROVIDERS:
-        llm = load_llm_settings(settings_data, resolve_credentials=resolve_credentials, cwd=resolved_cwd)
+        llm = load_llm_settings(llm_settings_data, resolve_credentials=resolve_credentials, cwd=resolved_cwd)
     else:
-        llm = (load_llm_settings(settings_data) if resolve_credentials
-               else load_llm_settings(settings_data, resolve_credentials=False))
+        llm = (load_llm_settings(llm_settings_data) if resolve_credentials
+               else load_llm_settings(llm_settings_data, resolve_credentials=False))
     if llm.enable_request_compression != enable_req_compression:
         llm = replace(llm, enable_request_compression=enable_req_compression)
 

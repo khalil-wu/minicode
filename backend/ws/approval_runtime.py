@@ -882,14 +882,16 @@ class SessionApprovalRuntimeMixin:
         *,
         observe: bool = True,
         send_observed_snapshot: bool = True,
+        exclude_conversation_id: str | None = None,
     ) -> None:
         from contextlib import nullcontext
 
         target_conversation_id = str(conversation_id or "").strip()
+        excluded_conversation_id = str(exclude_conversation_id or "").strip()
         manager = getattr(self, "ws_manager", None)
         if observe and manager is not None:
             observed = target_conversation_id or self.active_conversation_id
-            if observed:
+            if observed and observed != excluded_conversation_id:
                 await manager.observe_conversation_stream(
                     self,
                     observed,
@@ -901,6 +903,8 @@ class SessionApprovalRuntimeMixin:
             if not stream_conversation_id or task is None or task.done():
                 continue
             if target_conversation_id and stream_conversation_id != target_conversation_id:
+                continue
+            if excluded_conversation_id and stream_conversation_id == excluded_conversation_id:
                 continue
             boundary = (
                 manager.conversation_stream_lock(stream_conversation_id)
@@ -946,11 +950,14 @@ class SessionApprovalRuntimeMixin:
                     # Freeze and enqueue all pages under conversation_stream_lock so newer live
                     # deltas cannot interleave ahead of this snapshot in the FIFO outbox.
                     for page in stream_resume_pages(stream_conversation_id, snapshot):
-                        await self.send_payload(
-                            page.to_ws_message(),
-                            log_context="reemit:stream_resume",
-                            wait_for_delivery=False,
-                        )
+                        if getattr(self, "event_outbox", None) is not None:
+                            await self.send_payload(
+                                page.to_ws_message(),
+                                log_context="reemit:stream_resume",
+                                wait_for_delivery=False,
+                            )
+                        else:
+                            await self.send_event(page)
                 # Emit pending control_requests for this conversation inside the same
                 # stream boundary right after stream_resume (matching observe_conversation_stream).
                 for request_id, payload in list(self.turn_wait_state.pending_approval_payloads.items()):
@@ -966,10 +973,11 @@ class SessionApprovalRuntimeMixin:
         for request_id, payload in list(self.turn_wait_state.pending_approval_payloads.items()):
             if request_id in emitted_approval_ids:
                 continue
-            if target_conversation_id:
-                payload_conversation_id = str(payload.get("conversation_id") or "").strip()
-                if payload_conversation_id != target_conversation_id:
-                    continue
+            payload_conversation_id = str(payload.get("conversation_id") or "").strip()
+            if target_conversation_id and payload_conversation_id != target_conversation_id:
+                continue
+            if excluded_conversation_id and payload_conversation_id == excluded_conversation_id:
+                continue
             try:
                 await self.send_payload(payload, log_context="reemit:approval")
             except Exception as exc:
