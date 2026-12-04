@@ -146,6 +146,7 @@ async def test_start_follows_stdout_address_and_discards_old_probe_result(
 ):
     old_url, new_url = "http://127.0.0.1:4182", "http://127.0.0.1:4183/app"
     config = launcher.PreviewLaunchConfig("web", "controlled", str(tmp_path), 4182, old_url)
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr(launcher, "load_preview_launch_configs", lambda _: [config])
     session = session_for(tmp_path)
     entered, old_release, new_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()

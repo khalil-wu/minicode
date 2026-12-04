@@ -305,6 +305,26 @@ async def _run_scheduled_task_owned(
             # Creation and its durable binding share one cancellation boundary.
             creation, updated = await to_thread_cancel_safe(create_and_bind_worktree)
             if not creation.created:
+                retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+                if retained_path:
+                    try:
+                        from backend.services.conversation_worktree_handoff_service import delete_local_branch
+                        from backend.workspace.worktree import WorktreeManager
+
+                        cleanup_base = main_worktree_root(workspace_root)
+                        cleanup_manager = await to_thread_cancel_safe(WorktreeManager, cleanup_base)
+                        removed = bool(
+                            await to_thread_cancel_safe(
+                                cleanup_manager.remove_worktree,
+                                Path(retained_path).resolve(),
+                                force=True,
+                                run_environment=False,
+                            )
+                        )
+                        if removed and getattr(creation, "git_branch", ""):
+                            await to_thread_cancel_safe(delete_local_branch, cleanup_base, creation.git_branch)
+                    except Exception:
+                        pass
                 error = getattr(creation.error_event, "data", {}).get("message") if creation.error_event else ""
                 return {
                     "status": "failed",

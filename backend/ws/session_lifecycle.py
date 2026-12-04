@@ -702,6 +702,29 @@ class SessionLifecycle:
         # conversation owner, or release the lifecycle lock while it is written.
         result, updated = await to_thread_cancel_safe(create_and_bind)
         if result.error_event is not None:
+            retained_path = str(getattr(result, "worktree_path", "") or "").strip()
+            if not result.created and retained_path and source_workspace_root is not None:
+                try:
+                    from backend.services.conversation_worktree_handoff_service import delete_local_branch
+
+                    cleanup_base = self._session.main_worktree_root(source_workspace_root)
+                    cleanup_manager = await to_thread_cancel_safe(WorktreeManager, cleanup_base)
+                    removed = bool(
+                        await to_thread_cancel_safe(
+                            cleanup_manager.remove_worktree,
+                            Path(retained_path).resolve(),
+                            force=True,
+                            run_environment=False,
+                        )
+                    )
+                    if removed and getattr(result, "git_branch", ""):
+                        await to_thread_cancel_safe(delete_local_branch, cleanup_base, result.git_branch)
+                except Exception:
+                    logger.error(
+                        "Failed to clean up retained isolated worktree %s after setup failure",
+                        retained_path,
+                        exc_info=True,
+                    )
             from backend.ws.command_results import emit_command_error
             await emit_command_error(self._session, "conversation.create", result.error_event)
             # The record was persisted with git_isolated=True before the

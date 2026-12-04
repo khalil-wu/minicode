@@ -2822,13 +2822,44 @@ async def _handle_conversation_worktree_handoff_claimed(
         )
         if not creation.created:
             rollback_errors: list[str] = []
+            retained_removed = True
+            retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+            if retained_path:
+                try:
+                    cleanup_manager = await to_thread_cancel_safe(WorktreeManager, base_root)
+                    retained_removed = bool(
+                        await to_thread_cancel_safe(
+                            cleanup_manager.remove_worktree,
+                            Path(retained_path).resolve(),
+                            force=True,
+                            run_environment=False,
+                        )
+                    )
+                except Exception as exc:
+                    retained_removed = False
+                    rollback_errors.append(f"remove_retained_worktree:{exc}")
+                if not retained_removed and not any(
+                    err.startswith("remove_retained_worktree:") for err in rollback_errors
+                ):
+                    rollback_errors.append("remove_retained_worktree:failed")
+                if retained_removed and not reuse_branch and getattr(creation, "git_branch", ""):
+                    branch_deleted, branch_error = await to_thread_cancel_safe(
+                        delete_local_branch,
+                        base_root,
+                        creation.git_branch,
+                    )
+                    if not branch_deleted:
+                        rollback_errors.append(f"delete_created_branch:{branch_error}")
             checkout_restored = True
             if reuse_branch:
-                checkout_restored, checkout_error = await to_thread_cancel_safe(
-                    restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
-                )
-                if not checkout_restored:
-                    rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                if retained_removed:
+                    checkout_restored, checkout_error = await to_thread_cancel_safe(
+                        restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
+                    )
+                    if not checkout_restored:
+                        rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                else:
+                    checkout_restored = False
                 projection_errors = await _switch_active_sessions_to_conversation_workspace(
                     session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_create",
                 )

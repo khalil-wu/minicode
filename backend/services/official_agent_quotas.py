@@ -10,8 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from backend.secret_redaction import redact_secrets
+from backend.subprocesses import (
+    SubprocessOutputLimitError,
+    SubprocessTimeoutError,
+    communicate_bounded,
+    spawn_exec,
+)
 
 QUOTA_CACHE_TTL_SECONDS = 15.0
+_MAX_QUOTA_STDOUT_BYTES = 1024 * 1024  # 1 MiB ceiling for quota probe output
 _VALID_PERIODS = {"five_hour", "seven_day", "weekly", "monthly", "unknown"}
 
 _CODEX_PLAN_LABELS: dict[str, str] = {
@@ -91,7 +98,10 @@ def _clamp_percent(value: Any) -> float | None:
 def _used_percent_from_remaining_fraction(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    clamped = min(1.0, max(0.0, float(value)))
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    clamped = min(1.0, max(0.0, number))
     if clamped <= 0.0:
         return 100
     if clamped >= 1.0:
@@ -417,34 +427,36 @@ async def fetch_antigravity_quota(spec: dict[str, Any], *, timeout: float = 10.0
     command = spec.get("command")
     if not command or not Path(str(command)).is_file():
         return None
+    raw_env = spec.get("env")
+    source_env = dict(raw_env) if raw_env is not None else dict(os.environ)
     env = {
         key: value
-        for key, value in dict(spec.get("env") or os.environ).items()
+        for key, value in source_env.items()
         if key not in {"DISPLAY", "WAYLAND_DISPLAY"}
     }
-    child = await asyncio.create_subprocess_exec(
-        str(command),
-        *_strip_antigravity_acp_args(spec.get("args")),
-        "--print=/usage",
-        "--output-format",
-        "stream-json",
-        cwd=spec.get("cwd") or None,
-        env=env,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
     try:
-        stdout, _ = await asyncio.wait_for(child.communicate(), timeout=timeout)
-    except asyncio.CancelledError:
-        if child.returncode is None:
-            child.kill()
-            await child.wait()
-        raise
-    except (asyncio.TimeoutError, OSError):
-        if child.returncode is None:
-            child.kill()
-            await child.wait()
+        child = await spawn_exec(
+            str(command),
+            *_strip_antigravity_acp_args(spec.get("args")),
+            "--print=/usage",
+            "--output-format",
+            "stream-json",
+            cwd=spec.get("cwd") or None,
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    try:
+        stdout, _ = await communicate_bounded(
+            child,
+            timeout=timeout,
+            stdout_limit_bytes=_MAX_QUOTA_STDOUT_BYTES,
+            stderr_limit_bytes=0,
+        )
+    except (SubprocessTimeoutError, SubprocessOutputLimitError, OSError):
         return None
     if child.returncode != 0:
         return None

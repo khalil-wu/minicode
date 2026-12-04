@@ -52,15 +52,24 @@ def _snapshots(session) -> OrderedDict:
     return existing
 
 
-def begin_snapshot(session, conversation_id: str, source: str, hide_whitespace: bool) -> ReviewSnapshot:
-    snapshot = ReviewSnapshot(uuid4().hex, source, hide_whitespace)
+def create_pending_snapshot(source: str, hide_whitespace: bool) -> ReviewSnapshot:
+    """Create an unattached snapshot so refresh failures never clobber the active displayed snapshot."""
+    return ReviewSnapshot(uuid4().hex, source, hide_whitespace)
+
+
+def commit_snapshot(session, conversation_id: str, snapshot: ReviewSnapshot) -> ReviewSnapshot:
+    """Atomically install a prepared snapshot as the active generation for (conversation_id, source)."""
     snapshots = _snapshots(session)
-    key = (conversation_id, source)
+    key = (conversation_id, snapshot.source)
     snapshots.pop(key, None)
     snapshots[key] = snapshot
     while len(snapshots) > MAX_SESSION_SNAPSHOTS:
         snapshots.popitem(last=False)
     return snapshot
+
+
+def begin_snapshot(session, conversation_id: str, source: str, hide_whitespace: bool) -> ReviewSnapshot:
+    return commit_snapshot(session, conversation_id, create_pending_snapshot(source, hide_whitespace))
 
 
 def clear_snapshots(session, conversation_id: str | None = None) -> None:

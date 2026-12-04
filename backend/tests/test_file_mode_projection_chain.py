@@ -104,6 +104,7 @@ def git_session(tmp_path):
 
 @pytest.mark.asyncio
 async def test_git_action_settles_waiting_caller_after_scoped_diff_event(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr("backend.diff.review.current_snapshot", lambda *args: object())
     monkeypatch.setattr("backend.diff.review.apply_action", AsyncMock(return_value={"ok": True, "status": "success", "applied_targets": ["staged"]}))
     session = git_session(tmp_path)
@@ -125,6 +126,7 @@ async def test_git_action_settles_waiting_caller_after_scoped_diff_event(tmp_pat
 
 @pytest.mark.asyncio
 async def test_git_action_failure_is_a_single_failed_completion(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr("backend.diff.review.current_snapshot", lambda *args: object())
     monkeypatch.setattr("backend.diff.review.apply_action", AsyncMock(side_effect=RuntimeError("index.lock exists")))
     session = git_session(tmp_path)

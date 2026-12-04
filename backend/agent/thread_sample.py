@@ -31,6 +31,7 @@ class SampleParams:
     turn_trigger: str | None = None
     responsesapi_client_metadata: dict[str, str] | None = None
     disable_mcp: bool = False
+    interrupt_on_cancel: bool | None = None
 
     @classmethod
     def from_wire(cls, data: dict[str, Any]) -> SampleParams:
@@ -57,8 +58,20 @@ class SampleParams:
             raise SampleError("responsesapiClientMetadata must contain strings", invalid_request=True)
         if type(data.get("disableMcp", False)) is not bool:
             raise SampleError("disableMcp must be a boolean", invalid_request=True)
-        return cls(data["threadId"], data["expectedTurnId"], data["prompt"], effort, source, trigger,
-            dict(metadata) if metadata is not None else None, data.get("disableMcp", False))
+        interrupt_on_cancel = data.get("interruptOnCancel")
+        if interrupt_on_cancel is not None and type(interrupt_on_cancel) is not bool:
+            raise SampleError("interruptOnCancel must be a boolean", invalid_request=True)
+        return cls(
+            data["threadId"],
+            data["expectedTurnId"],
+            data["prompt"],
+            effort,
+            source,
+            trigger,
+            dict(metadata) if metadata is not None else None,
+            data.get("disableMcp", False),
+            interrupt_on_cancel,
+        )
 
 
 async def collect_sample(upstream: AsyncIterator[StreamEvent]) -> dict[str, Any]:

@@ -60,6 +60,7 @@ DEFAULT_FEATURE_FLAGS: dict[str, bool] = {
     "global_search": True,
     "agent_editor": True,
     "agent_trace_export_v1": False,
+    "interrupt_on_cancel": False,
 }
 
 _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
