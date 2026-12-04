@@ -693,3 +693,142 @@ test("W10DW2-02: minicode:menu:setState IPC accepts optional terminalFocused/edi
     { name: "TypeError", message: /Native menu state requires capability fields/ },
   );
 });
+
+test("W11DESK-09: custom 380x360 About dialog, Task Manager metrics, 6-state Trace controller, and Help menu items", async (t) => {
+  const os = require("node:os");
+  const { EventEmitter } = require("node:events");
+  const {
+    ABOUT_WINDOW_WIDTH,
+    ABOUT_WINDOW_HEIGHT,
+    TRACE_STATES,
+    createAboutWindowController,
+    createTaskManagerWindowController,
+    createTraceRecordingController,
+    traceMenuDescriptorForState,
+  } = require("./about-window");
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-help-tools-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  // 1) Custom 380x360 About dialog with strict sandbox, theme updates, and copyable build info
+  const createdWindows = [];
+  const copied = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.loadedUrls = [];
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler(fn) { this.openHandler = fn; },
+      });
+      createdWindows.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    setMenuBarVisibility() {}
+    focus() { this.focused = true; }
+    async loadURL(url) { this.loadedUrls.push(url); }
+    destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
+  }
+  const fakeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: false });
+  const fakeApp = {
+    getName: () => "MiniCode",
+    getVersion: () => "0.2.4",
+    getPath: () => tempDir,
+    getAppMetrics: () => [{ pid: 100, type: "Browser", cpu: { percentCPUUsage: 4.2 }, memory: { workingSetSize: 102400 }, sandboxed: false }],
+    relaunchCalls: [],
+    quitCalls: 0,
+    relaunch(opts) { this.relaunchCalls.push(opts); },
+    quit() { this.quitCalls++; },
+  };
+  const about = createAboutWindowController({
+    BrowserWindow: FakeBrowserWindow,
+    app: fakeApp,
+    clipboard: { writeText: (text) => copied.push(text) },
+    nativeTheme: fakeTheme,
+    getLocale: () => "zh-CN",
+    platform: "win32",
+  });
+  t.after(() => about.dispose());
+  const aboutWin = about.open();
+  assert.equal(aboutWin.opts.width, ABOUT_WINDOW_WIDTH);
+  assert.equal(aboutWin.opts.height, ABOUT_WINDOW_HEIGHT);
+  assert.equal(aboutWin.opts.webPreferences.sandbox, true);
+  assert.equal(aboutWin.opts.webPreferences.nodeIntegration, false);
+  const decodedHtml = decodeURIComponent(aboutWin.loadedUrls[0].replace("data:text/html;charset=utf-8,", ""));
+  assert.match(decodedHtml, /版本 0\.2\.4 • 发布于/);
+  assert.match(decodedHtml, /Content-Security-Policy/);
+  fakeTheme.shouldUseDarkColors = true;
+  fakeTheme.emit("updated");
+  assert.equal(aboutWin.loadedUrls.length, 2, "nativeTheme update must re-render About dialog theme");
+  const buildInfo = about.copyBuildInfo();
+  assert.match(buildInfo, /MiniCode 0\.2\.4/);
+  assert.deepEqual(copied, [buildInfo]);
+  about.dispose();
+  assert.equal(fakeTheme.listenerCount("updated"), 0);
+
+  // 2) Task Manager aggregates Electron app.getAppMetrics() + sidecar PID
+  const tm = createTaskManagerWindowController({
+    BrowserWindow: FakeBrowserWindow,
+    app: fakeApp,
+    nativeTheme: fakeTheme,
+    getLocale: () => "en-US",
+    getSidecarProcessInfo: () => ({ pid: 4242, name: "MiniCode Backend Sidecar" }),
+  });
+  t.after(() => tm.dispose());
+  const snap = tm.getMetricsSnapshot();
+  assert.equal(snap.processes.length, 2);
+  assert.equal(snap.processes[0].memoryMB, 100);
+  assert.equal(snap.processes[1].pid, 4242);
+
+  // 3) 6-state Trace Recording controller broadcasts trace-recording-state-changed and handles startup trace
+  const seenStates = [];
+  const broadcasts = [];
+  const revealed = [];
+  const fakeMainWin = {
+    isDestroyed: () => false,
+    webContents: { send: (ch, payload) => broadcasts.push({ ch, payload }) },
+  };
+  const trace = createTraceRecordingController({
+    contentTracing: {
+      async startRecording() {},
+      async stopRecording(targetPath) {
+        fs.writeFileSync(targetPath, '{"traceEvents":[]}');
+        return targetPath;
+      },
+    },
+    app: fakeApp,
+    shell: { showItemInFolder: p => revealed.push(p) },
+    getMainWindows: () => [fakeMainWin],
+    onStateChanged: s => seenStates.push(s.state),
+  });
+  for (const s of TRACE_STATES) {
+    const desc = traceMenuDescriptorForState(s, "en-US");
+    assert.ok(desc.label.length > 0);
+  }
+  await trace.toggle(); // idle -> awaitingStart -> recording
+  assert.equal(trace.getState().state, "recording");
+  await trace.toggle(); // recording -> saving -> awaitingDetails -> uploading -> idle
+  assert.equal(trace.getState().state, "idle");
+  assert.deepEqual(seenStates, ["awaitingStart", "recording", "saving", "awaitingDetails", "uploading", "idle"]);
+  assert.ok(broadcasts.every(b => b.ch === "minicode:trace:stateChanged"));
+  assert.equal(revealed.length, 1);
+
+  const scheduled = trace.restartAndRecordStartup();
+  assert.equal(scheduled.scheduled, true);
+  assert.equal(fakeApp.relaunchCalls.length, 1);
+  assert.ok(fakeApp.relaunchCalls[0].args.includes("--record-startup-trace"));
+  assert.equal(await trace.maybeStartPendingStartupTrace([]), true);
+  assert.equal(trace.getState().startupTraceActive, true);
+  await trace.stopRecording({ reveal: false });
+
+  // 4) Help menu includes Task Manager, Send Feedback, 6-state Trace item, and Restart & Record Startup
+  const h = applicationMenuHarness("en-US", "win32");
+  const help = submenu(h, "help");
+  assert.ok(help.find(item => item.id === "minicode-help-task-manager"));
+  assert.ok(help.find(item => item.id === "minicode-help-send-feedback"));
+  assert.ok(help.find(item => item.id === "minicode-help-trace"));
+  assert.ok(help.find(item => item.id === "minicode-help-restart-record-startup"));
+  help.find(item => item.id === "minicode-help-send-feedback").click();
+  assert.equal(h.events.at(-1).channel, "minicode:menu:send-feedback");
+});

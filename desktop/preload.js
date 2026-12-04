@@ -92,7 +92,12 @@ const runtimeConfig = {
   windowBindingToken: mainRuntimeConfig?.windowBindingToken || "",
   initialNavigation: mainRuntimeConfig?.initialNavigation,
   desktop: {
-    quickChat: { open: () => ipcRenderer.invoke("minicode:quickChat:open") },
+    quickChat: {
+      open: () => ipcRenderer.invoke("minicode:quickChat:open"),
+      toggle: () => ipcRenderer.invoke("minicode:quickChat:toggle"),
+      getHotkeyState: () => ipcRenderer.invoke("minicode:quickChat:getHotkeyState"),
+      setHotkey: hotkey => ipcRenderer.invoke("minicode:quickChat:setHotkey", hotkey),
+    },
     appshots: {
       get: () => ipcRenderer.invoke("minicode:appshots:get"),
       setHotkey: hotkey => ipcRenderer.invoke("minicode:appshots:setHotkey", hotkey),
@@ -131,10 +136,34 @@ const runtimeConfig = {
       release: payload => ipcRenderer.invoke("minicode:realtimeVoice:release", payload),
       ready: payload => ipcRenderer.invoke("minicode:realtimeVoice:ready", payload),
       reply: payload => ipcRenderer.invoke("minicode:realtimeVoice:reply", payload),
+      controlActive: command => ipcRenderer.invoke("minicode:realtimeVoice:controlActive", command),
+      toggleMicrophoneMute: () => ipcRenderer.invoke("minicode:realtimeVoice:controlActive", { type: "toggle-microphone-mute" }),
+      toggleOutputMute: () => ipcRenderer.invoke("minicode:realtimeVoice:controlActive", { type: "toggle-output-mute" }),
+      endCall: () => ipcRenderer.invoke("minicode:realtimeVoice:controlActive", { type: "stop" }),
+      setDictationActive: active => ipcRenderer.invoke("minicode:realtimeVoice:setDictationActive", Boolean(active)),
+      getState: () => ipcRenderer.invoke("minicode:realtimeVoice:getState"),
       onRequest: callback => {
         const listener = (_event, value) => callback(value);
         ipcRenderer.on("minicode:realtimeVoice:request", listener);
         return () => ipcRenderer.removeListener("minicode:realtimeVoice:request", listener);
+      },
+      onControlState: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:realtimeVoice:controlState", listener);
+        return () => ipcRenderer.removeListener("minicode:realtimeVoice:controlState", listener);
+      },
+    },
+    help: {
+      openAbout: () => ipcRenderer.invoke("minicode:help:openAbout"),
+      openTaskManager: () => ipcRenderer.invoke("minicode:help:openTaskManager"),
+      getTaskMetrics: () => ipcRenderer.invoke("minicode:help:getTaskMetrics"),
+      toggleTrace: () => ipcRenderer.invoke("minicode:help:traceToggle"),
+      getTraceState: () => ipcRenderer.invoke("minicode:help:traceGetState"),
+      restartRecordStartup: () => ipcRenderer.invoke("minicode:help:restartRecordStartup"),
+      onTraceStateChanged: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:trace:stateChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:trace:stateChanged", listener);
       },
     },
     dictation: {
@@ -249,7 +278,11 @@ const runtimeConfig = {
     preferences: {
       getStartupStatus: () => ipcRenderer.invoke("minicode:preferences:getStartupStatus"),
       openStartupSettings: () => ipcRenderer.invoke("minicode:preferences:openStartupSettings"),
-      getOpenSourceLicenses: () => ipcRenderer.invoke("minicode:preferences:getOpenSourceLicenses"),
+      getOpenSourceLicenses: (options) => (
+        options === undefined
+          ? ipcRenderer.invoke("minicode:preferences:getOpenSourceLicenses")
+          : ipcRenderer.invoke("minicode:preferences:getOpenSourceLicenses", options)
+      ),
       pickNotificationSound: () => ipcRenderer.invoke("minicode:preferences:pickNotificationSound"),
       importNotificationSound: payload => ipcRenderer.invoke("minicode:preferences:importNotificationSound", payload),
       previewNotificationSound: sound => ipcRenderer.invoke("minicode:preferences:previewNotificationSound", sound),
@@ -600,7 +633,7 @@ if (process.contextIsolated) {
   ipcRenderer.on("minicode:menu:redo-app-action", () => window.dispatchEvent(new Event("redo-app-action")));
   ipcRenderer.on("minicode:menu:image-preview-zoom", (_event, detail) => window.dispatchEvent(new CustomEvent("image-preview-zoom", { detail })));
   ipcRenderer.on("minicode:pets:refreshed", () => window.dispatchEvent(new Event("pets:refreshed")));
-  for (const event of ["new-project", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window"]) {
+  for (const event of ["new-project", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats", "rename-thread", "toggle-thread-pin", "archive-thread", "copy-deeplink", "copy-working-directory", "open-side-chat", "copy-last-code-block", "delete-chat", "mark-thread-unread", "open-thread-in-new-window", "send-feedback"]) {
     ipcRenderer.on(`minicode:menu:${event}`, () => window.dispatchEvent(new Event(event)));
   }
   ipcRenderer.on("minicode:menu:close-tab", (_event, detail) => {

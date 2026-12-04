@@ -143,7 +143,7 @@ class DictationGestures {
 }
 
 function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows, getFocusedMainWindow, getFocusedWebContents,
-  openSetupWindow, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath }) {
+  openSetupWindow, onDictationActiveChanged = null, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath }) {
   const file = () => path.join(app.getPath("userData"), "dictation-hotkeys.json");
   const parse = value => parseDictationShortcut(value, platform);
   let configuration = { holdHotkey: "", toggleHotkey: "" };
@@ -159,7 +159,14 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
   let setupFocused = false;
   let capturingOwner;
   let session;
+  let dictationActiveNotified = false;
   let sequence = 0;
+  const notifyDictationActive = active => {
+    const next = Boolean(active);
+    if (dictationActiveNotified === next) return;
+    dictationActiveNotified = next;
+    try { onDictationActiveChanged?.(next); } catch { /* ignore voice mute callback errors */ }
+  };
   let disposed = false;
   let disposal;
   let registrationInProgress = false;
@@ -231,6 +238,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (session !== current) return sessionCleanup;
     current.acknowledge?.(false);
     session = undefined; gestures.sessionEnded();
+    notifyDictationActive(false);
     sessionCleanup = available && current.targetKind !== "trial" ? command("active", { value: false, target: current.target }) : Promise.resolve();
     void sessionCleanup.catch(reportOperation);
     return sessionCleanup;
@@ -240,6 +248,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (!current) return;
     if (!current.recording) { if (cancelled) { send("cancel", current); clearSession(current); } return; }
     current.recording = false; current.acknowledge?.(false);
+    notifyDictationActive(false);
     if (cancelled) { send("cancel", current); clearSession(current); }
     else if (platform === "darwin" && current.targetKind !== "trial") {
       void command("stopped", { target: current.target }).then(() => { if (session === current) send("stop", current); }).catch(reportOperation);
@@ -270,6 +279,9 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
       current.acknowledge = value => { timers.clearTimeout(timer); current.acknowledge = undefined; resolve(value); };
       send("start", current);
     });
+    if (accepted && session === current && current.targetKind !== "trial") {
+      notifyDictationActive(true);
+    }
     return accepted && session === current;
   };
   const gestures = new DictationGestures({ getSession: () => session, start, confirm: generation => {
@@ -538,6 +550,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     dispose() {
       if (disposal) return disposal;
       disposed = true;
+      notifyDictationActive(false);
       gestures.cancel(); gestures.reset();
       if (platform === "darwin") pauseMacRegistrations();
       setupWindow?.destroy();

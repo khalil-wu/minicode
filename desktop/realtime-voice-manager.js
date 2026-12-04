@@ -2,15 +2,36 @@
 
 const crypto = require("node:crypto");
 
+const CONTROL_ACTION_ALIASES = Object.freeze({
+  "toggle-microphone-mute": "toggle-microphone-mute",
+  toggleMicrophoneMute: "toggle-microphone-mute",
+  "toggle-output-mute": "toggle-output-mute",
+  toggleOutputMute: "toggle-output-mute",
+  stop: "stop",
+  "end-call": "stop",
+  endCall: "stop",
+});
+
 // Media belongs to one renderer. The backend only receives this original
 // claim, never authority to reassign another window's media or thread owner.
 class RealtimeVoiceManager {
-  constructor({ windowManager, getRemoteDesktop, platform = process.platform }) {
+  constructor({
+    windowManager,
+    getRemoteDesktop,
+    getPreferences = null,
+    stopBackendVoiceSession = null,
+    logger = () => {},
+    platform = process.platform,
+  }) {
     this.windows = windowManager;
     this.getRemoteDesktop = getRemoteDesktop;
+    this.getPreferences = getPreferences;
+    this.stopBackendVoiceSession = stopBackendVoiceSession;
+    this.logger = logger;
     this.platform = platform;
     this.active = null;
     this.transfer = null;
+    this.dictationActive = false;
     this.readyWindows = new Set();
     this.readyWaiters = new Set();
     this.requests = new Map();
@@ -18,6 +39,55 @@ class RealtimeVoiceManager {
 
   host(record) { return record.remoteHostId || "local"; }
   locator(claim) { return { threadId: claim.threadId, hostId: claim.hostId }; }
+
+  isScreenContextEnabled() {
+    try {
+      const prefs = typeof this.getPreferences === "function" ? this.getPreferences() : null;
+      if (prefs && typeof prefs.screenContextEnabled === "boolean") {
+        return prefs.screenContextEnabled;
+      }
+    } catch {
+      // Fall back to enabled when preferences reader is unavailable.
+    }
+    return true;
+  }
+
+  getState() {
+    if (!this.active) {
+      return {
+        active: false,
+        claimId: null,
+        threadId: null,
+        hostId: null,
+        phase: null,
+        windowInstanceId: null,
+        dictationActive: this.dictationActive,
+        mutedByDictation: false,
+        screenContextEnabled: this.isScreenContextEnabled(),
+      };
+    }
+    return {
+      active: true,
+      claimId: this.active.claimId,
+      threadId: this.active.threadId,
+      hostId: this.active.hostId,
+      phase: this.active.phase,
+      windowInstanceId: this.active.record?.windowInstanceId || null,
+      dictationActive: this.dictationActive,
+      mutedByDictation: Boolean(this.active.mutedByDictation),
+      screenContextEnabled: this.isScreenContextEnabled(),
+    };
+  }
+
+  broadcastControlState(extra = {}) {
+    if (!this.windows || typeof this.windows.getMainWindows !== "function") return;
+    const payload = { ...this.getState(), ...extra };
+    for (const window of this.windows.getMainWindows()) {
+      if (window && !window.isDestroyed?.()) {
+        try { window.webContents?.send?.("minicode:realtimeVoice:controlState", payload); } catch { /* ignore */ }
+      }
+    }
+  }
 
   assertClaim(record, claimId) {
     const claim = this.active;
@@ -36,11 +106,23 @@ class RealtimeVoiceManager {
       throw new Error("A voice transfer owns the next desktop voice start.");
     }
     if (!transfer && payload.transferId) throw new Error("The voice transfer is no longer active.");
-    const claim = { record, threadId: payload.threadId, hostId: this.host(record), claimId: crypto.randomUUID(),
-      phase: "starting", previous: transfer ? transfer.previous : null };
+    const claim = {
+      record,
+      threadId: payload.threadId,
+      hostId: this.host(record),
+      claimId: crypto.randomUUID(),
+      phase: "starting",
+      previous: transfer ? transfer.previous : null,
+      mutedByDictation: false,
+    };
     this.active = claim;
-    return { claimId: claim.claimId, hostId: claim.hostId,
-      captureScreenContext: this.platform === "win32", transferVoiceCall: true };
+    this.broadcastControlState({ event: "claimed" });
+    return {
+      claimId: claim.claimId,
+      hostId: claim.hostId,
+      captureScreenContext: this.isScreenContextEnabled(),
+      transferVoiceCall: true,
+    };
   }
 
   update(record, payload) {
@@ -48,13 +130,19 @@ class RealtimeVoiceManager {
     if (!["active", "stopping"].includes(payload.phase)) throw new Error("Unsupported desktop voice phase.");
     if (claim.phase === "stopping" && payload.phase !== "stopping") throw new Error("The original voice chat is stopping.");
     claim.phase = payload.phase;
-    if (claim.phase === "stopping") this.cancelCaptures(claim);
+    if (claim.phase === "stopping") {
+      this.cancelCaptures(claim);
+    } else if (claim.phase === "active" && this.dictationActive && !claim.mutedByDictation) {
+      this.applyDictationMute(claim, true);
+    }
+    this.broadcastControlState({ event: "phase-changed" });
   }
 
   release(record, payload) {
     const claim = this.assertClaim(record, payload.claimId);
     this.active = null;
     this.cancelCaptures(claim);
+    this.broadcastControlState({ event: "released" });
   }
 
   cancelCaptures(claim, reason = "The original voice chat ended before screen context arrived.") {
@@ -138,7 +226,9 @@ class RealtimeVoiceManager {
   }
 
   async capture(claim, callId, signal) {
-    if (this.platform !== "win32") throw new Error("Page and sidebar capture is unavailable on this device.");
+    if (!this.isScreenContextEnabled()) {
+      throw new Error("Screen context capture is disabled in settings.");
+    }
     if (this.transfer) throw new Error("Screen context is unavailable during voice transfer.");
     const window = this.windows.getFocusedMainWindow();
     if (!window || !window.isFocused() || window.isDestroyed()) throw new Error("MiniCode must be foreground to read page and sidebar context.");
@@ -167,6 +257,9 @@ class RealtimeVoiceManager {
     this.transfer = transfer;
     this.cancelCaptures(claim, "Voice transfer started before screen context arrived.");
     signal = AbortSignal.any([signal, transfer.controller.signal]);
+    const previousPhase = claim.phase;
+    let enteredStopPhase = false;
+    let originalMediaReleased = false;
     try {
       const record = await this.targetRecord(claim, target);
       transfer.targetRecord = record;
@@ -181,7 +274,9 @@ class RealtimeVoiceManager {
       }
       if (this.active !== claim || claim.phase !== "active") throw new Error("The original voice chat changed before transfer.");
       claim.phase = "stopping";
+      enteredStopPhase = true;
       const stopped = await this.request(claim.record, claim, "stop", { callId }, signal);
+      originalMediaReleased = Boolean(stopped?.mediaReleased);
       if (!stopped.mediaReleased || !stopped.stopped || this.active === claim) throw new Error("The original voice chat has no media release and stop receipt.");
       signal.throwIfAborted();
       const started = await this.request(record, claim, "start", { callId, threadId: target.threadId,
@@ -191,9 +286,148 @@ class RealtimeVoiceManager {
         || this.active.hostId !== target.hostId || this.active.phase !== "active") throw new Error("The destination voice chat did not start.");
       this.windows.focusMainWindow(record.window);
       return { transferred: true, ...target };
+    } catch (error) {
+      // DTX-08: Never leave the original claim wedged permanently in phase="stopping"
+      // when stop fails, times out, or rejects without releasing the active claim.
+      if (enteredStopPhase && this.active === claim && claim.phase === "stopping") {
+        if (originalMediaReleased) {
+          this.active = null;
+          this.cancelCaptures(claim);
+          this.reapOrphanedSession(claim, "transfer-stop-incomplete");
+        } else {
+          claim.phase = previousPhase;
+        }
+        this.broadcastControlState({ event: "transfer-rollback" });
+      }
+      throw error;
     } finally {
       if (this.transfer === transfer) this.transfer = null;
     }
+  }
+
+  controlActive(command) {
+    const rawType = typeof command === "string" ? command : command?.type || command?.action;
+    const action = CONTROL_ACTION_ALIASES[String(rawType || "").trim()];
+    if (!action) {
+      throw new Error(`Unsupported realtime voice control command: ${String(rawType || "(empty)")}`);
+    }
+    const claim = this.active;
+    if (!claim || !claim.record || claim.record.window?.isDestroyed?.()) {
+      return { handled: false, active: false, action };
+    }
+    const reason = typeof command === "object" && command?.reason ? String(command.reason) : "user-command";
+    try {
+      claim.record.window.webContents.send("minicode:realtimeVoice:request", {
+        type: "control",
+        action,
+        claimId: claim.claimId,
+        threadId: claim.threadId,
+        hostId: claim.hostId,
+        reason,
+      });
+    } catch (error) {
+      this.logger(`[voice] failed to dispatch controlActive(${action}): ${error?.message || error}`);
+      return { handled: false, active: true, action, error: error?.message || String(error) };
+    }
+    this.broadcastControlState({ event: "control", action, reason });
+    return {
+      handled: true,
+      active: true,
+      action,
+      claimId: claim.claimId,
+      threadId: claim.threadId,
+      hostId: claim.hostId,
+    };
+  }
+
+  applyDictationMute(claim, muted) {
+    if (!claim || !claim.record || claim.record.window?.isDestroyed?.()) return false;
+    claim.mutedByDictation = Boolean(muted);
+    try {
+      claim.record.window.webContents.send("minicode:realtimeVoice:request", {
+        type: "control",
+        action: "set-dictation-mute",
+        muted: Boolean(muted),
+        claimId: claim.claimId,
+        threadId: claim.threadId,
+        hostId: claim.hostId,
+      });
+      return true;
+    } catch (error) {
+      this.logger(`[voice] failed to apply dictation mute (${muted}): ${error?.message || error}`);
+      return false;
+    }
+  }
+
+  setDictationActive(active) {
+    const next = Boolean(active);
+    if (this.dictationActive === next) return this.getState();
+    this.dictationActive = next;
+    const claim = this.active;
+    if (claim && claim.phase === "active") {
+      if (next && !claim.mutedByDictation) {
+        this.applyDictationMute(claim, true);
+      } else if (!next && claim.mutedByDictation) {
+        this.applyDictationMute(claim, false);
+      }
+    }
+    this.broadcastControlState({ event: "dictation-state", dictationActive: next });
+    return this.getState();
+  }
+
+  reapOrphanedSession(claim, reason) {
+    if (!claim || typeof this.stopBackendVoiceSession !== "function") return;
+    try {
+      const pending = this.stopBackendVoiceSession({
+        threadId: claim.threadId,
+        hostId: claim.hostId,
+        claimId: claim.claimId,
+        record: claim.record,
+        reason,
+      });
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(error => {
+          this.logger(`[voice] failed to stop orphaned backend voice session (${claim.threadId}): ${error?.message || error}`);
+        });
+      }
+    } catch (error) {
+      this.logger(`[voice] failed to trigger orphaned backend voice cleanup: ${error?.message || error}`);
+    }
+  }
+
+  handleHostDisconnected(hostId) {
+    if (!hostId || hostId === "local") return false;
+    let affected = false;
+    if (this.transfer && (this.transfer.original?.hostId === hostId || this.transfer.target?.hostId === hostId)) {
+      this.transfer.controller.abort(new Error(`Remote host ${hostId} disconnected during voice transfer.`));
+      affected = true;
+    }
+    for (const request of Array.from(this.requests.values())) {
+      if (request.claim?.hostId === hostId || this.host(request.record) === hostId) {
+        request.reject(new Error(`Remote host ${hostId} disconnected.`));
+        affected = true;
+      }
+    }
+    if (this.active && this.active.hostId === hostId) {
+      const claim = this.active;
+      this.active = null;
+      affected = true;
+      if (claim.record?.window && !claim.record.window.isDestroyed?.()) {
+        try {
+          claim.record.window.webContents.send("minicode:realtimeVoice:request", {
+            type: "control",
+            action: "stop",
+            reason: "host-disconnected",
+            hostId,
+            claimId: claim.claimId,
+            threadId: claim.threadId,
+          });
+        } catch { /* renderer may already be closed */ }
+      }
+      this.reapOrphanedSession(claim, "host-disconnected");
+      this.broadcastControlState({ event: "host-disconnected", hostId });
+    }
+    return affected;
   }
 
   async executeControl(payload, record, signal) {
@@ -215,7 +449,12 @@ class RealtimeVoiceManager {
     for (const request of this.requests.values()) {
       if (request.record.windowInstanceId === windowInstanceId || request.claim.record.windowInstanceId === windowInstanceId) request.reject(new Error("The original voice window is no longer available."));
     }
-    if (this.active?.record.windowInstanceId === windowInstanceId) this.active = null;
+    if (this.active?.record.windowInstanceId === windowInstanceId) {
+      const orphaned = this.active;
+      this.active = null;
+      this.reapOrphanedSession(orphaned, "window-released");
+      this.broadcastControlState({ event: "window-released", windowInstanceId });
+    }
   }
 
   getRestartBlockers() {
@@ -226,4 +465,4 @@ class RealtimeVoiceManager {
   }
 }
 
-module.exports = { RealtimeVoiceManager };
+module.exports = { RealtimeVoiceManager, CONTROL_ACTION_ALIASES };

@@ -4,22 +4,46 @@ const { ipcRenderer } = require("electron");
 const editedPasswords = new WeakSet();
 
 document.addEventListener("click", event => {
-  if (!event.isTrusted || event.defaultPrevented || event.button !== 0
-    || !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) return;
-  const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement || node instanceof SVGAElement);
-  if (!anchor) return;
-  const svg = anchor instanceof SVGAElement;
-  if (svg ? !anchor.hasAttribute("href") && !anchor.hasAttributeNS("http://www.w3.org/1999/xlink", "href") : !anchor.hasAttribute("href")) return;
-  const url = svg ? URL.parse(anchor.href.baseVal, anchor.baseURI)?.href : anchor.href;
-  if (!url || !/^https?:/i.test(url)) return;
-  const accepted = ipcRenderer.sendSync("minicode:browserLink:click", {
-    documentUrl: location.href,
-    url,
-    modifiers: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey },
-  });
-  if (accepted) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
+  if (!event.isTrusted || event.button !== 0) return;
+  if (!event.defaultPrevented && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) {
+    const anchor = typeof event.composedPath === "function"
+      ? event.composedPath().find(node => (
+          (typeof HTMLAnchorElement === "function" && node instanceof HTMLAnchorElement)
+          || (typeof HTMLAreaElement === "function" && node instanceof HTMLAreaElement)
+          || (typeof SVGAElement === "function" && node instanceof SVGAElement)
+        ))
+      : null;
+    if (anchor) {
+      const svg = typeof SVGAElement === "function" && anchor instanceof SVGAElement;
+      if (svg ? (anchor.hasAttribute("href") || anchor.hasAttributeNS("http://www.w3.org/1999/xlink", "href")) : anchor.hasAttribute("href")) {
+        const url = svg ? URL.parse(anchor.href.baseVal, anchor.baseURI)?.href : anchor.href;
+        if (url && /^https?:/i.test(url)) {
+          const accepted = ipcRenderer.sendSync("minicode:browserLink:click", {
+            documentUrl: location.href,
+            url,
+            modifiers: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey },
+          });
+          if (accepted) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+          }
+        }
+      }
+    }
+  }
+  // SPA / fetch-based login capture: when a user clicks a submit button without firing native <form> submit.
+  if (typeof document.querySelectorAll === "function") {
+    const target = event.target;
+    if (target && typeof target === "object") {
+      const buttonLike = typeof target.closest === "function"
+        ? target.closest("button, input[type='submit'], [role='button']")
+        : null;
+      if (buttonLike && typeof setTimeout === "function") {
+        const container = buttonLike.form || document;
+        setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+      }
+    }
   }
 }, true);
 
@@ -66,26 +90,13 @@ document.addEventListener("submit", event => {
 }, true);
 
 // SPA / fetch-based login capture: when a user submits a trusted edited password
-// via Enter key or clicking a submit button without firing a native <form> submit.
+// via Enter key without firing a native <form> submit (button clicks are handled
+// in the unified capture click listener above).
 document.addEventListener("keydown", event => {
   if (!event.isTrusted || event.key !== "Enter") return;
   if (!(event.target instanceof HTMLInputElement) || event.target.type !== "password" || !editedPasswords.has(event.target)) return;
   const container = event.target.form || (typeof document.querySelectorAll === "function" ? document : null);
   if (!container) return;
-  if (typeof setTimeout === "function") {
-    setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
-  }
-}, true);
-
-document.addEventListener("click", event => {
-  if (!event.isTrusted || event.button !== 0 || typeof document.querySelectorAll !== "function") return;
-  const target = event.target;
-  if (!target || typeof target !== "object") return;
-  const buttonLike = typeof target.closest === "function"
-    ? target.closest("button, input[type='submit'], [role='button']")
-    : null;
-  if (!buttonLike) return;
-  const container = buttonLike.form || document;
   if (typeof setTimeout === "function") {
     setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
   }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, webContents } = require("electron");
+const { app, BrowserWindow, clipboard, contentTracing, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, webContents } = require("electron");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
@@ -68,6 +68,11 @@ const { createTaskPresence } = require("./task-presence");
 const { createDockIcon } = require("./dock-icon");
 const { RemoteDesktop } = require("./remote-desktop");
 const { createThreadCatalogStore } = require("./thread-catalog-store");
+const {
+  createAboutWindowController,
+  createTaskManagerWindowController,
+  createTraceRecordingController,
+} = require("./about-window");
 let remoteDesktop = null;
 let petManager = null;
 let petInitialization = null;
@@ -78,7 +83,8 @@ registerSandboxSchemes(protocol);
 const petActionBridge = createPetActionBridge(windowManager.getWindowByInstanceId);
 const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow, getFocusedWebContents: () => webContents.getFocusedWebContents(),
-  openSetupWindow: () => dictationSetup.open() });
+  openSetupWindow: () => dictationSetup.open(),
+  onDictationActiveChanged: active => realtimeVoiceManager?.setDictationActive?.(active) });
 const dictationSetup = createDictationSetupWindow({ BrowserWindow, screen, hotkeys: dictationHotkeys,
   getFrontendTarget: windowManager.getFrontendTarget,
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
@@ -91,7 +97,7 @@ const popoutWindow = createPopoutWindow({ globalShortcut, preferences: desktopPr
   getWindowRecord: windowManager.getWindowRecord, focusMainWindow: windowManager.focusMainWindow,
   onError: error => dialog.showErrorBox("Popout Window", error.message) });
 const dockIcon = createDockIcon({ app, nativeTheme, nativeImage, getPreferences: desktopPreferences.getPreferences });
-const miniQuickChat = createMiniQuickChat({ BrowserWindow, screen, windowManager,
+const miniQuickChat = createMiniQuickChat({ BrowserWindow, screen, windowManager, globalShortcut, app,
   readFeatureGate: gate => desktopPreferences.readDesktopFeatureGate(gate),
   getRuntimeConfig: getBackendRuntimeConfig,
   getAppshotState: () => appshots.get(),
@@ -592,13 +598,39 @@ const windowCleanupTasks = new Map();
 let desktopCleanupFailed = false;
 
 function getRemoteDesktop() {
-  if (!remoteDesktop) remoteDesktop = new RemoteDesktop({ userData: app.getPath("userData"),
-    bridgeEndpoint: process.env.MINICODE_EMBEDDED_BROWSER_ENDPOINT, windowManager,
-    browserBridge: embeddedBrowserBridge, log: appendDesktopLog });
+  if (!remoteDesktop) {
+    remoteDesktop = new RemoteDesktop({ userData: app.getPath("userData"),
+      bridgeEndpoint: process.env.MINICODE_EMBEDDED_BROWSER_ENDPOINT, windowManager,
+      browserBridge: embeddedBrowserBridge, log: appendDesktopLog });
+    remoteDesktop.onHostDisconnected(hostId => {
+      realtimeVoiceManager.handleHostDisconnected(hostId);
+    });
+  }
   return remoteDesktop;
 }
 
-const realtimeVoiceManager = new RealtimeVoiceManager({ windowManager, getRemoteDesktop });
+const realtimeVoiceManager = new RealtimeVoiceManager({
+  windowManager,
+  getRemoteDesktop,
+  getPreferences: () => (typeof desktopPreferences !== "undefined" ? desktopPreferences.getPreferences() : {}),
+  logger: appendDesktopLog,
+  stopBackendVoiceSession: async ({ threadId, record }) => {
+    const runtime = record?.remoteHostId
+      ? record.runtime
+      : (typeof getBackendRuntimeConfig === "function" ? getBackendRuntimeConfig() : null);
+    if (!runtime?.apiBaseUrl || !threadId) return;
+    const url = new URL("/api/realtime/stop", runtime.apiBaseUrl);
+    await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(runtime.runtimeToken ? { "X-MiniCode-Token": runtime.runtimeToken } : {}),
+      },
+      body: JSON.stringify({ conversation_id: threadId, thread_id: threadId }),
+      signal: AbortSignal.timeout(3_000),
+    }).catch(() => {});
+  },
+});
 
 function releaseWindowResources(record, retry = false) {
   if (record.cleanupTask && !retry) return record.cleanupTask;
@@ -1163,12 +1195,55 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         { label: label("故障排除", "Troubleshooting"), click: () => shell.openExternal("https://developers.openai.com/codex/app/troubleshooting") },
         { label: label("系统状态", "System Status"), click: () => shell.openExternal("https://status.openai.com") },
         { type: "separator" },
+        {
+          id: "minicode-help-task-manager",
+          label: label("任务管理器", "Task Manager"),
+          click: () => {
+            if (typeof taskManager !== "undefined" && typeof taskManager?.open === "function") {
+              taskManager.open();
+            }
+          },
+        },
+        {
+          id: "minicode-help-send-feedback",
+          label: label("发送反馈…", "Send Feedback…"),
+          click: () => send("minicode:menu:send-feedback"),
+        },
+        (() => {
+          const desc = typeof traceController !== "undefined" && typeof traceController?.getMenuItemDescriptor === "function"
+            ? traceController.getMenuItemDescriptor(locale)
+            : { state: "idle", label: label("录制性能跟踪…", "Record Performance Trace…"), enabled: true };
+          return {
+            id: "minicode-help-trace",
+            label: desc.label,
+            enabled: desc.enabled,
+            click: () => {
+              if (typeof traceController !== "undefined" && typeof traceController?.toggle === "function") {
+                void traceController.toggle();
+              }
+            },
+          };
+        })(),
+        {
+          id: "minicode-help-restart-record-startup",
+          label: label("重启并录制启动性能", "Restart and Record Startup Performance"),
+          click: () => {
+            if (typeof traceController !== "undefined" && typeof traceController?.restartAndRecordStartup === "function") {
+              traceController.restartAndRecordStartup();
+            }
+          },
+        },
+        { type: "separator" },
         ...updater.isAvailable() ? updateMenuItems(label) : [],
         {
           label: label("关于 " + app.getName(), "About " + app.getName()),
           click: () => {
-            app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion() });
-            app.showAboutPanel();
+            if (typeof aboutWindow !== "undefined" && typeof aboutWindow?.open === "function") {
+              aboutWindow.open();
+            } else {
+              app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion() });
+              app.showAboutPanel();
+            }
           },
         },
       ],
@@ -1429,6 +1504,36 @@ cdpBridge.init({
   logger: appendDesktopLog,
 });
 
+const aboutWindow = createAboutWindowController({
+  BrowserWindow,
+  app,
+  clipboard,
+  nativeTheme,
+  getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
+  getParentWindow: windowManager.getFocusedMainWindow,
+});
+
+const taskManager = createTaskManagerWindowController({
+  BrowserWindow,
+  app,
+  nativeTheme,
+  getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
+  getParentWindow: windowManager.getFocusedMainWindow,
+  getSidecarProcessInfo: () => {
+    const proc = backendSidecar.getBackendProcess?.();
+    return proc?.pid ? { pid: proc.pid, name: "MiniCode Backend Sidecar" } : null;
+  },
+});
+
+const traceController = createTraceRecordingController({
+  contentTracing,
+  app,
+  shell,
+  getMainWindows: windowManager.getMainWindows,
+  onStateChanged: () => buildApplicationMenu(),
+  logger: appendDesktopLog,
+});
+
 ptyManager.init({
   loadPty: loadNativePty,
   sanitizedPtyEnv: utils.sanitizedPtyEnv,
@@ -1552,6 +1657,9 @@ ipcHandlers.init({
   completePetAction: (ownerId, result) => petActionBridge.complete(ownerId, result),
   getRemoteDesktop,
   desktopPreferences,
+  aboutWindow,
+  taskManager,
+  traceController,
   dockIcon,
   taskPresence,
   onLocaleChanged: () => { buildApplicationMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); },
@@ -1794,6 +1902,8 @@ let rollbackPreparationInProgress = false;
 async function drainDesktopResources() {
   try {
     if (typeof updater !== "undefined" && updater?.dispose) updater.dispose();
+    if (typeof aboutWindow !== "undefined" && aboutWindow?.dispose) aboutWindow.dispose();
+    if (typeof taskManager !== "undefined" && taskManager?.dispose) taskManager.dispose();
     dockIcon.dispose();
     popoutWindow.dispose();
     taskPresence.dispose();
@@ -1965,6 +2075,7 @@ app.whenReady().then(async () => {
   try {
     const updaterInitPromise = updater.init({
       app,
+      powerMonitor,
       getMainWindows: windowManager.getMainWindows,
       getWindowRecord: windowManager.getWindowRecord,
       logger: appendDesktopLog,
@@ -1976,6 +2087,8 @@ app.whenReady().then(async () => {
       getPreferences: desktopPreferences.getPreferences,
       onStatusChanged: () => buildApplicationMenu(),
     });
+    const startupTraceStarted = await traceController.maybeStartPendingStartupTrace(process.argv);
+    miniQuickChat.registerGlobalHotkey(desktopPreferences.getPreferences().miniQuickChatHotkey);
     [rollbackLaunched] = await Promise.all([updaterInitPromise, loginShellEnvPromise]);
   } catch (error) {
     await createStartupFailureWindow(serializeError(error, "MiniCode could not safely prepare the previous version. Current user content was preserved."));
@@ -1984,4 +2097,7 @@ app.whenReady().then(async () => {
   if (rollbackLaunched) return;
   const startupSucceeded = await attemptAppStartup("when-ready");
   if (startupSucceeded) updater.markHealthy();
+  if (traceController.getState().startupTraceActive && traceController.getState().state === "recording") {
+    void traceController.stopRecording({ reveal: true });
+  }
 });

@@ -200,6 +200,7 @@ class RemoteDesktop {
         host.on("status", (_status, error) => {
           if (host.closed) {
             this.bridge.unregisterRemoteHost(id, host);
+            this.notifyHostDisconnected(id, error);
             if (host.sshAuthPaused || (error && isSshAuthenticationError(error))) {
               this.markSshAuthPaused(id, error);
               this.clearReconnect(id);
@@ -254,12 +255,27 @@ class RemoteDesktop {
     await host.close();
   }
 
+  onHostDisconnected(listener) {
+    if (!this.disconnectListeners) this.disconnectListeners = new Set();
+    if (typeof listener !== "function") return () => {};
+    this.disconnectListeners.add(listener);
+    return () => { this.disconnectListeners.delete(listener); };
+  }
+
+  notifyHostDisconnected(id, error = null) {
+    if (!this.disconnectListeners) return;
+    for (const listener of Array.from(this.disconnectListeners)) {
+      try { listener(id, error); } catch { /* ignore listener errors */ }
+    }
+  }
+
   async disconnect(id) {
     this.manualDisconnects.add(id);
     this.clearSshAuthPaused(id);
     this.clearReconnect(id);
     const host = this.hosts.hosts.get(id);
     if (host) await this.closeHost(host);
+    this.notifyHostDisconnected(id, null);
     this.broadcast();
   }
 

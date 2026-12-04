@@ -316,3 +316,115 @@ test("transfer with handoff context refuses a pre-v3 destination before stopping
   assert.equal(f.manager.transfer, null);
   assert.equal(f.manager.active.claimId, f.claim.claimId);
 });
+
+test("DTX-08 & W11DESK-12: cross-platform screenContextEnabled, transfer stop rollback, orphan cleanup, remote disconnect, controlActive, and dictation auto-mute", { timeout: 5000 }, async () => {
+  const sent = [];
+  const orphanedStops = [];
+  let screenContextEnabled = true;
+  const records = [];
+  let focused = null;
+  const addWin = (id, remoteHostId = null) => {
+    const record = { windowInstanceId: id, windowOwnerId: id + "-owner", windowBindingToken: id + "-tok", remoteHostId };
+    record.window = {
+      destroyed: false,
+      isDestroyed() { return this.destroyed; },
+      isFocused: () => focused === record,
+      webContents: { send: (channel, payload) => sent.push({ record, channel, payload }) },
+    };
+    records.push(record);
+    return record;
+  };
+  const macWin = addWin("mac-win-1");
+  focused = macWin;
+  const windows = {
+    getMainWindows: () => records.filter(r => !r.window.destroyed).map(r => r.window),
+    getWindowRecord: w => records.find(r => r.window === w),
+    getFocusedMainWindow: () => focused?.window || null,
+    focusMainWindow: w => { focused = records.find(r => r.window === w); },
+  };
+  // 1) macOS (darwin) supports capture_screen_context gated by screenContextEnabled preference
+  const manager = new RealtimeVoiceManager({
+    windowManager: windows,
+    getRemoteDesktop: () => ({}),
+    getPreferences: () => ({ screenContextEnabled }),
+    stopBackendVoiceSession: async (info) => { orphanedStops.push(info); },
+    platform: "darwin",
+  });
+  manager.ready(macWin, { connected: true });
+  const claim = manager.claim(macWin, { threadId: "t-mac" });
+  assert.equal(claim.captureScreenContext, true, "darwin must allow captureScreenContext when screenContextEnabled=true");
+  manager.update(macWin, { claimId: claim.claimId, phase: "active" });
+
+  screenContextEnabled = false;
+  await assert.rejects(
+    manager.executeControl({ tool: "capture_screen_context", call_id: "c1", claim_id: claim.claimId, host_id: "local", conversation_id: "t-mac" }, macWin, new AbortController().signal),
+    /disabled in settings/,
+  );
+  screenContextEnabled = true;
+
+  // 2) W11DESK-12: controlActive forwards toggleMicrophoneMute/toggleOutputMute/endCall & broadcasts controlState
+  for (const [cmd, expectedAction] of [
+    ["toggleMicrophoneMute", "toggle-microphone-mute"],
+    ["toggleOutputMute", "toggle-output-mute"],
+    ["endCall", "stop"],
+  ]) {
+    const res = manager.controlActive(cmd);
+    assert.equal(res.handled, true);
+    assert.equal(res.action, expectedAction);
+    const reqMsg = sent.filter(m => m.channel === "minicode:realtimeVoice:request").at(-1);
+    assert.equal(reqMsg.payload.type, "control");
+    assert.equal(reqMsg.payload.action, expectedAction);
+  }
+  assert.ok(sent.some(m => m.channel === "minicode:realtimeVoice:controlState"));
+
+  // 3) W11DESK-12: dictation active auto-mutes mic and restores on end
+  manager.setDictationActive(true);
+  const muteReq = sent.filter(m => m.channel === "minicode:realtimeVoice:request").at(-1);
+  assert.equal(muteReq.payload.action, "set-dictation-mute");
+  assert.equal(muteReq.payload.muted, true);
+  assert.equal(manager.getState().mutedByDictation, true);
+
+  manager.setDictationActive(false);
+  const unmuteReq = sent.filter(m => m.channel === "minicode:realtimeVoice:request").at(-1);
+  assert.equal(unmuteReq.payload.action, "set-dictation-mute");
+  assert.equal(unmuteReq.payload.muted, false);
+  assert.equal(manager.getState().mutedByDictation, false);
+
+  // 4) DTX-08: transferCall stop rejection rolls back phase="active" instead of wedging voice permanently
+  const transferPromise = manager.executeControl({
+    tool: "transfer_voice_call",
+    arguments: { threadId: "t-next" },
+    call_id: "c-transfer",
+    claim_id: claim.claimId,
+    host_id: "local",
+    conversation_id: "t-mac",
+  }, macWin, new AbortController().signal);
+  await new Promise(setImmediate);
+  const prep = sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload.type === "prepare").at(-1);
+  manager.reply(macWin, { ...prep.payload, value: { prepared: true, capability: { version: "v3" } } });
+  await new Promise(setImmediate);
+  const stopReq = sent.filter(m => m.channel === "minicode:realtimeVoice:request" && m.payload.type === "stop").at(-1);
+  manager.reply(macWin, { ...stopReq.payload, error: "Renderer audio device busy" });
+  await assert.rejects(transferPromise, /Renderer audio device busy/);
+  assert.equal(manager.transfer, null);
+  assert.equal(manager.active.claimId, claim.claimId);
+  assert.equal(manager.active.phase, "active", "claim phase must roll back to active after stop failure");
+
+  // 5) DTX-08: releaseWindow reaps orphaned backend voice session
+  manager.releaseWindow(macWin.windowInstanceId);
+  assert.equal(manager.active, null);
+  assert.equal(orphanedStops.length, 1);
+  assert.equal(orphanedStops[0].threadId, "t-mac");
+  assert.equal(orphanedStops[0].reason, "window-released");
+
+  // 6) DTX-08: remote host disconnect terminates active remote voice call and reaps backend session
+  const remoteWin = addWin("remote-win-1", "ssh-prod");
+  manager.ready(remoteWin, { connected: true });
+  const remoteClaim = manager.claim(remoteWin, { threadId: "t-remote" });
+  manager.update(remoteWin, { claimId: remoteClaim.claimId, phase: "active" });
+  const affected = manager.handleHostDisconnected("ssh-prod");
+  assert.equal(affected, true);
+  assert.equal(manager.active, null);
+  assert.equal(orphanedStops.at(-1).hostId, "ssh-prod");
+  assert.equal(orphanedStops.at(-1).reason, "host-disconnected");
+});

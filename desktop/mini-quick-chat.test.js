@@ -188,3 +188,63 @@ test("main.js wires readFeatureGate to desktopPreferences.readDesktopFeatureGate
   assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: true }, env: {} })), true);
   assert.equal(quickChatEnabled("darwin", gate => preferences.readDesktopFeatureGate(gate, { preferencesSnapshot: { miniQuickChatEnabled: false }, env: {} })), false);
 });
+
+test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS conflict fallback, runs 3-state toggle, restores external focus, and guards resize()", async t => {
+  const { detectMacQuickChatHotkeyConflicts, DEFAULT_MAC_HOTKEY, MAC_FALLBACK_HOTKEYS } = require("./mini-quick-chat");
+
+  // 1) macOS conflict detector spots Raycast Option+Space plist
+  const conflict = detectMacQuickChatHotkeyConflicts({
+    platform: "darwin",
+    readPlistText: (p) => p.includes("raycast") ? "<key>raycastGlobalHotkey</key><string>Option-49</string>" : "",
+  });
+  assert.equal(conflict.conflicted, true);
+  assert.deepEqual(conflict.conflicts, ["Raycast"]);
+
+  // 2) Registration falls back cleanly on conflict and wires 3-state toggleFromHotkey + external focus restore
+  const registered = new Map();
+  const unregistered = [];
+  const restoredTargets = [];
+  const globalShortcut = {
+    register(acc, cb) { registered.set(acc, cb); return true; },
+    unregister(acc) { unregistered.push(acc); registered.delete(acc); },
+  };
+  const f = fixture(t, {
+    globalShortcut,
+    detectHotkeyConflicts: () => ({ conflicted: true, conflicts: ["Raycast"] }),
+    restoreExternalFocus: (extTarget) => { restoredTargets.push(extTarget); },
+  });
+
+  // resize() safely returns false before window creation or on invalid bounds
+  assert.equal(f.manager.resize({ width: 300, height: 100 }), false);
+
+  const hkState = f.manager.registerGlobalHotkey(null);
+  assert.equal(hkState.registeredAccelerator, MAC_FALLBACK_HOTKEYS[0]);
+  assert.equal(hkState.conflict.desired, DEFAULT_MAC_HOTKEY);
+  assert.deepEqual(hkState.conflict.conflicts, ["Raycast"]);
+
+  // State 1: Closed -> Open & focus
+  const r1 = await f.manager.toggleFromHotkey();
+  assert.equal(r1.state, "opened");
+  assert.equal(f.manager.isOpen(), true);
+  assert.equal(f.manager.resize({ width: -10, height: 100 }), false);
+  assert.equal(f.manager.resize({ width: 350, height: 120 }), true);
+
+  // State 2: Visible but unfocused -> Focus without hiding
+  f.control.focused = null;
+  const r2 = await f.manager.toggleFromHotkey();
+  assert.equal(r2.state, "focused");
+  assert.equal(f.manager.isOpen(), true);
+
+  // State 3: Visible and focused -> Hide and restore external foreground focus
+  f.control.focused = f.windows[0];
+  const r3 = await f.manager.toggleFromHotkey();
+  assert.equal(r3.state, "hidden");
+  assert.equal(r3.restoredExternalFocus, true);
+  assert.equal(f.manager.isOpen(), false);
+  assert.deepEqual(restoredTargets, [target]);
+  assert.ok(f.sent.some(m => m.channel === "minicode:miniQuickChat:overlayAction" && m.payload.action === "toggle-quick-chat"));
+
+  // dispose unregisters OS global hotkey
+  await f.manager.dispose();
+  assert.deepEqual(unregistered, [MAC_FALLBACK_HOTKEYS[0]]);
+});
