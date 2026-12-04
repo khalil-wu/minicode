@@ -1414,7 +1414,7 @@ def _responses_error_event_raw(
 class ResponsesStreamError(RuntimeError):
     """A failed Responses event with its provider-owned diagnostic fields."""
 
-    def __init__(self, event_type: str, error: Any, *, fallback: str):
+    def __init__(self, event_type: str, error: Any, *, fallback: str, headers: Any = None):
         message, self.raw = _responses_error_event_raw(event_type, error, fallback=fallback)
         self.body = dict(self.raw["provider_error"])
         original_message = _get_attr_or_item(error, "message", None) or (error if isinstance(error, str) else message)
@@ -1424,7 +1424,27 @@ class ResponsesStreamError(RuntimeError):
         self.body["message"] = diagnostic
         self.raw["provider_error"] = self.body
         self.status_code = self.raw.get("status_code")
-        self.request_id = self.body.get("request_id")
+        from backend.llm.response_debug_context import (
+            ResponseDebugContext,
+            extract_response_debug_context_from_headers,
+        )
+
+        header_debug = extract_response_debug_context_from_headers(headers)
+        body_request_id = str(self.body.get("request_id") or "").strip() or None
+        self.request_id = header_debug.request_id or body_request_id
+        self.response_debug_context = ResponseDebugContext(
+            request_id=self.request_id,
+            cf_ray=header_debug.cf_ray,
+            auth_error=header_debug.auth_error,
+            auth_error_code=header_debug.auth_error_code,
+        )
+        if not self.response_debug_context.is_empty():
+            debug_dict = self.response_debug_context.to_dict()
+            self.raw["response_debug_context"] = debug_dict
+            for key, value in debug_dict.items():
+                self.raw[key] = value
+            if self.response_debug_context.auth_error_code and not self.raw.get("provider_error_code"):
+                self.raw["provider_error_code"] = self.response_debug_context.auth_error_code
         prefix = "Responses API response failed" if event_type == "response.failed" else "Responses API error"
         super().__init__(f"{prefix}: {diagnostic}")
 
@@ -3444,7 +3464,17 @@ class OpenAIAdapter(LLMAdapter):
         if response.status_code < 400:
             return
         await response.aread()
-        response.raise_for_status()
+        from backend.llm.response_debug_context import extract_response_debug_context_from_headers
+
+        debug_ctx = extract_response_debug_context_from_headers(getattr(response, "headers", None))
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if not debug_ctx.is_empty():
+                setattr(exc, "response_debug_context", debug_ctx)
+                if debug_ctx.request_id and not getattr(exc, "request_id", None):
+                    setattr(exc, "request_id", debug_ctx.request_id)
+            raise
 
     async def _create_responses_http(
         self,
@@ -5921,7 +5951,15 @@ class OpenAIAdapter(LLMAdapter):
             error = _get_attr_or_item(event, "error", None) or _get_attr_or_item(
                 response_obj, "error", None
             ) or event
-            return ResponsesStreamError(str(_get_attr_or_item(event, "type", "")), error, fallback=default)
+            stream_headers = getattr(stream, "headers", None) or getattr(
+                getattr(stream, "response", None), "headers", None
+            )
+            return ResponsesStreamError(
+                str(_get_attr_or_item(event, "type", "")),
+                error,
+                fallback=default,
+                headers=stream_headers,
+            )
 
         try:
             async for event in stream:

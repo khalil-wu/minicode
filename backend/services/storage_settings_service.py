@@ -312,6 +312,13 @@ def _accumulate_attachments_disk_usage(
         sizes[category] += _disk_bytes(entry)
 
 
+def _safe_artifact_stem(meta_path: Path) -> str | None:
+    stem = meta_path.name[:-len(".meta.json")]
+    if not stem or not all(ch.isalnum() or ch in "_-" for ch in stem):
+        return None
+    return stem
+
+
 def _accumulate_artifacts_disk_usage(
     artifacts_dir: Path,
     conversations_by_id: dict[str, Any],
@@ -323,21 +330,21 @@ def _accumulate_artifacts_disk_usage(
             continue
         accounted_files.add(meta_path.name)
         category = "other"
-        artifact_id = meta_path.name[:-len(".meta.json")]
+        artifact_stem = _safe_artifact_stem(meta_path)
         try:
             payload = json.loads(meta_path.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
                 owners = _extract_owner_conversation_ids(payload)
                 category = _category_for_owners(owners, conversations_by_id)
-                artifact_id = str(payload.get("artifact_id") or artifact_id)
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
         sizes[category] += _disk_bytes(meta_path)
-        for content_file in artifacts_dir.glob(f"{artifact_id}.*"):
-            if _is_link(content_file) or content_file.name in accounted_files:
-                continue
-            accounted_files.add(content_file.name)
-            sizes[category] += _disk_bytes(content_file)
+        if artifact_stem is not None:
+            for content_file in artifacts_dir.glob(f"{artifact_stem}.*"):
+                if _is_link(content_file) or content_file.name in accounted_files:
+                    continue
+                accounted_files.add(content_file.name)
+                sizes[category] += _disk_bytes(content_file)
     for entry in artifacts_dir.iterdir():
         if not _is_link(entry) and entry.name not in accounted_files:
             sizes["other"] += _disk_bytes(entry)
@@ -480,10 +487,11 @@ def _conversation_sidecar_resources_bytes(
             owners = _extract_owner_conversation_ids(payload)
             if owners and owners.issubset(conversation_ids):
                 size += _disk_bytes(meta_path)
-                artifact_id = str(payload.get("artifact_id") or meta_path.name[:-len(".meta.json")])
-                for content_file in artifacts_dir.glob(f"{artifact_id}.*"):
-                    if not _is_link(content_file) and content_file != meta_path:
-                        size += _disk_bytes(content_file)
+                artifact_stem = _safe_artifact_stem(meta_path)
+                if artifact_stem is not None:
+                    for content_file in artifacts_dir.glob(f"{artifact_stem}.*"):
+                        if not _is_link(content_file) and content_file != meta_path:
+                            size += _disk_bytes(content_file)
     return size
 
 

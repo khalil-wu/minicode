@@ -194,6 +194,9 @@ async def _broadcast_mcp_oauth_login_completed(manager: Any, payload: dict[str, 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifecycle - delegates to AppBootstrap."""
+    from backend.security.process_hardening import pre_main_hardening
+
+    pre_main_hardening()
 
     bootstrap = AppBootstrap(
         build_tool_registry=build_tool_registry,

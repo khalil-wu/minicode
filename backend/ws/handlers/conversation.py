@@ -714,6 +714,12 @@ def _side_chat_source_fields(session: "WebSocketSession", request: Any, data: di
         )
         snapshot["extension_cursor"] = {}
     _, copied_plan_path = copy_plan_for_fork(snapshot, snapshot, workspace or None)
+    snapshot["side_conversation_boundary_index"] = len(snapshot.get("history", []))
+    snapshot["side_conversation_mode"] = (
+        "attached"
+        if str(data.get("side_conversation_mode") or "").strip().lower() == "attached"
+        else "temporary"
+    )
     return {
         "transcript": copy.deepcopy(source.transcript), "context_snapshot": snapshot,
         "summary": source.summary, "workspace_root": workspace if source.workspace_root else "", "execution_cwd": workspace,

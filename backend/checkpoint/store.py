@@ -261,6 +261,19 @@ class CheckpointStore:
             self.scan_status = CheckpointScanStatus(tuple(corrupt_files))
         return removed
 
+    @staticmethod
+    def _parse_iso_utc(raw: str | None) -> datetime | None:
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+
     def delete_matching_for_conversation(
         self,
         conversation_id: str,
@@ -273,12 +286,7 @@ class CheckpointStore:
         if not owner:
             return 0
         target_tool_ids = {str(tid).strip() for tid in (tool_call_ids or ()) if str(tid).strip()}
-        cutoff_dt: datetime | None = None
-        if after_timestamp and str(after_timestamp).strip():
-            try:
-                cutoff_dt = datetime.fromisoformat(str(after_timestamp).strip().replace("Z", "+00:00"))
-            except ValueError:
-                cutoff_dt = None
+        cutoff_dt = self._parse_iso_utc(after_timestamp)
         if not target_tool_ids and cutoff_dt is None:
             return 0
         removed = 0
@@ -297,12 +305,9 @@ class CheckpointStore:
                 if target_tool_ids and str(record.tool_call_id or "").strip() in target_tool_ids:
                     matched = True
                 elif cutoff_dt is not None and record.created_at:
-                    try:
-                        rec_dt = datetime.fromisoformat(str(record.created_at).strip().replace("Z", "+00:00"))
-                        if rec_dt > cutoff_dt:
-                            matched = True
-                    except ValueError:
-                        pass
+                    rec_dt = self._parse_iso_utc(record.created_at)
+                    if rec_dt is not None and rec_dt > cutoff_dt:
+                        matched = True
                 if matched:
                     self._delete_record_unlocked(path, record)
                     removed += 1

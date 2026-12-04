@@ -32,9 +32,15 @@ def render_model_switch_instructions(model_instructions: str) -> str:
     )
 
 
-def codex_side_chat_instructions() -> str:
-    """Verbatim desktop $Os instructions for a real side conversation."""
-    return _SIDE_CHAT_BOUNDARY
+from backend.agent.side_conversation import (
+    SideConversationMode,
+    render_side_conversation_policy_fragment,
+)
+
+
+def codex_side_chat_instructions(mode: SideConversationMode = "temporary") -> str:
+    """Render Codex `<side_conversation>` policy instructions for a real side chat."""
+    return render_side_conversation_policy_fragment(mode)
 
 
 def codex_collaboration_mode(

@@ -185,6 +185,9 @@ class DesktopHost:
 
 
 async def serve(daemon_dir: Path, state_root: Path) -> None:
+    from backend.security.process_hardening import pre_main_hardening
+
+    pre_main_hardening()
     host = DesktopHost(daemon_dir, state_root)
     loop = asyncio.get_running_loop()
     if os.name != "nt":

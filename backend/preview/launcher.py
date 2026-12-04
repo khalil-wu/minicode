@@ -34,8 +34,23 @@ from backend.subprocesses import terminate_process_tree
 logger = logging.getLogger(__name__)
 
 OUTPUT_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_COMMAND_TOKEN_RE = re.compile(r"(--token(?:=|\s+))([^\s'\"]+)", re.IGNORECASE)
 MAX_PREVIEW_LOG_LINE_CHARS = 64 * 1024
 PREVIEW_OUTPUT_DRAIN_SECONDS = 1.0
+
+
+def strip_ansi_escape_sequences(text: str) -> str:
+    """Remove ANSI/OSC terminal escapes and residual control characters."""
+    without_ansi = _ANSI_ESCAPE_RE.sub("", text)
+    return _CONTROL_CHARS_RE.sub("", without_ansi)
+
+
+def _redact_preview_command(command: str) -> str:
+    return _COMMAND_TOKEN_RE.sub(r"\1[REDACTED]", command)
 
 
 @dataclass(frozen=True)
@@ -47,9 +62,13 @@ class PreviewLaunchConfig:
     url: str = ""
     auto_port: bool = False
     source: str = "inferred"
+    env_overrides: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        payload.pop("env_overrides", None)
+        payload["command"] = _redact_preview_command(str(payload.get("command") or ""))
+        return payload
 
 
 @dataclass
@@ -97,7 +116,7 @@ class PreviewLaunchProcess:
         return {
             "id": self.id,
             "name": self.config.name,
-            "command": self.config.command,
+            "command": _redact_preview_command(self.config.command),
             "cwd": self.config.cwd,
             "port": self.effective_port,
             "url": self.effective_url,
@@ -398,7 +417,8 @@ async def _monitor_process(
         if ready_fired:
             return
 
-        match = OUTPUT_URL_RE.search(line)
+        clean_line = strip_ansi_escape_sequences(line)
+        match = OUTPUT_URL_RE.search(clean_line)
         if match:
             previous_url = launched.effective_url
             url = match.group(0).rstrip(".,;)]}").replace("0.0.0.0", "localhost")
@@ -602,7 +622,7 @@ async def _start_preview_config(
                 port=port,
                 url=config.url or f"http://127.0.0.1:{port}",
             )
-        env_overrides: dict[str, str] = {}
+        env_overrides: dict[str, str] = dict(config.env_overrides)
         if config.port:
             env_overrides["PORT"] = str(config.port)
         sandbox_root = _safe_workspace_root(workspace_root or config.cwd)
@@ -611,10 +631,17 @@ async def _start_preview_config(
         )
         if sandbox_policy is None:
             # Desktop preview commands are explicit user control-plane operations.
+            # Static HTML previews only serve existing workspace files and must run read-only.
+            if config.source == "static-html":
+                writable_roots: tuple[Path, ...] = ()
+                readable_roots = tuple(dict.fromkeys((sandbox_root, *runtime_readable_roots)))
+            else:
+                writable_roots = (sandbox_root,)
+                readable_roots = runtime_readable_roots
             policy = SandboxPolicy(
                 workspace_root=sandbox_root,
-                writable_roots=(sandbox_root,),
-                readable_roots=runtime_readable_roots,
+                writable_roots=writable_roots,
+                readable_roots=readable_roots,
                 allow_network=True,
                 env_overrides=env_overrides,
             )
@@ -732,6 +759,8 @@ async def start_static_preview(
 
     port = _allocate_loopback_port()
     access_token = secrets.token_urlsafe(24)
+    from backend.preview.static_server import STATIC_PREVIEW_TOKEN_ENV
+
     argv = [
         sys.executable,
         "-m",
@@ -740,7 +769,6 @@ async def start_static_preview(
         str(port),
         "--root",
         str(target.parent),
-        f"--token={access_token}",
     ]
     command = _preview_shell_command(argv)
     identity = hashlib.sha256(str(target).encode("utf-8")).hexdigest()
@@ -751,6 +779,7 @@ async def start_static_preview(
         port=port,
         url=f"http://127.0.0.1:{port}/{access_token}/{quote(target.name)}",
         source="static-html",
+        env_overrides=((STATIC_PREVIEW_TOKEN_ENV, access_token),),
     )
     return await _start_preview_config(
         config,
