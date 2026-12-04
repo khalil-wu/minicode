@@ -13,7 +13,7 @@ import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
 import { useWorkspaceOpenMenu } from "./useWorkspaceOpenMenu";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { captureThreadActionOwner, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
+import { captureThreadActionOwner, copyConversationSessionId, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
 import { loadThreadAutomations, openThreadAutomationEditor } from "../lib/automations-navigation";
 import { heartbeatRendererFactsForConversation, projectHeartbeatRendererEligibility } from "../chat/heartbeatRendererState";
 import type { ScheduledTaskEntry } from "../stores/types";
@@ -26,7 +26,8 @@ const sourceIcon = (name: "copy" | "fork" | "local" | "worktree" | "new-chat" | 
 
 /** Header actions capture the selected conversation, just like sidebar actions. */
 export function ChatActionsButton({ title, projectName }: { title?: string; projectName?: string }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
   const pendingOwner = useAppStore((state) => state.pendingConversationSwitchId);
@@ -178,6 +179,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
       ...(!owner.archived ? [{ id: "sep-copy", label: "", separator: true }] : []),
       { id: "copy", label: tr("复制"), icon: sourceIcon("copy"), submenu: [
         { id: "copy-deeplink", label: tr("复制深度链接"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: () => void runThreadAction("copyDeeplink", owner) },
+        { id: "copy-session-id", label: isEn ? "Copy session ID" : "复制会话 ID", icon: sourceIcon("copy"), onClick: () => void copyConversationSessionId(owner.id) },
         { id: "copy-markdown", label: tr("复制为 Markdown"), icon: sourceIcon("copy"), onClick: () => void copyMarkdown(owner) },
         { id: "copy-workdir", label: tr("复制工作目录"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !owner.workspaceRoot, onClick: () => void runThreadAction("copyWorkingDirectory", owner) },
       ] },

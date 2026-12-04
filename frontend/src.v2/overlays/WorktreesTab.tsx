@@ -18,7 +18,68 @@ type CreationPreference = "ask" | "always" | "dirty" | "never";
 type RepositoryPreference = { repository: { host_id: "local"; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
 const creationLabels = { ask: "需要时询问", always: "始终允许", dirty: "工作区有未提交更改时允许", never: "从不创建" } as const;
 type Preferences = { default_creation_preference: CreationPreference; confirm_before_delete: boolean; worktree_root: string; default_worktree_root: string; auto_cleanup_enabled: boolean; keep_count: number; upstream_refresh_mode: "best-effort" | "never" };
-type ManagedWorktree = { path: string; repo_root: string; branch: string; pinned: boolean; conversation_ids: string[]; can_remove: boolean; protection_reason: string; last_used_at?: string; has_local_changes?: boolean };
+type ManagedWorktree = {
+  path: string;
+  repo_root: string;
+  branch: string;
+  pinned: boolean;
+  conversation_ids: string[];
+  can_remove: boolean;
+  protection_reason: string;
+  last_used_at?: string;
+  has_local_changes?: boolean;
+  changed_file_count?: number;
+  staged_count?: number;
+  unstaged_count?: number;
+  untracked_count?: number;
+};
+
+type WorktreeDirtyCounts = Pick<ManagedWorktree, "changed_file_count" | "staged_count" | "unstaged_count" | "untracked_count">;
+
+function normalizeCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : undefined;
+}
+
+function resolveDirtyTotalCount(tree: WorktreeDirtyCounts): number | undefined {
+  const explicit = normalizeCount(tree.changed_file_count);
+  if (explicit !== undefined) return explicit;
+  const staged = normalizeCount(tree.staged_count);
+  const unstaged = normalizeCount(tree.unstaged_count);
+  const untracked = normalizeCount(tree.untracked_count);
+  if (staged === undefined && unstaged === undefined && untracked === undefined) return undefined;
+  return (staged ?? 0) + (unstaged ?? 0) + (untracked ?? 0);
+}
+
+function isWorktreeDirty(tree: Pick<ManagedWorktree, "has_local_changes"> & WorktreeDirtyCounts): boolean {
+  const total = resolveDirtyTotalCount(tree);
+  return Boolean(tree.has_local_changes) || (total !== undefined && total > 0);
+}
+
+function formatDirtyWorktreeSummary(tree: WorktreeDirtyCounts, locale: string): { badge: string; detail: string } {
+  const isEn = locale === "en-US";
+  const staged = normalizeCount(tree.staged_count);
+  const unstaged = normalizeCount(tree.unstaged_count);
+  const untracked = normalizeCount(tree.untracked_count);
+  const total = resolveDirtyTotalCount(tree);
+  const breakdown: string[] = [];
+  if (staged) breakdown.push(isEn ? `${staged} staged` : `已暂存 ${staged}`);
+  if (unstaged) breakdown.push(isEn ? `${unstaged} unstaged` : `未暂存 ${unstaged}`);
+  if (untracked) breakdown.push(isEn ? `${untracked} untracked` : `未跟踪 ${untracked}`);
+  if (total !== undefined && total > 0) {
+    const badge = isEn ? `${total} uncommitted` : `${total} 项未提交`;
+    const base = isEn
+      ? `${total} uncommitted ${total === 1 ? "file" : "files"}`
+      : `共 ${total} 项未提交更改`;
+    const detail = breakdown.length > 0
+      ? (isEn ? `${base} (${breakdown.join(", ")})` : `${base}（${breakdown.join("、")}）`)
+      : base;
+    return { badge, detail };
+  }
+  return {
+    badge: isEn ? "Uncommitted" : "有未提交更改",
+    detail: isEn ? "Uncommitted local changes" : "存在未提交的本地更改",
+  };
+}
 type PendingFocusAction =
   | { mode: "trigger"; element: HTMLElement }
   | { mode: "after-delete"; deletedPath: string; neighborPaths: string[] };
@@ -203,12 +264,13 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     const current = () => removalOperation.current === operation;
     const neighborPaths = collectNeighborRowPaths(trigger ?? null);
     setRemoving(true); setError("");
-    const requestConfirm = async (isDirty: boolean) => {
+    const requestConfirm = async (isDirty: boolean, dirtyCounts: WorktreeDirtyCounts = tree) => {
       let dontAskAgain = false;
+      const dirtySummary = isDirty ? formatDirtyWorktreeSummary(dirtyCounts, locale) : null;
       const confirmCopy = isDirty
         ? (locale === "en-US"
-          ? "This worktree has uncommitted changes that you may lose. Deleting it removes its files and archives chats that use it as their workspace. A snapshot will be saved before deletion."
-          : "此工作树包含未提交的更改，删除后可能丢失。这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。")
+          ? "This worktree has uncommitted changes that you may lose. Deleting it removes its files and archives chats that use it as their workspace. A recovery snapshot will be saved before force-deleting this worktree."
+          : "此工作树包含未提交的更改，删除后可能丢失。这将删除工作树中的文件并归档使用此工作树的聊天。删除前会先保存恢复快照，再强制删除此工作树。")
         : t("这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。");
       const confirmed = await showConfirm({
         title: t("删除此工作树？"),
@@ -216,6 +278,11 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
         danger: true,
         message: (
           <div className="settings-worktree-delete-copy">
+            {dirtySummary && (
+              <div className="settings-worktree-delete-warning" role="status">
+                <strong>{dirtySummary.detail}</strong>
+              </div>
+            )}
             <p>{confirmCopy}</p>
             <code>{tree.path}</code>
             {!isDirty && (
@@ -238,15 +305,16 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
       });
       if (!current()) return null;
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return await response.json() as { removed: boolean; error?: string };
+      return await response.json() as ({ removed: boolean; error?: string } & WorktreeDirtyCounts);
     };
     const isLocalChangesRejection = (message?: string) =>
       message === "Worktree has local changes" || Boolean(message && /local changes|uncommitted/i.test(message));
     try {
-      let hasLocalChanges = Boolean(tree.has_local_changes);
+      let hasLocalChanges = isWorktreeDirty(tree);
+      let dirtyCounts: WorktreeDirtyCounts = tree;
       const needsConfirm = hasLocalChanges || preferences?.confirm_before_delete !== false;
       if (needsConfirm) {
-        const { confirmed, dontAskAgain } = await requestConfirm(hasLocalChanges);
+        const { confirmed, dontAskAgain } = await requestConfirm(hasLocalChanges, dirtyCounts);
         if (!current()) return;
         if (!confirmed) {
           if (trigger) pendingFocusRef.current = { mode: "trigger", element: trigger };
@@ -264,9 +332,15 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
         // The worktree became dirty after the list was loaded: mark it dirty locally,
         // trigger an inventory refresh, and immediately offer the force-delete confirmation path.
         hasLocalChanges = true;
-        setTrees(previous => previous.map(item => item.path === tree.path ? { ...item, has_local_changes: true } : item));
+        dirtyCounts = {
+          changed_file_count: result.changed_file_count ?? tree.changed_file_count,
+          staged_count: result.staged_count ?? tree.staged_count,
+          unstaged_count: result.unstaged_count ?? tree.unstaged_count,
+          untracked_count: result.untracked_count ?? tree.untracked_count,
+        };
+        setTrees(previous => previous.map(item => item.path === tree.path ? { ...item, has_local_changes: true, ...dirtyCounts } : item));
         setRevision(value => value + 1);
-        const { confirmed } = await requestConfirm(true);
+        const { confirmed } = await requestConfirm(true, dirtyCounts);
         if (!current()) return;
         if (!confirmed) {
           setError(t("工作树有未提交的更改，无法删除。"));
@@ -475,9 +549,14 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
             {expanded && <div id={groupContentId} className="settings-worktrees-group-list">
               {group.trees.map((tree, index) => {
                 const pinned = Boolean(tree.pinned || tree.protection_reason === "pinned");
+                const dirty = isWorktreeDirty(tree);
+                const dirtySummary = dirty ? formatDirtyWorktreeSummary(tree, locale) : null;
                 const pinnedHint = pinned ? t("已置顶的聊天会阻止此工作树被删除") : undefined;
                 const protectedHint = !tree.can_remove ? protectionReasonMessage(tree.protection_reason, pinned, t) : undefined;
-                const deleteTooltip = protectedHint ?? (preferences?.confirm_before_delete !== false ? t("删除工作树") : t("删除"));
+                const deleteTooltip = protectedHint
+                  ?? (dirty
+                    ? (locale === "en-US" ? "Delete worktree (uncommitted changes)" : "删除工作树（有未提交更改）")
+                    : (preferences?.confirm_before_delete !== false ? t("删除工作树") : t("删除")));
                 const pinnedHintId = `${inventorySectionId}-pin-${index}-${tree.path}`;
                 const linkedChats = tree.conversation_ids.map(id => {
                   const chat = conversationMap.get(id);
@@ -567,6 +646,15 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
                     </div>
                     <div className="settings-row-description settings-worktrees-path-line">
                       <span className="settings-worktrees-path" dir="ltr" title={tree.path}>{tree.path}</span>
+                      {dirtySummary && (
+                        <span
+                          className="settings-worktrees-dirty-badge"
+                          data-worktree-dirty="true"
+                          title={dirtySummary.detail}
+                        >
+                          {dirtySummary.badge}
+                        </span>
+                      )}
                       {pinnedHint && <>
                         <span className="settings-worktrees-pin-indicator" aria-hidden="true" title={pinnedHint}>
                           <Pin size={13} />

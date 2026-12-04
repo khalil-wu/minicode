@@ -207,3 +207,110 @@ it("creates a row's new section after its current projected section", async () =
   expect(JSON.parse(moveOptions.body)).toEqual({ kind: "thread", id: "direct", section_id: "created-section" });
   expect(useAppStore.getState().draft).toBe("Keep the active draft");
 });
+
+it("W10UX-11: resolves cross-section DnD targets (including empty sections) and records undo/redo for section CRUD and batch archive", async () => {
+  const {
+    resolveSectionDragOutcome,
+    sectionDndDropId,
+    sectionItemDndId,
+  } = await import("./SidebarSections");
+  const {
+    dispatchQueuedMessageHistory,
+    resetQueuedMessageHistoryForTests,
+    waitForQueuedMessageHistory,
+  } = await import("../composer/queued-message-undo");
+  resetQueuedMessageHistoryForTests();
+
+  const visibleBySection = new Map<string, string[]>([
+    ["sec-a", ["thread:t1", "thread:t2"]],
+    ["sec-b", ["thread:t3"]],
+    ["sec-empty", []],
+  ]);
+  expect(resolveSectionDragOutcome({
+    activeId: sectionItemDndId("sec-a", "thread:t1"),
+    overId: sectionItemDndId("sec-b", "thread:t3"),
+    pointerY: 10,
+    overRect: { top: 0, height: 40 },
+    sectionIds: ["sec-a", "sec-b", "sec-empty"],
+    visibleKeysBySection: visibleBySection,
+  })).toEqual({
+    type: "move-across-sections",
+    movedKey: "thread:t1",
+    fromSectionId: "sec-a",
+    toSectionId: "sec-b",
+    beforeKey: "thread:t3",
+  });
+  expect(resolveSectionDragOutcome({
+    activeId: sectionItemDndId("sec-a", "thread:t1"),
+    overId: sectionDndDropId("sec-empty"),
+    pointerY: 10,
+    overRect: { top: 0, height: 40 },
+    sectionIds: ["sec-a", "sec-b", "sec-empty"],
+    visibleKeysBySection: visibleBySection,
+  })).toEqual({
+    type: "move-across-sections",
+    movedKey: "thread:t1",
+    fromSectionId: "sec-a",
+    toSectionId: "sec-empty",
+    beforeKey: null,
+  });
+
+  try {
+    render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+    const group = await screen.findByRole("region", { name: "Source section" });
+
+    // Rename section -> undo restores previous name -> redo reapplies new name
+    mocks.prompt.mockResolvedValueOnce("Renamed section");
+    fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+    await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, opt]) => url.pathname === "/api/thread-metadata/sections/source-section" && opt?.method === "PATCH")).toBe(true));
+    mocks.fetch.mockClear();
+    expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: "/api/thread-metadata/sections/source-section" }),
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ name: "Source section" }) }),
+    );
+    mocks.fetch.mockClear();
+    expect(dispatchQueuedMessageHistory("redo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: "/api/thread-metadata/sections/source-section" }),
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ name: "Renamed section" }) }),
+    );
+
+    // Delete section -> undo recreates section and moves its members back
+    mocks.fetch.mockClear();
+    fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移除" }));
+    await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, opt]) => url.pathname === "/api/thread-metadata/sections/source-section" && opt?.method === "DELETE")).toBe(true));
+    mocks.fetch.mockClear();
+    expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: "/api/thread-metadata/sections" }),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ name: "Source section" }) }),
+    );
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: "/api/thread-metadata/sections/move" }),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ kind: "thread", id: "direct", section_id: "created-section" }) }),
+    );
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: "/api/thread-metadata/sections/move" }),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ kind: "project", id: "c:/project", section_id: "created-section" }) }),
+    );
+
+    // Section batch archive -> undo unarchives all archived chats
+    mocks.archive.mockClear();
+    fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "归档聊天" }));
+    await waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(8));
+    mocks.archive.mockClear();
+    expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(mocks.archive).toHaveBeenCalledTimes(8);
+    expect(mocks.archive.mock.calls.every(([, archived]) => archived === false)).toBe(true);
+  } finally {
+    resetQueuedMessageHistoryForTests();
+  }
+});

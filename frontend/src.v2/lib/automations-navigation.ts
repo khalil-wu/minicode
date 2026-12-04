@@ -78,6 +78,7 @@ export const consumeAutomationDeepLinkIntent = () => {
   return current;
 };
 export const getAutomationsPageState = () => pageState;
+export const subscribeAutomationsPage = subscribe;
 export const useAutomationsPageState = () => useSyncExternalStore(subscribe, getAutomationsPageState);
 
 export function openThreadAutomationSettings(owner: ThreadAutomationOwner, task: ScheduledTaskEntry) {

@@ -11,10 +11,19 @@ import { canOpenThreadWindow, openThreadWindow } from "../shell/threadWindowActi
 import { getWebSocket } from "../hooks/useWebSocket";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
-import { translateApp as tr } from "../i18n";
+import { getAppLocale, translateApp as tr } from "../i18n";
 import { copyText } from "./clipboard";
 import { executeArchiveWithUndo, executePinWithUndo } from "./thread-undo";
 import { workspaceRootsEqual } from "./workspace-path";
+
+export const COPY_SESSION_ID_EVENT = "copy-session-id";
+
+export async function copyConversationSessionId(conversationId: string): Promise<boolean> {
+  const id = String(conversationId || "").trim();
+  if (!id) return false;
+  const isEn = getAppLocale() === "en-US";
+  return copyText(id, isEn ? "session ID" : "会话 ID", isEn ? "Copied session ID" : "已复制会话 ID");
+}
 
 export const THREAD_ACTION_EVENTS = {
   renameThread: "rename-thread",

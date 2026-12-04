@@ -8,8 +8,49 @@ import { desktop, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { copyConversationSessionId } from "../lib/thread-actions";
 import { threadMenuIcon } from "./sidebarComponents";
 import type { ConversationMenuProps } from "./ConversationMenu";
+
+type ThreadMuteBridge = {
+  muteThread?: (conversationId: string) => Promise<unknown>;
+  unmuteThread?: (conversationId: string) => Promise<unknown>;
+  getMutedThreads?: () => Promise<string[]>;
+  onMutedThreadsChanged?: (listener: (ids: string[]) => void) => () => void;
+  notifications?: {
+    muteThread?: (conversationId: string) => Promise<unknown>;
+    unmuteThread?: (conversationId: string) => Promise<unknown>;
+    getMutedThreads?: () => Promise<string[]>;
+    onMutedThreadsChanged?: (listener: (ids: string[]) => void) => () => void;
+  };
+};
+
+function resolveThreadMuteApi() {
+  const api = desktop() as (ReturnType<typeof desktop> & ThreadMuteBridge) | undefined;
+  if (!api) return null;
+  const muteThread = typeof api.muteThread === "function"
+    ? api.muteThread.bind(api)
+    : typeof api.notifications?.muteThread === "function"
+      ? api.notifications.muteThread.bind(api.notifications)
+      : undefined;
+  const unmuteThread = typeof api.unmuteThread === "function"
+    ? api.unmuteThread.bind(api)
+    : typeof api.notifications?.unmuteThread === "function"
+      ? api.notifications.unmuteThread.bind(api.notifications)
+      : undefined;
+  const getMutedThreads = typeof api.getMutedThreads === "function"
+    ? api.getMutedThreads.bind(api)
+    : typeof api.notifications?.getMutedThreads === "function"
+      ? api.notifications.getMutedThreads.bind(api.notifications)
+      : undefined;
+  const onMutedThreadsChanged = typeof api.onMutedThreadsChanged === "function"
+    ? api.onMutedThreadsChanged.bind(api)
+    : typeof api.notifications?.onMutedThreadsChanged === "function"
+      ? api.notifications.onMutedThreadsChanged.bind(api.notifications)
+      : undefined;
+  if (!muteThread && !unmuteThread && !getMutedThreads && !onMutedThreadsChanged) return null;
+  return { muteThread, unmuteThread, getMutedThreads, onMutedThreadsChanged };
+}
 
 export const ConversationMenuSurface = ({
   anchor, position, menuId, conversationId, workspaceRoot, conversationType, environment, archived, isIsolated, canCopy, canHandoff,
@@ -17,18 +58,76 @@ export const ConversationMenuSurface = ({
   sectionOptions = [], currentSection, onSectionChange, onNewSection,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onHandoff, onArchive, onClose,
 }: ConversationMenuProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const shortcutBindings = useAppStore(state => state.shortcutBindings);
-  const [miniMuted, setMiniMuted] = useState(false);
+  const [petMuted, setPetMuted] = useState(false);
+  const [threadMuted, setThreadMuted] = useState(false);
+  const desktopApi = desktop();
+  const threadMuteApi = resolveThreadMuteApi();
+  const canToggleMute = Boolean(threadMuteApi?.muteThread || threadMuteApi?.unmuteThread || desktopApi?.pets?.setNotificationMuted);
+
   useEffect(() => {
     const pets = desktop()?.pets;
-    if (!pets) return;
+    const muteApi = resolveThreadMuteApi();
     let mounted = true;
-    const apply = (state: DesktopPetState) => { if (mounted) setMiniMuted(state.mutedConversationIds.includes(conversationId)); };
-    const unsubscribe = pets.onStateChanged(apply);
-    void pets.getState().then(apply).catch(error => { if (mounted) pushToast(String(error), "error"); });
-    return () => { mounted = false; unsubscribe(); };
+    let unsubscribePets: (() => void) | undefined;
+    let unsubscribeMutedThreads: (() => void) | undefined;
+
+    if (pets) {
+      const applyPets = (state: DesktopPetState) => {
+        if (mounted) setPetMuted(Array.isArray(state?.mutedConversationIds) && state.mutedConversationIds.includes(conversationId));
+      };
+      unsubscribePets = pets.onStateChanged(applyPets);
+      void pets.getState().then(applyPets).catch(error => { if (mounted) pushToast(String(error), "error"); });
+    } else {
+      setPetMuted(false);
+    }
+
+    if (muteApi) {
+      const applyThreads = (ids: string[]) => {
+        if (mounted) setThreadMuted(Array.isArray(ids) && ids.includes(conversationId));
+      };
+      unsubscribeMutedThreads = muteApi.onMutedThreadsChanged?.(applyThreads);
+      void muteApi.getMutedThreads?.().then(applyThreads).catch(error => { if (mounted) pushToast(String(error), "error"); });
+    } else {
+      setThreadMuted(false);
+    }
+
+    return () => {
+      mounted = false;
+      unsubscribePets?.();
+      unsubscribeMutedThreads?.();
+    };
   }, [conversationId]);
+
+  const isMuted = threadMuted || petMuted;
+  const toggleChatMute = () => {
+    const nextMuted = !isMuted;
+    const muteApi = resolveThreadMuteApi();
+    const pets = desktop()?.pets;
+    const tasks: Promise<unknown>[] = [];
+    if (nextMuted && muteApi?.muteThread) {
+      tasks.push(muteApi.muteThread(conversationId).then(() => setThreadMuted(true)));
+    } else if (!nextMuted && muteApi?.unmuteThread) {
+      tasks.push(muteApi.unmuteThread(conversationId).then(() => setThreadMuted(false)));
+    }
+    if (pets?.setNotificationMuted) {
+      tasks.push(pets.setNotificationMuted({ conversationId, muted: nextMuted }).then(() => setPetMuted(nextMuted)));
+    }
+    if (tasks.length === 0) return;
+    void Promise.all(tasks)
+      .then(() => {
+        pushToast(
+          nextMuted
+            ? (isEn ? "Muted chat notifications" : "已静音此聊天通知")
+            : (isEn ? "Unmuted chat notifications" : "已取消静音此聊天通知"),
+          "info",
+        );
+      })
+      .catch(error => pushToast(String(error), "error"));
+  };
+
   const workspaceItems = useWorkspaceOpenMenu(!environment || environment === "local" ? workspaceRoot : undefined, true);
   const windowItems = [
     ...(canOpenThreadWindow({ archived, conversationType, environment }) ? [{ label: tr("在新窗口中打开"), icon: threadMenuIcon("new-window"), onClick: () => void openThreadWindow(conversationId) }] : []),
@@ -59,15 +158,16 @@ export const ConversationMenuSurface = ({
       ] : []),
       { label: tr("复制"), icon: threadMenuIcon("copy"), submenu: [
         { label: tr("复制深度链接"), icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
+        { label: isEn ? "Copy session ID" : "复制会话 ID", icon: threadMenuIcon("copy"), onClick: () => { void copyConversationSessionId(conversationId); } },
         { label: tr("复制为 Markdown"), icon: threadMenuIcon("copy"), onClick: onCopyMarkdown },
         { label: tr("复制工作目录"), icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
       ] },
       ...(windowItems.length || canHandoff ? [{ label: "", separator: true }] : []),
       ...windowItems,
       ...(canHandoff ? [{ label: isIsolated ? tr("移到本地工作区") : tr("移到隔离工作区"), icon: threadMenuIcon(isIsolated ? "local" : "worktree"), onClick: onHandoff }] : []),
-      ...(miniMuted ? [
+      ...(canToggleMute ? [
         { label: "", separator: true },
-        { label: tr("取消静音聊天"), onClick: () => { void desktop()!.pets.setNotificationMuted({ conversationId, muted: false }).catch(error => pushToast(String(error), "error")); } },
+        { label: isMuted ? tr("取消静音聊天") : (isEn ? "Mute chat" : "静音聊天"), onClick: toggleChatMute },
       ] : []),
       { label: "", separator: true },
       { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : threadMenuIcon("archive"), shortcut: archived ? undefined : formatShortcutForDisplay(shortcutBindings.archiveThread), onClick: onArchive },
