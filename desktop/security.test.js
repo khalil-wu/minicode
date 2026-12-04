@@ -782,3 +782,283 @@ test("linux bwrap protected read metadata names match exact cross-layer contract
     "settings.local.json",
   ]);
 });
+
+test("DESKTOP-02: minicode:fs:startDrag enforces trusted paths, blocks remote windows, caches real file icons, and returns sync booleans", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-drag-sec-"));
+  const trusted = path.join(tempRoot, "trusted");
+  const outside = path.join(tempRoot, "outside");
+  fs.mkdirSync(trusted);
+  fs.mkdirSync(outside);
+  const trustedFile = path.join(trusted, "note.md");
+  const outsideFile = path.join(outside, "secret.txt");
+  fs.writeFileSync(trustedFile, "hello");
+  fs.writeFileSync(outsideFile, "secret");
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+
+  const originalRoots = [...security.getTrustedWorkspaceRoots()];
+  security.init({ initialRoots: new Set([trusted]) });
+  t.after(() => security.init({ initialRoots: new Set(originalRoots) }));
+
+  const syncHandlers = new Map();
+  const asyncHandlers = new Map();
+  const startedDrags = [];
+  const iconQueries = [];
+  const mainFrame = {};
+  const webContents = {
+    id: 501,
+    mainFrame,
+    startDrag: (arg) => startedDrags.push(arg),
+  };
+  const win = { webContents, isDestroyed: () => false };
+  const record = { windowInstanceId: "drag-win", remoteHostId: null };
+  const fakeRealIcon = { kind: "os-file-icon", isEmpty: () => false };
+  const fakeFallbackIcon = { kind: "fallback-icon", isEmpty: () => false };
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox,
+    process,
+    console,
+    __dirname,
+    URL,
+    Buffer,
+    setTimeout,
+    clearTimeout,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          ipcMain: {
+            on: (channel, handler) => syncHandlers.set(channel, handler),
+            handle: (channel, handler) => asyncHandlers.set(channel, handler),
+          },
+          app: {
+            getFileIcon: async (filePath) => {
+              iconQueries.push(filePath);
+              return fakeRealIcon;
+            },
+          },
+          nativeImage: {
+            createFromPath: () => fakeFallbackIcon,
+            createFromDataURL: () => fakeFallbackIcon,
+          },
+          dialog: {},
+          shell: {},
+          Menu: {},
+        };
+      }
+      return require(name);
+    },
+  });
+  moduleBox.exports.init({
+    getWindowForSender: (sender) => (sender === webContents ? win : null),
+    getWindowRecord: () => record,
+    getMainWindows: () => [win],
+    getRemoteDesktop: () => ({ invokes: () => false }),
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  // 1. Untrusted outside path is rejected with boolean false and never invokes startDrag
+  const untrustedEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(untrustedEvent, { path: outsideFile });
+  assert.equal(untrustedEvent.returnValue, false);
+  assert.equal(startedDrags.length, 0);
+
+  // 2. Trusted path warms real OS icon via prepareDrag and passes it to startDrag returning true
+  const prepared = await asyncHandlers.get("minicode:fs:prepareDrag")(
+    { sender: webContents, senderFrame: mainFrame },
+    { path: trustedFile },
+  );
+  assert.equal(prepared, true);
+  assert.equal(iconQueries.length, 1);
+
+  const trustedEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(trustedEvent, { path: trustedFile });
+  assert.equal(trustedEvent.returnValue, true);
+  assert.equal(startedDrags.length, 1);
+  assert.equal(startedDrags[0].icon, fakeRealIcon);
+
+  // 3. Remote window (record.remoteHostId set) or non-local hostId is strictly blocked from reading local disk
+  record.remoteHostId = "ssh-lab";
+  const remoteWinEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(remoteWinEvent, { path: trustedFile });
+  assert.equal(remoteWinEvent.returnValue, false);
+  assert.equal(startedDrags.length, 1);
+  assert.equal(
+    await asyncHandlers.get("minicode:fs:prepareDrag")({ sender: webContents, senderFrame: mainFrame }, { path: trustedFile }),
+    false,
+  );
+  record.remoteHostId = null;
+
+  const remotePayloadEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(remotePayloadEvent, { path: trustedFile, hostId: "ssh-lab" });
+  assert.equal(remotePayloadEvent.returnValue, false);
+  assert.equal(startedDrags.length, 1);
+});
+
+test("W11DESK-06: deep-link.js parses all 6 Codex local protocol route families and strictly rejects invalid or duplicate query parameters", () => {
+  const { normalizeDeepLinkTarget, isConnectorOAuthCallbackUrl } = require("./deep-link");
+
+  // 1. threads/wake/:conversationId
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc-123"), {
+    kind: "wake_thread",
+    conversationId: "conv_abc-123",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc?extra=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc/extra"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/"), null);
+
+  // 2. codex-app/apply-config & minicode-app/apply-config
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://codex-app/apply-config"), { kind: "apply_config" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://minicode-app/apply-config"), { kind: "apply_config" });
+  assert.equal(normalizeDeepLinkTarget("minicode://codex-app/apply-config?bad=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://codex-app/unknown"), null);
+
+  // 3. connector/oauth_callback?returnTo=...
+  const oauthUrl = "minicode://connector/oauth_callback?code=auth123&state=st456&returnTo=%2Fsettings%2Fconnectors";
+  assert.equal(isConnectorOAuthCallbackUrl(oauthUrl), true);
+  assert.deepEqual(normalizeDeepLinkTarget(oauthUrl), {
+    kind: "connector_oauth_callback",
+    fullRedirectUrl: oauthUrl,
+    returnTo: "/settings/connectors",
+    code: "auth123",
+    state: "st456",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?returnTo=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?returnTo=//evil.example"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?code=1&code=2"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?unknown=1"), null);
+
+  // 4. mcp-app/:server/:toolName + settings/mcp-app/... + settings/plugins/...
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?hostId=ssh-1"), {
+    kind: "mcp_app",
+    server: "github",
+    toolName: "list_prs",
+    hostId: "ssh-1",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/mcp-app/linear/search_issues"), {
+    kind: "mcp_app",
+    server: "linear",
+    toolName: "search_issues",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/plugins/install/my-plugin?marketplace=official"), {
+    kind: "plugins",
+    action: "install",
+    pluginId: "my-plugin",
+    marketplace: "official",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/plugins/my-plugin/mcp-app/srv/tool"), {
+    kind: "mcp_app",
+    pluginId: "my-plugin",
+    server: "srv",
+    toolName: "tool",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?injected=1"), null);
+
+  // 5. settings/personal-vault, settings/computer-use/:app, settings/connections/ssh & devices with strict allowlists
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&name=OPENAI_KEY"), {
+    kind: "settings",
+    section: "local-environments",
+    params: { view: "personal-vault", type: "env", name: "OPENAI_KEY" },
+    search: "?view=personal-vault&type=env&name=OPENAI_KEY",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personal-vault"), {
+    kind: "settings",
+    section: "local-environments",
+    params: { view: "personal-vault" },
+    search: "?view=personal-vault",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&unknown=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&type=dup&name=k"), null);
+
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/computer-use/google-chrome"), {
+    kind: "settings",
+    section: "computer-use",
+    subpath: "chrome",
+    sectionPath: "computer-use/chrome",
+    app: "chrome",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/computer-use/chrome/extra"), null);
+
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod-box&projectPath=%2Fsrv%2Fapp&enabled=true&activate=false"),
+    {
+      kind: "settings",
+      section: "connections",
+      subpath: "ssh",
+      sectionPath: "connections/ssh",
+      params: { name: "prod-box", projectPath: "/srv/app", enabled: "true", activate: "false" },
+      search: "?name=prod-box&projectPath=%2Fsrv%2Fapp&enabled=true&activate=false",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&enabled=yes"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&name=dup"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&evil=1"), null);
+
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&projectPath=%2Frepo&activate=true"),
+    {
+      kind: "settings",
+      section: "connections",
+      subpath: "devices",
+      sectionPath: "connections/devices",
+      params: { pairingCode: "PAIR-99", projectPath: "/repo", activate: "true" },
+      search: "?pairingCode=PAIR-99&projectPath=%2Frepo&activate=true",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&activate=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&extra=foo"), null);
+
+  // 6. threads/:id with strictly validated browserTabId, browserActive, threadAccess
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com%2Fdocs&browserTabId=tab_42&browserActive=true&threadAccess=shared"),
+    {
+      kind: "conversation",
+      conversationId: "conv-9",
+      browserUrl: "https://example.com/docs",
+      browserTabId: "tab_42",
+      browserActive: true,
+      threadAccess: "shared",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserTabId=tab_42"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserActive=true"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserTabId=bad%20id"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?threadAccess=root_admin"), null);
+
+  // W10DW2-06: mcp_app preserves view/tab/params (URL and object forms), unknown local routes fail closed,
+  // duplicate/unknown params are rejected in general settings & threads/:id, and codex:// is recognized by second-instance.
+  const { isLocalDeepLinkUrl } = require("./deep-link");
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?view=diff&tab=files&params=%7B%22pr%22%3A1%7D"),
+    {
+      kind: "mcp_app",
+      server: "github",
+      toolName: "list_prs",
+      view: "diff",
+      tab: "files",
+      params: '{"pr":1}',
+    },
+  );
+  assert.deepEqual(
+    normalizeDeepLinkTarget({ kind: "mcp_app", server: "github", toolName: "list_prs", view: "diff", tab: "files", params: '{"pr":1}' }),
+    {
+      kind: "mcp_app",
+      server: "github",
+      toolName: "list_prs",
+      view: "diff",
+      tab: "files",
+      params: '{"pr":1}',
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?params=a&params=b"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://unknown-host/foo/bar"), null);
+  assert.equal(normalizeDeepLinkTarget("codex://unknown-host/foo"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/general?a=1&a=2"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?unknown=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?prompt=a&prompt=b"), null);
+  assert.equal(isLocalDeepLinkUrl("minicode://threads/conv-9"), true);
+  assert.equal(isLocalDeepLinkUrl("codex://threads/wake/conv-9"), true);
+  assert.equal(isLocalDeepLinkUrl("https://example.com"), false);
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /app\.on\("second-instance"[\s\S]*isLocalDeepLinkUrl/);
+});

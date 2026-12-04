@@ -123,6 +123,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
   }
   function listContacts() { return load().contacts.map(item => ({ ...item })); }
   function saveContact(raw) {
+    const now = Date.now();
     const record = { id: raw.id || randomUUID() };
     for (const field of CONTACT_FIELDS) {
       if (typeof raw[field] !== "string") throw new Error("Contact fields must contain text.");
@@ -131,7 +132,12 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     if (!CONTACT_FIELDS.some(field => record[field])) throw new Error("Enter contact information.");
     if (record.email && !CONTACT_EMAIL_RE.test(record.email)) throw new Error("Enter a valid email address.");
     const current = load();
-    if (raw.id && !current.contacts.some(item => item.id === raw.id)) throw new Error("The saved contact no longer exists.");
+    const existing = raw.id ? current.contacts.find(item => item.id === raw.id) : null;
+    if (raw.id && !existing) throw new Error("The saved contact no longer exists.");
+    record.createdAt = Number.isFinite(Number(existing?.createdAt)) && Number(existing.createdAt) > 0
+      ? Number(existing.createdAt)
+      : now;
+    record.updatedAt = now;
     commit({ ...current, contacts: [...current.contacts.filter(item => item.id !== record.id), record] });
   }
   function removeContact({ id }) {
@@ -139,8 +145,19 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     if (!current.contacts.some(item => item.id === id)) throw new Error("The saved contact no longer exists.");
     commit({ ...current, contacts: current.contacts.filter(item => item.id !== id) });
   }
-  function clearContacts() {
+  function clearContacts(options = undefined) {
     const current = load();
+    const since = Number(options && typeof options === "object" ? options.since : 0);
+    if (Number.isFinite(since) && since > 0) {
+      const remaining = current.contacts.filter(contact => {
+        const ts = Number(contact?.updatedAt || contact?.createdAt || 0);
+        return !Number.isFinite(ts) || ts < since;
+      });
+      if (remaining.length !== current.contacts.length) {
+        commit({ ...current, contacts: remaining });
+      }
+      return true;
+    }
     commit({ ...current, contacts: [] });
     return true;
   }

@@ -31,6 +31,7 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     "pet-window.js",
     "workspace-search-worker.js",
     "chat-search-worker.js",
+    "thread-catalog-worker.js",
     "visualization-sandbox/bootstrap.js",
     "visualization-sandbox/widget-runtime.js",
   ];

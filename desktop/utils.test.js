@@ -42,3 +42,149 @@ test("desktop log rotates once it exceeds the byte budget and keeps one rotated 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("W8DT1-05: thread-catalog-store runs SQLite writes in a worker thread with PRAGMAs, migrations, downgrade guard, corruption quarantine, and real local conversation storage sync", async (t) => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { createThreadCatalogStore, LATEST_SCHEMA_VERSION, BUSY_TIMEOUT_MS } = require("./thread-catalog-store");
+  const { runChatSearch } = require("./chat-search-worker");
+
+  // 1. Worker-backed store: WAL + busy_timeout=3000 + schema_migrations + real local data/conversations disk sync + warm bootstrap cache + concurrent search worker.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-catalog-worker-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const conversationsDir = path.join(dir, "data", "conversations");
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  fs.writeFileSync(path.join(conversationsDir, ".pinned-thread-order.json"), JSON.stringify({
+    thread_ids: ["conv-2"],
+    sort_mode: "manual",
+  }), "utf8");
+  fs.writeFileSync(path.join(conversationsDir, "conv-1.manifest.json"), JSON.stringify({
+    schema: "minicode.conversation.manifest",
+    version: 9,
+    conversation_id: "conv-1",
+    current_generation: 2,
+    revision: 2,
+    metadata: {
+      id: "conv-1",
+      title: "**Auth Fix**",
+      summary: "Resolved `token` expiry",
+      workspace_root: "/repo/a",
+      git_branch: "fix/auth",
+      created_at: "2026-12-04T01:00:00Z",
+      updated_at: "2026-12-04T02:00:00Z",
+      archived: false,
+      pinned: false,
+      has_unread_turn: true,
+      conversation_type: "main",
+      ephemeral: false,
+      parent_conversation_id: "",
+      message_count: 6,
+    },
+  }), "utf8");
+  // Legacy .meta.json (no manifest)
+  fs.writeFileSync(path.join(conversationsDir, "conv-2.meta.json"), JSON.stringify({
+    id: "conv-2",
+    title: "UI Polish",
+    summary: "Adjusted sidebar",
+    workspace_root: "/repo/b",
+    created_at: "2026-12-04T01:10:00Z",
+    updated_at: "2026-12-04T01:30:00Z",
+    archived: false,
+    pinned: true,
+    conversation_type: "main",
+  }), "utf8");
+  // Generation checkpoint file must be ignored (not treated as a separate conversation)
+  fs.writeFileSync(path.join(conversationsDir, "conv-1.g1.meta.json"), JSON.stringify({ id: "conv-1", title: "Stale Gen" }), "utf8");
+  // Ephemeral, subagent, and deleted manifests must be excluded / pruned
+  fs.writeFileSync(path.join(conversationsDir, "conv-ephem.manifest.json"), JSON.stringify({
+    conversation_id: "conv-ephem",
+    metadata: { id: "conv-ephem", title: "Temp", ephemeral: true, conversation_type: "main" },
+  }), "utf8");
+  fs.writeFileSync(path.join(conversationsDir, "conv-sub.manifest.json"), JSON.stringify({
+    conversation_id: "conv-sub",
+    metadata: { id: "conv-sub", title: "Subagent", parent_conversation_id: "conv-1", conversation_type: "subagent" },
+  }), "utf8");
+  fs.writeFileSync(path.join(conversationsDir, "conv-del.manifest.json"), JSON.stringify({
+    conversation_id: "conv-del",
+    deleted: true,
+    metadata: { id: "conv-del", title: "Deleted" },
+  }), "utf8");
+
+  const store = createThreadCatalogStore({ userData: dir, appVersion: "0.2.4" });
+  t.after(async () => { await store.close(); });
+
+  const status = await store.ready();
+  assert.equal(status.schemaVersion, LATEST_SCHEMA_VERSION);
+  assert.equal(status.busyTimeoutMs, BUSY_TIMEOUT_MS);
+  assert.equal(status.journalMode, "wal");
+  assert.equal(status.synchronous, "NORMAL");
+  assert.equal(status.migrations.length, 2);
+  assert.equal(status.migrations[0].predecessorId, null);
+  assert.equal(status.migrations[1].predecessorId, status.migrations[0].id);
+
+  // Pre-seed deleted thread with an older timestamp to verify syncFromLocalStorage prunes tombstoned manifests and advances watermark.
+  await store.upsertThreads("local", [{ threadId: "conv-del", title: "Stale Deleted", updatedAt: 1000 }]);
+  const syncRes = await store.syncFromLocalStorage({ dataRoot: dir });
+  assert.equal(syncRes.upserted, 2);
+  assert.equal(syncRes.removed, 1);
+
+  await store.upsertTurnSummary({ hostId: "local", threadId: "conv-1", turnId: "t1", summaryText: "Added **refresh** guard" });
+  const listed = await store.listCatalog();
+  assert.equal(listed.length, 2);
+  assert.equal(listed[0].threadId, "conv-2"); // pinned sorts first
+  assert.equal(listed[0].pinned, true);
+  assert.equal(listed[1].threadId, "conv-1");
+  assert.equal(listed[1].title, "Auth Fix");
+  assert.equal(listed[1].branch, "fix/auth");
+  assert.equal(listed[1].unread, true);
+
+  const bootstrap = store.getInitialSidebarBootstrap();
+  assert.equal(bootstrap.hosts.length, 1);
+  assert.equal(bootstrap.threads.length, 2);
+
+  const syncState = await store.getSyncState("local");
+  assert.equal(syncState.watermarkUpdatedAt, Date.parse("2026-12-04T02:00:00Z"));
+  assert.equal(syncState.status, "ok");
+
+  const searchRes = runChatSearch({ dbPath: store.dbPath, query: "refresh" });
+  assert.equal(searchRes.results.length, 1);
+  assert.equal(searchRes.results[0].threadId, "conv-1");
+
+  assert.equal(await store.removeThread("local", "conv-2"), 1);
+  assert.equal((await store.listCatalog()).length, 1);
+  await store.close();
+
+  // 2. Non-WAL journalMode falls back to synchronous=FULL.
+  const deleteDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-catalog-del-"));
+  t.after(() => fs.rmSync(deleteDir, { recursive: true, force: true }));
+  const deleteStore = createThreadCatalogStore({ userData: deleteDir, journalMode: "DELETE" });
+  t.after(async () => { await deleteStore.close(); });
+  const deleteStatus = await deleteStore.ready();
+  assert.equal(deleteStatus.journalMode, "delete");
+  assert.equal(deleteStatus.synchronous, "FULL");
+  await deleteStore.close();
+
+  // 3. Downgrade guard: refuse to open a database whose user_version exceeds supported LATEST_SCHEMA_VERSION.
+  const futureDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-catalog-future-"));
+  t.after(() => fs.rmSync(futureDir, { recursive: true, force: true }));
+  const futureDbPath = path.join(futureDir, "thread-catalog.sqlite");
+  const futureDb = new DatabaseSync(futureDbPath);
+  futureDb.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 5};`);
+  futureDb.close();
+  const futureStore = createThreadCatalogStore({ userData: futureDir });
+  t.after(async () => { await futureStore.close(); });
+  await assert.rejects(() => futureStore.ready(), /Refusing to downgrade/);
+
+  // 4. Corruption auto-quarantine & clean rebuild when file is not a valid SQLite DB.
+  const corruptDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-catalog-corrupt-"));
+  t.after(() => fs.rmSync(corruptDir, { recursive: true, force: true }));
+  const corruptDbPath = path.join(corruptDir, "thread-catalog.sqlite");
+  fs.writeFileSync(corruptDbPath, "NOT A REAL SQLITE DATABASE HEADER!!!", "utf8");
+  const recoveredStore = createThreadCatalogStore({ userData: corruptDir });
+  t.after(async () => { await recoveredStore.close(); });
+  const recoveredStatus = await recoveredStore.ready();
+  assert.equal(recoveredStatus.recoveredFromCorruption, true);
+  assert.ok(recoveredStatus.quarantinedPath && fs.existsSync(recoveredStatus.quarantinedPath));
+  assert.equal(await recoveredStore.upsertThreads("local", [{ threadId: "after-heal", title: "Healed" }]), 1);
+  assert.equal((await recoveredStore.listCatalog())[0].threadId, "after-heal");
+});

@@ -264,13 +264,23 @@ function isTrustedRendererUrl(target, candidateUrl) {
   }
 }
 
-async function createMainWindow() {
+async function createMainWindow({ deferShow = false } = {}) {
   const existing = getMainWindow();
   if (existing) {
     focusMainWindow(existing);
     return existing;
   }
-  return createNewWindow({ restoreLastConversation: true });
+  return createNewWindow({ restoreLastConversation: true, deferShow });
+}
+
+function revealMainWindow(win) {
+  if (!win || win.isDestroyed?.()) return false;
+  const record = mainWindows.get(win.webContents);
+  if (record) record.deferShow = false;
+  if (!record || record.readyToShow) {
+    if (!win.isVisible?.()) win.show?.();
+  }
+  return true;
 }
 
 function nextWindowOwnerId() {
@@ -282,7 +292,7 @@ function nextWindowOwnerId() {
 }
 
 async function createNewWindow({ conversationId = null, restoreLastConversation = false, remoteHostId = null, runtime = null, settingsTab,
-  windowOwnerId: requestedOwnerId, popout = false, initialWorkspaceRoot = "", initialSettingsTarget } = {}) {
+  windowOwnerId: requestedOwnerId, popout = false, initialWorkspaceRoot = "", initialSettingsTarget, deferShow = false } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
   const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
@@ -329,13 +339,17 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         ? (initialWorkspaceRoot ? { conversationId: null, workspaceRoot: initialWorkspaceRoot, restoreLastConversation } : null)
         : { conversationId, ...(initialWorkspaceRoot ? { workspaceRoot: initialWorkspaceRoot } : {}) },
     pendingProviderSettings: settingsTab === "provider",
+    deferShow: Boolean(deferShow), readyToShow: false,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
   mainWindows.set(record.webContents, record);
 
   if (onMainWindowCreated) onMainWindowCreated(mainWindow, record);
 
   mainWindow.on("ready-to-show", () => {
-    mainWindow.show();
+    record.readyToShow = true;
+    if (!record.deferShow && !mainWindow.isDestroyed?.()) {
+      mainWindow.show();
+    }
   });
 
   mainWindow.on("move", () => queueWindowStatePersist(mainWindow));
@@ -586,6 +600,7 @@ module.exports = {
   // Window management
   createMainWindow,
   createNewWindow,
+  revealMainWindow,
   focusMainWindow,
   getMainWindow,
   getMainWindows,

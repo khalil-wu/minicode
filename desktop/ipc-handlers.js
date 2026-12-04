@@ -726,7 +726,7 @@ function registerIpcHandlers() {
   ipcMain.on("minicode:sidebar:bootstrap", withMainSyncSender("minicode:sidebar:bootstrap", () => ({ hosts: [], threads: [] }), (event) => {
     event.returnValue = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
   }));
-  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", (event, payload) => {
+  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", async (event, payload) => {
     const store = ctx.threadCatalogStore;
     if (!store || !payload || typeof payload !== "object") return { upserted: 0 };
     const record = getWindowRecord(getWin(event));
@@ -736,23 +736,27 @@ function registerIpcHandlers() {
     const hostKind = payload.hostKind || (record?.remoteHostId ? (record.runtime?.remoteHost?.kind || "ssh") : "local");
     const displayName = payload.displayName || record?.runtime?.remoteHost?.displayName || (hostId === "local" ? "Local" : hostId);
     const upserted = Array.isArray(payload.threads)
-      ? store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
+      ? await store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
       : 0;
     if (Array.isArray(payload.turnSummaries)) {
       for (const summary of payload.turnSummaries) {
         if (summary && typeof summary === "object") {
-          store.upsertTurnSummary({ hostId, ...summary });
+          await store.upsertTurnSummary({ hostId, ...summary });
         }
       }
     }
     return { upserted };
   }));
-  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", (_event, options) => {
-    return ctx.threadCatalogStore?.listCatalog?.(options || {}) ?? [];
+  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", async (_event, options) => {
+    return (await ctx.threadCatalogStore?.listCatalog?.(options || {})) ?? [];
   }));
   ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (_event, payload) => {
-    const dbPath = ctx.threadCatalogStore?.dbPath;
+    const store = ctx.threadCatalogStore;
+    const dbPath = store?.dbPath;
     if (!dbPath) return { query: String(payload?.query || ""), results: [] };
+    if (typeof store.ready === "function") {
+      await store.ready().catch(() => {});
+    }
     const searchArgs = {
       dbPath,
       query: String(payload?.query || ""),
@@ -828,6 +832,16 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:taskPresence:update", withMainSender("minicode:taskPresence:update", (event, snapshot) => {
     const record = getWindowRecord(getWin(event));
     ctx.taskPresence.update(event.sender, snapshot, record.remoteHostId);
+  }));
+  ipcMain.handle("minicode:taskPresence:updateThreadTitle", withMainSender("minicode:taskPresence:updateThreadTitle", (event, conversationIdOrPayload, maybeTitle) => {
+    const record = getWindowRecord(getWin(event));
+    const conversationId = typeof conversationIdOrPayload === "object" && conversationIdOrPayload !== null
+      ? conversationIdOrPayload.conversationId
+      : conversationIdOrPayload;
+    const title = typeof conversationIdOrPayload === "object" && conversationIdOrPayload !== null
+      ? conversationIdOrPayload.title
+      : maybeTitle;
+    return Boolean(ctx.taskPresence.updateThreadTitle(record.remoteHostId ?? null, conversationId, title));
   }));
   ipcMain.handle("minicode:taskPresence:clear", withMainSender("minicode:taskPresence:clear", event => ctx.taskPresence.releaseOwner(event.sender.id)));
   ipcMain.handle("minicode:preferences:getTargets", withMainSender("minicode:preferences:getTargets", () => preferenceTargets()));
@@ -1548,8 +1562,27 @@ function registerIpcHandlers() {
   }));
 
   const DRAG_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const FALLBACK_DRAG_ICON_PATH = typeof __dirname === "string" ? path.join(__dirname, "build", "icon.png") : "";
   const dragIconCache = new Map();
   const MAX_DRAG_ICON_CACHE = 64;
+  let cachedFallbackDragIcon = null;
+
+  function getFallbackDragIcon() {
+    if (cachedFallbackDragIcon) return cachedFallbackDragIcon;
+    try {
+      if (typeof nativeImage.createFromPath === "function" && fs.existsSync(FALLBACK_DRAG_ICON_PATH)) {
+        const loaded = nativeImage.createFromPath(FALLBACK_DRAG_ICON_PATH);
+        if (loaded && (typeof loaded.isEmpty !== "function" || !loaded.isEmpty())) {
+          cachedFallbackDragIcon = typeof loaded.resize === "function"
+            ? loaded.resize({ width: 32, height: 32 })
+            : loaded;
+          return cachedFallbackDragIcon;
+        }
+      }
+    } catch {}
+    cachedFallbackDragIcon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    return cachedFallbackDragIcon;
+  }
 
   function cacheDragIcon(resolvedPath, icon) {
     if (!icon || (typeof icon.isEmpty === "function" && icon.isEmpty())) return;
@@ -1573,7 +1606,11 @@ function registerIpcHandlers() {
   }
 
   function resolveLocalDraggableFile(event, payload) {
-    const record = ctx.windowManager?.getWindowRecordByContents?.(event.sender);
+    if (payload?.hostId !== undefined && payload.hostId !== null && payload.hostId !== "" && payload.hostId !== "local") {
+      return null;
+    }
+    const win = getWin(event);
+    const record = win ? getWindowRecord(win) : null;
     if (record?.remoteHostId) return null;
     const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
     if (!rawPath || !path.isAbsolute(rawPath)) return null;
@@ -1676,7 +1713,7 @@ function registerIpcHandlers() {
     let icon = dragIconCache.get(resolvedPath);
     if (!icon) {
       void warmDragIcon(resolvedPath);
-      icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+      icon = getFallbackDragIcon();
     }
     event.sender.startDrag({ file: resolvedPath, icon });
     event.returnValue = true;
@@ -1694,7 +1731,7 @@ function registerIpcHandlers() {
       return;
     }
     const title = typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : parsed.hostname || parsed.href;
-    const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    const icon = getFallbackDragIcon();
     const { dragDir, filePath } = createTemporaryLinkDragFile(parsed, title);
     try {
       event.sender.startDrag({ file: filePath, icon });
@@ -1851,13 +1888,31 @@ function registerIpcHandlers() {
     return popupImageContextMenu(Menu, items, position, getWin(event));
   }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
-    const keys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
-    if (!state || Object.keys(state).length !== keys.length + 5 || keys.some(key => typeof state[key] !== "boolean") || typeof state.shortcutRecording !== "boolean" || typeof state.workspaceRoot !== "string"
+    const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
+    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused"];
+    const allowedKeys = new Set([
+      ...requiredBoolKeys,
+      ...optionalBoolKeys,
+      "shortcutRecording",
+      "workspaceRoot",
+      "accelerators",
+      "acceleratorBindings",
+      "shortcutOverrides",
+    ]);
+    const stateKeys = state && typeof state === "object" && !Array.isArray(state) ? Object.keys(state) : null;
+    if (
+      !stateKeys
+      || stateKeys.some(key => !allowedKeys.has(key))
+      || requiredBoolKeys.some(key => typeof state[key] !== "boolean")
+      || optionalBoolKeys.some(key => key in state && typeof state[key] !== "boolean")
+      || typeof state.shortcutRecording !== "boolean"
+      || typeof state.workspaceRoot !== "string"
       || !state.accelerators || typeof state.accelerators !== "object" || Array.isArray(state.accelerators)
       || Object.values(state.accelerators).some(value => value !== null && typeof value !== "string")
       || !state.acceleratorBindings || typeof state.acceleratorBindings !== "object" || Array.isArray(state.acceleratorBindings)
       || Object.values(state.acceleratorBindings).some(value => !Array.isArray(value) || value.some(chord => typeof chord !== "string"))
-      || !Array.isArray(state.shortcutOverrides) || state.shortcutOverrides.some(value => typeof value !== "string")) {
+      || !Array.isArray(state.shortcutOverrides) || state.shortcutOverrides.some(value => typeof value !== "string")
+    ) {
       throw new TypeError("Native menu state requires capability fields, the current accelerator map and its recording state.");
     }
     return setApplicationMenuState(getWin(event), state);

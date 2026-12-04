@@ -57,6 +57,17 @@ function importSound({ name, wav }, userData) {
   return { fileName, name };
 }
 
+function resolveBuiltinSoundPath(fileName, baseDir = __dirname) {
+  const direct = path.join(baseDir, "sounds", fileName);
+  // External OS audio players (afplay, PowerShell SoundPlayer, aplay) cannot
+  // read virtual paths inside app.asar; resolve to the asarUnpack target when
+  // running from a packaged ASAR archive.
+  if (/(?:^|[\\/])app\.asar(?:[\\/]|$)/.test(baseDir) && !/(?:^|[\\/])app\.asar\.unpacked(?:[\\/]|$)/.test(baseDir)) {
+    return path.join(baseDir.replace(/app\.asar(?=[\\/]|$)/, "app.asar.unpacked"), "sounds", fileName);
+  }
+  return direct;
+}
+
 function soundPath(sound, userData) {
   if (typeof sound === "object") {
     return path.join(userData, "notification-sounds", sound.fileName);
@@ -64,7 +75,7 @@ function soundPath(sound, userData) {
   if (MACOS_SYSTEM_SOUNDS.includes(sound)) {
     return `/System/Library/Sounds/${sound}.aiff`;
   }
-  return path.join(__dirname, "sounds", BUILTIN_SOUNDS[sound]);
+  return resolveBuiltinSoundPath(BUILTIN_SOUNDS[sound]);
 }
 
 function playSound(sound, userData, { restart = false } = {}) {
@@ -89,4 +100,4 @@ function playSound(sound, userData, { restart = false } = {}) {
   });
 }
 
-module.exports = { MACOS_SYSTEM_SOUNDS, availableSounds, isNotificationSound, pickSound, importSound, playSound, soundPath };
+module.exports = { MACOS_SYSTEM_SOUNDS, availableSounds, isNotificationSound, pickSound, importSound, playSound, soundPath, resolveBuiltinSoundPath };

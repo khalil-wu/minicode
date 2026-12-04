@@ -380,7 +380,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:preferences:get", "minicode:preferences:getTargets", "minicode:preferences:set", "minicode:openPreferredPath", "minicode:saveFile",
   "minicode:preferences:getDockIconPreviews",
   "minicode:preferences:initializeSidebarWidth",
-  "minicode:taskPresence:update", "minicode:taskPresence:clear",
+  "minicode:taskPresence:update", "minicode:taskPresence:updateThreadTitle", "minicode:taskPresence:clear",
   "minicode:preferences:chooseTaskDirectory",
   "minicode:browser:history", "minicode:browser:removeHistory",
   "minicode:browser:bookmarks", "minicode:browser:addBookmark", "minicode:browser:removeBookmarks",

@@ -230,6 +230,7 @@ const runtimeConfig = {
     },
     taskPresence: {
       update: snapshot => ipcRenderer.invoke("minicode:taskPresence:update", snapshot),
+      updateThreadTitle: (conversationId, title) => ipcRenderer.invoke("minicode:taskPresence:updateThreadTitle", conversationId, title),
       clear: () => ipcRenderer.invoke("minicode:taskPresence:clear"),
     },
     power: {

@@ -92,3 +92,18 @@ test("native sound playback uses the selected asset with hidden PowerShell and n
   const failed = api.playSound("default", "fixture-data"); children[1].child.emit("close", 1, null);
   await assert.rejects(failed, /播放失败/);
 });
+
+test("built-in notification sounds are unpacked from app.asar and resolve to app.asar.unpacked when packaged", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+  const unpacked = pkg.build?.asarUnpack || [];
+  assert.ok(unpacked.includes("sounds/codex-notification.wav"), "codex-notification.wav must be in asarUnpack");
+  assert.ok(unpacked.includes("sounds/codex-classic.wav"), "codex-classic.wav must be in asarUnpack");
+
+  const packagedAsarDir = path.join("/Applications", "MiniCode.app", "Contents", "Resources", "app.asar");
+  const expectedUnpacked = path.join("/Applications", "MiniCode.app", "Contents", "Resources", "app.asar.unpacked", "sounds", "codex-notification.wav");
+  assert.equal(sounds.resolveBuiltinSoundPath("codex-notification.wav", packagedAsarDir), expectedUnpacked);
+  assert.equal(
+    sounds.resolveBuiltinSoundPath("codex-classic.wav", __dirname),
+    path.join(__dirname, "sounds", "codex-classic.wav"),
+  );
+});

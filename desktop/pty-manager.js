@@ -39,6 +39,8 @@ const PTY_LIVE_SESSION_MAX = Math.max(
 
 // Dependencies injected via init()
 let pty = null;
+let loadPty = null;
+let ptyLoadAttempted = false;
 let sanitizedPtyEnv = () => ({});
 let appendDesktopLog = () => {};
 let getWindowByInstanceId = () => null;
@@ -56,7 +58,17 @@ let backpressureLowWaterChars = PTY_BACKPRESSURE_LOW_WATER_CHARS;
 // ---------------------------------------------------------------------------
 
 function init(deps) {
-  if (deps.pty !== undefined) pty = deps.pty;
+  if (deps.pty !== undefined) {
+    pty = deps.pty;
+    ptyLoadAttempted = true;
+  }
+  if (typeof deps.loadPty === "function") {
+    loadPty = deps.loadPty;
+    if (deps.pty === undefined) {
+      pty = null;
+      ptyLoadAttempted = false;
+    }
+  }
   if (typeof deps.sanitizedPtyEnv === "function") sanitizedPtyEnv = deps.sanitizedPtyEnv;
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.getWindowByInstanceId === "function") getWindowByInstanceId = deps.getWindowByInstanceId;
@@ -360,6 +372,14 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
 
   // Source owns the Windows PTY; node-pty owns Unix PTYs. A missing native
   // owner is an actual startup failure, never a substituted pipe terminal.
+  if (!pty && !ptyLoadAttempted && typeof loadPty === "function") {
+    ptyLoadAttempted = true;
+    try {
+      pty = loadPty() || null;
+    } catch {
+      pty = null;
+    }
+  }
   if (!pty) {
     appendDesktopLog("[desktop] terminal spawn failed: native PTY owner unavailable");
     throw new Error(
@@ -488,7 +508,7 @@ function resizeSession(sessionId, cols, rows, conversationId, windowInstanceId) 
 }
 
 function probeUnixProcessGroup(pgid) {
-  if (!Number.isFinite(pgid) || pgid <= 0) return "empty";
+  if (!Number.isFinite(pgid) || pgid <= 1) return "empty";
   try {
     process.kill(-pgid, 0);
     return "alive";
@@ -500,7 +520,7 @@ function probeUnixProcessGroup(pgid) {
 }
 
 async function waitForUnixProcessGroupExit(pgid, timeoutMs) {
-  if (!Number.isFinite(pgid) || pgid <= 0) return true;
+  if (!Number.isFinite(pgid) || pgid <= 1) return true;
   if (probeUnixProcessGroup(pgid) !== "alive") return true;
   const deadline = Date.now() + Math.max(0, timeoutMs);
   while (Date.now() < deadline) {
@@ -512,7 +532,7 @@ async function waitForUnixProcessGroupExit(pgid, timeoutMs) {
 }
 
 function killUnixProcessGroup(pid, fallback, signal = "SIGTERM") {
-  if (!Number.isFinite(pid) || pid <= 0) {
+  if (!Number.isFinite(pid) || pid <= 1) {
     try { fallback(); } catch {}
     return Promise.resolve("leader");
   }
