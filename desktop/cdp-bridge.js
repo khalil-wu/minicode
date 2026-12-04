@@ -69,7 +69,11 @@ function validateWebSocketDebuggerUrl(value, discoveryEndpoint) {
   if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return "";
   if (parsed.username || parsed.password || !parsed.hostname) return "";
   if (!isLoopbackHost(parsed.hostname)) return "";
-  if (normalizeHost(parsed.hostname) !== normalizeHost(endpoint.hostname)) return "";
+  const parsedHost = normalizeHost(parsed.hostname);
+  const endpointHost = normalizeHost(endpoint.hostname);
+  const hostMatches = parsedHost === endpointHost
+    || (endpointHost === "localhost" && (parsedHost === "127.0.0.1" || parsedHost === "::1"));
+  if (!hostMatches) return "";
   const endpointPort = Number(endpoint.port || 9222);
   const socketPort = Number(parsed.port || (parsed.protocol === "wss:" ? 443 : 80));
   if (!Number.isInteger(socketPort) || socketPort !== endpointPort) return "";
@@ -533,6 +537,13 @@ async function navigateChromeTarget(targetEndpoint, targetId, url, options = {})
     if (navigation.errorText) throw new Error(navigation.errorText);
     await waitForDocumentReady(call, 15000);
     const page = await getPageMetadata(call);
+    if (page.url && !options.allowPrivateNetwork) {
+      const landed = assessBrowserNavigationPolicy(page.url);
+      if (landed.requiresPrivateNetworkApproval) {
+        try { await call("Page.navigate", { url: "about:blank" }, 3000); } catch {}
+        throw new Error("Local or private browser navigation requires approval.");
+      }
+    }
     const screenshot = await captureScreenshotWithCall(call);
     return {
       action: "navigate",

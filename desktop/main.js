@@ -82,6 +82,8 @@ const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPre
 const dictationSetup = createDictationSetupWindow({ BrowserWindow, screen, hotkeys: dictationHotkeys,
   getFrontendTarget: windowManager.getFrontendTarget,
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
+  isAppQuitting: () => appQuitRequested || quitCleanupStarted || rollbackPreparationInProgress,
+  nativeTheme,
   onError: error => appendDesktopLog(`[dictation] ${error.message}`) });
 const popoutWindow = createPopoutWindow({ globalShortcut, preferences: desktopPreferences,
   createNewWindow: windowManager.createNewWindow, getFocusedMainWindow: windowManager.getFocusedMainWindow,
@@ -284,8 +286,8 @@ if (process.env.MINICODE_ENABLE_EMBEDDED_BROWSER_CDP === "1") {
 desktopPreferences.init(path.join(app.getPath("userData"), "desktop-preferences.json"), {
   defaultTaskDirectory: process.env.MINICODE_DEFAULT_TASK_DIRECTORY || path.join(app.getPath("documents"), "MiniCode"),
 });
-browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"));
-browserBookmarks.init(path.join(app.getPath("userData"), "browser-bookmarks.json"));
+browserHistory.init(path.join(app.getPath("userData"), "browser-history.json"), { logger: appendDesktopLog });
+browserBookmarks.init(path.join(app.getPath("userData"), "browser-bookmarks.json"), { logger: appendDesktopLog });
 const threadCatalogStore = createThreadCatalogStore({ userData: app.getPath("userData") });
 const browserPersonalData = createBrowserPersonalData({ filePath: path.join(app.getPath("userData"), "browser-personal-data.enc"), safeStorage });
 crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
@@ -852,7 +854,8 @@ function setApplicationMenuState(window, state) {
 function updateMenuItems(label) {
   const status = updater.getStatus();
   const version = status.version ? ` ${status.version}` : "";
-  const items = [{ label: label("检查更新…", "Check for Updates…"), click: () => { void updater.check(); } }];
+  const checkingOrDownloading = status.status === "checking" || status.status === "downloading";
+  const items = [{ label: label("检查更新…", "Check for Updates…"), enabled: !checkingOrDownloading, click: () => { void updater.check(); } }];
   if (status.status === "available") {
     items.push({ label: label(`下载更新${version}`, `Download Update${version}`), click: () => { void updater.download(); } });
   } else if (status.status === "downloading") {
@@ -1252,6 +1255,13 @@ async function createStartupFailureWindow(errorPayload) {
     },
   });
 
+  startupFailureWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  for (const eventName of ["will-navigate", "will-redirect"]) {
+    startupFailureWindow.webContents.on(eventName, (event) => {
+      event.preventDefault();
+    });
+  }
+
   startupFailureWindow.on("ready-to-show", () => {
     startupFailureWindow?.show();
     broadcastStartupFailureState();
@@ -1405,11 +1415,15 @@ windowManager.init({
         }
       }
     }
-    if (appQuitRequested && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) app.quit();
+    if ((appQuitRequested || process.platform !== "darwin") && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) {
+      dictationSetup.dispose();
+      app.quit();
+    }
   },
   onMainWindowCloseCancelled: () => {
     appQuitRequested = false;
     quitCleanupStarted = false;
+    dictationSetup.cancelClose();
     miniQuickChat.cancelClose();
     backendSidecar.resetStopRequested();
   },
@@ -1500,6 +1514,16 @@ ipcHandlers.init({
   captureUnloadIntent: windowManager.captureUnloadIntent,
   resumeUnload: windowManager.resumeUnload,
   getStartupFailureWindow: () => startupFailureWindow,
+  forceQuitFromRecovery: () => {
+    dictationSetup.dispose();
+    if (desktopCleanupFailed || quitCleanupStarted) {
+      quitCleanupComplete = true;
+      if (typeof app.exit === "function") app.exit(0);
+      else app.quit();
+      return;
+    }
+    app.quit();
+  },
   showDesktopNotification,
   hideDesktopNotifications,
   getNotificationPermissionStatus,
@@ -1656,9 +1680,11 @@ let rollbackPreparationInProgress = false;
 
 async function drainDesktopResources() {
   try {
+    if (typeof updater !== "undefined" && updater?.dispose) updater.dispose();
     dockIcon.dispose();
     popoutWindow.dispose();
     taskPresence.dispose();
+    if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
     await dictationHotkeys.dispose();
     await miniQuickChat.dispose();
     await appshots.dispose();
@@ -1694,6 +1720,7 @@ async function prepareAutomaticRollback() {
   rollbackPreparationInProgress = true;
   backendSidecar.requestBackendStop();
   try {
+    if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
     miniQuickChat.prepareClose();
     await closeWindowsAfterDraftCommit(windowManager.getAuxiliaryWindows(), { timeoutMs: 10_000, forceOnTimeout: true });
     await closeWindowsAfterDraftCommit(windowManager.getMainWindows(), { timeoutMs: 15_000, forceOnTimeout: false });
@@ -1703,6 +1730,7 @@ async function prepareAutomaticRollback() {
     return await updater.prepareRollbackData({ pythonCommand, backendRoot: getAppRoot(), stateRoot: app.getPath("userData") });
   } catch (error) {
     rollbackPreparationInProgress = false;
+    if (typeof dictationSetup !== "undefined" && dictationSetup?.cancelClose) dictationSetup.cancelClose();
     miniQuickChat.cancelClose?.();
     backendSidecar.resetStopRequested?.();
     throw error;
@@ -1713,6 +1741,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (rollbackPreparationInProgress) return;
   appQuitRequested = true;
+  dictationSetup.dispose();
   try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
   try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
   backendSidecar.requestBackendStop();
@@ -1824,6 +1853,7 @@ app.whenReady().then(async () => {
       logger: appendDesktopLog,
       getActivePtySessions: () => ptyManager.listActiveSessions(),
       getActiveDownloadIds: embeddedBrowserManager.getActiveDownloadIds,
+      getVoiceRestartBlockers: () => realtimeVoiceManager.getRestartBlockers(),
       prepareRollback: prepareAutomaticRollback,
       completeRollback: () => { rollbackPreparationInProgress = false; },
       getPreferences: desktopPreferences.getPreferences,

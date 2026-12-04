@@ -1092,7 +1092,47 @@ function registerIpcHandlers() {
     throw new Error("Remote attachments require a connected remote host");
   }));
 
-  ipcMain.handle("minicode:attachments:countFolderFiles", withMainSender("minicode:attachments:countFolderFiles", (_event, folderPath) => countFolderFiles(folderPath)));
+  const pickedAttachmentFolders = new Set();
+  const MAX_PICKED_ATTACHMENT_FOLDERS = 128;
+
+  function rememberPickedAttachmentFolder(resolvedFolder) {
+    if (!resolvedFolder) return;
+    pickedAttachmentFolders.delete(resolvedFolder);
+    pickedAttachmentFolders.add(resolvedFolder);
+    if (pickedAttachmentFolders.size > MAX_PICKED_ATTACHMENT_FOLDERS) {
+      const oldest = pickedAttachmentFolders.values().next().value;
+      if (oldest !== undefined) pickedAttachmentFolders.delete(oldest);
+    }
+  }
+
+  function resolvePickedAttachmentFolder(targetPath) {
+    if (!pickedAttachmentFolders.size) return null;
+    let candidate;
+    try {
+      candidate = fs.realpathSync.native(path.resolve(targetPath));
+    } catch {
+      candidate = path.resolve(targetPath);
+    }
+    for (const root of pickedAttachmentFolders) {
+      if (isSamePath(candidate, root) || isPathInsideDirectory(candidate, root)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  ipcMain.handle("minicode:attachments:countFolderFiles", withMainSender("minicode:attachments:countFolderFiles", (event, folderPath) => {
+    const record = getWindowRecord(getWin(event));
+    if (record?.remoteHostId) {
+      throw new Error("Remote folder counting requires a connected remote host");
+    }
+    if (typeof folderPath !== "string" || !folderPath.trim() || !path.isAbsolute(folderPath)) {
+      throw new TypeError("An absolute attachment folder path is required.");
+    }
+    const resolvedFolder = resolvePickedAttachmentFolder(folderPath)
+      ?? assertReadablePath(folderPath, "Attachment folder");
+    return countFolderFiles(resolvedFolder);
+  }));
 
   ipcMain.handle("minicode:attachments:pickFiles", withMainSender("minicode:attachments:pickFiles", async (event, pickerTitle) => {
     const properties = ["openFile"];
@@ -1110,7 +1150,11 @@ function registerIpcHandlers() {
         throw error;
       }
       const name = path.basename(resolved);
-      if (stat.isDirectory()) return { kind: "folder", name, path: `${resolved}${path.sep}` };
+      if (stat.isDirectory()) {
+        try { rememberPickedAttachmentFolder(fs.realpathSync.native(resolved)); }
+        catch { rememberPickedAttachmentFolder(resolved); }
+        return { kind: "folder", name, path: `${resolved}${path.sep}` };
+      }
       return { kind: "file", name, path: resolved, bytes: await fs.promises.readFile(resolved), lastModified: stat.mtimeMs };
     }))).filter(item => item !== null);
     if (picked.length === 0) throw new Error("No selected paths exist");
@@ -1318,7 +1362,11 @@ function registerIpcHandlers() {
     return typeof attemptAppStartup === "function" ? attemptAppStartup("startup-retry") : false;
   }));
   ipcMain.handle("minicode:startup:quit", withStartupSender("minicode:startup:quit", () => {
-    app.quit();
+    if (typeof ctx.forceQuitFromRecovery === "function") {
+      ctx.forceQuitFromRecovery();
+    } else {
+      app.quit();
+    }
     return true;
   }));
   ipcMain.handle("minicode:startup:openLogs", withStartupSender("minicode:startup:openLogs", () => {

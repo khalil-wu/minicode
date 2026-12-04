@@ -5,17 +5,18 @@ const RAW_DOMAINS = new Set(["Accessibility", "Audits", "Console", "CSS", "Debug
   "Emulation", "Fetch", "IO", "Input", "Inspector", "Log", "Network", "Overlay", "Page", "Performance", "Profiler", "Runtime", "Tracing", "WebAudio"]);
 const BLOCKED_METHODS = new Set(["DOM.getFileInfo", "DOM.setFileInputFiles", "Input.dispatchKeyEvent", "Input.setInterceptDrags",
   "Input.dispatchDragEvent", "Network.clearBrowserCookies", "Network.deleteDeviceBoundSession", "Network.enableDeviceBoundSessions",
-  "Network.getAllCookies", "Network.getResponseBodyForInterception", "Network.setCookieControls", "Network.setExtraHTTPHeaders",
+  "Network.getAllCookies", "Network.getResponseBody", "Network.getResponseBodyForInterception", "Network.setCookieControls", "Network.setExtraHTTPHeaders",
   "Network.setRequestInterception", "Network.takeResponseBodyForInterceptionAsStream", "Network.continueInterceptedRequest",
   "Network.getCertificate", "Network.loadNetworkResource", "Network.replayXHR", "Page.addScriptToEvaluateOnLoad",
   "Page.addScriptToEvaluateOnNewDocument", "Page.crash", "Page.disable", "Page.getNavigationHistory", "Page.resetNavigationHistory",
-  "Page.setAdBlockingEnabled", "Page.setBypassCSP", "Page.setDownloadBehavior", "Page.setInterceptFileChooserDialog",
+  "Page.setAdBlockingEnabled", "Page.setBypassCSP", "Page.setDocumentContent", "Page.setDownloadBehavior", "Page.setInterceptFileChooserDialog",
   "Page.setRPHRegistrationMode", "Page.setSPCTransactionMode", "Tracing.requestMemoryDump", "Page.navigate", "Page.navigateToHistoryEntry", "Fetch.disable"]);
 
 function assertRawCdpMethod(method, params = {}) {
   const domain = method.slice(0, method.indexOf("."));
   const trace = params.traceConfig;
   const prohibitedParams = (method === "Fetch.continueResponse" || method === "Fetch.fulfillRequest") && params.binaryResponseHeaders != null
+    || method === "Fetch.continueRequest" && params.headers != null
     || method === "Network.configureDurableMessages" && params.maxTotalBufferSize != null
     || method === "Network.enable" && params.enableDurableMessages === true
     || method === "Page.createIsolatedWorld" && params.grantUniveralAccess === true
@@ -30,8 +31,8 @@ function assertRawCdpMethod(method, params = {}) {
       : method === "Page.reload" ? " Use the browser's reload action." : "";
     throw new Error(`This method is not supported through raw CDP.${guidance}`);
   }
-  if (method === "Fetch.enable" && (!Array.isArray(params.patterns) || params.patterns.some(pattern =>
-    !pattern || typeof pattern.resourceType !== "string" || pattern.resourceType === "Document"))) {
+  if (method === "Fetch.enable" && (!Array.isArray(params.patterns) || params.patterns.length === 0 || params.patterns.some(pattern =>
+    !pattern || typeof pattern.resourceType !== "string" || !pattern.resourceType.trim() || pattern.resourceType === "Document"))) {
     throw new Error("Use explicit non-Document resourceType patterns; Browser Use owns document navigation.");
   }
 }

@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 const { FILE_OPEN_TARGET_IDS, fileOpenTarget, fileOpenTargets } = require("./open-targets");
 const { availableSounds, isNotificationSound } = require("./notification-sounds");
 const reasoningEffortOptions = require("./reasoning-effort-options.json");
@@ -121,7 +121,10 @@ let preferences = { ...DEFAULT_PREFERENCES, defaultTaskDirectory: null };
 function init(file, defaults = {}) {
   preferencesFile = file;
   defaultTaskDirectory = defaults.defaultTaskDirectory ?? DEFAULT_PREFERENCES.defaultTaskDirectory;
-  const loaded = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  const { value: loaded } = readJsonFileWithRecovery(file, {
+    fallback: () => ({}),
+    validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
+  });
   preferences = { ...DEFAULT_PREFERENCES, ...defaults, defaultTaskDirectory: null, ...loaded };
   if (!isPlainStringMap(preferences.preferredViewers)) preferences.preferredViewers = {};
   if (!isPlainStringMap(preferences.preferredUrlViewers, key => key.startsWith(MCP_DEEP_LINK_SERVER_PREFIX) && key.length > MCP_DEEP_LINK_SERVER_PREFIX.length)) {

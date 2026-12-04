@@ -121,6 +121,7 @@ function browserUseDecision(document, value, resource) {
 
 function defaultValue(document, resource) {
   if (resource === "webMcp") return document.webMcpEnabled ? "allow" : "block";
+  if (resource === "fullCdp" && !document.fullCdpAccessEnabled) return "block";
   if (document.defaultOriginPolicy[POLICY_KEYS[resource]] === "deny") return "block";
   return resource === "fullCdp" ? "allow" : document[APPROVAL_KEYS[resource]] === "neverAsk" ? "allow" : "ask";
 }

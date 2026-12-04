@@ -547,3 +547,29 @@ test("miniQuickChatEnabled preference and readDesktopFeatureGate unlock QuickCha
   assert.equal(preferences.readDesktopFeatureGate("1532120159", { env: {} }), false);
   assert.equal(preferences.readDesktopFeatureGate("1532120159", { env: { MINICODE_ENABLE_MINI_QUICK_CHAT: "1" } }), true);
 });
+
+test("corrupt browser-history, browser-bookmarks, and preferences JSON files are quarantined and recovered without crashing startup", (t) => {
+  const bookmarks = require("./browser-bookmarks");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-corrupt-json-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const historyFile = path.join(directory, "browser-history.json");
+  const bookmarksFile = path.join(directory, "browser-bookmarks.json");
+  const prefsFile = path.join(directory, "desktop-preferences.json");
+  fs.writeFileSync(historyFile, "{not valid json", "utf8");
+  fs.writeFileSync(bookmarksFile, '{"wrongRoot":true}', "utf8");
+  fs.writeFileSync(prefsFile, "[1,2,3]", "utf8");
+
+  const logs = [];
+  assert.doesNotThrow(() => history.init(historyFile, { logger: msg => logs.push(msg) }));
+  assert.deepEqual(history.search(), []);
+  assert.doesNotThrow(() => bookmarks.init(bookmarksFile, { logger: msg => logs.push(msg) }));
+  assert.deepEqual(bookmarks.list(), []);
+  assert.doesNotThrow(() => preferences.init(prefsFile, { defaultTaskDirectory: path.join(directory, "tasks") }));
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "confirm");
+
+  const entries = fs.readdirSync(directory);
+  assert.ok(entries.some(name => name.startsWith("browser-history.json.corrupt-")));
+  assert.ok(entries.some(name => name.startsWith("browser-bookmarks.json.corrupt-")));
+  assert.ok(entries.some(name => name.startsWith("desktop-preferences.json.corrupt-")));
+  assert.ok(logs.some(line => line.includes("recovered corrupt JSON file")));
+});

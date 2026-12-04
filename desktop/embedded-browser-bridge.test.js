@@ -462,3 +462,37 @@ for (const firstReason of ["cancelled", "window_closed"]) test(`the first ${firs
     assert.equal((await command(endpoint, { ...owner, action: "cancel", reason: "timeout" }, "operation")).cleanup_receipt.reason, firstReason);
   } finally { finish.resolve(); await bridge.stop(); }
 });
+
+test("settled bridge operations stay bounded and releaseWindow clears settled entries without retaining screenshot payloads", async () => {
+  const bigScreenshot = "A".repeat(128 * 1024);
+  bridge.init({
+    token: "bridge-test-token",
+    manager: {
+      captureControlRequest,
+      async executeControlCommand() {
+        return { ok: true, screenshot: bigScreenshot };
+      },
+    },
+  });
+  const endpoint = await bridge.start();
+  try {
+    for (let i = 0; i < 80; i += 1) {
+      const res = await command(endpoint, {
+        action: "screenshot",
+        conversation_id: "mem-owner",
+        operation_id: `mem-op-${i}`,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.screenshot.length, bigScreenshot.length);
+    }
+    assert.ok(bridge.getRetainedOperationCount() <= 64, `expected <= 64 retained ops, got ${bridge.getRetainedOperationCount()}`);
+    // Subsequent wait on an already-delivered operation no longer retains the huge screenshot string
+    const followUp = await command(endpoint, { action: "wait", conversation_id: "mem-owner", operation_id: "mem-op-79" }, "operation");
+    assert.equal(followUp.ok, true);
+    assert.equal("screenshot" in followUp, false);
+    bridge.releaseWindow("fixture-window");
+    assert.equal(bridge.getRetainedOperationCount(), 0);
+  } finally {
+    await bridge.stop();
+  }
+});

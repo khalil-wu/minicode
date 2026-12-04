@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
 const PERSIST_DEBOUNCE_MS = 150;
 
@@ -143,17 +143,22 @@ function schedulePersist() {
   persistTimer.unref?.();
 }
 
-function init(file) {
+function init(file, { logger } = {}) {
   if (dirty && historyFile && parentExists(historyFile)) {
-    flushSync();
+    try { flushSync(); } catch { dirty = false; }
   } else {
     clearPersistTimer();
     dirty = false;
   }
   generation++;
-  historyFile = file;
-  currentState = { file, committedRevision: 0, lastSyncedPayload: null };
-  visits = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  historyFile = typeof file === "string" ? file : "";
+  currentState = { file: historyFile, committedRevision: 0, lastSyncedPayload: null };
+  const { value } = readJsonFileWithRecovery(historyFile, {
+    fallback: () => [],
+    validate: Array.isArray,
+    logger,
+  });
+  visits = value.filter((entry) => entry && typeof entry === "object" && typeof entry.url === "string" && entry.url.trim());
   rebuildIndex();
 }
 

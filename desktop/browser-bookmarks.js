@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
 let bookmarksFile = "";
 let bookmarks = [];
@@ -54,7 +54,7 @@ function flushSync() {
   return persistSync();
 }
 
-function init(file) {
+function init(file, { logger } = {}) {
   if (dirty && bookmarksFile) {
     try {
       persistSync();
@@ -68,35 +68,31 @@ function init(file) {
     bookmarks = [];
     return;
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(bookmarksFile, "utf8"));
-    if (!Array.isArray(parsed)) {
-      bookmarks = [];
-      return;
-    }
-    const seen = new Set();
-    const loaded = [];
-    for (const entry of parsed) {
-      if (!entry || typeof entry !== "object") continue;
-      const url = normalizeHttpUrl(entry.url);
-      if (!url) continue;
-      const folder = normalizeFolder(entry.folder);
-      const key = bookmarkKey(url, folder);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      loaded.push({
-        id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : crypto.randomUUID(),
-        url,
-        title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : url,
-        folder,
-        source: normalizeSource(entry.source, "imported"),
-        addedAt: Number.isFinite(Number(entry.addedAt)) ? Number(entry.addedAt) : Date.now(),
-      });
-    }
-    bookmarks = loaded;
-  } catch {
-    bookmarks = [];
+  const { value: parsed } = readJsonFileWithRecovery(bookmarksFile, {
+    fallback: () => [],
+    validate: Array.isArray,
+    logger,
+  });
+  const seen = new Set();
+  const loaded = [];
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object") continue;
+    const url = normalizeHttpUrl(entry.url);
+    if (!url) continue;
+    const folder = normalizeFolder(entry.folder);
+    const key = bookmarkKey(url, folder);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    loaded.push({
+      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : crypto.randomUUID(),
+      url,
+      title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : url,
+      folder,
+      source: normalizeSource(entry.source, "imported"),
+      addedAt: Number.isFinite(Number(entry.addedAt)) ? Number(entry.addedAt) : Date.now(),
+    });
   }
+  bookmarks = loaded;
 }
 
 function list({ text = "", folder = "", source = "all" } = {}) {

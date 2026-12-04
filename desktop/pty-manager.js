@@ -15,8 +15,16 @@ let ptyCleanupDone = false;
 // history (the renderer's xterm buffer is lost on reload). Kept in the main
 // process and exposed via pty.list / pty.snapshot.
 const PTY_SCROLLBACK_MAX_CHARS = 200000;
+const PTY_SCROLLBACK_COMPACT_CHARS = PTY_SCROLLBACK_MAX_CHARS + 65536;
+const PTY_SCROLLBACK_COMPACT_CHUNKS = 128;
 const PTY_SNAPSHOT_DEFAULT_CHARS = 100000;
 const PTY_LIST_PREVIEW_CHARS = 8000;
+const PTY_OUTPUT_BATCH_MS = 16;
+const PTY_OUTPUT_BATCH_FLUSH_CHARS = 64 * 1024;
+const PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS = 2;
+const PTY_OUTPUT_IMMEDIATE_MAX_CHARS = 16 * 1024;
+const PTY_BACKPRESSURE_HIGH_WATER_CHARS = 256 * 1024;
+const PTY_BACKPRESSURE_LOW_WATER_CHARS = 64 * 1024;
 const PTY_EXITED_SESSION_TTL_MS = 30 * 60 * 1000;
 const PTY_EXITED_SESSION_MAX = 24;
 const PTY_WRITE_CHUNK_CHARS = 8192;
@@ -36,6 +44,9 @@ let getWindowByInstanceId = () => null;
 let assertTrustedPath = null;
 let killExitTimeoutMs = PTY_KILL_EXIT_TIMEOUT_MS;
 let forceKillExitTimeoutMs = PTY_FORCE_KILL_EXIT_TIMEOUT_MS;
+let outputBatchMs = PTY_OUTPUT_BATCH_MS;
+let outputBatchFlushChars = PTY_OUTPUT_BATCH_FLUSH_CHARS;
+let immediateBurstChunks = PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS;
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -53,6 +64,15 @@ function init(deps) {
   forceKillExitTimeoutMs = Number.isFinite(deps.forceKillExitTimeoutMs)
     ? Math.max(1, Math.floor(deps.forceKillExitTimeoutMs))
     : PTY_FORCE_KILL_EXIT_TIMEOUT_MS;
+  outputBatchMs = Number.isFinite(deps.outputBatchMs)
+    ? Math.max(0, Math.floor(deps.outputBatchMs))
+    : PTY_OUTPUT_BATCH_MS;
+  outputBatchFlushChars = Number.isFinite(deps.outputBatchFlushChars)
+    ? Math.max(1024, Math.floor(deps.outputBatchFlushChars))
+    : PTY_OUTPUT_BATCH_FLUSH_CHARS;
+  immediateBurstChunks = Number.isFinite(deps.immediateBurstChunks)
+    ? Math.max(0, Math.floor(deps.immediateBurstChunks))
+    : PTY_OUTPUT_IMMEDIATE_BURST_CHUNKS;
 }
 
 // ---------------------------------------------------------------------------
@@ -84,25 +104,162 @@ function isOwnedBy(session, conversationId, windowInstanceId) {
   return Boolean(owner && session && session.conversationId === owner && session.windowInstanceId === windowInstanceId);
 }
 
-function appendSessionOutput(sessionId, session, data, emit = true) {
-  const text = typeof data === "string" ? data : String(data);
-  if (!text) return;
-  const startCursor = session.outputCursor;
-  session.outputCursor += text.length;
-  session.scrollback += text;
-  if (session.scrollback.length > PTY_SCROLLBACK_MAX_CHARS) {
-    session.scrollback = session.scrollback.slice(session.scrollback.length - PTY_SCROLLBACK_MAX_CHARS);
+function detachSlicedString(text) {
+  if (!text) return "";
+  return Buffer.from(text, "utf16le").toString("utf16le");
+}
+
+function compactSessionScrollback(session) {
+  if (!session.scrollbackChunks || session.scrollbackChunks.length === 0) {
+    session.scrollbackChunks = [];
+    session.scrollbackChars = 0;
+    return "";
   }
-  if (!emit) return;
+  const joined = session.scrollbackChunks.length === 1
+    ? session.scrollbackChunks[0]
+    : session.scrollbackChunks.join("");
+  const bounded = joined.length > PTY_SCROLLBACK_MAX_CHARS
+    ? detachSlicedString(joined.slice(joined.length - PTY_SCROLLBACK_MAX_CHARS))
+    : joined;
+  session.scrollbackChunks = bounded ? [bounded] : [];
+  session.scrollbackChars = bounded.length;
+  return bounded;
+}
+
+function appendScrollbackChunk(session, text) {
+  session.scrollbackChunks.push(text);
+  session.scrollbackChars += text.length;
+  if (
+    session.scrollbackChars > PTY_SCROLLBACK_COMPACT_CHARS
+    || session.scrollbackChunks.length >= PTY_SCROLLBACK_COMPACT_CHUNKS
+  ) {
+    compactSessionScrollback(session);
+  }
+}
+
+function readSessionScrollback(session) {
+  if (!session.scrollbackChunks || session.scrollbackChunks.length === 0) return "";
+  if (session.scrollbackChunks.length === 1 && session.scrollbackChars <= PTY_SCROLLBACK_MAX_CHARS) {
+    return session.scrollbackChunks[0];
+  }
+  return compactSessionScrollback(session);
+}
+
+function clearSessionTimers(session) {
+  if (!session) return;
+  if (session.flushTimer) {
+    clearTimeout(session.flushTimer);
+    session.flushTimer = null;
+  }
+  if (session.burstResetTimer) {
+    clearTimeout(session.burstResetTimer);
+    session.burstResetTimer = null;
+  }
+  if (session.pausedForBackpressure) {
+    session.pausedForBackpressure = false;
+    try { session.process?.resume?.(); } catch {}
+  }
+}
+
+function flushSessionOutput(sessionId, session) {
+  if (!session) return false;
+  if (session.flushTimer) {
+    clearTimeout(session.flushTimer);
+    session.flushTimer = null;
+  }
+  if (!session.pendingChunks || session.pendingChunks.length === 0) {
+    if (session.pausedForBackpressure) {
+      session.pausedForBackpressure = false;
+      try { session.process?.resume?.(); } catch {}
+    }
+    return false;
+  }
+  const merged = session.pendingChunks.length === 1
+    ? session.pendingChunks[0]
+    : session.pendingChunks.join("");
+  const startCursor = session.pendingStartCursor;
+  const endCursor = startCursor + merged.length;
+  session.pendingChunks = [];
+  session.pendingChars = 0;
+  session.pendingStartCursor = null;
   const wc = getSendTarget(session);
   if (wc) {
     wc.send("minicode:pty:data", {
       sessionId,
       conversationId: session.conversationId,
-      data: text,
+      data: merged,
       startCursor,
-      endCursor: session.outputCursor,
+      endCursor,
     });
+  }
+  if (session.pausedForBackpressure && session.pendingChars <= PTY_BACKPRESSURE_LOW_WATER_CHARS) {
+    session.pausedForBackpressure = false;
+    try { session.process?.resume?.(); } catch {}
+  }
+  return true;
+}
+
+function appendSessionOutput(sessionId, session, data, emit = true, { immediate = false } = {}) {
+  const text = typeof data === "string" ? data : String(data);
+  if (!text) return;
+  const startCursor = session.outputCursor;
+  session.outputCursor += text.length;
+  appendScrollbackChunk(session, text);
+  if (!emit) return;
+  const canSendImmediately = immediate
+    || outputBatchMs === 0
+    || (
+      session.pendingChunks.length === 0
+      && session.burstSentInWindow < immediateBurstChunks
+      && text.length <= PTY_OUTPUT_IMMEDIATE_MAX_CHARS
+    );
+  if (canSendImmediately) {
+    if (session.pendingChunks.length > 0) flushSessionOutput(sessionId, session);
+    const wc = getSendTarget(session);
+    if (wc) {
+      wc.send("minicode:pty:data", {
+        sessionId,
+        conversationId: session.conversationId,
+        data: text,
+        startCursor,
+        endCursor: session.outputCursor,
+      });
+    }
+    if (!immediate && outputBatchMs > 0) {
+      session.burstSentInWindow += 1;
+      if (!session.burstResetTimer) {
+        session.burstResetTimer = setTimeout(() => {
+          session.burstResetTimer = null;
+          session.burstSentInWindow = 0;
+        }, outputBatchMs);
+        session.burstResetTimer.unref?.();
+      }
+    }
+    return;
+  }
+  if (session.pendingStartCursor === null) {
+    session.pendingStartCursor = startCursor;
+  }
+  session.pendingChunks.push(text);
+  session.pendingChars += text.length;
+  if (
+    session.pendingChars >= PTY_BACKPRESSURE_HIGH_WATER_CHARS
+    && !session.pausedForBackpressure
+    && typeof session.process?.pause === "function"
+  ) {
+    session.pausedForBackpressure = true;
+    try { session.process.pause(); } catch {}
+  }
+  if (session.pendingChars >= outputBatchFlushChars) {
+    flushSessionOutput(sessionId, session);
+    return;
+  }
+  if (!session.flushTimer) {
+    session.flushTimer = setTimeout(() => {
+      session.flushTimer = null;
+      flushSessionOutput(sessionId, session);
+    }, outputBatchMs);
+    session.flushTimer.unref?.();
   }
 }
 
@@ -111,13 +268,15 @@ function pruneExitedSessions(now = Date.now()) {
   for (const [sessionId, session] of ptySessions.entries()) {
     if (session.isAlive !== false) continue;
     if (!Number.isFinite(session.exitedAt) || now - session.exitedAt > PTY_EXITED_SESSION_TTL_MS) {
+      clearSessionTimers(session);
       ptySessions.delete(sessionId);
       continue;
     }
     exited.push([sessionId, session]);
   }
   exited.sort((a, b) => (b[1].exitedAt || 0) - (a[1].exitedAt || 0));
-  for (const [sessionId] of exited.slice(PTY_EXITED_SESSION_MAX)) {
+  for (const [sessionId, session] of exited.slice(PTY_EXITED_SESSION_MAX)) {
+    clearSessionTimers(session);
     ptySessions.delete(sessionId);
   }
 }
@@ -196,7 +355,15 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     window,
     cwd: resolvedCwd,
     shell: shellStr,
-    scrollback: "",
+    scrollbackChunks: [],
+    scrollbackChars: 0,
+    pendingChunks: [],
+    pendingChars: 0,
+    pendingStartCursor: null,
+    flushTimer: null,
+    burstSentInWindow: 0,
+    burstResetTimer: null,
+    pausedForBackpressure: false,
     outputCursor: 0,
     isAlive: true,
     exitCode: null,
@@ -215,12 +382,15 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
 
   ptyProcess.onExit(({ exitCode, signal }) => {
     if (ptySessions.get(sessionId) !== session || session.exitSettled) return;
+    // Flush any queued output before appending the exit banner so ordering stays exact.
+    flushSessionOutput(sessionId, session);
     // Never normalize a signal/unknown termination into a fake code 0.
     const hasRealExitCode = Number.isFinite(exitCode) && !signal;
     const exitLabel = hasRealExitCode
       ? `code ${exitCode}`
       : `signal ${signal || "unknown"}`;
-    appendSessionOutput(sessionId, session, `\r\n[Process exited with ${exitLabel}]\r\n`);
+    appendSessionOutput(sessionId, session, `\r\n[Process exited with ${exitLabel}]\r\n`, true, { immediate: true });
+    clearSessionTimers(session);
     session.isAlive = false;
     session.exitCode = hasRealExitCode ? exitCode : null;
     session.exitSignal = hasRealExitCode ? null : (signal || "unknown");
@@ -400,6 +570,8 @@ async function killSession(sessionId, conversationId, windowInstanceId) {
   const session = ptySessions.get(sessionId);
   if (isOwnedBy(session, conversationId, windowInstanceId)) {
     if (!await terminateSession(sessionId, session)) return false;
+    flushSessionOutput(sessionId, session);
+    clearSessionTimers(session);
     if (ptySessions.get(sessionId) === session) ptySessions.delete(sessionId);
     return true;
   }
@@ -438,13 +610,14 @@ async function killConversation(conversationId, preserveHistory = false, windowI
 function acknowledgeExitedSession(sessionId, conversationId, windowInstanceId) {
   const session = ptySessions.get(sessionId);
   if (!isOwnedBy(session, conversationId, windowInstanceId) || session.isAlive !== false) return false;
+  clearSessionTimers(session);
   ptySessions.delete(sessionId);
   return true;
 }
 
 function _snapshotEntry(sessionId, session, maxChars) {
   const limit = Math.max(1, Math.min(Number(maxChars) || PTY_SNAPSHOT_DEFAULT_CHARS, PTY_SCROLLBACK_MAX_CHARS));
-  const full = session.scrollback || "";
+  const full = readSessionScrollback(session);
   const truncated = full.length > limit;
   const output = truncated ? full.slice(full.length - limit) : full;
   const outputEndCursor = Number.isFinite(session.outputCursor) ? session.outputCursor : full.length;
@@ -485,7 +658,13 @@ function clearSession(sessionId, conversationId, windowInstanceId) {
   }
   // Preserve the monotonic output cursor so the renderer can reject a data
   // event emitted before this clear but delivered after the invoke resolves.
-  session.scrollback = "";
+  // Drop any unsent pre-clear queued chunks and cancel pending flush timers.
+  session.scrollbackChunks = [];
+  session.scrollbackChars = 0;
+  session.pendingChunks = [];
+  session.pendingChars = 0;
+  session.pendingStartCursor = null;
+  clearSessionTimers(session);
   return {
     cleared: true,
     outputCursor: Number.isFinite(session.outputCursor) ? session.outputCursor : 0,

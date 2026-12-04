@@ -250,6 +250,39 @@ function appendDesktopLog(message) {
   }
 }
 
+function readJsonFileWithRecovery(filePath, { fallback, validate = null, logger = null, quarantine = true } = {}) {
+  const resolveFallback = () => (typeof fallback === "function" ? fallback() : fallback);
+  if (typeof filePath !== "string" || !filePath || !fs.existsSync(filePath)) {
+    return { value: resolveFallback(), recovered: false, backupPath: null };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (typeof validate === "function" && !validate(parsed)) {
+      throw new TypeError("JSON root value did not match expected schema.");
+    }
+    return { value: parsed, recovered: false, backupPath: null };
+  } catch (error) {
+    let backupPath = null;
+    if (quarantine) {
+      try {
+        const candidate = `${filePath}.corrupt-${Date.now()}-${process.pid}`;
+        fs.renameSync(filePath, candidate);
+        backupPath = candidate;
+      } catch {
+        // Best-effort quarantine only; never block startup.
+      }
+    }
+    const logFn = typeof logger === "function" ? logger : appendDesktopLog;
+    try {
+      const reason = error instanceof Error ? error.message : String(error || "unknown error");
+      logFn(`[desktop] recovered corrupt JSON file ${filePath}${backupPath ? ` (backed up to ${backupPath})` : ""}: ${reason}`);
+    } catch {
+      // Ignore logging failure.
+    }
+    return { value: resolveFallback(), recovered: true, backupPath };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
@@ -270,6 +303,7 @@ module.exports = {
   hashFileContent,
   withFileMutationQueue,
   atomicWriteTextSync,
+  readJsonFileWithRecovery,
   countDirEntries,
 
   // General

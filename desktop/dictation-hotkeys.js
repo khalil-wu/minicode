@@ -5,13 +5,22 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { createInterface } = require("node:readline");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
 const WINDOWS_MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 4, Win: 8 };
+const WINDOWS_BARE_MODIFIER_BITS = {
+  Alt: 1, LeftAlt: 1, RightAlt: 1,
+  Ctrl: 2, LeftControl: 2, LeftCtrl: 2, RightControl: 2, RightCtrl: 2,
+  Shift: 4, LeftShift: 4, RightShift: 4,
+  Win: 8, LeftWin: 8, RightWin: 8,
+};
 const MAC_MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 4, Cmd: 8, Fn: 16 };
 const WINDOWS_KEYS = { Space: 32, Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Insert: 45, Home: 36, End: 35,
   PageUp: 33, PageDown: 34, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
-  Ctrl: 17, Shift: 16, Alt: 18, Win: 91, Backquote: 192, Minus: 189, Equal: 187, BracketLeft: 219,
+  Ctrl: 17, Shift: 16, Alt: 18, Win: 91,
+  LeftShift: 160, RightShift: 161, LeftControl: 162, LeftCtrl: 162, RightControl: 163, RightCtrl: 163,
+  LeftAlt: 164, RightAlt: 165, LeftWin: 91, RightWin: 92,
+  Backquote: 192, Minus: 189, Equal: 187, BracketLeft: 219,
   BracketRight: 221, Backslash: 220, Semicolon: 186, Quote: 222, Comma: 188, Period: 190, Slash: 191 };
 const MAC_KEYS = { A: 0, S: 1, D: 2, F: 3, H: 4, G: 5, Z: 6, X: 7, C: 8, V: 9, B: 11,
   Q: 12, W: 13, E: 14, R: 15, Y: 16, T: 17, 1: 18, 2: 19, 3: 20, 4: 21, 6: 22, 5: 23,
@@ -37,10 +46,11 @@ function parseDictationShortcut(value, platform = process.platform) {
     if (!modifierKeys[part] || mask & modifierKeys[part]) throw new Error("Invalid dictation shortcut modifiers");
     return mask | modifierKeys[part];
   }, 0);
-  const bare = Boolean(modifierKeys[key]);
+  const bareBit = platform === "darwin" ? (modifierKeys[key] || 0) : (WINDOWS_BARE_MODIFIER_BITS[key] || 0);
+  const bare = Boolean(bareBit);
   const code = platform === "darwin" ? MAC_KEYS[key] : WINDOWS_KEYS[key]
     ?? (/^[A-Z0-9]$/.test(key) ? key.charCodeAt(0) : /^F(?:[1-9]|1\d|2[0-4])$/.test(key) ? 111 + Number(key.slice(1)) : null);
-  if (code === undefined || code === null || (!bare && !modifiers && !/^F\d+$/.test(key)) || bare && modifiers & modifierKeys[key]) {
+  if (code === undefined || code === null || (!bare && !modifiers && !/^F\d+$/.test(key)) || bare && (modifiers & bareBit)) {
     throw new Error("Use a modifier key or function key for dictation");
   }
   return platform === "darwin" ? { keyCode: code, modifiers, bare } : { vk: code, modifiers, bare };
@@ -326,7 +336,19 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (!["win32", "darwin"].includes(platform) || disposed) return snapshot();
     if (initialization) return initialization;
     initialization = (async () => {
-      if (!configurationLoaded) { if (fs.existsSync(file())) configuration = JSON.parse(fs.readFileSync(file(), "utf8")); configurationLoaded = true; }
+      if (!configurationLoaded) {
+        if (fs.existsSync(file())) {
+          const { value: loaded } = readJsonFileWithRecovery(file(), {
+            fallback: () => ({ holdHotkey: "", toggleHotkey: "" }),
+            validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
+          });
+          configuration = {
+            holdHotkey: typeof loaded.holdHotkey === "string" ? loaded.holdHotkey : "",
+            toggleHotkey: typeof loaded.toggleHotkey === "string" ? loaded.toggleHotkey : "",
+          };
+        }
+        configurationLoaded = true;
+      }
       const executable = platform === "darwin" ? helperPath ?? (app.isPackaged ? path.join(process.resourcesPath, "dictation", "dictation-macos") : path.join(__dirname, "dictation-runtime", "dictation-macos")) : "powershell.exe";
       const script = app.isPackaged ? path.join(process.resourcesPath, "dictation", "dictation-keyboard.ps1") : path.join(__dirname, "scripts", "dictation-keyboard.ps1");
       await new Promise((resolve, reject) => {

@@ -75,3 +75,81 @@ test("the isolated dictation preload carries its real owner and exposes only the
   }
   await handlers.get("minicode:dictation:openSetup")(mainEvent); assert.deepEqual(calls.at(-1), ["openSetup", 11]);
 });
+
+test("dictation setup window hides on normal close but allows close and destroys cleanly on app quit or dispose", async () => {
+  const { EventEmitter } = require("node:events");
+  const { createDictationSetupWindow } = require("./dictation-setup-window");
+  let quitting = false;
+  const created = [];
+  class MockBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.hidden = false;
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: 77,
+        setWindowOpenHandler() {},
+        send() {},
+      });
+      created.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    isFocused() { return false; }
+    setBounds() {}
+    show() { this.hidden = false; }
+    focus() {}
+    hide() { this.hidden = true; this.emit("hide"); }
+    async loadURL() {}
+    close() {
+      const event = { prevented: false, preventDefault() { this.prevented = true; } };
+      this.emit("close", event);
+      if (!event.prevented) this.destroy();
+    }
+    destroy() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.emit("closed");
+    }
+  }
+  const setup = createDictationSetupWindow({
+    BrowserWindow: MockBrowserWindow,
+    screen: {
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+    },
+    hotkeys: {
+      setSetupWindow() {},
+      async setSetupFocused() {},
+      releaseWindow() {},
+    },
+    getFrontendTarget: () => ({ type: "url", value: "http://127.0.0.1:5173/" }),
+    getLocale: () => "en-US",
+    isAppQuitting: () => quitting,
+    onError: () => {},
+  });
+
+  await setup.open();
+  const win = created[0];
+  // Normal user close hides the window instead of destroying
+  win.close();
+  assert.equal(win.hidden, true);
+  assert.equal(win.isDestroyed(), false);
+
+  // When app is quitting, close is NOT prevented and window destroys cleanly
+  quitting = true;
+  win.close();
+  assert.equal(win.isDestroyed(), true);
+
+  // Re-opening after cancelling quit and calling dispose() immediately destroys
+  quitting = false;
+  await setup.open();
+  const win2 = created[1];
+  assert.equal(win2.isDestroyed(), false);
+  setup.dispose();
+  assert.equal(win2.isDestroyed(), true);
+
+  // Verify startup-error.js wraps retry in try/finally so rejected IPC cannot freeze button
+  const startupErrorSource = fs.readFileSync(path.join(__dirname, "startup-error.js"), "utf8");
+  assert.match(startupErrorSource, /try\s*\{[\s\S]*window\.minicodeStartup\.retry\(\)[\s\S]*\}\s*catch[\s\S]*finally\s*\{[\s\S]*setBusy\(false\)/);
+});

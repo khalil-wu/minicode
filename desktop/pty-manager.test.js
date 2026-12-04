@@ -569,3 +569,87 @@ test("actual Command Prompt PTY executes input from the cold selected setting", 
 test("actual Git Bash PTY executes Source login interactive command from the cold setting", { skip: process.platform !== "win32" }, async (t) => {
   await realShellRoundtrip(t, "gitBash");
 });
+
+test("high-throughput PTY output batches IPC chunks, preserves exact cursor continuity, bounds chunked scrollback, and flushes cleanly on exit", async (t) => {
+  let onData;
+  let onExit;
+  let pausedCount = 0;
+  let resumedCount = 0;
+  const sent = [];
+  manager.init({
+    pty: {
+      spawn: () => ({
+        pid: 8842,
+        process: "sh",
+        write: () => {},
+        resize: () => {},
+        kill: () => { onExit?.({ exitCode: 0 }); },
+        pause: () => { pausedCount += 1; },
+        resume: () => { resumedCount += 1; },
+        onData: (cb) => { onData = cb; },
+        onExit: (cb) => { onExit = cb; },
+      }),
+    },
+    sanitizedPtyEnv: () => ({}),
+    assertTrustedPath: (cwd) => cwd,
+    getWindowByInstanceId: () => ({
+      isDestroyed: () => false,
+      webContents: { send: (channel, payload) => sent.push({ channel, payload }) },
+    }),
+    outputBatchMs: 20,
+    outputBatchFlushChars: 64 * 1024,
+    immediateBurstChunks: 2,
+  });
+
+  const conversationId = "conv_perf12_batch";
+  const spawned = manager.spawnSession(process.cwd(), conversationId, "perf-window");
+  t.after(async () => {
+    await manager.killSession(spawned.session_id, conversationId, "perf-window");
+  });
+
+  // Emit 300 rapid chunks (each 100 chars = 30,000 chars total)
+  let expected = "";
+  for (let i = 0; i < 300; i += 1) {
+    const chunk = `L${String(i).padStart(4, "0")}:${"x".repeat(94)}`;
+    expected += chunk;
+    onData(chunk);
+  }
+  // Before the 20ms batch timer fires, only the 2 immediate burst chunks should have been sent (dramatic IPC reduction)
+  const sentBeforeFlush = sent.filter(entry => entry.channel === "minicode:pty:data");
+  assert.equal(sentBeforeFlush.length, 2);
+
+  // Wait for 16-20ms batch flush
+  await new Promise(resolve => setTimeout(resolve, 45));
+  const dataEvents = sent.filter(entry => entry.channel === "minicode:pty:data").map(entry => entry.payload);
+  assert.ok(dataEvents.length <= 5, `expected <= 5 batched IPC messages for 300 chunks, got ${dataEvents.length}`);
+  let reassembled = "";
+  let cursor = 0;
+  for (const event of dataEvents) {
+    assert.equal(event.startCursor, cursor);
+    assert.equal(event.endCursor, cursor + event.data.length);
+    cursor = event.endCursor;
+    reassembled += event.data;
+  }
+  assert.equal(reassembled, expected);
+
+  // Trigger high-water backpressure (> 256KB = 262,144 chars) and verify pause/resume + 200KB bounded scrollback
+  const huge = "Z".repeat(270_000) + "TAIL_MARKER";
+  onData(huge);
+  assert.ok(pausedCount >= 1);
+  assert.ok(resumedCount >= 1);
+  const snap = manager.snapshotSession(spawned.session_id, 200_000, conversationId, "perf-window");
+  assert.equal(snap.output.length, 200_000);
+  assert.equal(snap.output.endsWith("TAIL_MARKER"), true);
+  assert.equal(snap.output_end_cursor, expected.length + huge.length);
+
+  // Queued output emitted right before onExit must flush strictly BEFORE the exit banner and minicode:pty:exit
+  onData("pre-exit-1");
+  onData("pre-exit-2");
+  onData("pre-exit-3");
+  onExit({ exitCode: 0 });
+  const exitIndex = sent.findIndex(entry => entry.channel === "minicode:pty:exit");
+  assert.ok(exitIndex > 0);
+  const allDataBeforeExit = sent.slice(0, exitIndex).filter(e => e.channel === "minicode:pty:data").map(e => e.payload.data).join("");
+  assert.ok(allDataBeforeExit.includes("pre-exit-1pre-exit-2pre-exit-3\r\n[Process exited with code 0]\r\n"));
+  assert.equal(manager.acknowledgeExitedSession(spawned.session_id, conversationId, "perf-window"), true);
+});

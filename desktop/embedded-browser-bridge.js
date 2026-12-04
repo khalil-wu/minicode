@@ -20,6 +20,8 @@ let configuredEndpoint = "";
 const inFlight = new Set();
 const operations = new Map();
 const remoteHosts = new Map();
+const SETTLED_OPERATION_TTL_MS = 5 * 60_000;
+const MAX_RETAINED_SETTLED_OPERATIONS = 64;
 let captureSigner = createBrowserCaptureSigner();
 
 function init(deps = {}) {
@@ -97,10 +99,38 @@ function operationReceipt(operation) {
   };
 }
 
+function compactOperationResult(operation) {
+  if (!operation || !operation.result || typeof operation.result !== "object") return;
+  const compact = { ok: operation.result.ok !== false };
+  if (typeof operation.result.status === "string") compact.status = operation.result.status;
+  if (typeof operation.result.error === "string") compact.error = operation.result.error;
+  operation.result = compact;
+}
+
+function pruneSettledOperations(now = Date.now()) {
+  const settled = [];
+  for (const [id, operation] of operations.entries()) {
+    if (!operation.settled) continue;
+    if (Number.isFinite(operation.settledAt) && now - operation.settledAt > SETTLED_OPERATION_TTL_MS) {
+      operations.delete(id);
+      continue;
+    }
+    settled.push([id, operation]);
+  }
+  if (settled.length > MAX_RETAINED_SETTLED_OPERATIONS) {
+    settled.sort((a, b) => (a[1].settledAt || 0) - (b[1].settledAt || 0));
+    const overflow = settled.length - MAX_RETAINED_SETTLED_OPERATIONS;
+    for (let i = 0; i < overflow; i += 1) {
+      operations.delete(settled[i][0]);
+    }
+  }
+}
+
 function createOperation(id, owner, windowInstanceId, windowBindingToken) {
+  pruneSettledOperations();
   const operation = { id, owner, windowInstanceId, windowBindingToken, controller: new AbortController(), started: false,
     remoteHostId: getWindowRecordByInstanceId(windowInstanceId)?.remoteHostId || null,
-    submitted: false, settled: false, status: "queued", reason: "", promise: null,
+    submitted: false, settled: false, settledAt: 0, status: "queued", reason: "", promise: null,
     approvals: new Map(), waiters: new Set(), timer: null, remainingMs: 0, deadlineMs: 0, result: null };
   operations.set(id, operation);
   return operation;
@@ -116,6 +146,7 @@ function cancelOperation(operation, reason) {
   operation.controller.abort(new Error(`Browser operation ${reason}.`));
   if (!operation.started) {
     operation.settled = true;
+    operation.settledAt = Date.now();
     operation.status = reason;
   }
   notifyOperation(operation);
@@ -160,7 +191,13 @@ function operationResponse(operation) {
   const receipt = operationReceipt(operation);
   if (operation.controller.signal.aborted && !operation.settled) return { ok: false, status: operation.reason,
     error: `Browser operation ${operation.reason}; submitted page actions may still complete.`, cleanup_receipt: receipt };
-  if (operation.settled) return { ...(operation.result || { ok: true }), cleanup_receipt: receipt };
+  if (operation.settled) {
+    const responsePayload = { ...(operation.result || { ok: true }), cleanup_receipt: receipt };
+    // Release multi-MB screenshot/snapshot buffers once delivered to the caller
+    // while keeping compact outcome metadata for receipt inspection.
+    compactOperationResult(operation);
+    return responsePayload;
+  }
   const approval = operation.approvals.values().next().value;
   return { ok: true, status: "approval_required", browser_approval: { id: approval.id, subject: approval.subject }, cleanup_receipt: receipt };
 }
@@ -263,9 +300,11 @@ async function executeOwnedCommand(payload, response, remoteHostId) {
   }).finally(() => {
     clearTimeout(operation.timer);
     operation.settled = true;
+    operation.settledAt = Date.now();
     notifyOperation(operation);
     operation.promise = null;
     if (!accepting) operations.delete(id);
+    else pruneSettledOperations();
   });
   return waitForOperation(operation, response);
 }
@@ -428,12 +467,21 @@ async function stop() {
 }
 
 function releaseWindow(windowInstanceId) {
-  for (const operation of operations.values()) {
-    if (operation.windowInstanceId === windowInstanceId && !operation.settled) cancelOperation(operation, "window_closed");
+  for (const [id, operation] of operations.entries()) {
+    if (operation.windowInstanceId !== windowInstanceId) continue;
+    if (!operation.settled) {
+      cancelOperation(operation, "window_closed");
+    } else {
+      operations.delete(id);
+    }
   }
+}
+
+function getRetainedOperationCount() {
+  return operations.size;
 }
 
 function registerRemoteHost(id, host) { remoteHosts.set(id, host); }
 function unregisterRemoteHost(id, host) { if (remoteHosts.get(id) === host) remoteHosts.delete(id); }
 
-module.exports = { init, start, stop, releaseWindow, registerRemoteHost, unregisterRemoteHost };
+module.exports = { init, start, stop, releaseWindow, registerRemoteHost, unregisterRemoteHost, getRetainedOperationCount };

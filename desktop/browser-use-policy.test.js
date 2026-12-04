@@ -132,11 +132,22 @@ test("raw CDP exposes affected origins and keeps browser navigation, uploads, an
   for (const method of ["Input.dispatchKeyEvent", "Browser.setDownloadBehavior", "Network.getAllCookies"]) {
     assert.throws(() => assertRawCdpMethod(method), /not supported through raw CDP/);
   }
+  assert.throws(() => assertRawCdpMethod("Fetch.enable", { patterns: [] }), /non-Document/);
+  assert.throws(() => assertRawCdpMethod("Fetch.enable", { patterns: [{ resourceType: "", urlPattern: "*" }] }), /non-Document/);
   assert.throws(() => assertRawCdpMethod("Fetch.enable", { patterns: [{ urlPattern: "*" }] }), /non-Document/);
   assert.doesNotThrow(() => assertRawCdpMethod("Fetch.enable", { patterns: [{ resourceType: "Image", urlPattern: "*" }] }));
+  assert.throws(() => assertRawCdpMethod("Page.setDocumentContent", { frameId: "1", html: "<p>x</p>" }), /not supported/);
+  assert.throws(() => assertRawCdpMethod("Network.getResponseBody", { requestId: "1" }), /not supported/);
+  assert.throws(() => assertRawCdpMethod("Fetch.continueRequest", { requestId: "1", headers: [{ name: "Cookie", value: "a=b" }] }), /not supported/);
+  assert.doesNotThrow(() => assertRawCdpMethod("Fetch.continueRequest", { requestId: "1", url: "https://example.com/ok" }));
   assert.throws(() => assertRawCdpMethod("Tracing.start", { traceConfig: { enableSystrace: true } }), /not supported/);
   assert.throws(() => assertRawCdpMethod("Page.reload", { scriptToEvaluateOnLoad: "original" }), /not supported/);
   assert.doesNotThrow(() => assertRawCdpMethod("Runtime.evaluate", { expression: "document.title" }));
+
+  // fullCdp default UI state aligns with fullCdpAccessEnabled === false
+  const disabledDoc = browserUseDocument();
+  assert.equal(disabledDoc.fullCdpAccessEnabled, false);
+  assert.equal(browserUseState(disabledDoc).defaults.fullCdp, "block");
 });
 
 function webMcpFrame(arity = 2) {

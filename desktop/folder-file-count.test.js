@@ -101,21 +101,52 @@ test("skips a directory that becomes a symlink between enumeration and lstat", {
   assert.equal(await count(folder), 0);
 });
 
-test("preload and native IPC return real counts without changing sender ownership or the read and trust ledgers", async t => {
-  const directory = temporaryDirectory(t), folder = path.join(directory, "outside-workspace"), file = path.join(folder, "private.bin");
-  fs.mkdirSync(folder); const bytes = Buffer.from([13, 0, 255]); fs.writeFileSync(file, bytes);
-  const ledger = path.join(directory, "trusted-workspaces.json"), ledgerBytes = Buffer.from(JSON.stringify({ version: 1, roots: [] }));
+test("preload and native IPC enforce trusted path boundaries, route remote windows to remoteDesktop, and skip unreadable subdirectories", async t => {
+  const { RemoteDesktop } = require("./remote-desktop");
+  const directory = temporaryDirectory(t);
+  const trusted = path.join(directory, "trusted-workspace");
+  const outside = path.join(directory, "outside-workspace");
+  const pickedOutside = path.join(directory, "picked-outside");
+  const trustedFile = path.join(trusted, "allowed.bin");
+  const outsideFile = path.join(outside, "private.bin");
+  const pickedFile = path.join(pickedOutside, "picked.bin");
+  fs.mkdirSync(trusted);
+  fs.mkdirSync(outside);
+  fs.mkdirSync(pickedOutside);
+  const bytes = Buffer.from([13, 0, 255]);
+  fs.writeFileSync(trustedFile, bytes);
+  fs.writeFileSync(outsideFile, bytes);
+  fs.writeFileSync(pickedFile, bytes);
+  const ledger = path.join(directory, "trusted-workspaces.json");
+  const ledgerBytes = Buffer.from(JSON.stringify({ version: 1, roots: [] }));
   fs.writeFileSync(ledger, ledgerBytes);
-  security.init({ initialRoots: [], readOnlyRoots: [], userOutputRoots: [], trustedRootsFile: ledger });
+  security.init({ initialRoots: [trusted], readOnlyRoots: [], userOutputRoots: [], trustedRootsFile: ledger });
   t.after(() => security.init({ initialRoots: [], readOnlyRoots: [], userOutputRoots: [] }));
-  const handlers = new Map(), invoked = [], frame = {}, contents = { id: 118, mainFrame: frame };
-  const window = { webContents: contents, isDestroyed: () => false }, event = { sender: contents, senderFrame: frame };
+
+  const handlers = new Map(), invoked = [], remoteCalls = [];
+  const frame = {}, contents = { id: 118, mainFrame: frame };
+  const window = { webContents: contents, isDestroyed: () => false };
+  const event = { sender: contents, senderFrame: frame };
+  const windowRecord = { windowInstanceId: "count-win", remoteHostId: null };
+  const remoteDesktop = new RemoteDesktop({ userData: directory, windowManager: { getMainWindows: () => [window] } });
+  assert.equal(remoteDesktop.invokes("minicode:attachments:countFolderFiles"), true);
+  remoteDesktop.invoke = async (record, channel, args) => {
+    remoteCalls.push({ hostId: record.remoteHostId, channel, args });
+    return 42;
+  };
   const moduleBox = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
     module: moduleBox, process, console,
-    require: name => name === "electron" ? { ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) } } : require(name),
+    require: name => name === "electron" ? {
+      ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) },
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [pickedOutside] }) },
+    } : require(name),
   });
-  moduleBox.exports.init({ getWindowForSender: sender => sender === contents ? window : null, getWindowRecord: () => ({}) });
+  moduleBox.exports.init({
+    getWindowForSender: sender => sender === contents ? window : null,
+    getWindowRecord: () => windowRecord,
+    getRemoteDesktop: () => remoteDesktop,
+  });
   moduleBox.exports.registerIpcHandlers();
   let runtime;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
@@ -124,16 +155,48 @@ test("preload and native IPC return real counts without changing sender ownershi
     } }, contextBridge: { exposeInMainWorld: (_key, value) => { runtime = value; } } }),
     process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch }, window: {}, console,
   });
-  assert.equal(await runtime.desktop.attachments.countFolderFiles(folder), 1);
-  assert.deepEqual(invoked, [{ channel: "minicode:attachments:countFolderFiles", args: [folder] }]);
+
+  // 1. Untrusted outside folder and relative paths are blocked
+  await assert.rejects(runtime.desktop.attachments.countFolderFiles(outside), /outside the trusted workspace/);
+  await assert.rejects(runtime.desktop.attachments.countFolderFiles("relative/path"), /absolute attachment folder path/i);
+  assert.equal(security.isReadablePath(outside), false);
+  assert.equal(security.isWithinTrustedWorkspace(outside), false);
+
+  // 2. Trusted workspace folder counts accurately without altering ledger
+  assert.equal(await runtime.desktop.attachments.countFolderFiles(trusted), 1);
+  await assert.rejects(runtime.desktop.attachments.countFolderFiles(path.join(trusted, "missing")), { code: "ENOENT" });
+
+  // 3. Folder explicitly chosen via native pickFiles dialog is authorized without widening workspace trust ledger
+  const picked = await runtime.desktop.attachments.pickFiles("Pick folder");
+  assert.equal(picked[0].kind, "folder");
+  assert.equal(await runtime.desktop.attachments.countFolderFiles(pickedOutside), 1);
+  assert.equal(security.isWithinTrustedWorkspace(pickedOutside), false);
+
+  // 4. Remote window routes countFolderFiles through remoteDesktop instead of scanning local disk
+  windowRecord.remoteHostId = "ssh-lab";
+  assert.equal(await runtime.desktop.attachments.countFolderFiles("/home/lab/repo"), 42);
+  assert.deepEqual(JSON.parse(JSON.stringify(remoteCalls)), [{ hostId: "ssh-lab", channel: "minicode:attachments:countFolderFiles", args: ["/home/lab/repo"] }]);
+  windowRecord.remoteHostId = null;
+
+  // 5. Sender ownership checks stay enforced
   const count = handlers.get("minicode:attachments:countFolderFiles");
-  assert.throws(() => count({ sender: contents, senderFrame: {} }, folder), { code: "ERR_UNTRUSTED_IPC_SENDER" });
-  assert.throws(() => count({ sender: { id: 999 }, senderFrame: frame }, folder), { code: "ERR_UNTRUSTED_IPC_SENDER" });
-  await assert.rejects(runtime.desktop.attachments.countFolderFiles(path.join(folder, "missing")), { code: "ENOENT" });
-  for (const target of [folder, file]) {
-    assert.equal(security.isReadablePath(target), false);
-    assert.equal(security.isWithinTrustedWorkspace(target), false);
-  }
-  await assert.rejects(runtime.desktop.fs.readFile(file), /outside the trusted workspace/);
-  assert.deepEqual(fs.readFileSync(file), bytes); assert.deepEqual(fs.readFileSync(ledger), ledgerBytes);
+  assert.throws(() => count({ sender: contents, senderFrame: {} }, trusted), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  assert.throws(() => count({ sender: { id: 999 }, senderFrame: frame }, trusted), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+
+  // 6. Unreadable subdirectory (EACCES) degrades gracefully instead of aborting parent walk
+  const restrictedParent = path.join(directory, "restricted-parent");
+  const unreadableSub = path.join(restrictedParent, "denied-sub");
+  fs.mkdirSync(unreadableSub, { recursive: true });
+  fs.writeFileSync(path.join(restrictedParent, "ok.txt"), "ok");
+  const tolerantCount = countWithMetadata({
+    ...fs.promises,
+    readdir: async (dir, opts) => {
+      if (dir === unreadableSub) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return fs.promises.readdir(dir, opts);
+    },
+  });
+  assert.equal(await tolerantCount(restrictedParent), 1);
+
+  assert.deepEqual(fs.readFileSync(outsideFile), bytes);
+  assert.deepEqual(fs.readFileSync(ledger), ledgerBytes);
 });
