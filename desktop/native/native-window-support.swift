@@ -90,32 +90,49 @@ func optionalAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 final class AccessibilityTree {
     static let defaultMaxDepth: Int = 24
     static let defaultMaxNodes: Int = 1500
+    static let defaultMaxDurationSeconds: TimeInterval = 5.0
 
     private let maxDepth: Int
     private let maxNodes: Int
+    private let deadlineUptime: TimeInterval
     private let checkCancelled: () -> Bool
     private var visited: [CFHashCode: [AXUIElement]] = [:]
     private var nextIndex: Int = 0
     private(set) var truncated: Bool = false
+    private(set) var timedOut: Bool = false
     private(set) var elementsByIndex: [Int: AXUIElement] = [:]
 
     init(maxDepth: Int = AccessibilityTree.defaultMaxDepth,
          maxNodes: Int = AccessibilityTree.defaultMaxNodes,
+         maxDurationSeconds: TimeInterval = AccessibilityTree.defaultMaxDurationSeconds,
          checkCancelled: @escaping () -> Bool = { false }) {
         self.maxDepth = max(1, maxDepth)
         self.maxNodes = max(1, maxNodes)
+        let boundedDuration = max(0.05, maxDurationSeconds)
+        self.deadlineUptime = ProcessInfo.processInfo.systemUptime + boundedDuration
         self.checkCancelled = checkCancelled
+    }
+
+    private func exceededDeadline() -> Bool {
+        if ProcessInfo.processInfo.systemUptime >= deadlineUptime {
+            timedOut = true
+            truncated = true
+            return true
+        }
+        return false
     }
 
     func read(_ element: AXUIElement, depth: Int = 0) throws -> [String: Any]? {
         if checkCancelled() { throw CancellationError() }
-        if depth == 0 {
-            configureAxTimeout(element, seconds: 1.5)
-        }
-        if depth > maxDepth || nextIndex >= maxNodes {
+        let remaining = deadlineUptime - ProcessInfo.processInfo.systemUptime
+        if depth > maxDepth || nextIndex >= maxNodes || remaining <= 0 {
+            if remaining <= 0 { timedOut = true }
             truncated = true
             return nil
         }
+        // AXUIElementSetMessagingTimeout is per-element (not inherited by children), so bound
+        // every visited node's IPC timeout by the remaining overall wall-clock budget.
+        configureAxTimeout(element, seconds: Float(min(1.5, max(0.05, remaining))))
         let hash = CFHash(element)
         if visited[hash]?.contains(where: { CFEqual($0, element) }) == true { return nil }
         visited[hash, default: []].append(element)
@@ -144,14 +161,14 @@ final class AccessibilityTree {
             // Rows and contents can expose logical children outside a scroll view.
             // AXParent/AXWindow would introduce back edges into this native graph.
             for name in [kAXChildrenAttribute, kAXContentsAttribute, kAXRowsAttribute] {
-                if nextIndex >= maxNodes {
+                if nextIndex >= maxNodes || exceededDeadline() {
                     truncated = true
                     break
                 }
                 if let elements = optionalAttribute(element, name) as? [AXUIElement] {
                     for child in elements {
                         if checkCancelled() { throw CancellationError() }
-                        if nextIndex >= maxNodes {
+                        if nextIndex >= maxNodes || exceededDeadline() {
                             truncated = true
                             break
                         }
@@ -167,6 +184,9 @@ final class AccessibilityTree {
         }
         if depth == 0 && truncated {
             node["truncated"] = true
+            if timedOut {
+                node["timedOut"] = true
+            }
         }
         return node
     }
@@ -225,13 +245,14 @@ final class AtomicCancelFlag: @unchecked Sendable {
 
 func readAccessibilityTreeOffMain(_ window: AXUIElement,
                                   maxDepth: Int = AccessibilityTree.defaultMaxDepth,
-                                  maxNodes: Int = AccessibilityTree.defaultMaxNodes) async throws -> AccessibilityReadOutcome {
+                                  maxNodes: Int = AccessibilityTree.defaultMaxNodes,
+                                  maxDurationSeconds: TimeInterval = AccessibilityTree.defaultMaxDurationSeconds) async throws -> AccessibilityReadOutcome {
     let boxedWindow = UncheckedSendableBox(window)
     let cancelFlag = AtomicCancelFlag()
     return try await withTaskCancellationHandler {
         let boxedResult: UncheckedSendableBox<AccessibilityReadOutcome> = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let reader = AccessibilityTree(maxDepth: maxDepth, maxNodes: maxNodes, checkCancelled: {
+                let reader = AccessibilityTree(maxDepth: maxDepth, maxNodes: maxNodes, maxDurationSeconds: maxDurationSeconds, checkCancelled: {
                     cancelFlag.isCancelled
                 })
                 do {

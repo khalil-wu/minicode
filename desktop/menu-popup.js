@@ -3,14 +3,38 @@
 const NATIVE_MENU_KEYS = new Set(["file", "edit", "view", "help"]);
 
 function popupApplicationMenu(menu, key, window) {
-  return new Promise((resolve) => {
-    menu.getMenuItemById(`minicode-menu-${key}`).submenu.popup({
-      window,
-      callback() {
-        if (!window.isDestroyed()) window.focus();
-        resolve();
-      },
-    });
+  if (!menu || typeof menu.getMenuItemById !== "function" || !window) {
+    return Promise.resolve();
+  }
+  if (typeof window.isDestroyed === "function" && window.isDestroyed()) {
+    return Promise.resolve();
+  }
+  const item = menu.getMenuItemById(`minicode-menu-${key}`);
+  const submenu = item?.submenu;
+  if (!submenu || typeof submenu.popup !== "function") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.removeListener?.("closed", finish);
+      if (typeof window.isDestroyed !== "function" || !window.isDestroyed()) {
+        window.focus?.();
+      }
+      resolve();
+    };
+    window.once?.("closed", finish);
+    try {
+      submenu.popup({
+        window,
+        callback: finish,
+      });
+    } catch (error) {
+      window.removeListener?.("closed", finish);
+      reject(error);
+    }
   });
 }
 

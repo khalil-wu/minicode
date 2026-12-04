@@ -113,3 +113,74 @@ async fn browser_release_closes_a_tunnel_already_open_when_its_target_is_revoked
     assert_eq!(timeout(Duration::from_secs(5), client.read(&mut bytes)).await.unwrap().unwrap(), 0);
     assert_eq!(timeout(Duration::from_secs(5), upstream.read(&mut bytes)).await.unwrap().unwrap(), 0);
 }
+
+#[tokio::test]
+async fn nat04_concurrent_prepare_local_reuses_shared_root_without_addr_in_use() {
+    let peer = Arc::new(Peer::new());
+    let executions: Executions = Arc::new(AsyncMutex::new(HashMap::new()));
+    let policy = json!({
+        "controller": {
+            "enabled": true,
+            "proxy_url": "http://127.0.0.1:0",
+            "socks_url": "socks5://127.0.0.1:0",
+            "domains": {"example.com": "allow"},
+            "allow_local_binding": false,
+            "allow_upstream_proxy": false
+        },
+        "permissionProfile": {
+            "type": "managed",
+            "file_system": {"type": "restricted", "entries": []},
+            "network": "restricted"
+        },
+        "platformOs": std::env::consts::OS,
+        "windowsSandbox": "none"
+    });
+    let first = handle("network/prepareLocal", json!({
+        "policy": policy,
+        "environmentId": "env-a",
+        "executionId": "exec-1",
+        "attributionToken": "tok-1"
+    }), Arc::clone(&peer), Arc::clone(&executions)).await.unwrap();
+    let second = handle("network/prepareLocal", json!({
+        "policy": policy,
+        "environmentId": "env-a",
+        "executionId": "exec-2",
+        "attributionToken": "tok-2"
+    }), Arc::clone(&peer), Arc::clone(&executions)).await.unwrap();
+    assert_eq!(first["provisioningSettings"]["proxy_ports"], second["provisioningSettings"]["proxy_ports"]);
+    close(&executions).await.unwrap();
+}
+
+#[tokio::test]
+async fn w10dw6_04_environment_policy_only_prepare_local_survives_addr_in_use_with_ephemeral_ports() {
+    let peer = Arc::new(Peer::new());
+    let executions: Executions = Arc::new(AsyncMutex::new(HashMap::new()));
+    // Omit `controller` and configure only `environmentPolicy` so `specs()` enables the proxy
+    // through `compose_environment_policy` (defaulting to 127.0.0.1:3128). Even if 3128 is occupied,
+    // `with_ephemeral_ports()` must keep `enabled: true` and fall back cleanly to an ephemeral port.
+    let occupied = TcpListener::bind("127.0.0.1:3128").await.ok();
+    let policy = json!({
+        "environmentPolicy": {
+            "requires_proxy": true,
+            "domains": {"example.com": "allow"},
+            "allow_local_binding": false
+        },
+        "permissionProfile": {
+            "type": "managed",
+            "file_system": {"type": "restricted", "entries": []},
+            "network": "restricted"
+        },
+        "platformOs": std::env::consts::OS,
+        "windowsSandbox": "none"
+    });
+    let prepared = handle("network/prepareLocal", json!({
+        "policy": policy,
+        "environmentId": "env-only",
+        "executionId": "exec-env-only",
+        "attributionToken": "tok-env-only"
+    }), Arc::clone(&peer), Arc::clone(&executions)).await.unwrap();
+    let ports = prepared["provisioningSettings"]["proxy_ports"].as_array().unwrap();
+    assert!(!ports.is_empty());
+    drop(occupied);
+    close(&executions).await.unwrap();
+}

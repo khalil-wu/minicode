@@ -8,7 +8,7 @@ const { execFile } = require("node:child_process");
 const { Worker } = require("node:worker_threads");
 const { ipcMain, dialog, shell, app, Menu, nativeImage } = require("electron");
 const { NATIVE_MENU_KEYS, popupImageContextMenu, showContextMenu } = require("./menu-popup");
-const { openInTarget } = require("./open-targets");
+const { openInTarget, isNativeOpenFileExtension, resolveFileOpenTargetForPath } = require("./open-targets");
 const windowAppearance = require("./window-appearance");
 const nativeFileExtensions = require("./native-open-file-extensions.json");
 const notificationSounds = require("./notification-sounds");
@@ -303,9 +303,15 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
     instance.unref?.();
     instance.on("message", (msg) => {
       if (!msg || typeof msg !== "object" || !msg.requestId) return;
-      consecutiveTimeouts = 0;
       const entry = pending.get(msg.requestId);
       if (!entry) return;
+      if (msg.type === "chunk") {
+        if (typeof entry.onChunk === "function" && Array.isArray(msg.items)) {
+          try { entry.onChunk(msg.items); } catch { /* ignore chunk listener errors */ }
+        }
+        return;
+      }
+      consecutiveTimeouts = 0;
       pending.delete(msg.requestId);
       clearTimeout(entry.timer);
       if (activeByOwner.get(entry.ownerKey) === msg.requestId) {
@@ -327,7 +333,7 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
     return instance;
   };
 
-  const query = (payload, { ownerKey = "default", timeoutMs = 5_000 } = {}) => {
+  const query = (payload, { ownerKey = "default", timeoutMs = 5_000, onChunk = null } = {}) => {
     const instance = ensureWorker();
     const prevId = activeByOwner.get(ownerKey);
     if (prevId && pending.has(prevId)) {
@@ -365,7 +371,7 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
           reject(timeoutErr);
         }, timeoutMs);
         timer?.unref?.();
-        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
+        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "", onChunk });
         updateRefState();
         instance.postMessage({ type: "search", requestId, payload });
       } catch (err) {
@@ -919,11 +925,44 @@ function registerIpcHandlers() {
     return true;
   }));
   ipcMain.handle("minicode:window:state", withMainSender("minicode:window:state", event => ctx.getWindowState(getWin(event))));
+  ipcMain.handle("minicode:window:setTitle", withMainSender("minicode:window:setTitle", (event, title) => {
+    const win = getWin(event);
+    if (!win || win.isDestroyed()) return "";
+    if (typeof ctx.setWindowTitle === "function") {
+      return ctx.setWindowTitle(win, title);
+    }
+    const normalized = typeof title === "string" ? title.replace(/[\r\n\0]+/g, " ").trim().slice(0, 160) : "";
+    const nextTitle = normalized || "MiniCode";
+    win.setTitle?.(nextTitle);
+    return nextTitle;
+  }));
   ipcMain.handle("minicode:window:setAlwaysOnTop", withMainSender("minicode:window:setAlwaysOnTop", (event, flag) => {
     const win = getWin(event);
     if (!win || win.isDestroyed()) return false;
-    win.setAlwaysOnTop(Boolean(flag));
+    const pinned = Boolean(flag);
+    const record = getWindowRecord(win);
+    if (record?.popout && pinned) {
+      win.setAlwaysOnTop(true, "floating");
+    } else {
+      win.setAlwaysOnTop(pinned);
+    }
     return win.isAlwaysOnTop();
+  }));
+  ipcMain.handle("minicode:window:returnToMain", withMainSender("minicode:window:returnToMain", async (event, payload) => {
+    const win = getWin(event);
+    if (!win || win.isDestroyed()) return false;
+    const conversationId = typeof payload === "string"
+      ? payload.trim()
+      : (typeof payload?.conversationId === "string" ? payload.conversationId.trim() : null);
+    if (typeof ctx.returnPopoutToMain === "function") {
+      return Boolean(await ctx.returnPopoutToMain(win, { conversationId: conversationId || null }));
+    }
+    const record = getWindowRecord(win);
+    if (record?.popout) {
+      win.hide?.();
+      return true;
+    }
+    return false;
   }));
   ipcMain.on("minicode:window:initialAppearance", withMainSyncSender("minicode:window:initialAppearance", () => ({
     theme: "dark",
@@ -987,6 +1026,10 @@ function registerIpcHandlers() {
     if (typeof store.ready === "function") {
       await store.ready().catch(() => {});
     }
+    const streamChunks = Boolean(payload?.streamChunks);
+    const searchId = typeof payload?.searchId === "string" && payload.searchId.trim()
+      ? payload.searchId.trim().slice(0, 128)
+      : null;
     const searchArgs = {
       dbPath,
       query: String(payload?.query || ""),
@@ -994,10 +1037,23 @@ function registerIpcHandlers() {
       includeArchived: Boolean(payload?.includeArchived),
       limit: payload?.limit,
       offset: payload?.offset,
+      maxScanRows: payload?.maxScanRows,
+      ...(streamChunks ? { streamChunks: true, chunkSize: payload?.chunkSize } : {}),
     };
     return chatSearchWorker.query(searchArgs, {
       ownerKey: getWindowInstanceId(event) || "default",
       timeoutMs: 5_000,
+      onChunk: streamChunks
+        ? (items) => {
+            if (!event.sender?.isDestroyed?.()) {
+              event.sender.send("minicode:chatSearch:chunk", {
+                searchId,
+                query: searchArgs.query,
+                items,
+              });
+            }
+          }
+        : null,
     });
   }));
   ipcMain.handle("minicode:window:appearance:set", withMainSender("minicode:window:appearance:set", (event, options) => windowAppearance.set(getWin(event), options)));
@@ -1315,15 +1371,36 @@ function registerIpcHandlers() {
       if (shouldPersistPreferredTarget) await persistPreferredTarget();
       return { openInEditor: true, path: resolved };
     }
+    let nativePathTarget = null;
     if (options.targetId == null) {
       if (fs.statSync(resolved).isDirectory()) targetId = "fileManager";
-      else if (nativeFileExtensions.includes(path.extname(resolved).slice(1).toLowerCase())) targetId = "system";
+      else if (
+        typeof isNativeOpenFileExtension === "function"
+          ? isNativeOpenFileExtension(resolved)
+          : nativeFileExtensions.includes(path.extname(resolved).slice(1).toLowerCase())
+      ) {
+        targetId = "system";
+        if (typeof resolveFileOpenTargetForPath === "function") {
+          nativePathTarget = await resolveFileOpenTargetForPath(resolved).catch(() => null);
+        }
+      }
     }
     const opener = await ctx.desktopPreferences.fileOpenTarget(targetId);
     if (!opener) throw new Error("The selected file application is no longer installed.");
     if (shouldPersistPreferredTarget) await persistPreferredTarget();
     await openInTarget(opener, resolved, line, options.column);
-    return { openInEditor: false, path: resolved };
+    return {
+      openInEditor: false,
+      path: resolved,
+      ...(nativePathTarget?.recommendedTargetId ? {
+        recommendedTarget: {
+          id: nativePathTarget.recommendedTargetId,
+          bundleId: nativePathTarget.bundleId || null,
+          label: nativePathTarget.label,
+          appPath: nativePathTarget.appPath || null,
+        },
+      } : {}),
+    };
   }));
 
   ipcMain.handle("minicode:saveFile", withMainSender("minicode:saveFile", async (event, filename, bytes) => {
@@ -2140,8 +2217,8 @@ function registerIpcHandlers() {
   // PTY
   // -----------------------------------------------------------------------
 
-  ipcMain.handle("minicode:pty:spawn", withMainSender("minicode:pty:spawn", (_event, cwd, conversationId) => {
-    return ptyManager.spawnSession(cwd, conversationId, getWindowInstanceId(_event));
+  ipcMain.handle("minicode:pty:spawn", withMainSender("minicode:pty:spawn", (_event, cwd, conversationId, options) => {
+    return ptyManager.spawnSession(cwd, conversationId, getWindowInstanceId(_event), options);
   }));
 
   ipcMain.handle("minicode:pty:write", withMainSender("minicode:pty:write", (_event, sessionId, data, conversationId) => {

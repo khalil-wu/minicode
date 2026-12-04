@@ -16,6 +16,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "desktop/native-network"
 SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
+RUST_TOOLCHAIN = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN", "1.95.0")
 
 
 def original_image_source(history: bytes) -> bytes:
@@ -133,8 +134,8 @@ def main():
     environment = {**os.environ, "PATH": str(cargo.parent) + os.pathsep + os.environ["PATH"]}
     compiler = run([str(cargo.parent / ("rustc.exe" if sys.platform == "win32" else "rustc")), "-Vv"],
         cwd=ROOT, environment=environment, capture=True).stdout.decode("utf-8")
-    if not compiler.startswith("rustc 1.99.1 "):
-        raise RuntimeError("The Source network runtime requires Rust 1.99.1")
+    if not compiler.startswith(f"rustc {RUST_TOOLCHAIN} "):
+        raise RuntimeError(f"The Source network runtime requires Rust {RUST_TOOLCHAIN}")
     source = prepare_source_tree(checkout, build, environment)
     workspace = source / "codex-rs"
     project = workspace / "minicode-network"
@@ -227,7 +228,7 @@ def main():
     shutil.copyfile(source / "NOTICE", output / "NOTICE.openai-codex")
     (output / "THIRD_PARTY_NOTICES.txt").write_text("\n\n".join(notices) + "\n", encoding="utf-8", newline="\n")
     source_manifest = {"source": "https://github.com/openai/codex", "source_commit": SOURCE_COMMIT,
-        "rust_toolchain": "1.99.1", "target": target,
+        "rust_toolchain": RUST_TOOLCHAIN, "target": target,
         "source_files": {relative: digest(workspace / relative) for relative in pinned_files},
         "source_adaptations": source_adaptations,
         "source_derivations": {"src/source_original_image.rs": {

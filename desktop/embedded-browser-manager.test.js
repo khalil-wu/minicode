@@ -3176,3 +3176,254 @@ test("W10DW5-03 & W10DW5-05: embedded browser onBeforeRequest enforces managed b
   assert.equal(timedOutImg, null);
   assert.equal(fetchSignals[1].aborted, true, "timed-out async drag read must abort its AbortController");
 });
+
+test("NAT-06: native-browser-proxy starts minicode-network browser proxy, attaches Chromium setProxy, syncs targets, and releases cleanly", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const { createNativeBrowserProxy, originsToBrowserTargets } = require("./native-browser-proxy");
+
+  assert.deepEqual(
+    originsToBrowserTargets(["http://127.0.0.1:3000/foo", "https://[::1]:8443", "http://127.0.0.1:3000/bar", "ftp://ignored"]),
+    [
+      { host: "127.0.0.1", port: 3000, protocol: "http" },
+      { host: "::1", port: 8443, protocol: "https_connect" },
+    ],
+  );
+
+  const rpcCalls = [];
+  const fakeChild = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null,
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); },
+  });
+  let buf = "";
+  fakeChild.stdin.on("data", chunk => {
+    buf += chunk.toString("utf8");
+    let idx = buf.indexOf("\n");
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) {
+        const req = JSON.parse(line);
+        rpcCalls.push(req);
+        let result = {};
+        if (req.method === "identity") result = { identity: "minicode-network", protocol: 1, sourceCommit: "970111f6cb" };
+        else if (req.method === "network/startBrowser") result = { proxyUrl: "http://127.0.0.1:45123", allowLocalBinding: false, sourceCommit: "970111f6cb" };
+        else if (req.method === "network/setBrowserTargets") result = { applied: true };
+        else if (req.method === "network/release") result = { released: true };
+        fakeChild.stdout.write(`${JSON.stringify({ id: req.id, result })}\n`);
+      }
+      idx = buf.indexOf("\n");
+    }
+  });
+
+  const proxy = createNativeBrowserProxy({
+    executionId: "embedded-browser-test",
+    binaryPath: "/fake/minicode-network",
+    spawnProcess: () => fakeChild,
+  });
+
+  const appliedProxies = [];
+  const fakeSession = {
+    async setProxy(cfg) { appliedProxies.push(cfg); },
+  };
+  const info = await proxy.attachSession(fakeSession);
+  assert.equal(info?.proxyUrl, "http://127.0.0.1:45123");
+  assert.deepEqual(appliedProxies, [{ proxyRules: "http://127.0.0.1:45123", proxyBypassRules: "<-loopback>" }]);
+
+  await proxy.setApprovedOrigins(["http://127.0.0.1:5173"]);
+  await proxy.setApprovedOrigins([]);
+  await proxy.release();
+
+  const methods = rpcCalls.map(r => r.method);
+  assert.deepEqual(methods, ["identity", "network/startBrowser", "network/setBrowserTargets", "network/setBrowserTargets", "network/release"]);
+  assert.deepEqual(rpcCalls[2].params.targets, [{ host: "127.0.0.1", port: 5173, protocol: "http" }]);
+  assert.deepEqual(rpcCalls[3].params.targets, []);
+  assert.equal(proxy.getState().active, false);
+});
+
+test("W10DW6-03: native-browser-proxy auto-recovers attachedSessions on crash, falls back to system proxy when exhausted, and embedded-browser-manager awaits proxy attach/targets before first loadURL", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const { createNativeBrowserProxy } = require("./native-browser-proxy");
+
+  // 1) Crash recovery rebinds sessions to the new proxyUrl & re-syncs desiredOrigins; exhausted recovery falls back to { mode: "system" }
+  let spawnCount = 0;
+  const spawnedChildren = [];
+  const makeFakeChild = (port, shouldFailStart = false) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null,
+      rpcs: [],
+      kill() { this.exitCode = 0; this.emit("exit", 0, null); },
+      crash() { this.exitCode = 137; this.emit("exit", 137, "SIGKILL"); },
+    });
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let idx = buf.indexOf("\n");
+      while (idx >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) {
+          const req = JSON.parse(line);
+          child.rpcs.push(req);
+          if (shouldFailStart) {
+            child.stdout.write(`${JSON.stringify({ id: req.id, error: { message: "boom" } })}\n`);
+          } else {
+            let result = {};
+            if (req.method === "identity") result = { identity: "minicode-network", protocol: 1, sourceCommit: "970111f6cb" };
+            else if (req.method === "network/startBrowser") result = { proxyUrl: `http://127.0.0.1:${port}`, allowLocalBinding: false, sourceCommit: "970111f6cb" };
+            else if (req.method === "network/setBrowserTargets") result = { applied: true };
+            else if (req.method === "network/release") result = { released: true };
+            child.stdout.write(`${JSON.stringify({ id: req.id, result })}\n`);
+          }
+        }
+        idx = buf.indexOf("\n");
+      }
+    });
+    return child;
+  };
+
+  const proxy = createNativeBrowserProxy({
+    executionId: "w10dw6-03-recovery",
+    binaryPath: "/fake/minicode-network",
+    maxCrashRecoveries: 1,
+    spawnProcess: () => {
+      spawnCount += 1;
+      const child = makeFakeChild(46000 + spawnCount, false);
+      spawnedChildren.push(child);
+      return child;
+    },
+  });
+
+  const proxyHistory = [];
+  const fakeSession = {
+    isDestroyed: () => false,
+    async setProxy(cfg) { proxyHistory.push(cfg); },
+  };
+  await proxy.attachSession(fakeSession);
+  await proxy.setApprovedOrigins(["http://127.0.0.1:4173"]);
+  assert.deepEqual(proxyHistory[0], { proxyRules: "http://127.0.0.1:46001", proxyBypassRules: "<-loopback>" });
+
+  // Crash #1 triggers automatic restart -> child #2 on 46002, re-binds session, re-applies desiredOrigins
+  spawnedChildren[0].crash();
+  await proxy.waitForRecovery();
+  assert.equal(spawnCount, 2);
+  assert.deepEqual(proxyHistory[1], { proxyRules: "http://127.0.0.1:46002", proxyBypassRules: "<-loopback>" });
+  assert.ok(
+    spawnedChildren[1].rpcs.some(r => r.method === "network/setBrowserTargets" && r.params.targets?.[0]?.port === 4173),
+    "recovered proxy must re-apply desiredOrigins",
+  );
+
+  // Crash #2 exceeds maxCrashRecoveries (1) -> falls back session to { mode: "system" } instead of blackholing
+  spawnedChildren[1].crash();
+  await proxy.waitForRecovery();
+  assert.deepEqual(proxyHistory.at(-1), { mode: "system" });
+  await proxy.release();
+
+  // 2) embedded-browser-manager create() awaits attachSession & setApprovedOrigins before first loadURL
+  const order = [];
+  const mockSession = {
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onBeforeSendHeaders() {}, onCompleted() {} },
+    cookies: { on() {}, removeListener() {} },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    on() {},
+    setWebsiteReportingEnabled() {},
+    async setProxy() {},
+  };
+  class OrderedView {
+    constructor() {
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: 77701,
+        session: mockSession,
+        url: "about:blank",
+        destroyed: false,
+        mainFrame: { url: "about:blank", frameToken: "m1" },
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle: () => "Order Test",
+        isLoading: () => false,
+        isDestroyed() { return this.destroyed; },
+        getZoomFactor: () => 1,
+        setZoomFactor() {},
+        getBackgroundThrottling: () => false,
+        setBackgroundThrottling() {},
+        close() { this.destroyed = true; },
+        send() {},
+        async loadURL(targetUrl) {
+          order.push(`loadURL:${targetUrl}`);
+          this.url = targetUrl;
+        },
+      });
+    }
+    setBounds() {}
+    getBounds() { return { x: 0, y: 0, width: 800, height: 600 }; }
+    setVisible() {}
+  }
+  const fakeWin = {
+    isDestroyed: () => false,
+    webContents: { id: 88801, getZoomFactor: () => 1, send() {} },
+    getContentBounds: () => ({ width: 1000, height: 700 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox, exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename), __filename: managerFilename,
+    process, console, URL, Buffer, AbortController, Date, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: OrderedView,
+          app: { getPath: () => os.tmpdir(), getLocale: () => "en-US" },
+          dialog: { showMessageBox: async () => ({ response: 1 }) },
+          Menu: { buildFromTemplate: () => ({ popup() {} }), getApplicationMenu: () => null },
+          clipboard: { writeImage() {}, writeText() {} },
+          shell: { openPath: async () => "", showItemInFolder() {}, openExternal: async () => {} },
+          session: { fromPartition: () => mockSession },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+  manager.init({
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+    nativeBrowserProxy: {
+      async attachSession() {
+        await new Promise(r => setTimeout(r, 25));
+        order.push("attachSession:done");
+        return { proxyUrl: "http://127.0.0.1:46010" };
+      },
+      async setApprovedOrigins() {
+        await new Promise(r => setTimeout(r, 15));
+        order.push("setApprovedOrigins:done");
+        return true;
+      },
+      async release() { return true; },
+    },
+  });
+  await manager.create({
+    id: "tab-order-1",
+    url: "https://example.org/start",
+    conversation_id: "conv-order",
+    window_instance_id: "win-order",
+  });
+  assert.equal(order.at(-1), "loadURL:https://example.org/start");
+  assert.ok(order.indexOf("attachSession:done") < order.indexOf("loadURL:https://example.org/start"), "loadURL must wait for attachSession");
+  assert.ok(order.indexOf("setApprovedOrigins:done") < order.indexOf("loadURL:https://example.org/start"), "loadURL must wait for setApprovedOrigins");
+});

@@ -847,3 +847,59 @@ test("PERF-12: ackOutput enforces renderer-driven backpressure with immediate lo
   assert.match(preloadSrc, /ackOutput:\s*\(sessionId,\s*ack,\s*conversationId\)\s*=>\s*ipcRenderer\.invoke\("minicode:pty:ackOutput"/);
   assert.match(ipcSrc, /ipcMain\.handle\("minicode:pty:ackOutput"/);
 });
+
+test("TERMINAL-08: pty-manager honors explicit shellProfile override and preserves it across restartSession", async () => {
+  const spawnedCalls = [];
+  const resolvedOverrides = [];
+  const managerBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "pty-manager.js"), "utf8"), {
+    module: managerBox, process, console, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "./preferences") {
+        return {
+          resolveTerminalShell(profileOverride) {
+            resolvedOverrides.push(profileOverride ?? null);
+            if (profileOverride === "bash") return { id: "bash", executable: "/bin/bash", args: ["-l"] };
+            return { id: "zsh", executable: "/bin/zsh", args: ["-l"] };
+          },
+        };
+      }
+      return require(name);
+    },
+  });
+  const isolated = managerBox.exports;
+  isolated.init({
+    pty: {
+      spawn(executable, args) {
+        spawnedCalls.push({ executable, args });
+        let exitCb = null;
+        return {
+          pid: 100 + spawnedCalls.length,
+          process: path.basename(executable),
+          write() {},
+          resize() {},
+          kill() { exitCb?.({ exitCode: 0, signal: 0 }); },
+          onData() {},
+          onExit(cb) { exitCb = cb; },
+        };
+      },
+    },
+    assertTrustedPath: v => v,
+    sanitizedPtyEnv: () => ({}),
+    getWindowByInstanceId: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
+  });
+
+  const s1 = isolated.spawnSession(__dirname, "conv_shell_profile", "win_shell_profile", { shellProfile: "bash" });
+  assert.equal(s1.shell_profile, "bash");
+  assert.equal(spawnedCalls[0].executable, "/bin/bash");
+  assert.deepEqual(spawnedCalls[0].args, ["-l"]);
+
+  const restarted = await isolated.restartSession(s1.session_id, "conv_shell_profile", "win_shell_profile");
+  assert.equal(restarted.shell_profile, "bash");
+  assert.equal(spawnedCalls[1].executable, "/bin/bash");
+  assert.deepEqual(resolvedOverrides, ["bash", "bash"]);
+
+  // W10DW6-06: session.shell_profile records the actually resolved target.id (never a bogus unvalidated string)
+  const s2 = isolated.spawnSession(__dirname, "conv_shell_profile", "win_shell_profile", { shellProfile: "default" });
+  assert.equal(s2.shell_profile, "zsh", "shell_profile must record resolved target.id rather than raw alias");
+});

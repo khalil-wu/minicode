@@ -5,6 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use codex_utils_pty::{ProcessHandle, TerminalSize};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,15 @@ use tokio::sync::mpsc;
 #[derive(Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "camelCase")]
 enum Request {
-    Start { program: String, args: Vec<String>, cwd: PathBuf, cols: u16, rows: u16 },
+    Start {
+        program: String,
+        args: Vec<String>,
+        cwd: PathBuf,
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        env: Option<HashMap<String, String>>,
+    },
     Write { data: String },
     Resize { cols: u16, rows: u16 },
     Terminate,
@@ -55,11 +64,12 @@ async fn pump(mut receiver: mpsc::Receiver<Vec<u8>>, output: Output) -> Result<(
 }
 
 async fn serve(request: Request) -> Result<()> {
-    let Request::Start { program, args, cwd, cols, rows } = request else {
+    let Request::Start { program, args, cwd, cols, rows, env } = request else {
         bail!("desktop PTY must start with its original command");
     };
+    let child_env = env.unwrap_or_else(|| std::env::vars().collect());
     let spawned = codex_utils_pty::spawn_pty_process(&program, &args, &cwd,
-        &std::env::vars().collect(), &None, TerminalSize { rows, cols }, &[]).await?;
+        &child_env, &None, TerminalSize { rows, cols }, &[]).await?;
     let output: Output = Arc::new(Mutex::new(std::io::stdout()));
     let session = spawned.session;
     send(&output, json!({"event":"ready","identity":identity()}))?;
@@ -96,7 +106,10 @@ async fn serve(request: Request) -> Result<()> {
             biased;
             code = &mut exit => break code.context("Source PTY exited without its status")?,
             request = requests.recv(), if input_open => match request {
-                Some(request) => command(&session, request?, &input, &output)?,
+                Some(Ok(request)) => command(&session, request, &input, &output)?,
+                Some(Err(error)) => {
+                    send(&output, json!({"event":"inputClosed","error":format!("invalid PTY control frame: {error:#}")}))?;
+                }
                 None => { input_open = false; session.request_terminate(); },
             },
         }
@@ -121,8 +134,12 @@ fn command(session: &ProcessHandle, request: Request, input: &mpsc::UnboundedSen
             }
         }
         Request::Resize { cols, rows } => {
-            session.resize(TerminalSize { rows, cols })?;
-            send(output, json!({"event":"resized","cols":cols,"rows":rows}))?;
+            // NAT-09: Never propagate a resize race error when the PTY child exits concurrently;
+            // report resizeFailed and let the select loop drain output and emit the real exitCode.
+            match session.resize(TerminalSize { rows, cols }) {
+                Ok(()) => send(output, json!({"event":"resized","cols":cols,"rows":rows}))?,
+                Err(error) => send(output, json!({"event":"resizeFailed","cols":cols,"rows":rows,"error":error.to_string()}))?,
+            }
         }
         Request::Terminate => session.request_terminate(),
         Request::Start { .. } => bail!("desktop PTY command was already started"),

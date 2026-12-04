@@ -7,11 +7,38 @@ const { StringDecoder } = require("node:string_decoder");
 
 const SOURCE_VERSION = "0.158.0-alpha.2.1";
 
-function createWindowsPty(executable) {
+function buildHostOwnerEnv(optionsEnv) {
+  // NAT-09: Keep outer codex.exe --desktop-pty running with the host's clean OS environment
+  // (preserving SystemRoot/ComSpec/Path for ConPTY) instead of letting a stripped terminal
+  // environment break the native host process. Forward explicit test harness toggles only.
+  const hostEnv = { ...process.env };
+  if (optionsEnv && typeof optionsEnv === "object") {
+    for (const [key, value] of Object.entries(optionsEnv)) {
+      if (key.startsWith("MINICODE_TEST_") && value !== undefined && value !== null) {
+        hostEnv[key] = String(value);
+      }
+    }
+  }
+  return hostEnv;
+}
+
+function normalizeChildEnv(optionsEnv) {
+  if (!optionsEnv || typeof optionsEnv !== "object") return undefined;
+  const result = {};
+  for (const [key, value] of Object.entries(optionsEnv)) {
+    if (value !== undefined && value !== null) {
+      result[key] = String(value);
+    }
+  }
+  return result;
+}
+
+function createWindowsPty(executable, { spawnProcess = spawn } = {}) {
   return {
     spawn(program, args, options) {
-      const child = spawn(executable, ["--desktop-pty"], {
-        cwd: options.cwd, env: options.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+      const childEnv = normalizeChildEnv(options?.env);
+      const child = spawnProcess(executable, ["--desktop-pty"], {
+        cwd: options.cwd, env: buildHostOwnerEnv(options?.env), windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       });
       const events = new EventEmitter();
       const decoder = new StringDecoder("utf8");
@@ -19,7 +46,18 @@ function createWindowsPty(executable) {
       let terminating = false;
       let result;
       let transportError;
-      const send = message => child.stdin.write(JSON.stringify(message) + "\n");
+      const send = message => {
+        if (closed || !child.stdin || child.stdin.destroyed || child.stdin.writableEnded) {
+          return false;
+        }
+        try {
+          child.stdin.write(JSON.stringify(message) + "\n");
+          return true;
+        } catch (error) {
+          transportError = error;
+          return false;
+        }
+      };
       const listen = (event, listener) => {
         events.on(event, listener);
         return { dispose: () => events.removeListener(event, listener) };
@@ -38,6 +76,7 @@ function createWindowsPty(executable) {
               break;
             case "data": events.emit("data", decoder.write(Buffer.from(message.data, "base64"))); break;
             case "resized": events.emit("resized", { cols: message.cols, rows: message.rows }); break;
+            case "resizeFailed": events.emit("resizeFailed", { cols: message.cols, rows: message.rows, error: message.error }); break;
             case "inputClosed": events.emit("data", `${message.error}\r\n`); break;
             case "exit": result = { exitCode: message.exitCode }; break;
             default: throw new Error(`Unknown native terminal event: ${message.event}`);
@@ -46,7 +85,7 @@ function createWindowsPty(executable) {
       })().catch(error => {
         transportError = error;
         events.emit("data", `${error.message}\r\n`);
-        child.stdin.end();
+        try { if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end(); } catch {}
       });
       child.once("close", async (code, signal) => {
         closed = true;
@@ -56,7 +95,17 @@ function createWindowsPty(executable) {
         events.emit("exit", !transportError && code === 0 && result
           ? result : { exitCode: null, signal: signal || `owner-exit-${code}` });
       });
-      send({ method: "start", params: { program, args, cwd: options.cwd, cols: options.cols, rows: options.rows } });
+      send({
+        method: "start",
+        params: {
+          program,
+          args,
+          cwd: options.cwd,
+          cols: options.cols,
+          rows: options.rows,
+          ...(childEnv ? { env: childEnv } : {}),
+        },
+      });
       return {
         pid: child.pid, process: program,
         onData: listener => listen("data", listener),
@@ -65,19 +114,17 @@ function createWindowsPty(executable) {
         onResize: listener => listen("resized", listener),
         write(data) {
           if (closed || terminating || result) return false;
-          send({ method: "write", params: { data } });
-          return true;
+          return send({ method: "write", params: { data } });
         },
         resize(cols, rows) {
           if (closed || terminating || result) return false;
-          send({ method: "resize", params: { cols, rows } });
-          return true;
+          return send({ method: "resize", params: { cols, rows } });
         },
         kill() {
           if (closed || terminating || result) return;
           terminating = true;
           send({ method: "terminate" });
-          child.stdin.end();
+          try { if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end(); } catch {}
         },
         forceKill() { if (!closed) child.kill(); },
       };

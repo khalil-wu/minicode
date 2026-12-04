@@ -261,3 +261,32 @@ test("a remote window's authenticated setup invocation cannot initialize the loc
   assert.equal(result.error, "请在远端 Windows 主机上初始化沙箱。");
   assert.equal(localSetupCalls, 0);
 });
+
+test("NAT-09: setupWindowsSandbox rejects embedded quotes/control chars in paths and localizes errors for English locale", async () => {
+  let spawned = false;
+  const badQuote = await setupWindowsSandbox({
+    ...configuration,
+    locale: "en-US",
+    fetchStatus: async () => ({
+      ok: true,
+      json: async () => ({
+        sandbox_executable: 'C:\\bad"quote\\codex.exe',
+        sandbox_home: "D:\\home",
+      }),
+    }),
+    execFileProcess: () => { spawned = true; },
+  });
+  assert.equal(badQuote.ok, false);
+  assert.match(badQuote.error, /disallowed quotes or control characters/i);
+  assert.equal(spawned, false);
+
+  const nonWinEn = await setupWindowsSandbox({
+    ...configuration,
+    platform: "darwin",
+    locale: "en-US",
+    execFileProcess: () => { spawned = true; },
+  });
+  assert.equal(nonWinEn.ok, false);
+  assert.match(nonWinEn.error, /only available on Windows desktop/i);
+  assert.equal(spawned, false);
+});

@@ -140,6 +140,61 @@ const RAW_MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_inbox_unread ON inbox_items(read, updated_at DESC);
     `,
   },
+  {
+    id: "20261205_003_fts5_chat_search",
+    version: 3,
+    predecessorId: "20261204_002_sync_turns_automations_inbox",
+    sql: `
+      CREATE VIRTUAL TABLE IF NOT EXISTS local_thread_catalog_fts USING fts5(
+        host_id UNINDEXED,
+        thread_id,
+        title,
+        preview,
+        branch,
+        workspace_root,
+        tokenize = 'unicode61 remove_diacritics 2'
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS thread_turn_summaries_fts USING fts5(
+        host_id UNINDEXED,
+        thread_id UNINDEXED,
+        turn_id UNINDEXED,
+        summary_text,
+        tokenize = 'unicode61 remove_diacritics 2'
+      );
+      DELETE FROM local_thread_catalog_fts;
+      INSERT INTO local_thread_catalog_fts(host_id, thread_id, title, preview, branch, workspace_root)
+      SELECT host_id, thread_id, title, preview, branch, workspace_root FROM local_thread_catalog;
+      DELETE FROM thread_turn_summaries_fts;
+      INSERT INTO thread_turn_summaries_fts(host_id, thread_id, turn_id, summary_text)
+      SELECT host_id, thread_id, turn_id, summary_text FROM thread_turn_summaries;
+
+      CREATE TRIGGER IF NOT EXISTS trg_catalog_fts_ai AFTER INSERT ON local_thread_catalog BEGIN
+        INSERT INTO local_thread_catalog_fts(host_id, thread_id, title, preview, branch, workspace_root)
+        VALUES (new.host_id, new.thread_id, new.title, new.preview, new.branch, new.workspace_root);
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_catalog_fts_ad AFTER DELETE ON local_thread_catalog BEGIN
+        DELETE FROM local_thread_catalog_fts WHERE host_id = old.host_id AND thread_id = old.thread_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_catalog_fts_au AFTER UPDATE ON local_thread_catalog BEGIN
+        DELETE FROM local_thread_catalog_fts WHERE host_id = old.host_id AND thread_id = old.thread_id;
+        INSERT INTO local_thread_catalog_fts(host_id, thread_id, title, preview, branch, workspace_root)
+        VALUES (new.host_id, new.thread_id, new.title, new.preview, new.branch, new.workspace_root);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_summary_fts_ai AFTER INSERT ON thread_turn_summaries BEGIN
+        INSERT INTO thread_turn_summaries_fts(host_id, thread_id, turn_id, summary_text)
+        VALUES (new.host_id, new.thread_id, new.turn_id, new.summary_text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_summary_fts_ad AFTER DELETE ON thread_turn_summaries BEGIN
+        DELETE FROM thread_turn_summaries_fts WHERE host_id = old.host_id AND thread_id = old.thread_id AND turn_id = old.turn_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_summary_fts_au AFTER UPDATE ON thread_turn_summaries BEGIN
+        DELETE FROM thread_turn_summaries_fts WHERE host_id = old.host_id AND thread_id = old.thread_id AND turn_id = old.turn_id;
+        INSERT INTO thread_turn_summaries_fts(host_id, thread_id, turn_id, summary_text)
+        VALUES (new.host_id, new.thread_id, new.turn_id, new.summary_text);
+      END;
+    `,
+  },
 ];
 
 const SCHEMA_MIGRATIONS = RAW_MIGRATIONS.map((migration) => ({

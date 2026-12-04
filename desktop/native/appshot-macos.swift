@@ -344,12 +344,13 @@ struct AppshotMain {
         emit(["type": "ready", "supported": true])
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine() {
+                if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                 do {
                     let request = try JSONDecoder().decode(NativeRequest.self, from: Data(line.utf8))
                     DispatchQueue.main.async { runtime.handle(request) }
                 } catch {
                     FileHandle.standardError.write(Data("Appshot request decoding failed: \(error)\n".utf8))
-                    exit(EXIT_FAILURE)
+                    emit(["type": "response", "id": NSNull(), "error": "Appshot request decoding failed: \(error)"])
                 }
             }
             DispatchQueue.main.async { NSApplication.shared.terminate(nil) }

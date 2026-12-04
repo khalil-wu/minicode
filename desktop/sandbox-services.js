@@ -44,10 +44,14 @@ const VISUALIZATION_OFFLINE_PARENT_CSP = ["default-src 'none'", "base-uri 'none'
   "font-src blob: data:", "media-src blob: data:",
   "frame-src about: blob:", "connect-src blob: data:", "worker-src blob:"].join("; ");
 
-function registerSandboxSchemes(protocol) {
-  protocol.registerSchemesAsPrivileged([MCP_APP_SCHEME, VISUALIZATION_SCHEME].map(scheme => ({
-    scheme, privileges: { standard: true, secure: true, supportFetchAPI: true },
-  })));
+const SANDBOX_PRIVILEGED_SCHEMES = Object.freeze([MCP_APP_SCHEME, VISUALIZATION_SCHEME].map(scheme => ({
+  scheme,
+  privileges: { standard: true, secure: true, supportFetchAPI: true },
+})));
+
+function registerSandboxSchemes(protocol, extraSchemes = []) {
+  const extras = Array.isArray(extraSchemes) ? extraSchemes.filter(Boolean) : [];
+  protocol.registerSchemesAsPrivileged([...SANDBOX_PRIVILEGED_SCHEMES, ...extras]);
 }
 
 const originOf = url => `${url.protocol}//${url.host}`;
@@ -1165,6 +1169,6 @@ function createSandboxServices({
   };
 }
 
-module.exports = { createSandboxServices, registerSandboxSchemes, MCP_APP_SCHEME, MCP_APP_PARTITION,
+module.exports = { createSandboxServices, registerSandboxSchemes, SANDBOX_PRIVILEGED_SCHEMES, MCP_APP_SCHEME, MCP_APP_PARTITION,
   MCP_APP_CONNECTOR_PARTITION_PREFIX, VISUALIZATION_SCHEME, VISUALIZATION_GUEST_CHANNEL,
   VISUALIZATION_HOST_CHANNEL, REQUIRED_PORTS, visualizationScopeHash };

@@ -1,9 +1,13 @@
 param(
-  [string]$PythonVersion = "3.11.9"
+  [string]$PythonVersion = "3.11.9",
+  [string]$ArchiveSha256 = ""
 )
 
 $ErrorActionPreference = "Stop"
 $runtimeLayoutVersion = "2"
+$knownPythonArchiveSha256 = @{
+  "3.11.9" = "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"
+}
 $desktopRoot = Split-Path -Parent $PSScriptRoot
 $runtimeRoot = Join-Path $desktopRoot "python-runtime"
 $requirements = Join-Path $desktopRoot "requirements-sidecar.lock"
@@ -92,8 +96,31 @@ New-Item -ItemType Directory -Force -Path $downloadRoot | Out-Null
 $archive = Join-Path $downloadRoot "python-$PythonVersion-embed-amd64.zip"
 $url = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
 
+$expectedArchiveSha256 = if ($ArchiveSha256) {
+  $ArchiveSha256.Trim().ToLowerInvariant()
+} elseif ($env:MINICODE_PYTHON_ARCHIVE_SHA256) {
+  $env:MINICODE_PYTHON_ARCHIVE_SHA256.Trim().ToLowerInvariant()
+} elseif ($knownPythonArchiveSha256.ContainsKey($PythonVersion)) {
+  $knownPythonArchiveSha256[$PythonVersion]
+} else {
+  ""
+}
+if ($expectedArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
+  throw "Refusing to install Python $PythonVersion without a pinned 64-hex SHA-256 checksum (pass -ArchiveSha256 or set MINICODE_PYTHON_ARCHIVE_SHA256)."
+}
+
+if (Test-Path -LiteralPath $archive) {
+  if ((Get-FileSha256 $archive) -ne $expectedArchiveSha256) {
+    Remove-Item -LiteralPath $archive -Force
+  }
+}
 if (-not (Test-Path -LiteralPath $archive)) {
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+}
+$actualArchiveSha256 = Get-FileSha256 $archive
+if ($actualArchiveSha256 -ne $expectedArchiveSha256) {
+  Remove-Item -LiteralPath $archive -Force
+  throw "Official Python $PythonVersion embeddable archive failed SHA-256 verification (expected $expectedArchiveSha256, actual $actualArchiveSha256)"
 }
 if (Test-Path -LiteralPath $runtimeRoot) {
   $target = Assert-WithinRuntime $runtimeRoot -AllowRoot
@@ -117,10 +144,18 @@ Set-Content -LiteralPath $pth.FullName -Value $pthContent -Encoding ascii
 $pipVersion = "26.3"
 $pipWheelSha256 = "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13"
 $pipWheel = Join-Path $downloadRoot "pip-$pipVersion-py3-none-any.whl"
+if (Test-Path -LiteralPath $pipWheel) {
+  if ((Get-FileSha256 $pipWheel) -ne $pipWheelSha256) {
+    Remove-Item -LiteralPath $pipWheel -Force
+  }
+}
 if (-not (Test-Path -LiteralPath $pipWheel)) {
   Invoke-WebRequest -UseBasicParsing -Uri "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-$pipVersion-py3-none-any.whl" -OutFile $pipWheel
 }
-if ((Get-FileSha256 $pipWheel) -ne $pipWheelSha256) { throw "Pinned pip wheel failed SHA-256 verification" }
+if ((Get-FileSha256 $pipWheel) -ne $pipWheelSha256) {
+  Remove-Item -LiteralPath $pipWheel -Force
+  throw "Pinned pip wheel failed SHA-256 verification"
+}
 & (Join-Path $runtimeRoot "python.exe") -c "import sys, runpy; sys.path.insert(0, sys.argv[1]); sys.argv = ['pip-bootstrap', 'install', '--disable-pip-version-check', '--no-warn-script-location', sys.argv[1]]; runpy.run_module('pip', run_name='__main__', alter_sys=True)" $pipWheel
 if ($LASTEXITCODE -ne 0) { throw "Failed to bootstrap pip into the embedded runtime." }
 & (Join-Path $runtimeRoot "python.exe") -m pip install --disable-pip-version-check --no-warn-script-location -r $requirements

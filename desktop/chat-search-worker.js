@@ -12,7 +12,9 @@ const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
 const { stripMarkdownSnippet } = require("./thread-catalog-store");
 
-const MAX_CATALOG_SCAN_ROWS = 5_000;
+const DEFAULT_CATALOG_SCAN_ROWS = 5_000;
+const MAX_CONFIGURABLE_SCAN_ROWS = 50_000;
+const MAX_PAGE_LIMIT = 500;
 const CHUNK_YIELD_ROWS = 200;
 const MAX_COMPLETED_TRACKED = 512;
 const MAX_CANCELLED_TRACKED = 256;
@@ -43,7 +45,39 @@ function yieldImmediate() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens }) {
+function hasFtsTables(db) {
+  try {
+    const found = db.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('local_thread_catalog_fts', 'thread_turn_summaries_fts')",
+    ).get();
+    return Number(found?.n || 0) === 2;
+  } catch {
+    return false;
+  }
+}
+
+function buildFtsPrefixExpression(token) {
+  const cleaned = String(token || "").replace(/"/g, "").trim();
+  if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) return null;
+  // Prefix match inside quotes avoids FTS5 operator syntax errors on hyphens/dots/colons.
+  return `"${cleaned}"*`;
+}
+
+function buildCandidateQueryPlan(db, { hostIds, includeArchived, tokens, maxScanRows = DEFAULT_CATALOG_SCAN_ROWS }) {
+  const scanLimit = Math.max(100, Math.min(Math.floor(Number(maxScanRows) || DEFAULT_CATALOG_SCAN_ROWS), MAX_CONFIGURABLE_SCAN_ROWS));
+  const useFts = tokens.length > 0 && hasFtsTables(db);
+  const ftsTokenExprs = [];
+  const likeOnlyTokens = [];
+  if (useFts) {
+    for (const tok of tokens) {
+      const expr = buildFtsPrefixExpression(tok);
+      if (expr) ftsTokenExprs.push(expr);
+      else likeOnlyTokens.push(tok);
+    }
+  } else {
+    likeOnlyTokens.push(...tokens);
+  }
+
   const where = [];
   const params = [];
   if (!includeArchived) where.push("c.archived = 0");
@@ -52,27 +86,55 @@ function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, token
     params.push(...hostIds.map(String));
   }
 
-  // W10DW4-05: For every query token, match either a catalog field OR a host-scoped
-  // correlated EXISTS against thread_turn_summaries on composite (host_id, thread_id).
-  // Eliminates both cross-host thread_id collision and the old 500-row IN(...) truncation.
-  if (tokens.length > 0) {
-    for (const tok of tokens) {
-      const pat = `%${escapeLikeToken(tok)}%`;
-      where.push(
-        `(`
-        + `LOWER(COALESCE(c.title, '')) LIKE ? ESCAPE '\\' `
-        + `OR LOWER(COALESCE(c.preview, '')) LIKE ? ESCAPE '\\' `
-        + `OR LOWER(COALESCE(c.branch, '')) LIKE ? ESCAPE '\\' `
-        + `OR LOWER(COALESCE(c.workspace_root, '')) LIKE ? ESCAPE '\\' `
-        + `OR LOWER(COALESCE(c.thread_id, '')) LIKE ? ESCAPE '\\' `
-        + `OR EXISTS (SELECT 1 FROM thread_turn_summaries s WHERE s.host_id = c.host_id AND s.thread_id = c.thread_id AND LOWER(s.summary_text) LIKE ? ESCAPE '\\')`
-        + `)`,
-      );
-      params.push(pat, pat, pat, pat, pat, pat);
-    }
+  // Only pure punctuation/non-indexable tokens (or legacy DBs without FTS5) use LIKE filters.
+  for (const tok of likeOnlyTokens) {
+    const pat = `%${escapeLikeToken(tok)}%`;
+    where.push(
+      `(`
+      + `LOWER(COALESCE(c.title, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.preview, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.branch, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.workspace_root, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.thread_id, '')) LIKE ? ESCAPE '\\' `
+      + `OR EXISTS (SELECT 1 FROM thread_turn_summaries s WHERE s.host_id = c.host_id AND s.thread_id = c.thread_id AND LOWER(s.summary_text) LIKE ? ESCAPE '\\')`
+      + `)`,
+    );
+    params.push(pat, pat, pat, pat, pat, pat);
   }
 
-  const rows = db.prepare(`
+  if (ftsTokenExprs.length > 0) {
+    // W10DW6-05: Narrow candidate (host_id, thread_id) exclusively via FTS5 inverted index
+    // (UNION across catalog & summaries per token, INTERSECT across tokens), then PK-join
+    // local_thread_catalog without OR'ing 6 full-table LIKE scans that would defeat the index.
+    const ftsParams = [];
+    const perTokenBranches = ftsTokenExprs.map((expr) => {
+      ftsParams.push(expr, expr);
+      return (
+        `SELECT host_id, thread_id FROM (`
+        + `SELECT host_id, thread_id FROM local_thread_catalog_fts WHERE local_thread_catalog_fts MATCH ? `
+        + `UNION `
+        + `SELECT host_id, thread_id FROM thread_turn_summaries_fts WHERE thread_turn_summaries_fts MATCH ?`
+        + `)`
+      );
+    });
+    const sql = `
+      WITH fts_matched(host_id, thread_id) AS (
+        ${perTokenBranches.join("\n        INTERSECT\n        ")}
+      )
+      SELECT c.host_id, c.thread_id, c.title, c.preview, c.workspace_root, c.project_id, c.branch,
+             c.updated_at, c.created_at, c.archived, c.pinned, c.unread,
+             h.host_kind, h.display_name AS host_name
+      FROM fts_matched m
+      INNER JOIN local_thread_catalog c ON c.host_id = m.host_id AND c.thread_id = m.thread_id
+      LEFT JOIN local_thread_catalog_hosts h ON h.host_id = c.host_id
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY c.updated_at DESC
+      LIMIT ${scanLimit}
+    `;
+    return { sql, params: [...ftsParams, ...params], usedFts: true };
+  }
+
+  const sql = `
     SELECT c.host_id, c.thread_id, c.title, c.preview, c.workspace_root, c.project_id, c.branch,
            c.updated_at, c.created_at, c.archived, c.pinned, c.unread,
            h.host_kind, h.display_name AS host_name
@@ -80,8 +142,14 @@ function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, token
     LEFT JOIN local_thread_catalog_hosts h ON h.host_id = c.host_id
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     ORDER BY c.updated_at DESC
-    LIMIT ${MAX_CATALOG_SCAN_ROWS}
-  `).all(...params);
+    LIMIT ${scanLimit}
+  `;
+  return { sql, params, usedFts: false };
+}
+
+function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens, maxScanRows = DEFAULT_CATALOG_SCAN_ROWS }) {
+  const plan = buildCandidateQueryPlan(db, { hostIds, includeArchived, tokens, maxScanRows });
+  const rows = db.prepare(plan.sql).all(...plan.params);
 
   const summariesByKey = new Map();
   if (rows.length > 0 && tokens.length > 0) {
@@ -206,6 +274,7 @@ function runChatSearch({
   includeArchived = false,
   limit = 50,
   offset = 0,
+  maxScanRows = DEFAULT_CATALOG_SCAN_ROWS,
   isCancelled = () => false,
 }) {
   if (!dbPath || !fs.existsSync(dbPath)) {
@@ -213,12 +282,12 @@ function runChatSearch({
   }
   const normalizedQuery = String(query || "").trim().toLowerCase();
   const tokens = tokenizeQuery(query);
-  const bounded = Math.max(1, Math.min(Number(limit) || 50, 200));
+  const bounded = Math.max(1, Math.min(Number(limit) || 50, MAX_PAGE_LIMIT));
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 3000;");
-    const { rows, summariesByKey } = queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens });
+    const { rows, summariesByKey } = queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens, maxScanRows });
     if (isCancelled()) return emptyCancelledResult(query);
     const scored = [];
     for (let i = 0; i < rows.length; i += 1) {
@@ -239,33 +308,46 @@ async function runChatSearchAsync({
   includeArchived = false,
   limit = 50,
   offset = 0,
+  maxScanRows = DEFAULT_CATALOG_SCAN_ROWS,
   isCancelled = () => false,
   chunkSize = CHUNK_YIELD_ROWS,
+  onChunk = null,
 }) {
   if (!dbPath || !fs.existsSync(dbPath)) {
     return { query: String(query || ""), results: [], hasMore: false, nextOffset: null, total: 0, cancelled: false };
   }
   const normalizedQuery = String(query || "").trim().toLowerCase();
   const tokens = tokenizeQuery(query);
-  const bounded = Math.max(1, Math.min(Number(limit) || 50, 200));
+  const bounded = Math.max(1, Math.min(Number(limit) || 50, MAX_PAGE_LIMIT));
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
   const step = Math.max(1, Math.min(Number(chunkSize) || CHUNK_YIELD_ROWS, 1000));
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 3000;");
     if (isCancelled()) return emptyCancelledResult(query);
-    const { rows, summariesByKey } = queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens });
+    const { rows, summariesByKey } = queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens, maxScanRows });
     // Yield once after DB query so in-flight cancel messages posted during SQLite scan can preempt scoring.
     await yieldImmediate();
     if (isCancelled()) return emptyCancelledResult(query);
     const scored = [];
+    let batch = [];
     for (let i = 0; i < rows.length; i += 1) {
       if (i > 0 && i % step === 0) {
+        if (typeof onChunk === "function" && batch.length > 0) {
+          onChunk(batch);
+          batch = [];
+        }
         await yieldImmediate();
         if (isCancelled()) return emptyCancelledResult(query);
       }
       const item = scoreCandidateRow(rows[i], summariesByKey, tokens, normalizedQuery);
-      if (item) scored.push(item);
+      if (item) {
+        scored.push(item);
+        if (typeof onChunk === "function") batch.push(item);
+      }
+    }
+    if (typeof onChunk === "function" && batch.length > 0) {
+      onChunk(batch);
     }
     return finalizeChatSearchResult(query, scored, safeOffset, bounded);
   } finally {
@@ -349,9 +431,17 @@ if (parentPort) {
           return;
         }
         try {
+          const streamChunks = Boolean(payload?.streamChunks);
           const result = await runChatSearchAsync({
             ...payload,
             isCancelled: () => cancelledRequests.has(requestId),
+            onChunk: streamChunks
+              ? (items) => {
+                  if (!cancelledRequests.has(requestId) && Array.isArray(items) && items.length > 0) {
+                    parentPort.postMessage({ type: "chunk", requestId, items });
+                  }
+                }
+              : null,
           });
           parentPort.postMessage({ requestId, ok: true, cancelled: Boolean(result.cancelled), result });
         } catch (error) {
@@ -366,4 +456,4 @@ if (parentPort) {
   }
 }
 
-module.exports = { runChatSearch, runChatSearchAsync, cleanProjectedText, tokenizeQuery };
+module.exports = { runChatSearch, runChatSearchAsync, cleanProjectedText, tokenizeQuery, hasFtsTables, buildFtsPrefixExpression, buildCandidateQueryPlan };

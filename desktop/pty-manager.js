@@ -437,7 +437,7 @@ function normalizeTerminalSize(cols, rows) {
   };
 }
 
-function spawnSession(cwd, conversationId, windowInstanceId) {
+function spawnSession(cwd, conversationId, windowInstanceId, options = null) {
   if (ptyCleanupDone) {
     throw new Error("Terminal manager is shutting down.");
   }
@@ -449,7 +449,12 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
   if (liveSessionCount >= PTY_LIVE_SESSION_MAX) {
     throw new Error(`Terminal session limit reached (${PTY_LIVE_SESSION_MAX}). Close a terminal before opening another.`);
   }
-  const target = desktopPreferences.resolveTerminalShell();
+  const requestedShellProfile = typeof options === "string"
+    ? options.trim()
+    : (options && typeof options === "object"
+      ? String(options.shellProfile || options.shell || "").trim()
+      : "");
+  const target = desktopPreferences.resolveTerminalShell(requestedShellProfile || null);
   const shellStr = target.executable;
   const shellArgs = target.args;
   const resolvedCwd = resolveTerminalCwd(cwd);
@@ -497,6 +502,7 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     window,
     cwd: resolvedCwd,
     shell: shellStr,
+    shellProfile: target.id || null,
     scrollbackChunks: [],
     scrollbackChars: 0,
     pendingChunks: [],
@@ -572,6 +578,7 @@ function spawnSession(cwd, conversationId, windowInstanceId) {
     conversation_id: ownerConversationId,
     pid: ptyProcess.pid,
     shell: shellStr,
+    shell_profile: session.shellProfile,
     cwd: resolvedCwd,
   };
 }
@@ -769,7 +776,8 @@ async function restartSession(sessionId, conversationId, windowInstanceId, optio
   appendDesktopLog(`[desktop] restarting pty ${sessionId} for ${conversationId}`);
   if (!await killSession(sessionId, conversationId, windowInstanceId)) return null;
   try {
-    const replacement = spawnSession(cwd, conversationId, windowInstanceId);
+    const nextShellProfile = options?.shellProfile || options?.shell || session.shellProfile || null;
+    const replacement = spawnSession(cwd, conversationId, windowInstanceId, nextShellProfile ? { shellProfile: nextShellProfile } : null);
     appendDesktopLog(`[desktop] restarted pty ${sessionId} as ${replacement.session_id}`);
     return replacement;
   } catch (error) {

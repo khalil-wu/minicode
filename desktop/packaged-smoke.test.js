@@ -356,11 +356,11 @@ test("packaged Windows app boots renderer, preload, IPC, and managed Python side
 
     const targets = await waitForJson(
       `http://127.0.0.1:${cdpPort}/json/list`,
-      (payload) => Array.isArray(payload) && payload.some((target) => target.type === "page" && target.url.startsWith("file:") && target.webSocketDebuggerUrl),
+      (payload) => Array.isArray(payload) && payload.some((target) => target.type === "page" && (target.url.startsWith("app://-") || target.url.startsWith("file:")) && target.webSocketDebuggerUrl),
       30000,
       "Packaged renderer CDP endpoint",
     );
-    const target = targets.find((candidate) => candidate.type === "page" && candidate.url.startsWith("file:") && candidate.webSocketDebuggerUrl);
+    const target = targets.find((candidate) => candidate.type === "page" && (candidate.url.startsWith("app://-") || candidate.url.startsWith("file:")) && candidate.webSocketDebuggerUrl);
     assert.ok(target);
     cdp = await createCdpClient(target.webSocketDebuggerUrl);
 
@@ -386,7 +386,7 @@ test("packaged Windows app boots renderer, preload, IPC, and managed Python side
       })()
     `);
     assert.ok(["interactive", "complete"].includes(probe.readyState));
-    assert.equal(probe.protocol, "file:");
+    assert.ok(["app:", "file:"].includes(probe.protocol), `unexpected packaged renderer protocol: ${probe.protocol}`);
     assert.equal(probe.hasRuntime, true);
     assert.equal(probe.isDesktop, true);
     assert.equal(probe.nodeIntegrationBlocked, true);

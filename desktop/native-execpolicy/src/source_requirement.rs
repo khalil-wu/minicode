@@ -120,6 +120,7 @@ struct ExecPolicyCommands {
 enum ExecApprovalRequirement {
     Skip { bypass_sandbox: bool, proposed_execpolicy_amendment: Option<ExecPolicyAmendment> },
     NeedsApproval { reason: Option<String>, proposed_execpolicy_amendment: Option<ExecPolicyAmendment> },
+    NeedsHumanApproval { reason: Option<String> },
     Forbidden { reason: String },
 }
 
@@ -132,11 +133,15 @@ pub(crate) fn command_requirement(policy: &Policy, input: CommandRequirementInpu
         let mut parsed = if command_platform == DangerousCommandPlatform::Windows {
             match extract_powershell_command(&input.command) {
                 Some((_, script)) => {
-                    let commands = parse_powershell_script_into_plain_commands(script)
-                        .unwrap_or_else(|| vec![input.command.clone()]);
+                    let commands = parse_powershell_script_into_plain_commands(script);
+                    let command_origin = commands
+                        .as_ref()
+                        .map_or(ExecPolicyCommandOrigin::PowerShell, |commands| {
+                            powershell_command_origin(script, commands)
+                        });
                     ExecPolicyCommands {
-                        command_origin: powershell_command_origin(script, &commands),
-                        commands,
+                        command_origin,
+                        commands: commands.unwrap_or_else(|| vec![input.command.clone()]),
                     }
                 },
                 None => commands_for_exec_policy_for_platform(&input.command, command_platform),
@@ -173,21 +178,58 @@ pub(crate) fn command_requirement(policy: &Policy, input: CommandRequirementInpu
             reason: derive_forbidden_reason(command, &evaluation, dangerous_command_match_for_heuristics(
                 &evaluation, Decision::Forbidden, command_origin, command_platform)),
         },
-        Decision::Prompt => {
-            let prompt_is_rule = evaluation.matched_rules.iter().any(|rule_match|
-                is_policy_match(rule_match) && rule_match.decision() == Decision::Prompt);
-            match prompt_is_rejected_by_policy(approval_policy, prompt_is_rule) {
+        Decision::Prompt | Decision::PromptUser => {
+            let prompt_is_rule = evaluation.matched_rules.iter().any(|rule_match| {
+                is_policy_match(rule_match) && rule_match.decision() == evaluation.decision
+            });
+            let dangerous_command = dangerous_command_match_for_heuristics(
+                &evaluation,
+                Decision::Prompt,
+                command_origin,
+                command_platform,
+            );
+            // Reviewing a dangerous command does not grant additional permissions.
+            // Keep explicit rules, escalation requests, and unavailable Windows
+            // sandbox protection on their existing approval-policy paths.
+            let allow_dangerous_command_prompt = matches!(
+                approval_policy,
+                AskForApproval::Granular(config) if !config.sandbox_approval
+            ) && !prompt_is_rule
+                && dangerous_command.is_some()
+                && !sandbox_permissions.requests_sandbox_override()
+                && !(command_platform == DangerousCommandPlatform::Windows
+                    && windows_sandbox_level == WindowsSandboxLevel::Disabled
+                    && profile_has_managed_filesystem_restrictions(&permission_profile));
+            let rejection = if allow_dangerous_command_prompt {
+                None
+            } else {
+                prompt_is_rejected_by_policy(approval_policy, prompt_is_rule)
+            };
+            match rejection {
                 Some(reason) if prompt_is_rule => ExecApprovalRequirement::Forbidden { reason: reason.to_string() },
                 Some(reason) => ExecApprovalRequirement::Forbidden {
-                    reason: derive_rejected_prompt_reason(reason, dangerous_command_match_for_heuristics(
-                        &evaluation, Decision::Prompt, command_origin, command_platform)),
+                    reason: derive_rejected_prompt_reason(reason, dangerous_command),
                 },
+                None if evaluation.decision == Decision::PromptUser => {
+                    ExecApprovalRequirement::NeedsHumanApproval {
+                        reason: derive_prompt_reason(command, &evaluation),
+                    }
+                }
                 None => ExecApprovalRequirement::NeedsApproval {
                     reason: derive_prompt_reason(command, &evaluation),
-                    proposed_execpolicy_amendment: requested_amendment.or_else(|| {
-                        if auto_amendment_allowed { try_derive_execpolicy_amendment_for_prompt_rules(&evaluation.matched_rules) }
-                        else { None }
-                    }),
+                    // A reusable allow rule can bypass the sandbox on later calls.
+                    // This approval only authorizes execution with current permissions.
+                    proposed_execpolicy_amendment: if allow_dangerous_command_prompt {
+                        None
+                    } else {
+                        requested_amendment.or_else(|| {
+                            if auto_amendment_allowed {
+                                try_derive_execpolicy_amendment_for_prompt_rules(&evaluation.matched_rules)
+                            } else {
+                                None
+                            }
+                        })
+                    },
                 },
             }
         },
@@ -422,10 +464,12 @@ fn derive_prompt_reason(command_args: &[String], evaluation: &Evaluation) -> Opt
         .filter_map(|rule_match| match rule_match {
             RuleMatch::PrefixRuleMatch {
                 matched_prefix,
-                decision: Decision::Prompt,
+                decision,
                 justification,
                 ..
-            } => Some((matched_prefix.len(), justification.as_deref())),
+            } if *decision == evaluation.decision => {
+                Some((matched_prefix.len(), justification.as_deref()))
+            }
             _ => None,
         })
         .max_by_key(|(matched_prefix_len, _)| *matched_prefix_len);

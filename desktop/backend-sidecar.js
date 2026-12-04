@@ -96,6 +96,26 @@ function scheduleBackendRestart(reason) {
 // Start / Stop
 // ---------------------------------------------------------------------------
 
+const APP_PROTOCOL_ORIGIN = "app://-";
+
+function mergeCorsOrigins(existingRaw = "", extraOrigins = [APP_PROTOCOL_ORIGIN]) {
+  const seen = new Set();
+  const ordered = [];
+  const pushOrigin = (raw) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    ordered.push(trimmed);
+  };
+  for (const part of String(existingRaw || "").split(",")) {
+    pushOrigin(part);
+  }
+  for (const extra of Array.isArray(extraOrigins) ? extraOrigins : []) {
+    pushOrigin(extra);
+  }
+  return ordered.join(",");
+}
+
 function startBackendSidecar() {
   const { manageBackend = true } = config;
   if (!manageBackend || backendStopRequested) return null;
@@ -137,6 +157,7 @@ function startBackendSidecar() {
       MINICODE_API_BASE_URL: resolvedApiBaseUrl,
       MINICODE_WS_BASE_URL: resolvedWsBaseUrl,
       MINICODE_FRONTEND_URL: resolvedFrontendUrl,
+      MINICODE_CORS_ORIGINS: mergeCorsOrigins(process.env.MINICODE_CORS_ORIGINS, [APP_PROTOCOL_ORIGIN]),
       MINICODE_RUNTIME_TOKEN: runtimeToken,
       MINICODE_DESKTOP_OWNED: "1",
       MINICODE_STATE_ROOT: stateRoot,
@@ -562,6 +583,7 @@ function resetStopRequested() {
 module.exports = {
   init,
   startBackendSidecar,
+  mergeCorsOrigins,
   retireBackendSidecar,
   stopBackendSidecar,
   terminateProcessTree,

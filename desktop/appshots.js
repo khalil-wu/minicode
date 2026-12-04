@@ -19,7 +19,7 @@ function appshotDestination(route, destination, lastFocusedAt, now = Date.now())
 
 function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWindow,
   readRequirements, handleQuickChatAppshotShortcut = null, getQuickChatEnabled = () => false, getPreferences, onError, logger, platform = process.platform,
-  spawnNative = spawn, helperPath, restartDelayMs = 1_000, maxRestartAttempts = 5 }) {
+  spawnNative = spawn, helperPath, windowsCaptureBridge = null, restartDelayMs = 1_000, maxRestartAttempts = 5 }) {
   let worker = null;
   let workerReady = null;
   let disposed = false;
@@ -239,6 +239,18 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
           saved = { ...saved, ...loaded };
         }
         publish({});
+        if (platform === "win32" && windowsCaptureBridge) {
+          initializedOnce = true;
+          const status = typeof windowsCaptureBridge.initialize === "function"
+            ? await windowsCaptureBridge.initialize({ configuredHotkey: saved.configuredHotkey })
+            : { supported: true, isActive: Boolean(saved.configuredHotkey) };
+          publish({
+            supported: status?.supported !== false,
+            isActive: Boolean(saved.configuredHotkey && status?.isActive !== false),
+            error: status?.error || "",
+          });
+          return snapshot;
+        }
         if (platform !== "darwin") return snapshot;
         initializedOnce = true;
         if (!worker) await startWorker();
@@ -253,6 +265,11 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
     async setHotkey(hotkey) {
       if (hotkey !== null && !HOTKEYS.includes(hotkey)) throw new Error("Unsupported Appshot shortcut.");
       const previous = saved.configuredHotkey;
+      if (platform === "win32" && windowsCaptureBridge) {
+        persist({ ...saved, configuredHotkey: hotkey });
+        publish({ supported: true, isActive: Boolean(hotkey), error: "" });
+        return snapshot;
+      }
       try {
         if (!worker && platform === "darwin" && !disposed) await recoverWorker();
         const native = await request("configure", { hotkey });
@@ -284,6 +301,9 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       if (lastActiveSenderId === senderId) lastActiveSenderId = null;
     },
     async frontmostWindow() {
+      if (platform === "win32" && windowsCaptureBridge && typeof windowsCaptureBridge.frontmostWindow === "function") {
+        return windowsCaptureBridge.frontmostWindow();
+      }
       if (!worker && platform === "darwin" && !disposed) await recoverWorker();
       return request("frontmostWindow");
     },
@@ -296,6 +316,16 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
         const requirements = await readRequirements(window, workspaceRoot, controller.signal);
         controller.signal.throwIfAborted();
         if (requirements.allow_appshots === false) throw new Error("Appshots are disabled by administrator requirements.");
+        if (platform === "win32" && windowsCaptureBridge && typeof windowsCaptureBridge.capture === "function") {
+          capture.started = true;
+          return await windowsCaptureBridge.capture({
+            id,
+            target,
+            signal: controller.signal,
+            soundEnabled: getPreferences().appshotSoundEnabled,
+            emit: event => capture.send(event),
+          });
+        }
         if (!worker && platform === "darwin" && !disposed) await recoverWorker();
         capture.started = true;
         return await request("capture", { target, soundEnabled: getPreferences().appshotSoundEnabled }, id);
@@ -307,6 +337,10 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       if (capture?.senderId !== senderId) return;
       capture.controller.abort();
       if (!capture.started) return;
+      if (platform === "win32" && windowsCaptureBridge?.cancelCapture) {
+        await windowsCaptureBridge.cancelCapture(id);
+        return;
+      }
       const child = worker;
       if (!child || child.killed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) return;
       await writeToChild(child, { id, method: "cancelCapture" });
@@ -316,6 +350,11 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       clearRestartTimer();
       routes.clear(); lastActiveAt.clear(); lastActiveSenderId = null;
       for (const capture of captures.values()) capture.controller.abort();
+      if (platform === "win32" && windowsCaptureBridge?.dispose) {
+        await windowsCaptureBridge.dispose();
+        captures.clear();
+        return;
+      }
       if (!worker) return;
       const child = worker;
       await request("dispose");
@@ -741,8 +780,102 @@ function createRegionScreenshotController({
   };
 }
 
+function createWindowsAppshotBridge({
+  desktopCapturer,
+  excludeTitles = ["MiniCode"],
+} = {}) {
+  if (!desktopCapturer || typeof desktopCapturer.getSources !== "function") {
+    return null;
+  }
+  const excluded = new Set(excludeTitles.map(t => String(t || "").toLowerCase()));
+  const selectSource = async (target = null) => {
+    const sources = await desktopCapturer.getSources({
+      types: ["window"],
+      thumbnailSize: { width: 1920, height: 1080 },
+      fetchWindowIcons: true,
+    });
+    if (!Array.isArray(sources) || sources.length === 0) return null;
+    if (target?.windowId) {
+      const byId = sources.find(s => s.id === target.windowId);
+      if (byId) return byId;
+    }
+    if (target?.windowTitle) {
+      const byTitle = sources.find(s => s.name === target.windowTitle);
+      if (byTitle) return byTitle;
+    }
+    return sources.find(s => {
+      const name = String(s.name || "").trim();
+      return name && !excluded.has(name.toLowerCase());
+    }) || sources[0];
+  };
+  return {
+    capabilities: ["windows_appshots_v1"],
+    async initialize({ configuredHotkey = null } = {}) {
+      return { supported: true, isActive: Boolean(configuredHotkey), error: "" };
+    },
+    async frontmostWindow() {
+      const source = await selectSource(null);
+      if (!source) return null;
+      const numericId = Number(String(source.id || "").split(":")[1]) || 0;
+      return {
+        processId: 0,
+        windowNumber: numericId,
+        windowId: source.id,
+        appName: source.name || "Window",
+        bundleIdentifier: source.id || "windows.window",
+        windowTitle: source.name || null,
+      };
+    },
+    async capture({ id, target = null, signal = null, emit = () => {} } = {}) {
+      if (signal?.aborted) {
+        const err = new Error("Appshot capture was cancelled.");
+        err.name = "AbortError";
+        throw err;
+      }
+      const source = await selectSource(target);
+      if (signal?.aborted) {
+        const err = new Error("Appshot capture was cancelled.");
+        err.name = "AbortError";
+        throw err;
+      }
+      if (!source) {
+        throw new Error("There is no capturable application window available on Windows.");
+      }
+      const numericId = Number(String(source.id || "").split(":")[1]) || 0;
+      const context = {
+        processId: target?.processId || 0,
+        windowNumber: target?.windowNumber || numericId,
+        windowId: source.id,
+        appName: target?.appName || source.name || "Window",
+        bundleIdentifier: target?.bundleIdentifier || source.id || "windows.window",
+        windowTitle: source.name || target?.windowTitle || null,
+        permissionGrantState: "screen_recording_granted",
+        axTree: null,
+        accessibilityUnavailable: true,
+      };
+      emit({ type: "captureEvent", id, phase: "metadata", context: { ...context } });
+      emit({ type: "captureEvent", id, phase: "accessibility", context: { ...context } });
+      const pngBuffer = source.thumbnail?.toPNG?.();
+      if (!pngBuffer || pngBuffer.length === 0) {
+        throw new Error("Windows could not encode the captured window image.");
+      }
+      context.imageName = `${context.appName}-${id}.png`;
+      context.imageDataUrl = `data:image/png;base64,${pngBuffer.toString("base64")}`;
+      const iconPng = source.appIcon?.toPNG?.();
+      if (iconPng && iconPng.length > 0) {
+        context.appIconDataUrl = `data:image/png;base64,${iconPng.toString("base64")}`;
+      }
+      emit({ type: "captureEvent", id, phase: "screenshot", context: { ...context } });
+      return context;
+    },
+    async cancelCapture() {},
+    async dispose() {},
+  };
+}
+
 module.exports = {
   createAppshots,
+  createWindowsAppshotBridge,
   appshotDestination,
   DEFAULT_REGION_SCREENSHOT_HOTKEYS,
   validateRegionScreenshotHotkey,
