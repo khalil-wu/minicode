@@ -606,10 +606,18 @@ function publishWindowState(win) {
 
 function focusSourceWindow(win) {
   const record = win ? getWindowRecord(win) : null;
-  const sourceId = record?.sourceWindowInstanceId;
+  if (!record || (!record.detached && !record.sourceWindowInstanceId)) return null;
+  const expectedRemoteHostId = record.remoteHostId ?? null;
+  const matchesHost = (candidate) => Boolean(
+    candidate
+    && candidate !== win
+    && !candidate.isDestroyed?.()
+    && (getWindowRecord(candidate)?.remoteHostId ?? null) === expectedRemoteHostId,
+  );
+  const sourceId = record.sourceWindowInstanceId;
   let sourceWin = sourceId ? getWindowByInstanceId(sourceId) : null;
-  if (!sourceWin || sourceWin.isDestroyed?.() || sourceWin === win) {
-    sourceWin = getMainWindows().find((candidate) => candidate !== win && !candidate.isDestroyed?.()) || null;
+  if (!matchesHost(sourceWin)) {
+    sourceWin = getMainWindows().find((candidate) => matchesHost(candidate)) || null;
   }
   if (!sourceWin) return null;
   focusMainWindow(sourceWin);

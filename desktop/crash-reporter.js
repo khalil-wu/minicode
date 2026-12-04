@@ -10,17 +10,23 @@ const DEFAULT_CRASH_DUMP_MAX_FILES = 20;
 const DIAGNOSTIC_ARCHIVE_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024;
 const DIAGNOSTIC_ARCHIVE_MAX_ENTRIES = 128;
 const DIAGNOSTIC_LOG_TAIL_MAX_BYTES = 4 * 1024 * 1024;
+const ZIP32_MAX_ENTRIES = 0xffff;
+const ZIP32_MAX_UINT32 = 0xffffffff;
+const ZIP32_MAX_NAME_BYTES = 0xffff;
 const CRASH_DUMP_SUBDIRS = ["", "completed", "pending", "reports", "new"];
 const CRASH_DUMP_EXTENSIONS = new Set([".dmp", ".gz", ".meta", ".txt", ".json"]);
 const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|authorization|api[_-]?key|cookie|credential|private[_-]?key)/i;
 const INLINE_SECRET_PATTERNS = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g,
   /(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
   /(x-minicode-token["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{8,}/gi,
   /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  /((?:aws_secret_access_key|aws_session_token|aws_security_token|x-amz-security-token)["']?\s*[:=]\s*["']?)([^\s"',;}{]{8,})/gi,
   /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
   /((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|password|passwd)["']?\s*[:=]\s*["']?)([^\s"',;}{]{6,})/gi,
 ];
@@ -139,16 +145,76 @@ function readLastCrashReport(crashReporter) {
 
 function redactStringSecrets(text) {
   let out = String(text);
-  out = out.replace(INLINE_SECRET_PATTERNS[0], "$1[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[1], "$1[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[2], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[3], "[REDACTED]");
+  out = out.replace(INLINE_SECRET_PATTERNS[0], "[REDACTED PRIVATE KEY]");
+  out = out.replace(INLINE_SECRET_PATTERNS[1], "[REDACTED PRIVATE KEY]");
+  out = out.replace(INLINE_SECRET_PATTERNS[2], "$1[REDACTED]");
+  out = out.replace(INLINE_SECRET_PATTERNS[3], "$1[REDACTED]");
   out = out.replace(INLINE_SECRET_PATTERNS[4], "[REDACTED]");
   out = out.replace(INLINE_SECRET_PATTERNS[5], "[REDACTED]");
   out = out.replace(INLINE_SECRET_PATTERNS[6], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[7], "$1[REDACTED]$3");
-  out = out.replace(INLINE_SECRET_PATTERNS[8], "$1[REDACTED]");
+  out = out.replace(INLINE_SECRET_PATTERNS[7], "[REDACTED]");
+  out = out.replace(INLINE_SECRET_PATTERNS[8], "[REDACTED]");
+  out = out.replace(INLINE_SECRET_PATTERNS[9], "$1[REDACTED]");
+  out = out.replace(INLINE_SECRET_PATTERNS[10], "$1[REDACTED]$3");
+  out = out.replace(INLINE_SECRET_PATTERNS[11], "$1[REDACTED]");
   return out;
+}
+
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function tryDecodeUtf8TextBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer)) return null;
+  if (buffer.length === 0) return "";
+  if (buffer.includes(0)) return null;
+  let decoded;
+  try {
+    decoded = STRICT_UTF8_DECODER.decode(buffer);
+  } catch {
+    return null;
+  }
+  const sampleLength = Math.min(decoded.length, 8192);
+  let controlCount = 0;
+  for (let i = 0; i < sampleLength; i += 1) {
+    const code = decoded.charCodeAt(i);
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+      controlCount += 1;
+    }
+  }
+  if (sampleLength > 0 && controlCount / sampleLength > 0.05) {
+    return null;
+  }
+  return decoded;
+}
+
+function sanitizeDiagnosticAttachmentData(rawValue) {
+  if (Buffer.isBuffer(rawValue) || ArrayBuffer.isView(rawValue)) {
+    const buf = Buffer.isBuffer(rawValue)
+      ? rawValue
+      : Buffer.from(rawValue.buffer, rawValue.byteOffset, rawValue.byteLength);
+    const decodedText = tryDecodeUtf8TextBuffer(buf);
+    if (decodedText !== null) {
+      return {
+        data: Buffer.from(redactStringSecrets(decodedText), "utf8"),
+        redacted: true,
+        contentType: "text",
+      };
+    }
+    const latin1Probe = buf.toString("latin1");
+    const utf8Probe = buf.toString("utf8");
+    if (redactStringSecrets(latin1Probe) !== latin1Probe || redactStringSecrets(utf8Probe) !== utf8Probe) {
+      throw new Error("Binary diagnostic attachment contains unredactable secret material.");
+    }
+    return {
+      data: buf,
+      redacted: false,
+      contentType: "binary",
+    };
+  }
+  return {
+    data: Buffer.from(redactStringSecrets(String(rawValue ?? "")), "utf8"),
+    redacted: true,
+    contentType: "text",
+  };
 }
 
 const CRC32_TABLE = (() => {
@@ -181,6 +247,23 @@ function sanitizeZipEntryName(rawName) {
   return cleaned || "entry.bin";
 }
 
+function deduplicateZipEntryName(cleanName, usedNames) {
+  if (!usedNames.has(cleanName)) {
+    usedNames.add(cleanName);
+    return cleanName;
+  }
+  const ext = path.posix.extname(cleanName);
+  const stem = ext ? cleanName.slice(0, -ext.length) : cleanName;
+  let suffix = 2;
+  let candidate = `${stem}-${suffix}${ext}`;
+  while (usedNames.has(candidate)) {
+    suffix += 1;
+    candidate = `${stem}-${suffix}${ext}`;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}
+
 function buildBoundedZipBuffer(
   entries,
   {
@@ -189,12 +272,20 @@ function buildBoundedZipBuffer(
   } = {},
 ) {
   if (!Array.isArray(entries)) throw new TypeError("ZIP entries must be an array.");
+  if (entries.length > ZIP32_MAX_ENTRIES) {
+    throw new Error(`Diagnostic archive exceeds ZIP32 maximum entry count (${ZIP32_MAX_ENTRIES}).`);
+  }
   if (entries.length > maxEntries) {
     throw new Error(`Diagnostic archive exceeds maximum entry count (${maxEntries}).`);
+  }
+  const effectiveMaxBytes = Math.min(Number(maxUncompressedBytes), ZIP32_MAX_UINT32 - 1);
+  if (!Number.isFinite(effectiveMaxBytes) || effectiveMaxBytes < 0) {
+    throw new Error("Diagnostic archive uncompressed byte budget must be a valid non-negative integer.");
   }
   const localParts = [];
   const centralParts = [];
   const manifestEntries = [];
+  const usedNames = new Set();
   let offset = 0;
   let totalUncompressed = 0;
   const now = new Date();
@@ -202,18 +293,33 @@ function buildBoundedZipBuffer(
   const dosDate = ((Math.max(0, now.getFullYear() - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
 
   for (const item of entries) {
-    const name = sanitizeZipEntryName(item.name);
+    const name = deduplicateZipEntryName(sanitizeZipEntryName(item.name), usedNames);
     const data = Buffer.isBuffer(item.data) ? item.data : Buffer.from(String(item.data ?? ""), "utf8");
+    if (data.length >= ZIP32_MAX_UINT32) {
+      throw new Error(`Diagnostic archive entry '${name}' exceeds ZIP32 4 GiB limit.`);
+    }
     totalUncompressed += data.length;
     if (totalUncompressed > maxUncompressedBytes) {
       throw new Error(`Diagnostic archive exceeds uncompressed size budget (${maxUncompressedBytes} bytes).`);
     }
+    if (totalUncompressed >= ZIP32_MAX_UINT32) {
+      throw new Error("Diagnostic archive exceeds ZIP32 4 GiB uncompressed limit.");
+    }
     const nameBuf = Buffer.from(name, "utf8");
+    if (nameBuf.length > ZIP32_MAX_NAME_BYTES) {
+      throw new Error(`Diagnostic archive entry name exceeds ZIP32 limit (${ZIP32_MAX_NAME_BYTES} bytes).`);
+    }
     const checksum = crc32(data);
     const deflated = zlib.deflateRawSync(data, { level: 6 });
     const useDeflate = deflated.length < data.length;
     const method = useDeflate ? 8 : 0;
     const payload = useDeflate ? deflated : data;
+    if (payload.length >= ZIP32_MAX_UINT32) {
+      throw new Error(`Diagnostic archive compressed entry '${name}' exceeds ZIP32 4 GiB limit.`);
+    }
+    if (offset >= ZIP32_MAX_UINT32) {
+      throw new Error("Diagnostic archive offset exceeds ZIP32 4 GiB limit.");
+    }
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
@@ -251,15 +357,23 @@ function buildBoundedZipBuffer(
 
     centralParts.push(centralHeader, nameBuf);
     offset += localHeader.length + nameBuf.length + payload.length;
+    if (offset >= ZIP32_MAX_UINT32) {
+      throw new Error("Diagnostic archive offset exceeds ZIP32 4 GiB limit.");
+    }
     manifestEntries.push({
       name,
       uncompressedBytes: data.length,
       compressedBytes: payload.length,
       crc32: checksum.toString(16).padStart(8, "0"),
+      ...(typeof item.redacted === "boolean" ? { redacted: item.redacted } : {}),
+      ...(typeof item.contentType === "string" ? { contentType: item.contentType } : {}),
     });
   }
 
   const centralDirectory = Buffer.concat(centralParts);
+  if (centralDirectory.length >= ZIP32_MAX_UINT32 || offset >= ZIP32_MAX_UINT32) {
+    throw new Error("Diagnostic archive central directory exceeds ZIP32 4 GiB limit.");
+  }
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
   eocd.writeUInt16LE(0, 4);
@@ -296,16 +410,25 @@ function writeFileAtomicNoClobber(targetPath, buffer) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
     }
     if (error && (error.code === "EXDEV" || error.code === "EPERM" || error.code === "ENOSYS")) {
-      // Fallback for filesystems without hardlink support: exclusive create 'wx' still never overwrites.
+      // Fallback for filesystems without hardlink support: exclusive create 'wx' still never overwrites,
+      // and cleans up the partial target file if writing/fsyncing fails mid-way.
       let fallbackFd;
+      let createdFallbackFile = false;
       try {
         fallbackFd = fs.openSync(resolved, "wx", 0o600);
+        createdFallbackFile = true;
         fs.writeFileSync(fallbackFd, buffer);
         fs.fsyncSync(fallbackFd);
-      } finally {
+        fs.closeSync(fallbackFd);
+        fallbackFd = undefined;
+      } catch (fallbackError) {
         if (fallbackFd !== undefined) {
           try { fs.closeSync(fallbackFd); } catch { /* ignore */ }
         }
+        if (createdFallbackFile) {
+          try { fs.unlinkSync(resolved); } catch { /* ignore */ }
+        }
+        throw fallbackError;
       }
     } else {
       throw error;
@@ -446,29 +569,37 @@ function createDiagnosticArchive({
           createdAt: new Date().toISOString(),
           diagnostics: redactedPayload,
         }, null, 2)}\n`, "utf8"),
+        redacted: true,
+        contentType: "text",
       },
       {
         name: "diagnostics/connectivity-diagnostics.txt",
         data: Buffer.from(connectivityText, "utf8"),
+        redacted: true,
+        contentType: "text",
       },
       {
         name: "diagnostics/crashes.json",
         data: Buffer.from(`${JSON.stringify(crashEvidence, null, 2)}\n`, "utf8"),
+        redacted: true,
+        contentType: "text",
       },
     ];
     if (redactedRingLog) {
-      entries.push({ name: "logs/desktop-ring.log", data: Buffer.from(redactedRingLog, "utf8") });
+      entries.push({ name: "logs/desktop-ring.log", data: Buffer.from(redactedRingLog, "utf8"), redacted: true, contentType: "text" });
     }
     if (redactedDesktopFileLog) {
-      entries.push({ name: "logs/desktop-file.log", data: Buffer.from(redactedDesktopFileLog, "utf8") });
+      entries.push({ name: "logs/desktop-file.log", data: Buffer.from(redactedDesktopFileLog, "utf8"), redacted: true, contentType: "text" });
     }
     if (redactedBackendLog) {
-      entries.push({ name: "logs/backend.log", data: Buffer.from(redactedBackendLog, "utf8") });
+      entries.push({ name: "logs/backend.log", data: Buffer.from(redactedBackendLog, "utf8"), redacted: true, contentType: "text" });
     }
     if (backendDiagnostics != null) {
       entries.push({
         name: "diagnostics/backend-diagnostics.json",
         data: Buffer.from(`${JSON.stringify(redactSensitiveFields(backendDiagnostics), null, 2)}\n`, "utf8"),
+        redacted: true,
+        contentType: "text",
       });
     }
     if (Array.isArray(extraAttachments)) {
@@ -476,31 +607,42 @@ function createDiagnosticArchive({
       for (const item of extraAttachments) {
         if (!item || typeof item !== "object") continue;
         const baseName = path.basename(String(item.name || `attachment-${attachmentIndex}.txt`)).replace(/[^A-Za-z0-9._-]/g, "_") || `attachment-${attachmentIndex}.txt`;
-        const rawData = Buffer.isBuffer(item.data)
-          ? item.data
-          : Buffer.from(redactStringSecrets(String(item.data ?? "")), "utf8");
+        const sanitized = sanitizeDiagnosticAttachmentData(item.data);
         const prefix = String(attachmentIndex).padStart(4, "0");
-        entries.push({ name: `attachments/${prefix}/${baseName}`, data: rawData });
+        entries.push({
+          name: `attachments/${prefix}/${baseName}`,
+          data: sanitized.data,
+          redacted: sanitized.redacted,
+          contentType: sanitized.contentType,
+        });
         attachmentIndex += 1;
       }
     }
 
     emitProgress("archiving", 0.75, "Building bounded diagnostic ZIP archive");
+    const allRedacted = entries.every((e) => e.redacted !== false);
     const manifestPreview = {
       reportId: resolvedReportId,
       createdAt: new Date().toISOString(),
       archiveFormat: "zip",
-      redacted: true,
+      redacted: allRedacted,
       limits: {
         maxUncompressedBytes: DIAGNOSTIC_ARCHIVE_MAX_UNCOMPRESSED_BYTES,
         maxEntries: DIAGNOSTIC_ARCHIVE_MAX_ENTRIES,
         logRingMaxBytes: DIAGNOSTIC_LOG_TAIL_MAX_BYTES,
       },
-      entries: entries.map((e) => ({ name: e.name, bytes: e.data.length })),
+      entries: entries.map((e) => ({
+        name: e.name,
+        bytes: e.data.length,
+        redacted: e.redacted !== false,
+        contentType: e.contentType || "text",
+      })),
     };
     entries.push({
       name: "manifest.json",
       data: Buffer.from(`${JSON.stringify(manifestPreview, null, 2)}\n`, "utf8"),
+      redacted: true,
+      contentType: "text",
     });
 
     const zipped = buildBoundedZipBuffer(entries, {

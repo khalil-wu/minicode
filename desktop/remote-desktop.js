@@ -152,8 +152,19 @@ class RemoteDesktop {
     this.reconnectStates.delete(id);
   }
 
+  isReconnectBlocked(id) {
+    if (this.closingAll || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return true;
+    const failure = this.connectionFailures.get(id);
+    if (failure?.updateRequired || failure?.authRequired) return true;
+    if (this.authRequiredStates.get(id)?.status === "login_required") return true;
+    return false;
+  }
+
   scheduleReconnect(id, { immediate = false } = {}) {
-    if (this.closingAll || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return false;
+    if (this.isReconnectBlocked(id)) {
+      this.clearReconnect(id);
+      return false;
+    }
     if (!this.hosts.catalog.some(item => item.id === id)) return false;
     const current = this.hosts.hosts.get(id);
     if (current && !current.closed && (current.status === "connecting" || current.status === "connected")) return false;
@@ -170,10 +181,23 @@ class RemoteDesktop {
     const state = { attempts, timer: null };
     state.timer = setTimeout(() => {
       state.timer = null;
-      if (this.closingAll || this.systemSuspended || this.manualDisconnects.has(id) || this.sshAuthPausedIds.has(id)) return;
+      if (this.systemSuspended || this.isReconnectBlocked(id)) {
+        if (this.isReconnectBlocked(id)) this.clearReconnect(id);
+        return;
+      }
       void this.connectHost(id, { isReconnect: true }).catch((error) => {
         if (isSshAuthenticationError(error)) {
           this.markSshAuthPaused(id, error);
+          this.clearReconnect(id);
+          this.broadcast();
+          return;
+        }
+        if (
+          error?.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED"
+          || error?.code === "ERR_REMOTE_LOGIN_REQUIRED"
+          || isRemoteLoginRequiredError(error)
+        ) {
+          this.markConnectionFailure(id, error);
           this.clearReconnect(id);
           this.broadcast();
           return;
@@ -201,6 +225,10 @@ class RemoteDesktop {
   onNetworkOnline() {
     if (this.closingAll || this.systemSuspended) return;
     for (const [id] of [...this.reconnectStates]) {
+      if (this.isReconnectBlocked(id)) {
+        this.clearReconnect(id);
+        continue;
+      }
       this.scheduleReconnect(id, { immediate: true });
     }
   }

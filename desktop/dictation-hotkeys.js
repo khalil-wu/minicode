@@ -630,23 +630,29 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
         error = ""; resetAutoRecovery(); publish(); return snapshot();
       });
     },
-    async syncFromKeymap(keymap = {}) {
+    async syncFromKeymap(keymap = {}, { replaceAll = true } = {}) {
       if (!keymap || typeof keymap !== "object") return snapshot();
       const hasHold = Object.hasOwn(keymap, "globalDictationHold");
       const hasToggle = Object.hasOwn(keymap, "globalDictationSingleTap");
-      if (!hasHold && !hasToggle) return snapshot();
+      if (!replaceAll && !hasHold && !hasToggle) return snapshot();
       const normalizeEntry = (raw) => {
         if (typeof raw === "string") return raw.trim();
         if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0].trim();
         return "";
       };
-      const patch = {};
-      if (hasHold) patch.holdHotkey = normalizeEntry(keymap.globalDictationHold);
-      if (hasToggle) patch.toggleHotkey = normalizeEntry(keymap.globalDictationSingleTap);
-      if (patch.holdHotkey === configuration.holdHotkey && patch.toggleHotkey === configuration.toggleHotkey) {
+      const nextHold = hasHold
+        ? normalizeEntry(keymap.globalDictationHold)
+        : (replaceAll ? "" : configuration.holdHotkey);
+      const nextToggle = hasToggle
+        ? normalizeEntry(keymap.globalDictationSingleTap)
+        : (replaceAll ? "" : configuration.toggleHotkey);
+      if (["win32", "darwin"].includes(platform) && !configurationLoaded && (fs.existsSync(file()) || nextHold || nextToggle)) {
+        await initialize();
+      }
+      if (nextHold === configuration.holdHotkey && nextToggle === configuration.toggleHotkey) {
         return snapshot();
       }
-      return api.configure(patch);
+      return api.configure({ holdHotkey: nextHold, toggleHotkey: nextToggle });
     },
     async recheck(options = {}) {
       if (platform !== "darwin" || disposed || !configuration.holdHotkey && !configuration.toggleHotkey) return snapshot();

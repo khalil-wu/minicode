@@ -719,3 +719,106 @@ test("DESKTOP-03 & W9FDR-05: detachTarget preserves initialWorkspaceRoot, remote
   assert.equal(transfers[1].toWindowInstanceId, primaryRecord.windowInstanceId);
   assert.equal(browserWin.isDestroyed(), true);
 });
+
+test("W10DW7-02: restoreDetachedTarget and focusSourceWindow reject non-detached callers, isolate remoteHostId, validate browser URLs before transfer, and normalize remote paths", async (t) => {
+  const { manager } = windowFixture(t);
+  const dispatched = [];
+  const transfers = [];
+  const createWindowCalls = [];
+  const primaryLocal = await manager.createMainWindow();
+  const remoteRuntime = { remoteHost: { id: "ssh-prod", platform: "linux" } };
+  const otherRemoteWin = await manager.createNewWindow({ remoteHostId: "ssh-other", runtime: { remoteHost: { id: "ssh-other", platform: "linux" } } });
+  const remoteSource = await manager.createNewWindow({ remoteHostId: "ssh-prod", runtime: remoteRuntime });
+  const remoteDetached = await manager.createNewWindow({
+    detached: true,
+    detachedKind: "file",
+    sourceWindowInstanceId: manager.getWindowRecord(remoteSource).windowInstanceId,
+    remoteHostId: "ssh-prod",
+    runtime: remoteRuntime,
+  });
+  const localDetached = await manager.createNewWindow({
+    detached: true,
+    detachedKind: "browser",
+    sourceWindowInstanceId: manager.getWindowRecord(primaryLocal).windowInstanceId,
+  });
+
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", {
+    electron: {
+      ipcMain: {
+        on: (ch, fn) => handlers.set(ch, fn),
+        handle: (ch, fn) => handlers.set(ch, fn),
+      },
+    },
+  });
+  ipc.init({
+    getWindowForSender: manager.getWindowForSender,
+    getWindowRecord: manager.getWindowRecord,
+    getWindowByInstanceId: manager.getWindowByInstanceId,
+    getMainWindows: manager.getMainWindows,
+    focusMainWindow: manager.focusMainWindow,
+    focusSourceWindow: manager.focusSourceWindow,
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    createNewWindow: async (opts) => {
+      createWindowCalls.push(opts);
+      return manager.createNewWindow(opts);
+    },
+    dispatchDeepLink: (target, win) => dispatched.push({ target, win }),
+    embeddedBrowserManager: {
+      getTransferableViewInfo: ({ id }) => (id === "tab-detached-1"
+        ? { id, conversationId: "conv-1", url: "https://trusted.example/app", liveUrl: "https://trusted.example/app" }
+        : null),
+      transferViewToWindow: (req) => {
+        transfers.push(req);
+        return { id: req.id };
+      },
+    },
+  });
+  ipc.registerIpcHandlers();
+
+  const localPrimarySender = { sender: primaryLocal.webContents, senderFrame: primaryLocal.webContents.mainFrame };
+  const localDetachedSender = { sender: localDetached.webContents, senderFrame: localDetached.webContents.mainFrame };
+  const remoteDetachedSender = { sender: remoteDetached.webContents, senderFrame: remoteDetached.webContents.mainFrame };
+
+  // 1) Non-detached primary window is rejected from restoreDetachedTarget & focusSource returns false
+  await assert.rejects(
+    handlers.get("minicode:window:restoreDetachedTarget")(localPrimarySender, { url: "https://trusted.example/app" }),
+    /detached window/i,
+  );
+  assert.equal(handlers.get("minicode:window:focusSource")(localPrimarySender), false);
+
+  // 2) Malicious URL with credentials or mismatched URL rejects BEFORE calling transferViewToWindow (zero orphan view)
+  await assert.rejects(
+    handlers.get("minicode:window:restoreDetachedTarget")(localDetachedSender, {
+      viewId: "tab-detached-1",
+      url: "https://user:pass@evil.example/steal",
+    }),
+    /valid HTTP\(S\) URL without credentials/i,
+  );
+  await assert.rejects(
+    handlers.get("minicode:window:restoreDetachedTarget")(localDetachedSender, {
+      viewId: "tab-detached-1",
+      url: "https://spoofed.example/other",
+    }),
+    /does not match/i,
+  );
+  assert.equal(transfers.length, 0, "failed URL validation must NEVER transfer view and leak an orphan WebContentsView");
+
+  // 3) Remote detached window isolates remoteHostId when source window closes (never falls back to local or other remote host)
+  remoteSource.close();
+  assert.equal(manager.focusSourceWindow(remoteDetached), null, "focusSourceWindow must not jump to local or different remote host");
+  const restoredRemote = await handlers.get("minicode:window:restoreDetachedTarget")(remoteDetachedSender, {
+    path: "/srv/remote/./project/../index.ts",
+  });
+  assert.equal(restoredRemote.restored, true);
+  assert.notEqual(restoredRemote.targetWindowInstanceId, manager.getWindowRecord(primaryLocal).windowInstanceId);
+  assert.notEqual(restoredRemote.targetWindowInstanceId, manager.getWindowRecord(otherRemoteWin).windowInstanceId);
+  assert.equal(createWindowCalls.length, 1);
+  assert.equal(createWindowCalls[0].remoteHostId, "ssh-prod");
+  assert.equal(createWindowCalls[0].runtime, remoteRuntime);
+  assert.deepEqual({ ...dispatched.at(-1).target }, {
+    kind: "file",
+    path: "/srv/remote/index.ts",
+    isRemote: true,
+  });
+});

@@ -2977,9 +2977,8 @@ function activate(id, conversationId, windowInstanceId) {
   const requestedId = typeof id === "string" ? id.trim() : "";
   if (requestedId) {
     const direct = views.get(viewKey(windowInstanceId, assertViewId(requestedId)));
-    if (direct && direct.awaitingHandoff) {
+    if (direct && direct.awaitingHandoff && isAuthorizedHandoffClaim(direct, { windowInstanceId, conversationId })) {
       clearViewHandoffState(direct);
-      if (conversationId) direct.conversationId = requireConversationId(conversationId);
     }
   }
   const entry = selectEntry(id, conversationId, windowInstanceId);
@@ -3824,39 +3823,84 @@ function clearViewHandoffState(entry) {
     entry.handoffTimer = null;
   }
   entry.awaitingHandoff = false;
+  entry.handoffTargetWindowInstanceId = null;
+  entry.handoffExpectedConversationId = null;
+  entry.handoffExpectedUrl = "";
+}
+
+function getEffectiveViewUrl(entry) {
+  if (!entry) return "";
+  const liveUrl = typeof entry.view?.webContents?.getURL === "function" ? entry.view.webContents.getURL() : "";
+  if (typeof liveUrl === "string" && liveUrl.trim()) return liveUrl.trim();
+  if (typeof entry.handoffExpectedUrl === "string" && entry.handoffExpectedUrl.trim()) return entry.handoffExpectedUrl.trim();
+  return typeof entry.url === "string" ? entry.url.trim() : "";
+}
+
+function isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId = null } = {}) {
+  if (!entry || entry.awaitingHandoff !== true) return false;
+  if (!windowInstanceId || entry.windowInstanceId !== windowInstanceId) return false;
+  if (entry.handoffTargetWindowInstanceId && entry.handoffTargetWindowInstanceId !== windowInstanceId) return false;
+  const expectedOwner = entry.handoffExpectedConversationId || entry.conversationId || null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
+  if (expectedOwner) {
+    return normalizedOwner === expectedOwner;
+  }
+  return Boolean(normalizedOwner);
 }
 
 function claimTransferredView({ id = null, url = "", windowInstanceId, conversationId = null } = {}) {
   if (!windowInstanceId) return null;
   const requestedId = typeof id === "string" && id.trim() ? assertViewId(id) : null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
   const targetUrlNorm = normalizeUrlForHandoffMatch(url);
   const candidates = Array.from(views.values()).filter(
-    (entry) => entry.windowInstanceId === windowInstanceId
-      && entry.awaitingHandoff === true
+    (entry) => isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId: normalizedOwner })
       && !entry.view?.webContents?.isDestroyed?.(),
   );
   if (candidates.length === 0) return null;
 
   let matched = null;
+  let idMatchRejectedByUrl = false;
   if (requestedId) {
-    matched = candidates.find((entry) => entry.id === requestedId || entry.originalViewId === requestedId) || null;
+    const byId = candidates.find((entry) => entry.id === requestedId || entry.originalViewId === requestedId) || null;
+    if (byId) {
+      if (targetUrlNorm) {
+        const effectiveNorm = normalizeUrlForHandoffMatch(getEffectiveViewUrl(byId));
+        if (effectiveNorm === targetUrlNorm) {
+          matched = byId;
+        } else {
+          // URL differs from live transferred view: do NOT bypass confirmNavigationUrl/loadURL.
+          idMatchRejectedByUrl = true;
+        }
+      } else {
+        matched = byId;
+      }
+    }
   }
-  if (!matched && targetUrlNorm) {
-    matched = candidates.find((entry) => {
-      const liveUrl = typeof entry.view?.webContents?.getURL === "function" ? entry.view.webContents.getURL() : "";
-      return normalizeUrlForHandoffMatch(liveUrl || entry.url) === targetUrlNorm
-        || normalizeUrlForHandoffMatch(entry.url) === targetUrlNorm;
-    }) || null;
+  if (!matched && !idMatchRejectedByUrl && targetUrlNorm) {
+    matched = candidates.find((entry) => normalizeUrlForHandoffMatch(getEffectiveViewUrl(entry)) === targetUrlNorm) || null;
   }
   if (!matched) return null;
 
-  clearViewHandoffState(matched);
   if (requestedId && matched.id !== requestedId) {
     const nextKey = viewKey(windowInstanceId, requestedId);
     const conflicting = views.get(nextKey);
     if (conflicting && conflicting !== matched) {
-      closeEntry(conflicting);
+      if (conflicting.conversationId && conflicting.conversationId !== normalizedOwner) {
+        throw new Error("Embedded browser tab id belongs to another conversation.");
+      }
+      // Never silently close an existing tab to rename a URL-matched transferred view.
+      return null;
     }
+    const conflictingPending = pendingNavigations.get(nextKey);
+    if (conflictingPending && conflictingPending.conversationId !== normalizedOwner) {
+      throw new Error("Embedded browser tab id belongs to another conversation.");
+    }
+    clearViewHandoffState(matched);
     const prevKey = matched.key;
     const prevId = matched.id;
     views.delete(prevKey);
@@ -3871,30 +3915,56 @@ function claimTransferredView({ id = null, url = "", windowInstanceId, conversat
     if (activeViewIds.get(windowInstanceId) === prevId) {
       activeViewIds.set(windowInstanceId, requestedId);
     }
+  } else {
+    clearViewHandoffState(matched);
   }
-  if (conversationId) {
-    matched.conversationId = requireConversationId(conversationId);
+  if (normalizedOwner && !matched.conversationId) {
+    matched.conversationId = normalizedOwner;
   }
   activeViewIds.set(windowInstanceId, matched.id);
   syncNativeBrowserTargets();
   return matched;
 }
 
-function findTransferableViewForUrl({ windowInstanceId, url } = {}) {
+function findTransferableViewForUrl({ windowInstanceId, url, conversationId = null } = {}) {
   if (!windowInstanceId || !url) return null;
   const normalized = normalizeUrlForHandoffMatch(url);
   if (!normalized) return null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
   const activeId = activeViewIds.get(windowInstanceId);
   const matching = Array.from(views.values()).filter((entry) => {
     if (entry.windowInstanceId !== windowInstanceId) return false;
     if (entry.view?.webContents?.isDestroyed?.()) return false;
-    const liveUrl = typeof entry.view?.webContents?.getURL === "function" ? entry.view.webContents.getURL() : "";
-    return normalizeUrlForHandoffMatch(liveUrl || entry.url) === normalized
-      || normalizeUrlForHandoffMatch(entry.url) === normalized;
+    if (normalizedOwner && entry.conversationId !== normalizedOwner) return false;
+    const effectiveUrl = getEffectiveViewUrl(entry);
+    return normalizeUrlForHandoffMatch(effectiveUrl) === normalized;
   });
   if (matching.length === 0) return null;
   const activeMatch = matching.find((entry) => entry.id === activeId);
   return activeMatch || (matching.length === 1 ? matching[0] : null);
+}
+
+function getTransferableViewInfo({ id, windowInstanceId, conversationId = null } = {}) {
+  if (!windowInstanceId || typeof id !== "string" || !id.trim()) return null;
+  const requestedId = assertViewId(id);
+  const entry = views.get(viewKey(windowInstanceId, requestedId));
+  if (!entry || entry.view?.webContents?.isDestroyed?.()) return null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
+  if (normalizedOwner && entry.conversationId && entry.conversationId !== normalizedOwner) {
+    throw new Error("Embedded browser tab belongs to another conversation.");
+  }
+  const liveUrl = getEffectiveViewUrl(entry);
+  return {
+    id: entry.id,
+    conversationId: entry.conversationId || null,
+    url: entry.url || "",
+    liveUrl,
+    awaitingHandoff: Boolean(entry.awaitingHandoff),
+  };
 }
 
 async function create(payload = {}, control = {}) {
@@ -3906,8 +3976,14 @@ async function create(payload = {}, control = {}) {
   const mainWindow = requireWindow(windowInstanceId);
   const requestedId = assertViewId(id);
   const key = viewKey(windowInstanceId, requestedId);
+  // W10DW7-01: Enforce cross-conversation ownership BEFORE attempting any transferred-view handoff claim.
+  let entry = views.get(key);
+  const claimedOwner = entry?.conversationId || pendingNavigations.get(key)?.conversationId;
+  if (claimedOwner && claimedOwner !== conversationId) {
+    throw new Error("Embedded browser tab id belongs to another conversation.");
+  }
   // DESKTOP-03 / W9FDR-05: Losslessly claim a transferred WebContentsView awaiting handoff
-  // on this window (by exact viewId OR matching URL when receiver omits viewId) without reloading.
+  // on this window (matching conversation ownership + live URL) without reloading.
   const claimedTransferred = claimTransferredView({
     id: requestedId,
     url,
@@ -3922,11 +3998,6 @@ async function create(payload = {}, control = {}) {
       reusedTransferredView: true,
       ...(claimedTransferred.originalViewId ? { originalViewId: claimedTransferred.originalViewId } : {}),
     };
-  }
-  let entry = views.get(key);
-  const claimedOwner = entry?.conversationId || pendingNavigations.get(key)?.conversationId;
-  if (claimedOwner && claimedOwner !== conversationId) {
-    throw new Error("Embedded browser tab id belongs to another conversation.");
   }
   control = { ...control, window: mainWindow };
   const request = { conversationId, windowInstanceId, control };
@@ -3945,6 +4016,8 @@ async function create(payload = {}, control = {}) {
     if (!entry) {
       entry = createViewEntry({ id: requestedId, conversationId: request.conversationId, windowInstanceId, mainWindow, url: requestedUrl });
       control.onTargetCreated?.(entry);
+    } else if (entry.awaitingHandoff) {
+      clearViewHandoffState(entry);
     }
     if (navigation.privateNetworkApproved) {
       entry.approvedPrivateOrigins.add(normalizeOrigin(requestedUrl));
@@ -4033,9 +4106,8 @@ function setBounds(payload = {}) {
   const existing = views.get(viewKey(payload.window_instance_id, requestedId));
   // Layout messages can already be queued when the native Close command retires a page.
   if (!existing) return false;
-  if (existing.awaitingHandoff) {
+  if (existing.awaitingHandoff && isAuthorizedHandoffClaim(existing, { windowInstanceId: payload.window_instance_id, conversationId: owner })) {
     clearViewHandoffState(existing);
-    existing.conversationId = owner;
   }
   const entry = selectEntry(id, owner, payload.window_instance_id);
   const mainWindow = entry.window;
@@ -6044,6 +6116,7 @@ function transferViewToWindow({
   id,
   fromWindowInstanceId,
   toWindowInstanceId,
+  fromConversationId = null,
   toConversationId = null,
   handoffTtlMs = DEFAULT_VIEW_HANDOFF_TTL_MS,
 } = {}) {
@@ -6054,8 +6127,15 @@ function transferViewToWindow({
   const oldKey = viewKey(fromWindowInstanceId, requestedId);
   const entry = views.get(oldKey);
   if (!entry || entry.view.webContents.isDestroyed()) return null;
+  if (fromConversationId && entry.conversationId && entry.conversationId !== requireConversationId(fromConversationId)) {
+    return null;
+  }
   const targetWindow = requireWindow(toWindowInstanceId);
   const sourceWindow = entry.window;
+  const expectedConversationId = toConversationId
+    ? requireConversationId(toConversationId)
+    : (entry.conversationId ? requireConversationId(entry.conversationId) : null);
+  const liveUrl = getEffectiveViewUrl(entry);
   clearViewHandoffState(entry);
   if (sourceWindow && !sourceWindow.isDestroyed()) {
     try { sourceWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
@@ -6064,26 +6144,38 @@ function transferViewToWindow({
     activeViewIds.delete(fromWindowInstanceId);
   }
   views.delete(oldKey);
-  const nextKey = viewKey(toWindowInstanceId, entry.id);
+  let targetEntryId = entry.id;
+  let nextKey = viewKey(toWindowInstanceId, targetEntryId);
   const existingTarget = views.get(nextKey);
   if (existingTarget && existingTarget !== entry) {
-    closeEntry(existingTarget);
+    if (existingTarget.conversationId && expectedConversationId && existingTarget.conversationId !== expectedConversationId) {
+      // Never destroy another conversation's legitimate view in the target window; allocate a unique handoff id.
+      const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
+      targetEntryId = `${entry.id.slice(0, 100)}_handoff_${suffix}`;
+      nextKey = viewKey(toWindowInstanceId, targetEntryId);
+    } else {
+      closeEntry(existingTarget);
+    }
   }
   const pending = pendingNavigations.get(oldKey);
   if (pending) {
     pendingNavigations.delete(oldKey);
     pending.windowInstanceId = toWindowInstanceId;
-    if (toConversationId) pending.conversationId = requireConversationId(toConversationId);
+    if (expectedConversationId) pending.conversationId = expectedConversationId;
     pendingNavigations.set(nextKey, pending);
   }
+  entry.originalViewId = entry.originalViewId || entry.id;
+  entry.id = targetEntryId;
   entry.windowInstanceId = toWindowInstanceId;
   entry.window = targetWindow;
   entry.key = nextKey;
-  entry.originalViewId = entry.originalViewId || entry.id;
   entry.transferredFromWindowInstanceId = fromWindowInstanceId;
   entry.transferredAt = Date.now();
   entry.awaitingHandoff = true;
-  if (toConversationId) entry.conversationId = requireConversationId(toConversationId);
+  entry.handoffTargetWindowInstanceId = toWindowInstanceId;
+  entry.handoffExpectedConversationId = expectedConversationId;
+  entry.handoffExpectedUrl = liveUrl;
+  if (expectedConversationId) entry.conversationId = expectedConversationId;
   entry.layoutBound = false;
   entry.presented = false;
   views.set(nextKey, entry);
@@ -6180,6 +6272,8 @@ module.exports = {
   transferViewToWindow,
   claimTransferredView,
   findTransferableViewForUrl,
+  getTransferableViewInfo,
+  normalizeUrlForHandoffMatch,
   clearSiteData,
   getBrowsingDataSummary,
   clearBrowsingData,

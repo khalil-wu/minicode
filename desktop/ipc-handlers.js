@@ -16,7 +16,7 @@ const systemSettings = require("./system-settings");
 const systemFonts = require("./system-fonts");
 const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
-const { normalizeRemoteOrLocalFilePath } = require("./deep-link");
+const { normalizeRemoteOrLocalFilePath, parseSafeHttpUrl } = require("./deep-link");
 
 const {
   isHttpUrl,
@@ -805,11 +805,22 @@ function registerIpcHandlers() {
     const state = await (await ctx.getPetManager()).setNotificationMuted(request);
     if (request && typeof request.conversationId === "string" && request.conversationId.trim() && typeof request.muted === "boolean") {
       try {
-        if (request.muted) ctx.desktopPreferences?.muteThread?.(request.conversationId);
-        else ctx.desktopPreferences?.unmuteThread?.(request.conversationId);
+        if (request.muted) {
+          ctx.desktopPreferences?.muteThread?.(request.conversationId);
+          if (typeof hideDesktopNotifications === "function") {
+            try { hideDesktopNotifications({ conversationId: request.conversationId.trim() }, null); } catch { /* ignore */ }
+          }
+        } else {
+          ctx.desktopPreferences?.unmuteThread?.(request.conversationId);
+        }
         const mutedThreadIds = ctx.desktopPreferences?.getMutedThreadIds?.() ?? state.mutedConversationIds ?? [];
-        for (const window of ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || []) {
+        const windows = ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
+        for (const window of windows) {
           window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
+        }
+        if (typeof ctx.desktopPreferences?.getPreferences === "function") {
+          const snapshot = await preferencesSnapshot();
+          for (const window of windows) window.webContents?.send?.("minicode:preferences:changed", snapshot);
         }
       } catch { /* ignore secondary preference sync errors */ }
     }
@@ -876,14 +887,12 @@ function registerIpcHandlers() {
       };
     } else if (kind === "browser") {
       const rawUrl = typeof payload.url === "string" ? payload.url.trim() : "";
-      let parsed;
-      try {
-        parsed = new URL(rawUrl);
-      } catch {
-        throw new Error("Detach browser target requires a valid HTTP(S) URL.");
+      const safeUrl = parseSafeHttpUrl(rawUrl);
+      if (!safeUrl) {
+        throw new Error("Detach browser target requires a valid HTTP(S) URL without credentials.");
       }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        throw new Error("Detach browser target only supports HTTP(S) URLs.");
+      if (typeof payload.conversationId === "string" && payload.conversationId.trim()) {
+        conversationId = payload.conversationId.trim();
       }
       browserViewId = typeof payload.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
       if (
@@ -894,16 +903,14 @@ function registerIpcHandlers() {
       ) {
         const matchedView = ctx.embeddedBrowserManager.findTransferableViewForUrl({
           windowInstanceId: source.windowInstanceId,
-          url: parsed.href,
+          url: safeUrl,
+          ...(conversationId ? { conversationId } : {}),
         });
         if (matchedView?.id) browserViewId = matchedView.id;
       }
-      if (typeof payload.conversationId === "string" && payload.conversationId.trim()) {
-        conversationId = payload.conversationId.trim();
-      }
       deepLinkTarget = {
         kind: "browser",
-        url: parsed.href,
+        url: safeUrl,
         ...(browserViewId ? { viewId: browserViewId } : {}),
       };
     } else if (kind === "conversation") {
@@ -938,6 +945,7 @@ function registerIpcHandlers() {
           id: browserViewId,
           fromWindowInstanceId: source.windowInstanceId,
           toWindowInstanceId: record.windowInstanceId,
+          ...(conversationId ? { fromConversationId: conversationId } : {}),
           toConversationId: conversationId,
         });
         if (transferred) {
@@ -969,8 +977,12 @@ function registerIpcHandlers() {
       return Boolean(ctx.focusSourceWindow(win));
     }
     const record = getWindowRecord(win);
-    const sourceWin = record?.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
-    if (sourceWin && !sourceWin.isDestroyed?.()) {
+    if (!record || (!record.detached && !record.sourceWindowInstanceId)) {
+      return false;
+    }
+    const expectedRemoteHostId = record.remoteHostId ?? null;
+    const sourceWin = record.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
+    if (sourceWin && !sourceWin.isDestroyed?.() && sourceWin !== win && (getWindowRecord(sourceWin)?.remoteHostId ?? null) === expectedRemoteHostId) {
       ctx.focusMainWindow(sourceWin);
       return true;
     }
@@ -980,22 +992,112 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:window:restoreDetachedTarget", withMainSender("minicode:window:restoreDetachedTarget", async (event, payload = {}) => {
     const win = getWin(event);
     const record = getWindowRecord(win);
-    if (!record) return { restored: false };
+    if (!record || (!record.detached && !record.sourceWindowInstanceId)) {
+      throw new Error("Only a detached window can restore a detached target.");
+    }
+    const viewId = typeof payload?.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+    const rawUrl = typeof payload?.url === "string" ? payload.url.trim() : "";
+    const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
+    const conversationId = typeof payload?.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+
+    const normalizeHandoffUrl = (value) => {
+      if (typeof ctx.embeddedBrowserManager?.normalizeUrlForHandoffMatch === "function") {
+        return ctx.embeddedBrowserManager.normalizeUrlForHandoffMatch(value);
+      }
+      try {
+        const parsed = new URL(value);
+        const normalizedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+        return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${normalizedPath}${parsed.search}`;
+      } catch {
+        return String(value || "").trim();
+      }
+    };
+
+    // W10DW7-02: Validate target payload & view URL BEFORE transferring views or focusing/creating windows.
+    let deepLinkTarget = null;
+    let shouldTransferView = false;
+    if (rawUrl || viewId) {
+      let resolvedBrowserUrl = null;
+      if (rawUrl) {
+        resolvedBrowserUrl = parseSafeHttpUrl(rawUrl);
+        if (!resolvedBrowserUrl) {
+          throw new Error("Restore detached browser target requires a valid HTTP(S) URL without credentials.");
+        }
+      }
+      if (viewId && !record.remoteHostId) {
+        const hasViewInfoApi = typeof ctx.embeddedBrowserManager?.getTransferableViewInfo === "function";
+        const viewInfo = hasViewInfoApi
+          ? ctx.embeddedBrowserManager.getTransferableViewInfo({
+            id: viewId,
+            windowInstanceId: record.windowInstanceId,
+            ...(conversationId ? { conversationId } : {}),
+          })
+          : null;
+        if (hasViewInfoApi) {
+          if (viewInfo) {
+            const liveSafeUrl = parseSafeHttpUrl(viewInfo.liveUrl || viewInfo.url || "");
+            if (resolvedBrowserUrl && liveSafeUrl && normalizeHandoffUrl(resolvedBrowserUrl) !== normalizeHandoffUrl(liveSafeUrl)) {
+              throw new Error("Detached browser target URL does not match the active browser view.");
+            }
+            if (!resolvedBrowserUrl && liveSafeUrl) {
+              resolvedBrowserUrl = liveSafeUrl;
+            }
+            shouldTransferView = Boolean(resolvedBrowserUrl);
+          }
+        } else {
+          shouldTransferView = Boolean(resolvedBrowserUrl);
+        }
+      }
+      if (!resolvedBrowserUrl) {
+        throw new Error("Restore detached browser target requires a valid HTTP(S) URL.");
+      }
+      deepLinkTarget = { kind: "browser", url: resolvedBrowserUrl };
+    } else if (rawPath) {
+      const isRemoteTarget = Boolean(record.remoteHostId || payload?.isRemote);
+      const remotePlatform = record.runtime?.remoteHost?.platform
+        || (typeof payload?.remotePlatform === "string" ? payload.remotePlatform : null);
+      const normalizedFile = normalizeRemoteOrLocalFilePath(rawPath, {
+        isRemote: isRemoteTarget,
+        remotePlatform,
+      });
+      if (!normalizedFile) {
+        throw new Error("Restore detached file target requires an absolute path.");
+      }
+      deepLinkTarget = {
+        kind: "file",
+        path: normalizedFile.path,
+        ...(normalizedFile.isRemote ? { isRemote: true } : {}),
+      };
+    } else if (conversationId) {
+      deepLinkTarget = { kind: "conversation", conversationId };
+    } else {
+      return { restored: false };
+    }
+
+    const expectedRemoteHostId = record.remoteHostId ?? null;
+    const matchesHost = (candidate) => Boolean(
+      candidate
+      && candidate !== win
+      && !candidate.isDestroyed?.()
+      && (getWindowRecord(candidate)?.remoteHostId ?? null) === expectedRemoteHostId,
+    );
     let targetWin = record.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
-    if (!targetWin || targetWin.isDestroyed?.() || targetWin === win) {
-      targetWin = (ctx.getMainWindows?.() || []).find((candidate) => candidate !== win && !candidate.isDestroyed?.()) || null;
+    if (!matchesHost(targetWin)) {
+      targetWin = (ctx.getMainWindows?.() || []).find((candidate) => matchesHost(candidate)) || null;
     }
     if (!targetWin && typeof ctx.createNewWindow === "function") {
-      targetWin = await ctx.createNewWindow({ restoreLastConversation: true });
+      targetWin = await ctx.createNewWindow({
+        restoreLastConversation: true,
+        ...(record.remoteHostId ? { remoteHostId: record.remoteHostId, runtime: record.runtime } : {}),
+      });
     }
-    if (!targetWin || targetWin.isDestroyed?.()) return { restored: false };
+    if (!matchesHost(targetWin)) return { restored: false };
     const targetRecord = getWindowRecord(targetWin);
-    const viewId = typeof payload?.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
-    const url = typeof payload?.url === "string" ? payload.url.trim() : "";
-    const conversationId = typeof payload?.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+
     let transferredViewId = null;
     if (
-      viewId
+      shouldTransferView
+      && viewId
       && !record.remoteHostId
       && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
     ) {
@@ -1003,19 +1105,19 @@ function registerIpcHandlers() {
         id: viewId,
         fromWindowInstanceId: record.windowInstanceId,
         toWindowInstanceId: targetRecord.windowInstanceId,
+        ...(conversationId ? { fromConversationId: conversationId } : {}),
         toConversationId: conversationId,
       });
-      if (transferred) transferredViewId = transferred.id || viewId;
+      if (transferred) {
+        transferredViewId = transferred.id || viewId;
+        if (deepLinkTarget.kind === "browser") {
+          deepLinkTarget.viewId = transferredViewId;
+        }
+      }
     }
     ctx.focusMainWindow(targetWin);
-    if (typeof ctx.dispatchDeepLink === "function") {
-      if (url && /^https?:\/\//i.test(url)) {
-        ctx.dispatchDeepLink({ kind: "browser", url, ...(transferredViewId ? { viewId: transferredViewId } : {}) }, targetWin);
-      } else if (typeof payload?.path === "string" && payload.path.trim()) {
-        ctx.dispatchDeepLink({ kind: "file", path: payload.path.trim(), ...(payload.isRemote ? { isRemote: true } : {}) }, targetWin);
-      } else if (conversationId) {
-        ctx.dispatchDeepLink({ kind: "conversation", conversationId }, targetWin);
-      }
+    if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
+      ctx.dispatchDeepLink(deepLinkTarget, targetWin);
     }
     if (payload?.closeWindow === true && !win.isDestroyed?.()) {
       win.close?.();
@@ -1447,9 +1549,46 @@ function registerIpcHandlers() {
         }
       }
     }
+    if ("mutedThreadIds" in patch) {
+      const prevMutedSet = new Set(Array.isArray(previousPrefs.mutedThreadIds) ? previousPrefs.mutedThreadIds : []);
+      const nextMutedIds = ctx.desktopPreferences.getMutedThreadIds?.()
+        ?? ctx.desktopPreferences.getPreferences().mutedThreadIds
+        ?? [];
+      const nextMutedSet = new Set(nextMutedIds);
+      const addedMuted = nextMutedIds.filter((id) => !prevMutedSet.has(id));
+      const removedMuted = [...prevMutedSet].filter((id) => !nextMutedSet.has(id));
+      if (addedMuted.length > 0 || removedMuted.length > 0) {
+        if (typeof ctx.getPetManager === "function") {
+          try {
+            const manager = await ctx.getPetManager();
+            for (const id of addedMuted) {
+              manager?.setNotificationMuted?.({ conversationId: id, muted: true });
+            }
+            for (const id of removedMuted) {
+              manager?.setNotificationMuted?.({ conversationId: id, muted: false });
+            }
+          } catch { /* pet manager may not be initialized in headless tests */ }
+        }
+        if (typeof hideDesktopNotifications === "function") {
+          for (const id of addedMuted) {
+            try { hideDesktopNotifications({ conversationId: id }, null); } catch { /* ignore */ }
+          }
+        }
+        for (const window of ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || []) {
+          window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", nextMutedIds);
+        }
+      }
+    }
     if ("shortcutKeymap" in patch && patch.shortcutKeymap && typeof patch.shortcutKeymap === "object") {
       if (typeof ctx.dictationHotkeys?.syncFromKeymap === "function") {
-        await ctx.dictationHotkeys.syncFromKeymap(patch.shortcutKeymap);
+        try {
+          await ctx.dictationHotkeys.syncFromKeymap(patch.shortcutKeymap, { replaceAll: true });
+        } catch (error) {
+          try {
+            ctx.desktopPreferences.setPreferences({ shortcutKeymap: previousPrefs.shortcutKeymap });
+          } catch { /* ignore rollback error */ }
+          throw error;
+        }
       }
     }
     const snapshot = await preferencesSnapshot();
@@ -2567,7 +2706,13 @@ function registerIpcHandlers() {
       "accelerators",
       "acceleratorBindings",
       "shortcutOverrides",
+      "activeConversationId",
+      "sessionId",
     ]);
+    const isValidOptionalSessionId = (value) => (
+      value === null
+      || (typeof value === "string" && value.length <= 256 && !/[\0-\x1f\x7f]/.test(value))
+    );
     const stateKeys = state && typeof state === "object" && !Array.isArray(state) ? Object.keys(state) : null;
     if (
       !stateKeys
@@ -2576,6 +2721,8 @@ function registerIpcHandlers() {
       || optionalBoolKeys.some(key => key in state && typeof state[key] !== "boolean")
       || typeof state.shortcutRecording !== "boolean"
       || typeof state.workspaceRoot !== "string"
+      || ("activeConversationId" in state && !isValidOptionalSessionId(state.activeConversationId))
+      || ("sessionId" in state && !isValidOptionalSessionId(state.sessionId))
       || !state.accelerators || typeof state.accelerators !== "object" || Array.isArray(state.accelerators)
       || Object.values(state.accelerators).some(value => value !== null && typeof value !== "string")
       || !state.acceleratorBindings || typeof state.acceleratorBindings !== "object" || Array.isArray(state.acceleratorBindings)

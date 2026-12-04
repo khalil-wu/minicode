@@ -80,7 +80,7 @@ function readCustomPet(directory, folder) {
 
 const PET_VISIBILITY_MODES = new Set(["always-visible", "on-demand"]);
 
-function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, globalShortcut = null, initialPetVisibility = null, initialOpenAvatarOverlayShortcut = null, onShortcutPersisted = null, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
+function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, onNotificationMutedChanged = null, globalShortcut = null, initialPetVisibility = null, initialOpenAvatarOverlayShortcut = null, onShortcutPersisted = null, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
   const petDirectory = path.join(configRoot, "pets");
   const preferencesFile = path.join(configRoot, "pets-settings.json");
   const animations = JSON.parse(fs.readFileSync(path.join(builtinAssetRoot, "animations.json"), "utf8"));
@@ -461,6 +461,9 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     const next = { ...preferences, mutedConversationIds: [...ids] };
     atomicWriteTextSync(preferencesFile, `${JSON.stringify(next, null, 2)}\n`);
     preferences = next;
+    if (typeof onNotificationMutedChanged === "function") {
+      try { onNotificationMutedChanged({ conversationId, muted, mutedConversationIds: [...next.mutedConversationIds] }); } catch { /* ignore */ }
+    }
     return publishOwners(true);
   };
   ipcMain.handle(MINI_GET, event => { requireMini(event); return { ...getState(), locale: getLocale(), animations, layout: miniLayout() }; });

@@ -137,10 +137,11 @@ const isShortcutKeymap = (value) => {
   return true;
 };
 
-function normalizeShortcutChordForConflict(binding) {
+function normalizeShortcutChordForConflict(binding, { platform = process.platform } = {}) {
   if (typeof binding !== "string") return "";
   const trimmed = binding.trim();
   if (!trimmed) return "";
+  const isMac = platform === "darwin";
   return trimmed
     .split(/\s+/)
     .map((chord) => {
@@ -149,8 +150,12 @@ function normalizeShortcutChordForConflict(binding) {
       const key = parts.pop();
       const mods = new Set(parts.map((mod) => {
         const lower = mod.toLowerCase();
-        if (["cmd", "command", "meta", "mod", "cmdorctrl", "commandorcontrol", "ctrl", "control"].includes(lower)) {
-          return lower === "ctrl" || lower === "control" ? "ctrl" : "mod";
+        if (lower === "ctrl" || lower === "control") return "ctrl";
+        if (lower === "mod" || lower === "cmdorctrl" || lower === "commandorcontrol") {
+          return isMac ? "mod" : "ctrl";
+        }
+        if (lower === "cmd" || lower === "command" || lower === "meta") {
+          return isMac ? "mod" : "meta";
         }
         if (lower === "option" || lower === "alt") return "alt";
         if (lower === "shift") return "shift";
@@ -163,7 +168,7 @@ function normalizeShortcutChordForConflict(binding) {
     .join(" ");
 }
 
-function canShortcutsCoexist(actionA, actionB) {
+function canShortcutsCoexist(actionA, actionB, normalizedChord = "") {
   if (!actionA || !actionB || actionA === actionB) return true;
   // Dictation hold and single-tap are mutually exclusive with each other even though both
   // coexist with composer.toggleDictation.
@@ -173,16 +178,48 @@ function canShortcutsCoexist(actionA, actionB) {
   ) {
     return false;
   }
+  if (
+    normalizedChord === "enter"
+    && (
+      (actionA === "composer.submit" && actionB === "approval.approve")
+      || (actionA === "approval.approve" && actionB === "composer.submit")
+    )
+  ) {
+    return true;
+  }
   return SHORTCUT_COEXISTENCE_GROUPS.some((group) => group.includes(actionA) && group.includes(actionB));
 }
 
-function detectShortcutConflicts(keymap = {}, { extraBindings = {} } = {}) {
+function assertValidShortcutKeymap(keymap, { platform = process.platform } = {}) {
+  if (!keymap || typeof keymap !== "object") return;
+  const extract = (raw) => {
+    if (typeof raw === "string") return raw.trim() ? [raw.trim()] : [];
+    if (Array.isArray(raw)) return raw.filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim());
+    return [];
+  };
+  const holdSet = new Set(
+    extract(keymap.globalDictationHold)
+      .map((chord) => normalizeShortcutChordForConflict(chord, { platform }))
+      .filter(Boolean),
+  );
+  if (holdSet.size === 0) return;
+  const toggleChords = extract(keymap.globalDictationSingleTap)
+    .map((chord) => normalizeShortcutChordForConflict(chord, { platform }))
+    .filter(Boolean);
+  if (toggleChords.some((chord) => holdSet.has(chord))) {
+    const error = new Error("The hold and single-tap dictation shortcuts must be different.");
+    error.code = "shortcut-conflict";
+    throw error;
+  }
+}
+
+function detectShortcutConflicts(keymap = {}, { extraBindings = {}, platform = process.platform } = {}) {
   const combined = { ...keymap, ...extraBindings };
   const ownersByChord = new Map();
   for (const [action, raw] of Object.entries(combined)) {
     const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw.trim() ? [raw] : []);
     for (const binding of list) {
-      const normalized = normalizeShortcutChordForConflict(binding);
+      const normalized = normalizeShortcutChordForConflict(binding, { platform });
       if (!normalized) continue;
       const owners = ownersByChord.get(normalized) || [];
       if (!owners.includes(action)) owners.push(action);
@@ -195,7 +232,7 @@ function detectShortcutConflicts(keymap = {}, { extraBindings = {} } = {}) {
     const conflictingPairs = [];
     for (let i = 0; i < actions.length; i += 1) {
       for (let j = i + 1; j < actions.length; j += 1) {
-        if (!canShortcutsCoexist(actions[i], actions[j])) {
+        if (!canShortcutsCoexist(actions[i], actions[j], binding)) {
           conflictingPairs.push([actions[i], actions[j]]);
         }
       }
@@ -337,6 +374,7 @@ function setPreferences(patch) {
     normalizedPatch.mutedThreadIds = [...new Set(normalizedPatch.mutedThreadIds.map(id => id.trim()).filter(Boolean))];
   }
   if (Object.hasOwn(normalizedPatch, "shortcutKeymap")) {
+    assertValidShortcutKeymap(normalizedPatch.shortcutKeymap);
     normalizedPatch.shortcutKeymap = { ...normalizedPatch.shortcutKeymap };
   }
   const next = { ...preferences, ...normalizedPatch,

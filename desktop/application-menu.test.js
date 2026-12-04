@@ -1005,3 +1005,77 @@ test("W10APP-04: Copy Session ID native menu command copies active session id an
   listeners.get("minicode:menu:copy-session-id")();
   assert.ok(dispatched.includes("copy-session-id"));
 });
+
+test("W10DW7-04: real minicode:menu:setState IPC whitelist accepts activeConversationId/sessionId, rejects control chars, and enables Copy Session ID clipboard write", () => {
+  const copied = [];
+  const h = applicationMenuHarness("en-US", "darwin", {
+    clipboard: { writeText: (text) => copied.push(text) },
+  });
+  const handlers = new Map();
+  const mainFrame = { url: "file:///minicode/index.html" };
+  h.owner.webContents.mainFrame = mainFrame;
+  h.owner.webContents.getURL = () => mainFrame.url;
+  const ipcBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: ipcBox,
+    exports: ipcBox.exports,
+    __dirname,
+    __filename: path.join(__dirname, "ipc-handlers.js"),
+    process,
+    console,
+    Buffer,
+    URL,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          ipcMain: { on() {}, handle: (ch, fn) => handlers.set(ch, fn) },
+          app: { getPath: () => os.tmpdir(), getLocale: () => "en-US" },
+          dialog: {},
+          shell: {},
+          Menu: {},
+          nativeImage: {},
+        };
+      }
+      return require(name);
+    },
+  });
+  ipcBox.exports.init({
+    getWindowForSender: (sender) => (sender === h.owner.webContents ? h.owner : null),
+    getWindowRecord: () => ({ windowInstanceId: "menu-win-1" }),
+    setApplicationMenuState: h.setApplicationMenuState,
+    executeApplicationMenuAction: h.executeApplicationMenuAction,
+  });
+  ipcBox.exports.registerIpcHandlers();
+
+  const ev = { sender: h.owner.webContents, senderFrame: mainFrame };
+  const validBaseState = {
+    terminalEnabled: true,
+    bottomPanelToggleEnabled: true,
+    newProjectEnabled: true,
+    editorFocused: false,
+    imagePreviewOpen: false,
+    shortcutRecording: false,
+    workspaceRoot: "/tmp/project",
+    accelerators: {},
+    acceleratorBindings: {},
+    shortcutOverrides: [],
+  };
+
+  // Passing activeConversationId through the real IPC handler succeeds without TypeError
+  handlers.get("minicode:menu:setState")(ev, { ...validBaseState, activeConversationId: "conv-ipc-real-88" });
+  assert.equal(handlers.get("minicode:menu:execute")(ev, "copySessionId"), true);
+  assert.equal(copied.at(-1), "conv-ipc-real-88");
+
+  // Passing sessionId or null also works; control characters or non-string values are rejected with TypeError
+  handlers.get("minicode:menu:setState")(ev, { ...validBaseState, activeConversationId: null, sessionId: "sess-ipc-99" });
+  assert.equal(handlers.get("minicode:menu:execute")(ev, "copySessionId"), true);
+  assert.equal(copied.at(-1), "sess-ipc-99");
+  assert.throws(
+    () => handlers.get("minicode:menu:setState")(ev, { ...validBaseState, activeConversationId: "bad\nid" }),
+    { name: "TypeError" },
+  );
+  assert.throws(
+    () => handlers.get("minicode:menu:setState")(ev, { ...validBaseState, activeConversationId: 12345 }),
+    { name: "TypeError" },
+  );
+});

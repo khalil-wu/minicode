@@ -674,3 +674,51 @@ test("W11SET-08: RemoteDesktop exposes updateRequired, busy concurrency guard, a
   assert.equal(remote.decorateConnections(remote.hosts.list()).find((c) => c.id === "wsl-old").authRequired, true);
   assert.ok(broadcasts.length > 0);
 });
+
+test("W10DW7-03: scheduleReconnect and onNetworkOnline permanently stop retrying on version-too-low and login-required failures", async (t) => {
+  const { remote } = desktopFixture(t);
+  remote.reconnectInitialDelayMs = 5;
+  remote.reconnectMaxDelayMs = 10;
+  remote.maxReconnectAttempts = 5;
+
+  remote.hosts.catalog = [
+    { id: "ssh-old-cli", kind: "ssh", name: "Old CLI", alias: "old-cli", status: "disconnected" },
+    { id: "ssh-logged-out", kind: "ssh", name: "Logged Out", alias: "logged-out", status: "disconnected" },
+  ];
+  remote.hosts.refresh = async () => remote.hosts.catalog;
+
+  let oldCliAttempts = 0;
+  let loggedOutAttempts = 0;
+  remote.hosts.connect = async (id) => {
+    if (id === "ssh-old-cli") {
+      oldCliAttempts += 1;
+      const err = new Error("Remote minicode-host version 0.0.1 is below minimum 0.1.0");
+      err.code = "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED";
+      err.details = { minRequiredVersion: "0.1.0", detectedVersion: "0.0.1" };
+      throw err;
+    }
+    loggedOutAttempts += 1;
+    const err = new Error("Login required on remote host");
+    err.code = "ERR_REMOTE_LOGIN_REQUIRED";
+    throw err;
+  };
+
+  // Trigger initial scheduled reconnects for both hosts
+  assert.equal(remote.scheduleReconnect("ssh-old-cli"), true);
+  assert.equal(remote.scheduleReconnect("ssh-logged-out"), true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  // Must have attempted only ONCE each and permanently cleared reconnect state
+  assert.equal(oldCliAttempts, 1, "version-too-low must stop auto-reconnect after first failure");
+  assert.equal(loggedOutAttempts, 1, "login-required must stop auto-reconnect after first failure");
+  assert.equal(remote.reconnectStates.has("ssh-old-cli"), false);
+  assert.equal(remote.reconnectStates.has("ssh-logged-out"), false);
+
+  // Subsequent scheduleReconnect & onNetworkOnline must stay blocked (0 retries)
+  assert.equal(remote.scheduleReconnect("ssh-old-cli"), false);
+  assert.equal(remote.scheduleReconnect("ssh-logged-out"), false);
+  remote.onNetworkOnline();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(oldCliAttempts, 1, "onNetworkOnline must not retry update-required host");
+  assert.equal(loggedOutAttempts, 1, "onNetworkOnline must not retry login-required host");
+});
