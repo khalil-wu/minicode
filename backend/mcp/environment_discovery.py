@@ -62,22 +62,99 @@ async def discover_environment_http(manager, environment, warnings) -> list:
         return []
 
 
-def selected_plugin_configs(manager, discoveries, *, enabled, disabled_plugin_ids, warnings):
+def parse_plugin_app_config(raw: str | dict) -> list[dict[str, str | None]]:
+    """Parse Codex plugin app connector declarations (`codex-rs/connectors/src/plugin_config.rs`)."""
+    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(parsed, dict):
+        raise ValueError("plugin app config must be a JSON object")
+    raw_apps = parsed.get("apps", {})
+    if raw_apps is None:
+        return []
+    if not isinstance(raw_apps, dict):
+        raise ValueError("plugin app config 'apps' must be an object")
+    declarations: list[dict[str, str | None]] = []
+    for name, app in raw_apps.items():
+        if not isinstance(app, dict):
+            raise ValueError(f"plugin app '{name}' declaration must be an object")
+        connector_id = app.get("id")
+        if not isinstance(connector_id, str) or not connector_id.strip():
+            raise ValueError(f"plugin app '{name}' requires a non-empty string 'id'")
+        raw_category = app.get("category")
+        if raw_category is not None and not isinstance(raw_category, str):
+            raise ValueError(f"plugin app '{name}' category must be a string")
+        cleaned_category = raw_category.strip() if isinstance(raw_category, str) else None
+        declarations.append({
+            "name": str(name),
+            "connector_id": connector_id.strip(),
+            "category": cleaned_category or None,
+        })
+    return declarations
+
+
+def _extract_plugin_apps(root, manifest: dict, plugin: dict, warnings: list[str]) -> list[dict[str, str | None]]:
+    """Extract connector/app declarations from manifest.apps or plugin.appsConfig."""
+    declaration = manifest.get("apps")
+    apps_file = plugin.get("appsConfig") or plugin.get("apps_config")
+    raw_source: str | dict | None = None
+    if isinstance(declaration, dict):
+        raw_source = declaration if "apps" in declaration else {"apps": declaration}
+    elif declaration is not None:
+        if not isinstance(declaration, str) or not declaration.startswith("./"):
+            warnings.append(f"ignoring invalid plugin apps path for {root.id}: must use ./ syntax")
+            return []
+        expected = root.uri(root.path).joinpath(declaration).uri
+        if not isinstance(apps_file, dict) or apps_file.get("path") != expected:
+            warnings.append(f"exec-server capability bundle omitted declared connector config for {root.id}")
+            return []
+        raw_source = apps_file.get("contents")
+    elif isinstance(apps_file, dict) and apps_file.get("contents") is not None:
+        raw_source = apps_file.get("contents")
+    if raw_source is None:
+        return []
+    try:
+        return parse_plugin_app_config(raw_source)
+    except ValueError as error:
+        warnings.append(f"failed to parse exec-server-discovered connector config for {root.id}: {error}")
+        return []
+
+
+def selected_plugin_configs(
+    manager,
+    discoveries,
+    *,
+    enabled,
+    disabled_plugin_ids,
+    warnings,
+    discovered_apps: dict[str, list[dict[str, str | None]]] | None = None,
+):
     configs, disabled_roots = [], set()
     for discovery in discoveries:
         root, bundle = discovery.root, discovery.bundle
         plugin = bundle.get("plugin")
         if bundle.get("error") is not None or plugin is None:
             continue
+        # Ownership survives capability parse failures; an unresolved/malformed
+        # plugin root cannot bypass a denying policy (codex-rs/ext/mcp/src/plugin.rs:344-364).
+        if not enabled or root.id in disabled_plugin_ids:
+            disabled_roots.add(root.id)
+            continue
         try:
             manifest = json.loads(plugin["manifest"]["contents"])
             if not isinstance(manifest, dict) or not isinstance(manifest.get("name", ""), str):
                 raise ValueError("plugin manifest must be an object with a string name")
-            if not enabled or root.id in disabled_plugin_ids:
-                disabled_roots.add(root.id)
-                continue
-            declaration = manifest.get("mcpServers")
-            file = plugin.get("mcpConfig")
+            if discovered_apps is not None:
+                app_decls = _extract_plugin_apps(root, manifest, plugin, warnings)
+                if app_decls:
+                    discovered_apps[root.id] = app_decls
+            else:
+                # Still validate/warn on declared connector configs when caller doesn't capture apps.
+                _extract_plugin_apps(root, manifest, plugin, warnings)
+            declaration = (
+                manifest["mcpServers"]
+                if "mcpServers" in manifest
+                else manifest.get("mcp_servers")
+            )
+            file = plugin.get("mcpConfig") or plugin.get("mcp_config")
             if isinstance(declaration, dict):
                 servers = declaration
             elif declaration is not None:
@@ -94,7 +171,10 @@ def selected_plugin_configs(manager, discoveries, *, enabled, disabled_plugin_id
                 continue
             if not isinstance(servers, dict):
                 raise ValueError("plugin MCP config must be an object")
-            servers = servers.get("mcpServers", servers)
+            if isinstance(servers.get("mcpServers"), dict):
+                servers = servers["mcpServers"]
+            elif isinstance(servers.get("mcp_servers"), dict):
+                servers = servers["mcp_servers"]
             for name, raw in servers.items():
                 try:
                     if not isinstance(raw, dict):

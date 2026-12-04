@@ -34,6 +34,10 @@ class PermissionLevel(Enum):
     ALWAYS_DENY = "deny"
 
 
+class FatalToolError(RuntimeError):
+    """Fatal tool execution error that aborts the turn (Codex FunctionCallError::Fatal)."""
+
+
 @dataclass(frozen=True)
 class ToolCallCompleted:
     success: bool

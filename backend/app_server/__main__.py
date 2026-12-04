@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .protocol import JsonRpcSession, StdioJsonRpcTransport, WebSocketServerTransport
+from .protocol import (
+    DEFAULT_MAX_FRAME_BYTES,
+    MAX_UNFRAGMENTED_MESSAGE_BYTES_HEADER,
+    JsonRpcSession,
+    StdioJsonRpcTransport,
+    WebSocketServerTransport,
+    negotiate_websocket_compression,
+    parse_max_unfragmented_message_bytes,
+)
 from .service import AppServerService
 
 logger = logging.getLogger(__name__)
@@ -46,8 +54,30 @@ async def _run_websocket(
         cloud_skills_snapshot=cloud_skills_snapshot,
     )
 
+    def _process_ws_response(connection: Any, request: Any, response: Any) -> Any:
+        req_headers = getattr(request, "headers", None)
+        mode, hdr_name, hdr_value = negotiate_websocket_compression(req_headers)
+        max_frame_bytes = parse_max_unfragmented_message_bytes(
+            req_headers,
+            default=DEFAULT_MAX_FRAME_BYTES,
+        )
+        setattr(connection, "_codex_ws_compression", mode)
+        setattr(connection, "_codex_ws_max_frame_bytes", max_frame_bytes)
+        resp_headers = getattr(response, "headers", None)
+        if resp_headers is not None:
+            if mode == "zstd" and hdr_name and hdr_value:
+                resp_headers[hdr_name] = hdr_value
+            resp_headers[MAX_UNFRAGMENTED_MESSAGE_BYTES_HEADER] = str(max_frame_bytes)
+        return response
+
     async def handle_client(connection: Any) -> None:
-        transport = WebSocketServerTransport(connection)
+        compression = getattr(connection, "_codex_ws_compression", None)
+        max_frame_bytes = getattr(connection, "_codex_ws_max_frame_bytes", DEFAULT_MAX_FRAME_BYTES)
+        transport = WebSocketServerTransport(
+            connection,
+            compression=compression,
+            max_frame_bytes=max_frame_bytes,
+        )
         session: JsonRpcSession
 
         def _on_disconnect() -> None:
@@ -58,7 +88,12 @@ async def _run_websocket(
         await session.serve_forever()
 
     try:
-        async with serve(handle_client, host, port):
+        async with serve(
+            handle_client,
+            host,
+            port,
+            process_response=_process_ws_response,
+        ):
             logger.info("MiniCode app-server listening on ws://%s:%s", host, port)
             await asyncio.Future()
     finally:

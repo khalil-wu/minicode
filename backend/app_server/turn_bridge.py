@@ -2060,6 +2060,70 @@ def _approval_decision_to_minicode(
     return {"action": "reject"}
 
 
+def _core_available_decision_to_codex_v2(decision: Any) -> Any:
+    """Translate Core snake_case approval decisions to Codex v2 camelCase wire values (`v2/item.rs:91-114`)."""
+    if isinstance(decision, str):
+        mapping = {
+            "approved": "accept",
+            "accept": "accept",
+            "approved_for_session": "acceptForSession",
+            "acceptForSession": "acceptForSession",
+            "abort": "cancel",
+            "cancel": "cancel",
+            "denied": "decline",
+            "decline": "decline",
+            "timed_out": "decline",
+            "approved_mcp_policy_amendment": "decline",
+        }
+        return mapping.get(decision.strip(), decision)
+    if isinstance(decision, Mapping):
+        if "acceptWithExecpolicyAmendment" in decision:
+            inner = decision["acceptWithExecpolicyAmendment"]
+            if isinstance(inner, Mapping):
+                tokens = inner.get("execpolicy_amendment") or inner.get("proposed_execpolicy_amendment") or []
+                return {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": [str(t) for t in tokens]}}
+            return copy.deepcopy(dict(decision))
+        if "approved_execpolicy_amendment" in decision:
+            inner = decision["approved_execpolicy_amendment"]
+            tokens = (
+                inner.get("proposed_execpolicy_amendment") or inner.get("execpolicy_amendment") or []
+                if isinstance(inner, Mapping)
+                else (inner if isinstance(inner, list) else [])
+            )
+            return {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": [str(t) for t in tokens]}}
+        if "applyNetworkPolicyAmendment" in decision:
+            inner = decision["applyNetworkPolicyAmendment"]
+            if isinstance(inner, Mapping):
+                amend = inner.get("network_policy_amendment") if isinstance(inner.get("network_policy_amendment"), Mapping) else inner
+                return {
+                    "applyNetworkPolicyAmendment": {
+                        "network_policy_amendment": {
+                            "host": str(amend.get("host") or ""),
+                            "action": str(amend.get("action") or "allow"),
+                        }
+                    }
+                }
+            return copy.deepcopy(dict(decision))
+        if "network_policy_amendment" in decision:
+            inner = decision["network_policy_amendment"]
+            amend = (
+                inner.get("network_policy_amendment")
+                if isinstance(inner, Mapping) and isinstance(inner.get("network_policy_amendment"), Mapping)
+                else (inner if isinstance(inner, Mapping) else {})
+            )
+            return {
+                "applyNetworkPolicyAmendment": {
+                    "network_policy_amendment": {
+                        "host": str(amend.get("host") or ""),
+                        "action": str(amend.get("action") or "allow"),
+                    }
+                }
+            }
+        if "denied" in decision:
+            return "decline"
+    return decision
+
+
 def _minicode_approval_to_codex_request(
     thread_id: str,
     turn_id: str,
@@ -2191,8 +2255,24 @@ def _minicode_approval_to_codex_request(
         payload["proposedExecpolicyAmendment"] = args["proposed_execpolicy_amendment"]
     if not human_only and args.get("proposed_network_policy_amendments") is not None:
         payload["proposedNetworkPolicyAmendments"] = args["proposed_network_policy_amendments"]
+    raw_net_ctx = (
+        args.get("network_approval_context")
+        if args.get("network_approval_context") is not None
+        else args.get("networkApprovalContext")
+    )
+    if isinstance(raw_net_ctx, Mapping):
+        net_host = str(raw_net_ctx.get("host") or "").strip()
+        net_proto = str(raw_net_ctx.get("protocol") or "").strip()
+        if net_host and net_proto:
+            payload["networkApprovalContext"] = {"host": net_host, "protocol": net_proto}
     if args.get("available_decisions") is not None:
-        payload["availableDecisions"] = args["available_decisions"]
+        raw_decisions = args["available_decisions"]
+        if isinstance(raw_decisions, list):
+            payload["availableDecisions"] = [
+                _core_available_decision_to_codex_v2(item) for item in raw_decisions
+            ]
+        else:
+            payload["availableDecisions"] = raw_decisions
     return "item/commandExecution/requestApproval", payload
 
 
@@ -3084,8 +3164,10 @@ async def run_thread_turn(
             logger.debug("Pre-turn journal recovery skipped for thread %s", thread_id, exc_info=True)
         record = await to_thread_cancel_safe(repo.get_conversation, thread_id)
         if record is None:
+            from backend.conversations.public_projection import build_structured_turn_error
+
             status = "failed"
-            error_payload = {"message": "Thread not found"}
+            error_payload = build_structured_turn_error("Thread not found", error_type="bad_request")
             await _safe_notify("error", {
                 "threadId": thread_id,
                 "turnId": turn_id,
@@ -3094,8 +3176,13 @@ async def run_thread_turn(
             })
             return
         if getattr(record, "archived", False):
+            from backend.conversations.public_projection import build_structured_turn_error
+
             status = "failed"
-            error_payload = {"message": f"Thread is archived: {thread_id}"}
+            error_payload = build_structured_turn_error(
+                f"Thread is archived: {thread_id}",
+                error_type="bad_request",
+            )
             await _safe_notify("error", {
                 "threadId": thread_id,
                 "turnId": turn_id,
@@ -4338,6 +4425,25 @@ async def run_thread_turn(
                 "approvals_reviewer": effective_reviewer,
             })
 
+        from backend.feature_flags import load_current_time_reminder_config, load_feature_flags
+
+        cfg_stack = getattr(config, "config_layer_stack", None) if config is not None else None
+        effective_settings = cfg_stack.effective_config() if cfg_stack is not None and callable(getattr(cfg_stack, "effective_config", None)) else None
+        try:
+            ctr_cfg = load_current_time_reminder_config(effective_settings)
+        except Exception:
+            ctr_cfg = load_current_time_reminder_config({})
+        turn_feature_flags = load_feature_flags(effective_settings)
+        nonfatal_clock_errors = bool(turn_feature_flags.enabled("nonfatal_clock_read_errors", False))
+        bound_time_provider = getattr(service, "time_provider", None)
+        if bound_time_provider is None and ctr_cfg.clock_source == "external":
+            make_provider = getattr(service, "make_app_server_time_provider", None)
+            if callable(make_provider):
+                bound_time_provider = make_provider(
+                    fallback_session=session,
+                    cancel_event=active_turn.cancel_event,
+                )
+
         run_context = RunContext(
             cancel_event=active_turn.cancel_event,
             agent_runtime=runtime,
@@ -4360,6 +4466,9 @@ async def run_thread_turn(
             goal_accounting=goal_accounting,
             skill_manager=turn_skill_manager,
             on_external_context_pollution=_persist_memory_pollution,
+            time_provider=bound_time_provider,
+            clock_source=ctr_cfg.clock_source,
+            nonfatal_clock_read_errors=nonfatal_clock_errors,
         )
         active_turn.run_context = run_context
 
@@ -5362,7 +5471,15 @@ async def run_thread_turn(
                     elif done_status == "failed":
                         status = "failed"
                         if error_payload is None:
-                            error_payload = recoverable_error_payload or {"message": str(data.get("reason") or "Turn failed")}
+                            from backend.conversations.public_projection import build_structured_turn_error
+
+                            error_payload = recoverable_error_payload or build_structured_turn_error(
+                                str(data.get("reason") or "Turn failed"),
+                                error_type=str(data.get("error_type") or ""),
+                                error_code=str(data.get("error_code") or ""),
+                                status_code=data.get("status_code") if isinstance(data.get("status_code"), int) else None,
+                                codex_error_info=data.get("codexErrorInfo") or data.get("codex_error_info"),
+                            )
                     elif done_status == "partial" and recoverable_error_payload is not None:
                         # A retained partial reply after a provider error did
                         # not recover successfully. Preserve the existing v2
@@ -5464,8 +5581,18 @@ async def run_thread_turn(
     except asyncio.CancelledError:
         status = "interrupted"
     except Exception as exc:
+        from backend.conversations.public_projection import build_structured_turn_error
+
         status = "failed"
-        error_payload = {"message": str(exc)}
+        error_payload = build_structured_turn_error(
+            str(exc) or "Turn failed",
+            error_type=str(getattr(exc, "error_type", "") or ""),
+            provider_error_type=str(getattr(exc, "provider_error_type", "") or ""),
+            error_code=str(getattr(exc, "error_code", "") or ""),
+            provider_error_code=str(getattr(exc, "provider_error_code", "") or ""),
+            status_code=getattr(exc, "status_code", None) if isinstance(getattr(exc, "status_code", None), int) else None,
+            codex_error_info=getattr(exc, "codex_error_info", None),
+        )
         await _safe_notify("error", {
             "threadId": thread_id,
             "turnId": turn_id,

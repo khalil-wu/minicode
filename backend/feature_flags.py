@@ -23,6 +23,7 @@ DEFAULT_FEATURE_FLAGS: dict[str, bool] = {
     "goals": True,
     "sleep_tool": True,
     "current_time_reminder": False,
+    "nonfatal_clock_read_errors": False,
     "send_message_to_user_async": False,
     "realtime_conversation": True,
     "stable_environment_tools": False,
@@ -184,6 +185,68 @@ def load_feature_flags(
             flags[name] = bool(required)
 
     return FeatureFlags(flags=flags)
+
+
+@dataclass(frozen=True)
+class CurrentTimeReminderConfig:
+    """Codex `[features.current_time_reminder]` sub-configuration."""
+
+    enabled: bool = False
+    clock_source: str = "system"  # "system" | "external"
+    reminder_interval_seconds: int | None = None
+    delivery_mode: str = "any_inference"  # "any_inference" | "after_user_or_tool_output"
+    sleep_tool: bool | None = None
+
+
+def load_current_time_reminder_config(
+    settings_data: Mapping[str, Any] | None = None,
+    *,
+    managed_requirements: Mapping[str, bool] | None = None,
+) -> CurrentTimeReminderConfig:
+    if settings_data is None:
+        from backend.config import _load_effective_settings_json
+
+        settings_data = _load_effective_settings_json()
+    flags = load_feature_flags(settings_data, managed_requirements=managed_requirements)
+    enabled = flags.enabled("current_time_reminder")
+    raw_features = _settings_flags(settings_data)
+    raw_entry = raw_features.get("current_time_reminder")
+    clock_source = "system"
+    reminder_interval_seconds: int | None = None
+    delivery_mode = "any_inference"
+    sleep_tool: bool | None = None
+    if isinstance(raw_entry, Mapping):
+        raw_source = str(raw_entry.get("clock_source") or "").strip().lower()
+        if raw_source in {"external", "client"}:
+            clock_source = "external"
+        elif raw_source == "system":
+            clock_source = "system"
+        elif raw_source:
+            raise ValueError(f"features.current_time_reminder.clock_source must be 'system' or 'external', got {raw_source!r}")
+        raw_interval = raw_entry.get("reminder_interval_seconds")
+        if raw_interval is not None:
+            if isinstance(raw_interval, bool) or not isinstance(raw_interval, int) or raw_interval < 0:
+                raise ValueError("features.current_time_reminder.reminder_interval_seconds must be a non-negative integer")
+            reminder_interval_seconds = raw_interval
+        raw_delivery = str(raw_entry.get("delivery_mode") or "").strip().lower()
+        if raw_delivery in {"any_inference", "after_user_or_tool_output"}:
+            delivery_mode = raw_delivery
+        elif raw_delivery:
+            raise ValueError(f"Invalid features.current_time_reminder.delivery_mode: {raw_delivery!r}")
+        if "sleep_tool" in raw_entry and raw_entry["sleep_tool"] is not None:
+            sleep_tool = coerce_feature_bool(raw_entry["sleep_tool"], False)
+    env_source = str(os.environ.get("MINICODE_CURRENT_TIME_CLOCK_SOURCE") or "").strip().lower()
+    if env_source in {"external", "client"}:
+        clock_source = "external"
+    elif env_source == "system":
+        clock_source = "system"
+    return CurrentTimeReminderConfig(
+        enabled=enabled,
+        clock_source=clock_source,
+        reminder_interval_seconds=reminder_interval_seconds,
+        delivery_mode=delivery_mode,
+        sleep_tool=sleep_tool,
+    )
 
 
 def feature_enabled(name: str, default: bool | None = None) -> bool:

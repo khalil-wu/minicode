@@ -966,44 +966,28 @@ def build_structured_turn_error(
     request_id: str = "",
     cf_ray: str = "",
     additional_details: str | None = None,
+    turn_kind: str = "",
+    codex_error_info: Any = None,
 ) -> dict[str, Any]:
     """Build a Codex v2 ``TurnError`` dict (`{message, codexErrorInfo, additionalDetails}`)."""
+    from backend.app_server.protocol import classify_codex_error_info
+
     clean_message = public_text(message, max_chars=12_000) or "Turn failed"
-    pet = str(provider_error_type or "").strip().lower()
-    et = str(error_type or "").strip().lower()
     code = str(provider_error_code or error_code or "").strip().lower()
     http_status: int | None = None
     if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
         http_status = status_code
 
-    codex_error_info: Any
-    if pet == "prompt_too_long" or et == "prompt_too_long" or code in {"context_length_exceeded", "prompt_too_long"}:
-        codex_error_info = "contextWindowExceeded"
-    elif et == "budget" or code in {"session_budget_exceeded", "budget_exceeded"}:
-        codex_error_info = "sessionBudgetExceeded"
-    elif pet == "rate_limit" or et == "rate_limit" or http_status == 429 or "rate_limit" in code:
-        codex_error_info = "rateLimitExceeded"
-    elif code in {"usage_limit_exceeded", "insufficient_quota"} or "quota" in code:
-        codex_error_info = "usageLimitExceeded"
-    elif pet == "busy" or http_status in {503, 529} or "overloaded" in code:
-        codex_error_info = "serverOverloaded"
-    elif pet == "model" or et == "model" or code in {"model_not_found", "invalid_model"}:
-        codex_error_info = "modelNotFound"
-    elif pet == "auth" or et == "auth" or http_status in {401, 403}:
-        codex_error_info = "unauthorized"
-    elif et == "bad_request" or http_status == 400:
-        codex_error_info = "badRequest"
-    elif et == "sandbox" or "sandbox" in code:
-        codex_error_info = "sandboxError"
-    elif pet == "network" or et in {"network", "timeout"} or "disconnect" in code:
-        if "stream" in code or "disconnect" in code or "eof" in code:
-            codex_error_info = {"responseStreamDisconnected": {"httpStatusCode": http_status}}
-        else:
-            codex_error_info = {"httpConnectionFailed": {"httpStatusCode": http_status}}
-    elif http_status is not None and http_status >= 500:
-        codex_error_info = "internalServerError"
-    else:
-        codex_error_info = "other"
+    resolved_codex_error_info = classify_codex_error_info(
+        clean_message,
+        error_type=error_type,
+        provider_error_type=provider_error_type,
+        error_code=error_code,
+        provider_error_code=provider_error_code,
+        status_code=http_status,
+        turn_kind=turn_kind,
+        explicit_codex_error_info=codex_error_info,
+    )
 
     detail_parts: list[str] = []
     if additional_details and str(additional_details).strip():
@@ -1019,7 +1003,7 @@ def build_structured_turn_error(
 
     turn_error: dict[str, Any] = {
         "message": clean_message,
-        "codexErrorInfo": codex_error_info,
+        "codexErrorInfo": resolved_codex_error_info,
     }
     if detail_parts:
         turn_error["additionalDetails"] = public_text("; ".join(detail_parts), max_chars=4_096)

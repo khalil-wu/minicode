@@ -207,6 +207,9 @@ class RunContext:
     user_stop_receipt: dict[str, Any] | None = None
     user_stop_acceptance: asyncio.Future[None] | None = None
     exec_policy_owner: Any | None = None
+    time_provider: Any | None = None
+    clock_source: str = "system"
+    nonfatal_clock_read_errors: bool = False
 
     @property
     def elicitations(self):

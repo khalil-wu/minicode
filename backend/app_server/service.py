@@ -77,7 +77,19 @@ from backend.skills.manager import SkillManager
 from backend.skills.runtime_roots import RuntimeSkillRoots
 from backend.workspace.executor_fs_native import remove_file
 from .extended_handlers import AppServerExtendedHandlersMixin
-from .protocol import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JsonRpcError, JsonRpcSession, METHOD_NOT_FOUND
+from .protocol import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    MAX_USER_INPUT_TEXT_CHARS,
+    METHOD_NOT_FOUND,
+    OVERLOADED_ERROR_CODE,
+    JsonRpcError,
+    JsonRpcSession,
+    input_too_large_error,
+    overloaded_error,
+    server_draining_error,
+)
 from .turn_bridge import (
     ActiveTurn,
     _format_turn_input,
@@ -3034,6 +3046,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         background_manager: Any | None = None,
         cloud_skills_snapshot: Path | str | None = None,
         cloud_skill_provider: Any | None = None,
+        project_store: Any | None = None,
+        time_provider: Any | None = None,
     ) -> None:
         self.repository = repository or ConversationRepository()
         self.mcp_manager = mcp_manager
@@ -3093,7 +3107,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._realtime_sessions: dict[str, dict[str, Any]] = {}
         self._environments: dict[str, dict[str, Any]] = {}
         self._import_histories: list[dict[str, Any]] = []
-        self._project_store_cache: Any | None = None
+        self._project_store_cache: Any | None = project_store
+        self.time_provider: Any | None = time_provider
+        self._draining: bool = False
+        self._explicit_gateway_oauth: bool = False
+        from backend.mcp.event_stream import ACTIVATION_TIMEOUT_SECONDS, McpEventStreamManager
+
+        self._mcp_event_stream_manager = McpEventStreamManager()
+        self._mcp_event_stream_dispatcher_task: asyncio.Task[None] | None = None
+        self._mcp_event_stream_activation_timeout: float = ACTIVATION_TIMEOUT_SECONDS
         self._mcp_event_streams: dict[str, dict[str, Any]] = {}
         self._sample_tasks: dict[str, asyncio.Task[Any]] = {}
         self._skills_list_cache: dict[str, dict[str, Any]] = {}
@@ -3142,6 +3164,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "failureReason": failure_reason,
             },
         )
+        if v2_status in {"failed", "cancelled"}:
+            await self._mcp_event_stream_manager.cancel_server(server_name)
+            for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("server") == server_name]:
+                self._mcp_event_streams.pop(sid, None)
 
     async def _on_mcp_tool_progress(self, _server_name: str, payload: dict[str, Any]) -> None:
         message = str(payload.get("message") or "").strip()
@@ -3172,36 +3198,203 @@ class AppServerService(AppServerExtendedHandlersMixin):
             },
         )
 
+    def _ensure_mcp_event_stream_dispatcher(self) -> None:
+        if self._mcp_event_stream_dispatcher_task is not None and not self._mcp_event_stream_dispatcher_task.done():
+            return
+        self._mcp_event_stream_dispatcher_task = asyncio.create_task(
+            self._run_mcp_event_stream_dispatcher(),
+            name="app-server-mcp-event-stream-dispatcher",
+        )
+
+    async def _run_mcp_event_stream_dispatcher(self) -> None:
+        from backend.mcp.event_stream import (
+            EVENT_TERMINATED_NOTIFICATION,
+            McpEventStreamEndedUpdate,
+            McpEventStreamNotificationUpdate,
+        )
+
+        queue = self._mcp_event_stream_manager.updates
+        while True:
+            try:
+                update = await queue.get()
+            except asyncio.CancelledError:
+                break
+            if isinstance(update, McpEventStreamNotificationUpdate):
+                entry = self._mcp_event_streams.get(update.subscription_id)
+                target_session = entry.get("_session") if isinstance(entry, Mapping) else None
+                payload = {
+                    "subscriptionId": update.subscription_id,
+                    "notification": {
+                        "method": update.notification.method,
+                        "params": copy.deepcopy(update.notification.params),
+                    },
+                }
+                if update.notification.method == EVENT_TERMINATED_NOTIFICATION and isinstance(entry, dict):
+                    entry["_terminated_sent"] = True
+                if update.thread_id:
+                    await self._notify_thread_subscribers(
+                        update.thread_id,
+                        "mcpServer/event/stream/notification",
+                        payload,
+                        trigger_session=target_session,
+                    )
+                elif target_session is not None:
+                    try:
+                        await target_session.notify("mcpServer/event/stream/notification", payload)
+                    except Exception:
+                        pass
+            elif isinstance(update, McpEventStreamEndedUpdate):
+                entry = self._mcp_event_streams.pop(update.subscription_id, None)
+                if isinstance(entry, Mapping) and entry.get("_active") and not entry.get("_terminated_sent"):
+                    target_session = entry.get("_session")
+                    terminated_payload = {
+                        "subscriptionId": update.subscription_id,
+                        "notification": {
+                            "method": EVENT_TERMINATED_NOTIFICATION,
+                            "params": {},
+                        },
+                    }
+                    if update.thread_id:
+                        await self._notify_thread_subscribers(
+                            update.thread_id,
+                            "mcpServer/event/stream/notification",
+                            terminated_payload,
+                            trigger_session=target_session,
+                        )
+                    elif target_session is not None:
+                        try:
+                            await target_session.notify(
+                                "mcpServer/event/stream/notification",
+                                terminated_payload,
+                            )
+                        except Exception:
+                            pass
+
     async def _on_mcp_server_notification(
         self,
         server_name: str,
         method: str,
         params: dict[str, Any],
     ) -> None:
-        for sub_id, entry in list(self._mcp_event_streams.items()):
-            if entry.get("server") != server_name:
-                continue
-            target_tid = str(entry.get("threadId") or "").strip()
-            target_session = entry.get("_session")
-            payload = {
-                "subscriptionId": sub_id,
-                "notification": {
-                    "method": method,
-                    "params": copy.deepcopy(params),
-                },
-            }
-            if target_tid:
-                await self._notify_thread_subscribers(
-                    target_tid,
-                    "mcpServer/event/stream/notification",
-                    payload,
-                    trigger_session=target_session,
+        self._mcp_event_stream_manager.dispatch_server_notification(server_name, method, params)
+
+    def begin_drain(self) -> None:
+        """Enter server draining state; new thread/turn admissions return serverShuttingDown."""
+        self._draining = True
+
+    @property
+    def is_draining(self) -> bool:
+        return self._draining
+
+    def _ensure_not_draining(self) -> None:
+        if self._draining:
+            raise server_draining_error()
+
+    async def request_current_time(
+        self,
+        thread_id: str,
+        *,
+        timeout: float = 10.0,
+        fallback_session: JsonRpcSession | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> datetime:
+        """Issue bidirectional Codex `ServerRequest::CurrentTimeRead` (`"currentTime/read"`)."""
+        subscribers = list(self._thread_subscribers.get(thread_id, ()))
+        if not subscribers and fallback_session is not None:
+            subscribers = [fallback_session]
+        # Codex parity (`current_time.rs:142-151`): external clocks are not interchangeable.
+        if len(subscribers) != 1:
+            raise RuntimeError(
+                f"expected exactly one client subscribed to the thread, found {len(subscribers)}"
+            )
+        target_session = subscribers[0]
+        req_id = (
+            target_session.next_request_id()
+            if hasattr(target_session, "next_request_id")
+            else f"srv_time_{uuid.uuid4().hex[:8]}"
+        )
+        req_task = asyncio.create_task(
+            target_session.send_request(
+                "currentTime/read",
+                {"threadId": thread_id},
+                timeout=timeout,
+                request_id=req_id,
+            )
+        )
+        cancel_task = (
+            asyncio.create_task(cancel_event.wait())
+            if cancel_event is not None
+            else None
+        )
+        try:
+            if cancel_task is None:
+                result = await req_task
+            else:
+                done, _ = await asyncio.wait(
+                    {req_task, cancel_task},
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            elif target_session is not None:
-                try:
-                    await target_session.notify("mcpServer/event/stream/notification", payload)
-                except Exception:
-                    pass
+                if req_task in done:
+                    result = req_task.result()
+                else:
+                    req_task.cancel()
+                    await asyncio.gather(req_task, return_exceptions=True)
+                    raise RuntimeError("current-time request was canceled")
+        finally:
+            if cancel_task is not None and not cancel_task.done():
+                cancel_task.cancel()
+                await asyncio.gather(cancel_task, return_exceptions=True)
+            try:
+                await target_session.notify(
+                    "serverRequest/resolved",
+                    {"threadId": thread_id, "requestId": req_id},
+                )
+            except Exception:
+                pass
+
+        if not isinstance(result, Mapping):
+            raise ValueError("invalid current-time response: expected JSON object")
+        raw_ts = result.get("currentTimeAt")
+        if isinstance(raw_ts, bool) or not isinstance(raw_ts, int):
+            raise ValueError("invalid current-time response: currentTimeAt must be an integer Unix timestamp")
+        try:
+            return datetime.fromtimestamp(raw_ts, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError) as exc:
+            raise ValueError("current-time response is outside the supported range") from exc
+
+    def make_app_server_time_provider(
+        self,
+        *,
+        fallback_session: JsonRpcSession | None = None,
+        cancel_event: asyncio.Event | None = None,
+        timeout: float = 10.0,
+        poll_interval: float = 1.0,
+    ) -> Any:
+        """Create a Codex `AppServerTimeProvider` backed by `currentTime/read`."""
+        service = self
+
+        class _AppServerTimeProvider:
+            async def current_time(self, thread_id: str) -> datetime:
+                return await service.request_current_time(
+                    thread_id,
+                    timeout=timeout,
+                    fallback_session=fallback_session,
+                    cancel_event=cancel_event,
+                )
+
+            async def sleep(self, thread_id: str, duration_seconds: float) -> None:
+                from datetime import timedelta
+
+                started_at = await self.current_time(thread_id)
+                wake_at = started_at + timedelta(seconds=float(duration_seconds))
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    await asyncio.sleep(max(0.01, float(poll_interval)))
+                    if await self.current_time(thread_id) >= wake_at:
+                        return
+
+        return _AppServerTimeProvider()
 
     async def _handle_mcp_elicitation(self, params: dict[str, Any]) -> dict[str, Any]:
         """Bridge MCP server `elicitation/create` requests to Codex `mcpServer/elicitation/request`."""
@@ -3963,6 +4156,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 subscribers.discard(session)
                 if not subscribers:
                     self._thread_subscribers.pop(tid, None)
+        for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("_session") is session]:
+            self._mcp_event_streams.pop(sid, None)
+        try:
+            loop = asyncio.get_running_loop()
+            if not loop.is_closed():
+                task = loop.create_task(self._mcp_event_stream_manager.cancel_owner(session_key))
+                self._spawned_tasks.add(task)
+                task.add_done_callback(self._spawned_tasks.discard)
+        except RuntimeError:
+            pass
 
     def _subscribe_thread(self, tid: str, session: JsonRpcSession | None) -> None:
         if session is not None and tid:
@@ -4246,6 +4449,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def shutdown(self) -> None:
         """Cancel any active turn tasks owned by this service session."""
+        self._draining = True
         for active in list(self._active_turns.values()):
             active.termination_reason = active.termination_reason or "shutdown"
             if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
@@ -4348,6 +4552,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._environments.clear()
         self._import_histories.clear()
         self._mcp_event_streams.clear()
+        await self._mcp_event_stream_manager.shutdown()
+        if self._mcp_event_stream_dispatcher_task is not None:
+            if not self._mcp_event_stream_dispatcher_task.done():
+                self._mcp_event_stream_dispatcher_task.cancel()
+            await asyncio.gather(self._mcp_event_stream_dispatcher_task, return_exceptions=True)
+            self._mcp_event_stream_dispatcher_task = None
         sample_tasks = list(self._sample_tasks.values())
         for task in sample_tasks:
             if not task.done():
@@ -4357,12 +4567,114 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._sample_tasks.clear()
 
     async def handle_initialize(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        client_info = params.get("clientInfo") if isinstance(params, Mapping) else None
-        if isinstance(client_info, Mapping):
-            setattr(_session, "client_info", copy.deepcopy(dict(client_info)))
+        from backend.config import STATE_ROOT
+
+        raw_params = params if isinstance(params, Mapping) else {}
+        client_info_raw = raw_params.get("clientInfo")
+        client_info: dict[str, Any] = {}
+        client_name = ""
+        client_version = ""
+        if client_info_raw is not None:
+            if not isinstance(client_info_raw, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "clientInfo must be an object")
+            raw_name = client_info_raw.get("name")
+            if raw_name is not None:
+                if not isinstance(raw_name, str) or not raw_name or any(
+                    ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_name
+                ):
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        f"Invalid clientInfo.name: '{raw_name}'. Must be a valid HTTP header value.",
+                    )
+                client_name = raw_name
+            raw_version = client_info_raw.get("version")
+            if raw_version is not None:
+                if not isinstance(raw_version, str):
+                    raise JsonRpcError(INVALID_PARAMS, "clientInfo.version must be a string")
+                client_version = raw_version
+            raw_title = client_info_raw.get("title")
+            if raw_title is not None and not isinstance(raw_title, str):
+                raise JsonRpcError(INVALID_PARAMS, "clientInfo.title must be a string or null")
+            client_info = copy.deepcopy(dict(client_info_raw))
+
+        capabilities_raw = raw_params.get("capabilities")
+        capabilities: dict[str, Any] = {}
+        experimental_api = False
+        required_human_approval = False
+        explicit_gateway_oauth = False
+        request_attestation = False
+        mcp_form_elicitation = False
+        opt_out_methods: list[str] = []
+        extensions: dict[str, Any] = {}
+        if capabilities_raw is not None:
+            if not isinstance(capabilities_raw, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "capabilities must be an object")
+            for bool_key in (
+                "experimentalApi",
+                "requiredHumanApproval",
+                "explicitGatewayOauth",
+                "requestAttestation",
+                "mcpServerOpenaiFormElicitation",
+            ):
+                if bool_key in capabilities_raw and capabilities_raw[bool_key] is not None:
+                    if not isinstance(capabilities_raw[bool_key], bool):
+                        raise JsonRpcError(INVALID_PARAMS, f"capabilities.{bool_key} must be a boolean")
+            experimental_api = bool(capabilities_raw.get("experimentalApi", False))
+            required_human_approval = bool(capabilities_raw.get("requiredHumanApproval", False))
+            explicit_gateway_oauth = bool(capabilities_raw.get("explicitGatewayOauth", False))
+            request_attestation = bool(capabilities_raw.get("requestAttestation", False))
+            mcp_form_elicitation = bool(capabilities_raw.get("mcpServerOpenaiFormElicitation", False))
+            raw_opt_out = capabilities_raw.get("optOutNotificationMethods")
+            if raw_opt_out is not None:
+                if not isinstance(raw_opt_out, list) or any(not isinstance(m, str) for m in raw_opt_out):
+                    raise JsonRpcError(
+                        INVALID_PARAMS,
+                        "capabilities.optOutNotificationMethods must be an array of strings",
+                    )
+                opt_out_methods = [m for m in raw_opt_out if m.strip()]
+            raw_ext = capabilities_raw.get("extensions")
+            if raw_ext is not None:
+                if not isinstance(raw_ext, Mapping):
+                    raise JsonRpcError(INVALID_PARAMS, "capabilities.extensions must be an object")
+                extensions = copy.deepcopy(dict(raw_ext))
+            capabilities = copy.deepcopy(dict(capabilities_raw))
+
+        if explicit_gateway_oauth:
+            self._explicit_gateway_oauth = True
+
+        configure = getattr(_session, "configure_initialize_state", None)
+        if callable(configure):
+            configure(
+                client_info=client_info,
+                capabilities=capabilities,
+                experimental_api=experimental_api,
+                required_human_approval=required_human_approval,
+                explicit_gateway_oauth=explicit_gateway_oauth,
+                request_attestation=request_attestation,
+                mcp_server_openai_form_elicitation=mcp_form_elicitation,
+                opt_out_notification_methods=opt_out_methods,
+                extensions=extensions,
+            )
+        elif client_info:
+            setattr(_session, "client_info", client_info)
+
+        platform_family = "windows" if os.name == "nt" else "unix"
+        if sys.platform == "darwin":
+            platform_os = "macos"
+        elif sys.platform == "win32":
+            platform_os = "windows"
+        else:
+            platform_os = "linux"
+        user_agent = (
+            f"minicode-app-server/0.1.0 ({client_name}; {client_version or '0.0.0'})"
+            if client_name
+            else "minicode-app-server/0.1.0"
+        )
         return {
-            "userAgent": "minicode-app-server/0.1.0",
-            "capabilities": {"experimentalApi": True},
+            "userAgent": user_agent,
+            "codexHome": str(STATE_ROOT.expanduser().resolve()),
+            "platformFamily": platform_family,
+            "platformOs": platform_os,
         }
 
     async def handle_model_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -5301,6 +5613,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return tuple(sorted(local_ids | shared_ids))
 
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         cwd = str(params.get("cwd") or self.default_workspace)
         try:
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params)
@@ -5402,10 +5715,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._subscribe_thread(record.id, session)
         thread = self._serialize_thread_for_service(record, include_turns=True)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record)
-        await session.notify("thread/started", {"thread": thread})
+        await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
         return response
 
     async def handle_thread_resume(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -5611,6 +5925,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return response
 
     async def handle_thread_fork(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -5900,6 +6215,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return saved
 
     async def handle_thread_rollback(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -5911,11 +6227,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if bool(getattr(record, "ephemeral", False)):
-            raise JsonRpcError(INVALID_REQUEST, f"Cannot rollback an ephemeral thread: {tid}")
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"Cannot rollback an ephemeral thread: {tid}",
+                data={"codexErrorInfo": "threadRollbackFailed"},
+            )
 
         active_turn_ids = self._active_turn_ids_for(tid)
         if active_turn_ids:
-            raise JsonRpcError(INVALID_REQUEST, f"Cannot rollback thread while a turn is active: {tid}")
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"Cannot rollback thread while a turn is active: {tid}",
+                data={"codexErrorInfo": "threadRollbackFailed"},
+            )
 
         slices, slice_messages = _build_turn_slices(
             record.transcript,
@@ -5925,9 +6249,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(
                 INVALID_PARAMS,
                 f"Cannot rollback {raw_num} turn(s); thread only has {len(slices)} turn(s)",
+                data={"codexErrorInfo": "threadRollbackFailed"},
             )
         if any(turn.get("status") == "inProgress" for turn in slices[len(slices) - raw_num :]):
-            raise JsonRpcError(INVALID_REQUEST, "Cannot rollback an in-progress turn")
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "Cannot rollback an in-progress turn",
+                data={"codexErrorInfo": "threadRollbackFailed"},
+            )
 
         saved = await self._truncate_thread_at_cut(
             tid,
@@ -7208,7 +7537,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         updated = await to_thread_cancel_safe(self.repository.rename_conversation, tid, name)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        await session.notify("thread/name/updated", {"threadId": tid, "threadName": name})
+        await self._broadcast_notification(
+            "thread/name/updated",
+            {"threadId": tid, "threadName": name},
+            trigger_session=session,
+        )
         return {"thread": self._serialize_thread_for_service(updated)}
 
     async def _begin_thread_closing_fence(self, store_id: str, tid: str, operation: str, deadline: float) -> None:
@@ -7451,7 +7784,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     ctx = ws_manager.execution_contexts.context_for(tid)
                     if ctx is not None and ctx.thread_runtime.store_identity == store_id:
                         await ws_manager.unload_conversation_execution(tid, reason="conversation_archived")
-                await session.notify("thread/archived", {"threadId": tid})
+                await self._mcp_event_stream_manager.cancel_thread(tid)
+                for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
+                    self._mcp_event_streams.pop(sid, None)
+                await self._broadcast_notification(
+                    "thread/archived",
+                    {"threadId": tid},
+                    trigger_session=session,
+                )
                 return {}
             else:
                 self._cancel_post_turn_dispatch(tid)
@@ -7506,13 +7846,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await self._sync_thread_queue_to_shared_durable_async(tid)
                 self._elicitation_counts.pop(tid, None)
                 self._realtime_sessions.pop(tid, None)
-                for sid in [k for k, v in self._mcp_event_streams.items() if v.get("threadId") == tid]:
+                await self._mcp_event_stream_manager.cancel_thread(tid)
+                for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
                     self._mcp_event_streams.pop(sid, None)
                 if ws_manager is not None:
                     ctx = ws_manager.execution_contexts.context_for(tid)
                     if ctx is not None and ctx.thread_runtime.store_identity == store_id:
                         await ws_manager.unload_conversation_execution(tid, reason="conversation_deleted")
-                await session.notify("thread/deleted", {"threadId": tid})
+                await self._broadcast_notification(
+                    "thread/deleted",
+                    {"threadId": tid},
+                    trigger_session=session,
+                )
                 return {}
         finally:
             if claim is not None:
@@ -7531,7 +7876,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         updated = await to_thread_cancel_safe(self.repository.set_archived, tid, False)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        await session.notify("thread/unarchived", {"threadId": tid})
+        await self._broadcast_notification(
+            "thread/unarchived",
+            {"threadId": tid},
+            trigger_session=session,
+        )
         return {}
 
     async def handle_thread_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -8078,7 +8427,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
         finally:
             guards.end(claim)
 
+    @staticmethod
+    def _validate_turn_input_size(raw_input: Any, parsed_text: str) -> None:
+        total_chars = len(parsed_text)
+        if isinstance(raw_input, list):
+            item_chars = 0
+            for item in raw_input:
+                if isinstance(item, Mapping) and isinstance(item.get("text"), str):
+                    item_chars += len(item["text"])
+            total_chars = max(total_chars, item_chars)
+        elif isinstance(raw_input, str):
+            total_chars = max(total_chars, len(raw_input))
+        if total_chars > MAX_USER_INPUT_TEXT_CHARS:
+            raise input_too_large_error(total_chars, max_chars=MAX_USER_INPUT_TEXT_CHARS)
+
     async def handle_turn_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -8098,6 +8462,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         try:
             prompt_text, prompt_attachments, prompt_skills = _parse_turn_input(params.get("input"), cwd=turn_cwd)
+            self._validate_turn_input_size(params.get("input"), prompt_text)
             has_non_empty_input = bool(prompt_text.strip() or prompt_attachments or prompt_skills)
             tool_output_spec = validate_and_normalize_tool_output(
                 params.get("toolOutput"),
@@ -8173,7 +8538,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     if validated_turn_settings:
                         existing_active.pending_settings_updates.append(dict(validated_turn_settings))
                     return {"turn": {"id": existing_active.turn_id, "status": "inProgress", "items": []}}
-            raise JsonRpcError(INVALID_REQUEST, f"Thread already has an active turn: {tid}")
+            active_kind = str(getattr(existing_active, "task_kind", "") or "").strip().lower()
+            err_data = (
+                {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}}}
+                if active_kind in {"review", "compact"}
+                else None
+            )
+            raise JsonRpcError(INVALID_REQUEST, f"Thread already has an active turn: {tid}", data=err_data)
         if guards.active_claim(tid) is not None or guards.has_transition(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
 
@@ -8219,6 +8590,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"turn": {"id": turn_id, "status": "inProgress", "items": []}}
 
     async def handle_turn_steer(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         turn_id = str(params.get("expectedTurnId") or params.get("turnId") or "").strip()
         active = self._active_turns.get((tid, turn_id))
@@ -8230,12 +8602,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if active is None:
             raise JsonRpcError(INVALID_PARAMS, f"Active turn not found: {tid}/{turn_id}")
         if not active.accepting_steer or active.cancel_event.is_set() or active.turn_input_queue.sealed:
-            raise JsonRpcError(INVALID_PARAMS, f"Turn can no longer accept steer: {tid}/{turn_id}")
+            active_kind = str(getattr(active, "task_kind", "") or "").strip().lower()
+            err_data = (
+                {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}}}
+                if active_kind in {"review", "compact"}
+                else None
+            )
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"Turn can no longer accept steer: {tid}/{turn_id}",
+                data=err_data,
+            )
         try:
             steer_text, steer_attachments, steer_skills = _parse_turn_input(
                 params.get("input"),
                 cwd=active.cwd or self.default_workspace,
             )
+            self._validate_turn_input_size(params.get("input"), steer_text)
             steer_additional = validate_and_normalize_additional_context(params.get("additionalContext"))
             steer_settings = validate_turn_settings_fields(params)
             if isinstance(params.get("collaborationMode"), Mapping):

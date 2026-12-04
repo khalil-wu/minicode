@@ -5,7 +5,7 @@ import asyncio
 import os
 from copy import deepcopy
 from pathlib import PurePosixPath, PureWindowsPath
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from backend.mcp.policy import mcp_policy_from_requirements
@@ -224,6 +224,7 @@ class PreparedEnvironmentCapabilities:
     owns_mcp_manager: bool
     thread_id: str
     turn_id: str
+    discovered_plugin_apps: dict[str, tuple[dict[str, str | None], ...]] = field(default_factory=dict)
 
     def validate_required_skills(self) -> None:
         if self.runtime is not None and self.runtime.snapshot is not None:
@@ -398,8 +399,18 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
         configs = {config.name: deepcopy(config) for config in source.load_config(config_stack=source_stack)
             if not config.source.startswith((NODE_COMPANION_SOURCE, CUA_COMPANION_SOURCE))} if source is not None else {}
         warnings = [*resolution_warnings, *catalog.warnings]
-        plugins, disabled_roots = selected_plugin_configs(manager, discoveries,
-            enabled=feature_flags.enabled("plugins", True), disabled_plugin_ids=disabled_plugin_ids, warnings=warnings)
+        plugin_apps: dict[str, list[dict[str, str | None]]] = {}
+        plugins, disabled_roots = selected_plugin_configs(
+            manager,
+            discoveries,
+            enabled=feature_flags.enabled("plugins", True),
+            disabled_plugin_ids=disabled_plugin_ids,
+            warnings=warnings,
+            discovered_apps=plugin_apps,
+        )
+        prepared.discovered_plugin_apps = {
+            pid: tuple(decls) for pid, decls in plugin_apps.items() if decls
+        }
         if disabled_roots:
             catalog.entries = [entry for entry in catalog.entries if entry.authority_id not in disabled_roots]
         if getattr(skills, "cloud_skill_state", None) is not None:

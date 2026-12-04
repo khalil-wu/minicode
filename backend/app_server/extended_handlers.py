@@ -2083,14 +2083,37 @@ class AppServerExtendedHandlersMixin:
         writable = os.access(self.default_workspace, os.W_OK)
         return {"status": "ready" if writable else "setupRequired"}
 
+    def _uses_default_project_store(self) -> bool:
+        from backend.config import DATA_ROOT
+
+        default_conv_root = (DATA_ROOT / "conversations").expanduser().resolve()
+        repo_root = Path(self.repository.storage_root).expanduser().resolve()
+        return repo_root == default_conv_root
+
     def _project_store(self) -> Any:
         from backend.workspace.recent_projects import RecentProjectStore
 
         if self._project_store_cache is None:
-            self._project_store_cache = RecentProjectStore(store_path=self._app_server_state_dir() / "projects.json")
+            if self._uses_default_project_store():
+                # Share the workspace single source of truth (`DATA_ROOT/recent_projects.json`).
+                self._project_store_cache = RecentProjectStore()
+            else:
+                # Isolated test/custom ConversationRepository keeps its own isolated project store.
+                self._project_store_cache = RecentProjectStore(
+                    store_path=self._app_server_state_dir() / "projects.json"
+                )
         return self._project_store_cache
 
     def _project_meta_path(self) -> Path:
+        from backend.workspace.recent_projects import DEFAULT_STORE_PATH
+
+        store = self._project_store()
+        store_path = getattr(store, "_store_path", None)
+        if isinstance(store_path, Path):
+            resolved_store = store_path.expanduser().resolve()
+            if resolved_store == DEFAULT_STORE_PATH.expanduser().resolve():
+                return resolved_store.parent / "app_server_project_meta.json"
+            return resolved_store.parent / "project_meta.json"
         return self._app_server_state_dir() / "project_meta.json"
 
     def _load_project_meta(self) -> dict[str, Any]:
@@ -2115,9 +2138,32 @@ class AppServerExtendedHandlersMixin:
         import json
 
         path = self._project_meta_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(dict(meta), ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
+
+    @staticmethod
+    def _prune_project_meta(meta: dict[str, Any], projects: list[Any]) -> bool:
+        """Drop stale project_meta entries whose paths were deleted from RecentProjectStore."""
+        live_paths = {str(getattr(proj, "path", "") or "") for proj in projects}
+        by_id = meta.get("byId")
+        if not isinstance(by_id, dict):
+            return False
+        stale_ids = {
+            pid
+            for pid, rec in list(by_id.items())
+            if not isinstance(rec, Mapping) or str(rec.get("path") or "") not in live_paths
+        }
+        if not stale_ids:
+            return False
+        for pid in stale_ids:
+            by_id.pop(pid, None)
+        meta["order"] = [pid for pid in meta.get("order", []) if pid not in stale_ids]
+        meta["byIdem"] = {
+            k: v for k, v in (meta.get("byIdem") or {}).items() if v not in stale_ids
+        }
+        return True
 
     @staticmethod
     def _normalize_project_roots(raw_roots: Any) -> list[str]:
@@ -2165,14 +2211,17 @@ class AppServerExtendedHandlersMixin:
         store = self._project_store()
         meta = self._load_project_meta()
         projects = store.list()
+        pruned = self._prune_project_meta(meta, projects)
         rec = meta["byId"].get(project_id)
         target_path = rec.get("path") if isinstance(rec, Mapping) else None
         for proj in projects:
             if (target_path and proj.path == target_path) or proj.path == project_id:
                 pid, ensured, changed = self._ensure_project_meta_entry(proj, meta)
-                if changed:
+                if pruned or changed:
                     self._save_project_meta(meta)
                 return pid, proj, ensured, meta
+        if pruned:
+            self._save_project_meta(meta)
         raise JsonRpcError(INVALID_PARAMS, f"Project not found: {project_id}")
 
     async def handle_project_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -2187,9 +2236,10 @@ class AppServerExtendedHandlersMixin:
         def _list() -> list[dict[str, Any]]:
             store = self._project_store()
             meta = self._load_project_meta()
+            projects = store.list()
             items: list[dict[str, Any]] = []
-            dirty = False
-            for proj in store.list():
+            dirty = self._prune_project_meta(meta, projects)
+            for proj in projects:
                 pid, rec, changed = self._ensure_project_meta_entry(proj, meta)
                 dirty = dirty or changed
                 items.append(self._serialize_project(pid, proj, rec))
@@ -3247,65 +3297,107 @@ class AppServerExtendedHandlersMixin:
     async def handle_mcp_server_event_stream_start(
         self, params: dict[str, Any], session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Register a thread-scoped MCP server event stream subscription."""
+        """Start a managed MCP event stream via McpEventStreamManager (Codex parity)."""
         import time
+        from backend.app_server.protocol import overloaded_error
+        from backend.mcp.event_stream import (
+            ACTIVATION_TIMEOUT_SECONDS,
+            MAX_EVENT_STREAMS_PER_CONNECTION,
+            McpEventStreamOpener,
+            create_client_event_stream_opener,
+        )
 
         tid = await self._require_existing_thread(params)
         server = _non_empty_str(params.get("server"), "server")
         name = _non_empty_str(params.get("name"), "name")
         raw_sub = params.get("subscriptionId")
-        sub_id = str(raw_sub).strip() if isinstance(raw_sub, str) and raw_sub.strip() else f"mcpsub_{uuid.uuid4().hex[:12]}"
-        if sub_id in self._mcp_event_streams:
-            raise JsonRpcError(INVALID_PARAMS, f"Subscription already active: {sub_id}")
+        sub_id = (
+            str(raw_sub).strip()
+            if isinstance(raw_sub, str) and raw_sub.strip()
+            else f"mcpsub_{uuid.uuid4().hex[:12]}"
+        )
+        manager = self._mcp_event_stream_manager
+        if manager.has_subscription(sub_id) or sub_id in self._mcp_event_streams:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"MCP event subscription '{sub_id}' already exists",
+            )
+        owner_tag = id(session)
+        if manager.active_count_for_owner(owner_tag) >= MAX_EVENT_STREAMS_PER_CONNECTION:
+            raise overloaded_error(
+                f"MCP event subscription limit of {MAX_EVENT_STREAMS_PER_CONNECTION} reached"
+            )
         args = params.get("arguments")
         meta = params.get("_meta") if "_meta" in params else params.get("meta")
         if meta is not None and not isinstance(meta, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
+        request_meta = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else None
 
-        client = (
-            self.mcp_manager.get_client(server)
-            if self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client")
-            else None
-        )
-        if self.mcp_manager is not None and client is None:
-            raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
+        opener: McpEventStreamOpener | None = None
+        custom_opener_factory = getattr(self, "_mcp_event_stream_opener_factory", None)
+        if callable(custom_opener_factory):
+            opener = custom_opener_factory(server, tid, sub_id)
+        if opener is None:
+            client = (
+                self.mcp_manager.get_client(server)
+                if self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client")
+                else None
+            )
+            if client is None:
+                raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
+            opener = create_client_event_stream_opener(client, server_name=server)
 
         self._subscribe_thread(tid, session)
+        self._ensure_mcp_event_stream_dispatcher()
         self._mcp_event_streams[sub_id] = {
             "subscriptionId": sub_id,
             "threadId": tid,
             "server": server,
             "name": name,
             "arguments": copy.deepcopy(args),
-            "_meta": copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else None,
+            "_meta": request_meta,
             "startedAtMs": int(time.time() * 1000),
             "_session": session,
+            "_active": False,
         }
-        if client is not None and callable(getattr(client, "subscribe_resource", None)) and isinstance(args, Mapping):
-            uri = str(args.get("uri") or "").strip()
-            if uri:
-                try:
-                    await client.subscribe_resource(uri)
-                except Exception:
-                    pass
+        timeout = float(
+            getattr(self, "_mcp_event_stream_activation_timeout", ACTIVATION_TIMEOUT_SECONDS)
+        )
+        try:
+            stream_attempt_id = await manager.start(
+                tid,
+                sub_id,
+                opener,
+                name,
+                args,
+                request_meta,
+                activation_timeout=timeout,
+                server_name=server,
+                owner_tag=owner_tag,
+            )
+            if sub_id in self._mcp_event_streams:
+                self._mcp_event_streams[sub_id]["streamAttemptId"] = stream_attempt_id
+                self._mcp_event_streams[sub_id]["_active"] = True
+        except TimeoutError as exc:
+            self._mcp_event_streams.pop(sub_id, None)
+            await manager.cancel(tid, sub_id)
+            raise JsonRpcError(INTERNAL_ERROR, "MCP event stream startup timed out") from exc
+        except Exception as exc:
+            self._mcp_event_streams.pop(sub_id, None)
+            await manager.cancel(tid, sub_id)
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"failed to start MCP event stream for '{server}': {exc}",
+            ) from exc
         return {}
 
     async def handle_mcp_server_event_stream_stop(
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Stop an active MCP server event stream subscription."""
+        """Stop an active MCP server event stream subscription immediately."""
         sub_id = _non_empty_str(params.get("subscriptionId"), "subscriptionId")
-        removed = self._mcp_event_streams.pop(sub_id, None)
-        if removed is not None and self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client"):
-            client = self.mcp_manager.get_client(str(removed.get("server") or ""))
-            args = removed.get("arguments")
-            if client is not None and callable(getattr(client, "unsubscribe_resource", None)) and isinstance(args, Mapping):
-                uri = str(args.get("uri") or "").strip()
-                if uri:
-                    try:
-                        await client.unsubscribe_resource(uri)
-                    except Exception:
-                        pass
+        self._mcp_event_streams.pop(sub_id, None)
+        await self._mcp_event_stream_manager.cancel_by_subscription_id(sub_id)
         return {}
 
     async def handle_thread_prediction_request(

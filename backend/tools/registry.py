@@ -25,7 +25,7 @@ from backend.async_cleanup import (
     cancel_and_drain_receipt,
 )
 from backend.tools.base import (
-    BaseTool, PermissionLevel, ToolCallAborted, ToolCallBlocked,
+    BaseTool, FatalToolError, PermissionLevel, ToolCallAborted, ToolCallBlocked,
     ToolCallCompleted, ToolCallFailed, ToolCallOutcome, ToolResult,
     execution_exception_result, validate_tool_input,
 )
@@ -931,6 +931,9 @@ class CapabilityRegistry:
                     run_context.retain_model(context.llm, execution_task)
             _publish_registry_cleanup_receipt(context, name, receipt, reason=cancel_reason)
             _record_goal_tool_outcome(context, tool, ToolCallAborted())
+            raise
+        except FatalToolError:
+            _record_goal_tool_outcome(context, tool, ToolCallFailed(handler_executed=True))
             raise
         except Exception as exc:
             result = execution_exception_result(exc, label=f"Tool '{name}' execution")
