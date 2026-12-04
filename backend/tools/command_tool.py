@@ -424,6 +424,10 @@ class RunCommandTool(BaseTool):
         env, error = _validated_env(args.get("env"))
         if error:
             raise ValueError(error)
+        if context_unified_exec_enabled(context):
+            from backend.terminal.manager import apply_unified_exec_env
+
+            env = apply_unified_exec_env(env)
         timeout = _command_timeout(args, context)
         environment = context.turn_environment
         if environment is not None:
@@ -509,6 +513,10 @@ class RunCommandTool(BaseTool):
             return self._error_result("This command tool requires UnifiedExec, which is disabled by managed requirements.")
         cwd = args.get("cwd")
         env_overrides, env_error = _validated_env(args.get("env"))
+        if not one_shot and not env_error:
+            from backend.terminal.manager import apply_unified_exec_env
+
+            env_overrides = apply_unified_exec_env(env_overrides)
         run_in_background = not one_shot and _as_bool(args.get("run_in_background", False))
         try:
             timeout = _command_timeout(args, context)
@@ -546,6 +554,27 @@ class RunCommandTool(BaseTool):
         base_policy = native.command.policy
         if escalated and not base_policy.allow_unsandboxed_commands:
             return self._error_result("Managed sandbox policy does not allow this command to run outside the sandbox.")
+        # Codex parity (apply_patch.rs:423-449): transparently intercept direct shell
+        # invocations of apply_patch/applypatch so file changes flow through ApplyPatchTool
+        # diff tracking and optimistic hash accounting.
+        from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
+
+        try:
+            intercepted = extract_intercepted_apply_patch(command)
+        except ApplyPatchError as exc:
+            return self._error_result(f"apply_patch verification failed: {exc}")
+        if intercepted is not None:
+            patch_text, cd_dir = intercepted
+            from backend.tools.apply_patch import ApplyPatchTool
+
+            patch_context = context
+            if patch_context is not None and patch_context.turn_environment is None:
+                target_root = Path(effective_cwd)
+                if cd_dir:
+                    candidate = Path(cd_dir).expanduser()
+                    target_root = candidate.resolve() if candidate.is_absolute() else (target_root / candidate).resolve()
+                patch_context = replace(patch_context, workspace_root=target_root)
+            return await ApplyPatchTool().execute({"patch": patch_text}, context=patch_context)
         background_manager = self._resolve_background_manager(context)
 
         if run_in_background:

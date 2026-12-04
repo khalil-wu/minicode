@@ -715,17 +715,62 @@ def format_parent_notification_message(item: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_v1_subagent_notification(agent_reference: str, status: Any) -> str:
+    """Render Codex V1 <subagent_notification> envelope (subagent_notification.rs:37-47)."""
+    import json
+
+    envelope = json.dumps(
+        {
+            "agent_path": str(agent_reference or "").strip(),
+            "status": status,
+        },
+        ensure_ascii=False,
+    )
+    return f"<subagent_notification>\n{envelope}\n</subagent_notification>"
+
+
 def _parent_notification_model_input(item: dict[str, Any], runtime: AgentRuntime) -> dict[str, Any] | None:
     payload = item["payload"]
     if item["kind"] != "subagent_completed":
         return {"content": format_parent_notification_message(item), "provider_items": []}
-    if payload.get("source_spawn_version") == "v2":
+    spawn_version = str(payload.get("source_spawn_version") or "").strip().lower()
+    child = None
+    if spawn_version == "v2":
         author, recipient = payload["author_agent_path"], payload["recipient_agent_path"]
     else:
         # Existing completion outboxes lack origin fields. Their durable child
         # record retains the actual version and path across a cold restart.
         child = runtime.get_subagent(item["subagent_id"]) or runtime.load_persisted_subagent(item["subagent_id"])
-        if child is None or child.resume_config.get("source_spawn_version") != "v2":
+        child_version = str(
+            (child.resume_config.get("source_spawn_version") if child is not None else "") or spawn_version
+        ).strip().lower()
+        if child_version == "v1":
+            terminal_reason = payload.get("terminal_reason", "")
+            if payload.get("status") == "partial" and "terminal_reason" not in payload:
+                snap = runtime.get_subagent_snapshot(item["subagent_id"])
+                if isinstance(snap, dict) and isinstance(snap.get("result"), dict):
+                    terminal_reason = snap["result"].get("terminal_reason", "")
+            guardian_denials = payload.get("codex_error_info") == "too_many_denials"
+            v1_status = (
+                {"errored": payload.get("error", "")}
+                if guardian_denials
+                else source_agent_status_value(
+                    payload.get("status", "completed"),
+                    content=payload.get("content", ""),
+                    error=payload.get("error", ""),
+                    terminal_reason=terminal_reason,
+                )
+            )
+            reference = (
+                str(getattr(child, "agent_path", "") or "").strip()
+                or str(payload.get("author_agent_path") or "").strip()
+                or str(item.get("subagent_id") or "").strip()
+            )
+            return {
+                "content": format_v1_subagent_notification(reference, v1_status),
+                "provider_items": [],
+            }
+        if child is None or child_version != "v2":
             return {"content": format_parent_notification_message(item), "provider_items": []}
         path = AgentPath.parse(child.agent_path)
         author, recipient = path.logical_name, AgentPath(path.segments[:-1]).logical_name

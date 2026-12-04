@@ -35,6 +35,7 @@ from enum import Enum
 
 BEGIN_PATCH = "*** Begin Patch"
 END_PATCH = "*** End Patch"
+ENVIRONMENT_ID = "*** Environment ID: "
 ADD_FILE = "*** Add File: "
 DELETE_FILE = "*** Delete File: "
 UPDATE_FILE = "*** Update File: "
@@ -78,6 +79,7 @@ class FileChange:
     # Add: new_content is the whole file. Update: hunks. Delete: neither.
     new_content: str | None = None
     hunks: list[PatchHunk] = field(default_factory=list)
+    environment_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -109,7 +111,7 @@ def parse_patch_preview(text: str) -> list[PatchFilePreview]:
     current: PatchFilePreview | None = None
     for row in lines:
         stripped = row.strip()
-        if stripped in {BEGIN_PATCH, END_PATCH}:
+        if stripped in {BEGIN_PATCH, END_PATCH} or row.startswith(ENVIRONMENT_ID):
             continue
         if row.startswith(ADD_FILE):
             path = row[len(ADD_FILE):].strip()
@@ -171,11 +173,18 @@ def parse_patch(text: str) -> list[FileChange]:
 
     body = lines[1:-1]
     changes: list[FileChange] = []
+    current_environment_id: str | None = None
     i = 0
     n = len(body)
     while i < n:
         line = body[i]
-        if line.startswith(ADD_FILE):
+        if line.startswith(ENVIRONMENT_ID):
+            env_id = line[len(ENVIRONMENT_ID):].strip()
+            if not env_id:
+                raise ApplyPatchError("'Environment ID' is missing a value.")
+            current_environment_id = env_id
+            i += 1
+        elif line.startswith(ADD_FILE):
             path = line[len(ADD_FILE):].strip()
             if not path:
                 raise ApplyPatchError("'Add File' is missing a path.")
@@ -197,13 +206,20 @@ def parse_patch(text: str) -> list[FileChange]:
                     kind=ChangeKind.ADD,
                     path=path,
                     new_content=new_content,
+                    environment_id=current_environment_id,
                 )
             )
         elif line.startswith(DELETE_FILE):
             path = line[len(DELETE_FILE):].strip()
             if not path:
                 raise ApplyPatchError("'Delete File' is missing a path.")
-            changes.append(FileChange(kind=ChangeKind.DELETE, path=path))
+            changes.append(
+                FileChange(
+                    kind=ChangeKind.DELETE,
+                    path=path,
+                    environment_id=current_environment_id,
+                )
+            )
             i += 1
         elif line.startswith(UPDATE_FILE):
             path = line[len(UPDATE_FILE):].strip()
@@ -227,6 +243,7 @@ def parse_patch(text: str) -> list[FileChange]:
                     path=path,
                     move_to=move_to,
                     hunks=hunks,
+                    environment_id=current_environment_id,
                 )
             )
         elif line.strip() == "":
@@ -243,6 +260,52 @@ def parse_patch(text: str) -> list[FileChange]:
     return changes
 
 
+_HEREDOC_APPLY_PATCH_RE = re.compile(
+    r"^(?:cd\s+(?P<cd_dir>(?:'[^']+'|\"[^\"]+\"|\S+))\s*&&\s*)?"
+    r"(?P<bin>apply_patch|applypatch)\s+<<-?\s*(?P<quote>['\"]?)(?P<delim>[A-Za-z0-9_]+)(?P=quote)\s*\r?\n"
+    r"(?P<body>[\s\S]*?)\r?\n(?P=delim)\s*$"
+)
+
+
+def extract_intercepted_apply_patch(command: str) -> tuple[str, str | None] | None:
+    """Detect direct shell invocation of apply_patch/applypatch (Codex intercept_apply_patch parity).
+
+    Returns ``(patch_text, optional_cd_dir)`` when ``command`` invokes ``apply_patch``,
+    or ``None`` for ordinary shell commands. Raises ``ApplyPatchError`` if the command
+    invokes ``apply_patch`` with an invalid patch payload.
+    """
+    text = str(command or "").strip()
+    if not text:
+        return None
+    heredoc = _HEREDOC_APPLY_PATCH_RE.match(text)
+    if heredoc:
+        raw_cd = heredoc.group("cd_dir")
+        cd_dir = raw_cd.strip("'\"") if raw_cd else None
+        body = heredoc.group("body")
+        parse_patch(body)
+        return body, cd_dir
+
+    import shlex
+
+    cd_dir: str | None = None
+    remainder = text
+    cd_prefix = re.match(r"^cd\s+(?P<cd_dir>(?:'[^']+'|\"[^\"]+\"|\S+))\s*&&\s*(?P<rest>[\s\S]+)$", text)
+    if cd_prefix:
+        cd_dir = cd_prefix.group("cd_dir").strip("'\"")
+        remainder = cd_prefix.group("rest").strip()
+    if not (remainder.startswith("apply_patch ") or remainder.startswith("applypatch ")):
+        return None
+    try:
+        tokens = shlex.split(remainder)
+    except ValueError:
+        return None
+    if len(tokens) == 2 and tokens[0] in {"apply_patch", "applypatch"}:
+        body = tokens[1]
+        parse_patch(body)
+        return body, cd_dir
+    return None
+
+
 def patch_target_paths(text: str) -> list[str]:
     """Return every source and destination path referenced by a patch."""
     paths: list[str] = []
@@ -256,7 +319,8 @@ def patch_target_paths(text: str) -> list[str]:
 
 def _is_section_header(line: str) -> bool:
     return (
-        line.startswith(ADD_FILE)
+        line.startswith(ENVIRONMENT_ID)
+        or line.startswith(ADD_FILE)
         or line.startswith(DELETE_FILE)
         or line.startswith(UPDATE_FILE)
     )

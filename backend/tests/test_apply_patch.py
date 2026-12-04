@@ -294,7 +294,7 @@ def test_apply_patch_tool_rejects_bad_context_without_partial_write():
         assert not (d / "created.py").exists(), "partial write leaked despite a later failure"
 
 
-def test_apply_patch_tool_add_existing_file_errors():
+def test_apply_patch_tool_add_existing_file_overwrites_per_codex():
     tool = ApplyPatchTool()
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -306,11 +306,11 @@ def test_apply_patch_tool_add_existing_file_errors():
             "*** End Patch"
         )
         res = asyncio.run(tool.execute({"patch": patch}, _bypass_ctx(d)))
-        assert res.is_error
-        assert "already exists" in res.content
+        assert not res.is_error
+        assert (d / "dup.py").read_text(encoding="utf-8") == "new\n"
 
 
-def test_apply_patch_tool_rejects_overlapping_targets_before_writing(tmp_path):
+def test_apply_patch_tool_applies_sequential_same_path_hunks_per_codex(tmp_path):
     patch = (
         "*** Begin Patch\n"
         "*** Add File: same.txt\n"
@@ -322,21 +322,19 @@ def test_apply_patch_tool_rejects_overlapping_targets_before_writing(tmp_path):
 
     result = asyncio.run(ApplyPatchTool().execute({"patch": patch}, _bypass_ctx(tmp_path)))
 
-    assert result.is_error
-    assert "more than once" in result.content
-    assert not (tmp_path / "same.txt").exists()
+    assert not result.is_error
+    assert (tmp_path / "same.txt").read_text(encoding="utf-8") == "second\n"
 
 
-def test_apply_patch_tool_rejects_binary_delete_that_cannot_be_rewound(tmp_path):
+def test_apply_patch_tool_allows_binary_delete_per_codex(tmp_path):
     target = tmp_path / "binary.dat"
     target.write_bytes(b"\xff\x00abc")
     patch = "*** Begin Patch\n*** Delete File: binary.dat\n*** End Patch"
 
     result = asyncio.run(ApplyPatchTool().execute({"patch": patch}, _bypass_ctx(tmp_path)))
 
-    assert result.is_error
-    assert "binary or non-UTF-8" in result.content
-    assert target.read_bytes() == b"\xff\x00abc"
+    assert not result.is_error
+    assert not target.exists()
 
 
 def test_apply_patch_pure_rename_has_structured_review_diff(tmp_path):

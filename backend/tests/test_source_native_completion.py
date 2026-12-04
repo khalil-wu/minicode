@@ -337,7 +337,7 @@ async def test_legacy_completion_and_async_hook_keep_existing_text_inputs(tmp_pa
         builder = ContextBuilder()
         assert await _inject(runtime, builder, AgentState(user_message="Continue")) == 2
         assert _native_items(builder._history) == []
-        assert "<task-notification>" in builder._history[0].content
+        assert "<subagent_notification>" in builder._history[0].content
         assert "Actual child answer" in builder._history[0].content
         assert "<hook-notification>" in builder._history[1].content
         assert "Hook blocked reason" in builder._history[1].content

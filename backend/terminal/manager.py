@@ -39,7 +39,30 @@ from backend.tools.base import MAX_TOOL_RESULT_BYTES, truncate_text_tail
 
 logger = logging.getLogger(__name__)
 
-MAX_BACKGROUND_COMMANDS = 10
+MAX_BACKGROUND_COMMANDS = 64
+UNIFIED_EXEC_PROTECTED_MRU = 8
+UNIFIED_EXEC_WARNING_THRESHOLD = 48
+# Codex parity (codex-rs/core/src/unified_exec/process_manager.rs:93-104):
+# non-interactive safety environment variables applied to Unified Exec processes.
+UNIFIED_EXEC_ENV: dict[str, str] = {
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "LANG": "C.UTF-8",
+    "LC_CTYPE": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "COLORTERM": "",
+    "PAGER": "cat",
+    "GIT_PAGER": "cat",
+    "GH_PAGER": "cat",
+    "CODEX_CI": "1",
+}
+
+
+def apply_unified_exec_env(env_overrides: dict[str, str] | None = None) -> dict[str, str]:
+    """Apply Codex UNIFIED_EXEC_ENV non-interactive safety overrides onto process env."""
+    merged = dict(env_overrides) if env_overrides else {}
+    merged.update(UNIFIED_EXEC_ENV)
+    return merged
 # cc LocalShellTask.tsx: check output growth every 5s and notify once when the
 # output has not grown for 45s and the tail looks like an interactive prompt.
 STALL_CHECK_INTERVAL_SECONDS = 5.0
@@ -118,6 +141,7 @@ class BackgroundCommand:
     network_audit: list[dict] = field(default_factory=list, repr=False)
     startup_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     elicitations: Any = field(default=None, repr=False)
+    last_accessed_at: float = field(default_factory=time.monotonic, repr=False)
 
     def append_live_output(self, piece: str) -> None:
         """Persist one streamed chunk and keep only a bounded in-memory tail."""
@@ -298,14 +322,21 @@ class BackgroundCommandManager:
             raise RuntimeError(
                 "Background commands require a session owner; the command was not started."
             )
-        # 清理已完成的命令
+        # 清理已完成的命令并按 Codex LRU 保护策略腾出槽位
         self._cleanup_completed()
+        await self._prune_processes_if_needed()
 
         running = [c for c in self._commands.values() if c.status == "running" or c.cleanup_pending]
         if len(running) >= self._max_commands:
             raise RuntimeError(
                 f"后台命令数已达上限（{self._max_commands}）。"
                 "请等待现有命令完成或取消后重试。"
+            )
+        if len(self._commands) >= UNIFIED_EXEC_WARNING_THRESHOLD and self._max_commands >= MAX_BACKGROUND_COMMANDS:
+            logger.warning(
+                "Unified exec process pool approaching capacity (%d/%d)",
+                len(self._commands),
+                self._max_commands,
             )
 
         display_command = command
@@ -327,6 +358,7 @@ class BackgroundCommandManager:
         sandbox_policy = replace(
             sandbox_policy,
             timeout=timeout_seconds,
+            env_overrides=apply_unified_exec_env(getattr(sandbox_policy, "env_overrides", None)),
         )
 
         command_id = f"bg_{uuid.uuid4().hex[:8]}"
@@ -922,6 +954,7 @@ class BackgroundCommandManager:
         command = self._commands.get(command_id)
         if not owner or command is None or command.conversation_id != owner:
             return None
+        command.last_accessed_at = time.monotonic()
         return command
 
     async def wait_for_startup(self, command_id: str, *, conversation_id: str) -> BackgroundCommand:
@@ -1331,6 +1364,70 @@ class BackgroundCommandManager:
                 continue
             commands.append(cmd.to_dict())
         return commands
+
+    @staticmethod
+    def _select_process_id_to_prune(
+        meta: list[tuple[str, float, bool]],
+        *,
+        protected_mru: int = UNIFIED_EXEC_PROTECTED_MRU,
+    ) -> str | None:
+        """Codex parity (process_manager.rs:1774-1800): protect MRU 8, prune exited first, then LRU live."""
+        if not meta:
+            return None
+        by_recency = sorted(meta, key=lambda item: item[1], reverse=True)
+        protected = {cid for cid, _, _ in by_recency[:max(0, int(protected_mru))]}
+        lru = sorted(meta, key=lambda item: item[1])
+        for cid, _, exited in lru:
+            if cid not in protected and exited:
+                return cid
+        for cid, _, _ in lru:
+            if cid not in protected:
+                return cid
+        return None
+
+    async def _prune_processes_if_needed(self) -> str | None:
+        """Evict one unprotected command when pool reaches capacity (Codex process_manager.rs:1729-1771)."""
+        if len(self._commands) < self._max_commands:
+            return None
+        meta = [
+            (cid, cmd.last_accessed_at, cmd.status != "running")
+            for cid, cmd in self._commands.items()
+            if not cmd.cleanup_pending
+        ]
+        found_locked_exited = False
+        while True:
+            candidate_id = self._select_process_id_to_prune(meta)
+            if candidate_id is None:
+                return None
+            cmd = self._commands.get(candidate_id)
+            if cmd is None:
+                meta = [entry for entry in meta if entry[0] != candidate_id]
+                continue
+            candidate_exited = cmd.status != "running"
+            if found_locked_exited and not candidate_exited:
+                return None
+            lock = self._stdin_locks.get(candidate_id)
+            if lock is not None and lock.locked():
+                found_locked_exited = found_locked_exited or candidate_exited
+                meta = [entry for entry in meta if entry[0] != candidate_id]
+                continue
+            if not candidate_exited:
+                await self._cancel_unscoped(candidate_id)
+                cmd = self._commands.get(candidate_id)
+                if cmd is not None and cmd.cleanup_pending:
+                    meta = [entry for entry in meta if entry[0] != candidate_id]
+                    continue
+            if cmd is not None and cmd.output_path:
+                try:
+                    delete_task_output(cmd.output_path)
+                except OSError:
+                    pass
+            self._commands.pop(candidate_id, None)
+            self._tasks.pop(candidate_id, None)
+            self._processes.pop(candidate_id, None)
+            self._stdin_locks.pop(candidate_id, None)
+            self._completion_notified.discard(candidate_id)
+            return candidate_id
 
     def _cleanup_completed(self) -> None:
         """Drop settled commands after 30 minutes, keeping unproven ones.

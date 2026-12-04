@@ -141,9 +141,13 @@ class GuardianPrompt:
         return "\n".join(item for item in self.items if isinstance(item, str))
 
 
+IMAGE_TOKEN_RESERVATION = 10_000
+MIN_HISTORICAL_TEXT_TOKENS = 32
+
+
 def _item_tokens(item: str | dict[str, Any]) -> int:
     if isinstance(item, dict) and item.get("type") == "input_image":
-        return estimate_llm_message_tokens(LLMMessage(role="user", images=[{"data": item["image_url"]}]))
+        return IMAGE_TOKEN_RESERVATION
     return (source_token_estimate(item) if isinstance(item, str) else
         estimate_llm_message_tokens(LLMMessage(role="assistant", provider_items=[item])))
 
@@ -265,7 +269,78 @@ def build_guardian_prompt(snapshot: GuardianEvidenceSnapshot, action: GuardianAc
             node_items[index] = None
             budget_omitted = True
             items = compose()
-    if _prompt_tokens(items) + existing_context_tokens > max_input_tokens - 256:
+    # Codex parity (guardian-context/src/enforcement.rs:315-350): when required
+    # historical entries still exceed the remaining budget, progressively truncate
+    # oldest historical user/developer entries down to MIN_HISTORICAL_TEXT_TOKENS
+    # so the complete Planned Action and newest user constraints stay intact.
+    budget_limit = max_input_tokens - 256
+
+    def _effective_overage() -> int:
+        overage = (_prompt_tokens(items) + existing_context_tokens) - budget_limit
+        if overage <= 0:
+            return 0
+        # Account for omission notices that compose() appends once truncation begins.
+        if not budget_omitted:
+            overage += _item_tokens(BUDGET_OMISSION) + 2
+        if not omitted:
+            overage += _item_tokens(TRANSCRIPT_OMISSION) + 2
+        return overage
+
+    if _prompt_tokens(items) + existing_context_tokens > budget_limit:
+        for index in sorted(keep):
+            overage = _effective_overage()
+            if overage <= 0:
+                break
+            rendered, required, tool, protected_assistant = rows[index]
+            if not required or not isinstance(rendered, str):
+                continue
+            original_tokens = _item_tokens(rendered)
+            if original_tokens <= MIN_HISTORICAL_TEXT_TOKENS:
+                continue
+            target_tokens = max(MIN_HISTORICAL_TEXT_TOKENS, original_tokens - overage)
+            truncated = truncate_guardian_text(rendered, target_tokens)
+            if _item_tokens(truncated) < original_tokens:
+                rows[index] = (truncated, required, tool, protected_assistant)
+                omitted = True
+                budget_omitted = True
+                items = compose()
+                # If newline/UTF-8 rounding left a tiny residual overage and this
+                # entry still has room above MIN_HISTORICAL_TEXT_TOKENS, tighten it.
+                residual = (_prompt_tokens(items) + existing_context_tokens) - budget_limit
+                if residual > 0 and _item_tokens(truncated) > MIN_HISTORICAL_TEXT_TOKENS:
+                    tightened = truncate_guardian_text(
+                        rendered, max(MIN_HISTORICAL_TEXT_TOKENS, _item_tokens(truncated) - residual)
+                    )
+                    if _item_tokens(tightened) < _item_tokens(truncated):
+                        rows[index] = (tightened, required, tool, protected_assistant)
+                        items = compose()
+    if _prompt_tokens(items) + existing_context_tokens > budget_limit:
+        for p_idx in range(1, len(prefix)):
+            overage = _effective_overage()
+            if overage <= 0:
+                break
+            entry_text = prefix[p_idx]
+            if not isinstance(entry_text, str) or entry_text.lstrip().startswith(">>>"):
+                continue
+            original_tokens = _item_tokens(entry_text)
+            if original_tokens <= MIN_HISTORICAL_TEXT_TOKENS:
+                continue
+            target_tokens = max(MIN_HISTORICAL_TEXT_TOKENS, original_tokens - overage)
+            truncated = truncate_guardian_text(entry_text, target_tokens)
+            if _item_tokens(truncated) < original_tokens:
+                prefix[p_idx] = truncated
+                omitted = True
+                budget_omitted = True
+                items = compose()
+                residual = (_prompt_tokens(items) + existing_context_tokens) - budget_limit
+                if residual > 0 and _item_tokens(truncated) > MIN_HISTORICAL_TEXT_TOKENS:
+                    tightened = truncate_guardian_text(
+                        entry_text, max(MIN_HISTORICAL_TEXT_TOKENS, _item_tokens(truncated) - residual)
+                    )
+                    if _item_tokens(tightened) < _item_tokens(truncated):
+                        prefix[p_idx] = tightened
+                        items = compose()
+    if _prompt_tokens(items) + existing_context_tokens > budget_limit:
         raise GuardianReviewError("input_budget", "the complete action and minimum review context exceed the reviewer input budget")
     return GuardianPrompt(items, GuardianTranscriptCursor(snapshot.history_version, len(transcript)), delta, loaded_parent_checkpoint,
         node_snapshot.sequence if node_snapshot is not None else reviewed_node_repl_sequence)

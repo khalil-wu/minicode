@@ -136,7 +136,14 @@ def effective_toolset_policy(
 
         from backend.agents.source_roles import source_agent_options
         from backend.llm.model_request_policy import source_model_request_capabilities
-        from backend.tools.collaboration_tools import SpawnAgentTool, ListAgentsTool, WaitAgentTool, InterruptAgentTool
+        from backend.tools.collaboration_tools import (
+            CloseAgentTool,
+            InterruptAgentTool,
+            ListAgentsTool,
+            ResumeAgentTool,
+            SpawnAgentTool,
+            WaitAgentTool,
+        )
         from backend.tools.swarm_tools import FollowupTaskTool, SourceSendMessageTool
         coordination = source_agent_options(config, model=model_name, definition=model_info, version=multi_agent_version)
         from backend.agents.model_catalog import capture_spawn_model_catalog
@@ -144,10 +151,11 @@ def effective_toolset_policy(
         if tool_registry.get_tool("task") is not None or tool_registry.get_tool("spawn_agent") is not None:
             spawn_model_catalog = capture_spawn_model_catalog(model_execution, coordination)
         v2_names = {"spawn_agent", "list_agents", "wait_agent", "interrupt_agent"}
+        v1_lifecycle_names = {"close_agent", "resume_agent"}
         legacy_names = {"task", "task_status", "task_stop", "send_message", "followup_task", "message_list",
             "task_create", "task_list", "task_get", "task_update", "task_output", "team_create", "team_list", "team_delete"}
         if not coordination["enabled"]:
-            denied.update(v2_names | legacy_names)
+            denied.update(v2_names | v1_lifecycle_names | legacy_names)
             denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
         elif coordination["version"] == "v2":
             coordination_options = coordination
@@ -157,9 +165,16 @@ def effective_toolset_policy(
                 register_selected(FollowupTaskTool())
             task = tool_registry.get_tool("task")
             if task is not None:
-                for tool in (SpawnAgentTool(task), ListAgentsTool(), WaitAgentTool(config), InterruptAgentTool()):
-                    if tool_registry.get_tool(tool.name) is None:
+                for tool in (SpawnAgentTool(task), ListAgentsTool(), WaitAgentTool(config, options=coordination), InterruptAgentTool()):
+                    existing = tool_registry.get_tool(tool.name)
+                    if existing is None:
                         register_selected(tool)
+                    elif isinstance(existing, WaitAgentTool):
+                        existing.refresh_options(coordination, config=config)
+            existing_wait = tool_registry.get_tool("wait_agent")
+            if isinstance(existing_wait, WaitAgentTool):
+                existing_wait.refresh_options(coordination, config=config)
+            denied.update(v1_lifecycle_names)
             denied.update(legacy_names - {"send_message", "followup_task"})
             if is_subagent and source_model_request_capabilities(model_name,
                     model_info).get("multi_agent_version") != "v2":
@@ -180,6 +195,11 @@ def effective_toolset_policy(
             else:
                 denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
         else:
+            task = tool_registry.get_tool("task")
+            if task is not None:
+                for tool in (CloseAgentTool(), ResumeAgentTool()):
+                    if tool_registry.get_tool(tool.name) is None:
+                        register_selected(tool)
             denied.update(v2_names)
             denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
         from backend.tools.agent_user_tools import RequestUserInputAsyncTool, SendMessageToUserAsyncTool

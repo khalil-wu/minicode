@@ -591,9 +591,30 @@ async def _resolve_worktree_manager(context: "ToolExecutionContext | None"):
         def git_runner(argv, *, cwd, env, check, index_file=None, text=False, encoding="utf-8", **options):
             policy = captured_policy
             worktree_write_paths = ()
-            if argv[1:3] in (["worktree", "add"], ["worktree", "remove"]):
-                target_index = 5 if argv[3] == "-b" else 4 if argv[3] in {"--detach", "--force"} else 3
-                target = Path(argv[target_index]).resolve()
+            sub_idx = 1
+            while sub_idx < len(argv):
+                tok = argv[sub_idx]
+                if tok == "--no-optional-locks":
+                    sub_idx += 1
+                elif tok == "-c" and sub_idx + 1 < len(argv):
+                    sub_idx += 2
+                else:
+                    break
+            git_args = argv[sub_idx:]
+            if git_args[:2] in (["worktree", "add"], ["worktree", "remove"]):
+                pos_idx = 2
+                while pos_idx < len(git_args):
+                    arg = git_args[pos_idx]
+                    if arg in {"-b", "-B"}:
+                        pos_idx += 2
+                    elif arg in {"--detach", "-d", "--force", "-f", "--no-checkout", "--checkout", "--guess-remote", "--no-guess-remote", "--track", "--no-track", "--lock", "--orphan"}:
+                        pos_idx += 1
+                    elif arg in {"--", "--end-of-options"}:
+                        pos_idx += 1
+                        break
+                    else:
+                        break
+                target = Path(git_args[pos_idx]).resolve()
                 worktree_write_paths = (target.parent,)
                 # A fixed Git operation addresses the tool's owned path (or
                 # a repository-validated restore record). Reopen only the
@@ -612,8 +633,7 @@ async def _resolve_worktree_manager(context: "ToolExecutionContext | None"):
                     policy = policy.with_additional_permissions(AdditionalPermissionProfile(
                         file_system=FileSystemPermissions(tuple(entries)),
                     ))
-            git_args = argv[2:] if argv[1] == "--no-optional-locks" else argv[1:]
-            read_only = git_args[0] in {"rev-parse", "status"} or git_args[:2] in (["worktree", "list"], ["branch", "--show-current"])
+            read_only = bool(git_args) and (git_args[0] in {"rev-parse", "status"} or git_args[:2] in (["worktree", "list"], ["branch", "--show-current"]))
             launch_cwd = Path(cwd)
             if (read_only and launch_cwd.resolve() != workspace
                     and SandboxRunner(policy).capability(cwd=launch_cwd).backend == "windows-elevated-wfp"):

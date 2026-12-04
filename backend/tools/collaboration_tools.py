@@ -219,8 +219,47 @@ class WaitAgentTool(CollaborationTool):
     description = "Wait for agent mailbox activity or completion. New user input ends the wait early without consuming that input."
     display_label = "Wait for agents"
 
-    def __init__(self, config):
-        self.options = source_agent_options(config)
+    def __init__(self, config, *, options: dict[str, Any] | None = None):
+        self._config = config
+        self.options = dict(options) if isinstance(options, dict) else source_agent_options(config)
+
+    def refresh_options(
+        self,
+        options: dict[str, Any] | None = None,
+        *,
+        config=None,
+        model: str | None = None,
+        definition=None,
+        version: str | None = None,
+    ) -> dict[str, Any]:
+        if config is not None:
+            self._config = config
+        if isinstance(options, dict):
+            self.options = dict(options)
+        else:
+            self.options = source_agent_options(
+                self._config,
+                model=model,
+                definition=definition,
+                version=version,
+            )
+        return self.options
+
+    def _effective_options(self, context=None) -> dict[str, Any]:
+        if context is not None and context.model_execution is not None:
+            execution = context.model_execution
+            version = (
+                context.run_context.multi_agent_version
+                if context.run_context is not None and context.run_context.multi_agent_version
+                else None
+            )
+            return source_agent_options(
+                execution.config,
+                model=execution.model,
+                definition=execution.model_info,
+                version=version,
+            )
+        return self.options
 
     def get_schema(self):
         return ToolSchema(name=self.name, description=self.description, parameters={"type": "object",
@@ -233,10 +272,14 @@ class WaitAgentTool(CollaborationTool):
         control = AgentControlPlane(context, source_v2=True)
         if not control.can_use_operation("wait"):
             return self._error_result("Current agent cannot wait on this task tree")
-        requested = args.get("timeout_ms", self.options["default_wait_timeout_ms"])
-        if requested > self.options["max_wait_timeout_ms"]:
-            return self._error_result(f"timeout_ms must be at most {self.options['max_wait_timeout_ms']}")
-        timeout = max(requested, self.options["min_wait_timeout_ms"])
+        options = self._effective_options(context)
+        raw_timeout = args.get("timeout_ms")
+        requested = options["default_wait_timeout_ms"] if raw_timeout is None else raw_timeout
+        if isinstance(requested, bool) or not isinstance(requested, (int, float)):
+            return self._error_result("timeout_ms must be a number or null")
+        if requested > options["max_wait_timeout_ms"]:
+            return self._error_result(f"timeout_ms must be at most {options['max_wait_timeout_ms']}")
+        timeout = max(requested, options["min_wait_timeout_ms"])
         outcome = await wait_for_coordination(context, timeout_seconds=timeout / 1000)
         message = "Wait timed out." if outcome is None else "Wait interrupted by new input." if outcome["kind"] == "steer" else "Wait completed."
         if requested < timeout:
@@ -281,3 +324,160 @@ class InterruptAgentTool(CollaborationTool):
                 "previous_status": outcome.previous_status,
                 "code_mode_result": payload,
             })
+
+
+class CloseAgentTool(CollaborationTool):
+    name = "close_agent"
+    description = (
+        "Close an agent and any open descendants when they are no longer needed, and return "
+        "the target agent's previous status before shutdown was requested. Completed agents "
+        "remain open and count toward the concurrency limit until closed."
+    )
+    display_label = "Close agent"
+
+    def get_schema(self):
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Agent id to close (from spawn_agent or task).",
+                    },
+                },
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+        )
+
+    @staticmethod
+    def _collect_subtree_ids(control: AgentControlPlane, root_id: str) -> list[str]:
+        visible = control.select_agents(scope="tree")
+        children_by_parent: dict[str, list[str]] = {}
+        for item in visible:
+            sid = str(item.get("subagent_id") or "").strip()
+            pid = str(item.get("parent_run_id") or "").strip()
+            if sid and pid:
+                children_by_parent.setdefault(pid, []).append(sid)
+        ordered: list[str] = []
+        stack = [root_id]
+        seen: set[str] = set()
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            ordered.append(current)
+            stack.extend(children_by_parent.get(current, ()))
+        return ordered
+
+    async def execute(self, args, context=None):
+        control = AgentControlPlane(context, source_v2=False)
+        if not control.can_use_operation("interrupt"):
+            return self._error_result("Current agent cannot close subagents in this task tree")
+        raw_target = str(args.get("target") or args.get("id") or "").strip()
+        if not raw_target:
+            return self._error_result("target is required")
+        target = control.resolve_target(raw_target, scope="tree")
+        if target is None:
+            return self._error_result(f"Agent not found in current task tree: {raw_target}")
+        if target.subagent_id == control.actor_id:
+            return self._error_result("An agent cannot close itself")
+        previous_status = source_agent_status(target.record, control)
+        subtree_ids = self._collect_subtree_ids(control, target.subagent_id)
+        closed_ids: list[str] = []
+        runtime = control.runtime
+        # Close descendants before the target itself (cascade shutdown, reclaiming slots).
+        for sid in reversed(subtree_ids):
+            try:
+                runtime.cancel_subagent_task(sid, reason="closed")
+            except Exception:
+                pass
+            try:
+                await runtime.close_subagent_session(sid, reason="closed")
+            except Exception:
+                pass
+            try:
+                runtime.release_subagent_slot(sid)
+            except Exception:
+                pass
+            sub = runtime.get_subagent(sid)
+            if sub is not None:
+                sub.status = "cancelled"
+                if sub.completed_at is None:
+                    import time
+                    sub.completed_at = int(time.time() * 1000)
+                sub.resume_config["closed"] = True
+            closed_ids.append(sid)
+        payload = {"previous_status": previous_status, "closed_ids": closed_ids}
+        body = json.dumps(payload)
+        return ToolResult(
+            content=body,
+            native_tool_output=body,
+            result_kind="subagent",
+            runtime_metadata={
+                "recipient_id": target.subagent_id,
+                "previous_status": previous_status,
+                "closed_ids": closed_ids,
+                "code_mode_result": payload,
+            },
+        )
+
+
+class ResumeAgentTool(CollaborationTool):
+    name = "resume_agent"
+    description = "Resume a previously closed agent by id so it can receive send_input and wait_agent calls."
+    display_label = "Resume agent"
+
+    def get_schema(self):
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Agent id to resume.",
+                    },
+                },
+                "required": ["id"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def execute(self, args, context=None):
+        control = AgentControlPlane(context, source_v2=False)
+        if not control.can_use_operation("spawn") and not control.can_use_operation("followup"):
+            return self._error_result("Current agent cannot resume subagents")
+        raw_id = str(args.get("id") or "").strip()
+        if not raw_id:
+            return self._error_result("id is required")
+        runtime = control.runtime
+        sub = runtime.get_subagent(raw_id) or runtime.load_persisted_subagent(raw_id)
+        if sub is None:
+            return self._error_result(f"Agent not found: {raw_id}")
+        conv_id = str((sub.resume_config or {}).get("conversation_id") or "").strip()
+        if control.conversation_id and conv_id and conv_id != control.conversation_id:
+            return self._error_result(f"Agent does not belong to this conversation: {raw_id}")
+        # Re-open the closed agent in runtime registry so subsequent send_input / followup_task reuse its context.
+        if runtime.get_subagent(raw_id) is None and hasattr(runtime, "_subagents"):
+            runtime._subagents[raw_id] = sub
+        sub.resume_config["closed"] = False
+        sub.status = "completed"
+        sub.is_idle = True
+        status = source_agent_status(sub.to_dict() if hasattr(sub, "to_dict") else {"status": sub.status}, control)
+        payload = {"status": status}
+        body = json.dumps(payload)
+        return ToolResult(
+            content=body,
+            native_tool_output=body,
+            result_kind="subagent",
+            runtime_metadata={
+                "recipient_id": raw_id,
+                "status": status,
+                "code_mode_result": payload,
+            },
+        )

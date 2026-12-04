@@ -262,7 +262,8 @@ class GuardianReviewService:
             readonly_profile = reviewer_permission_profile(profile) if profile is not None else None
             info = review_model.model_info
             window_override = config.context_window_config.model_context_window if config.context_window_config is not None else None
-            supported = window_override if window_override is not None else int(info.context_window) if info is not None and info.context_window else min(128000, parent.config.token_budget.total)
+            model_supported = int(info.context_window) if info is not None and info.context_window else min(128000, parent.config.token_budget.total)
+            supported = min(int(window_override), model_supported) if window_override is not None else model_supported
             percent = int(info.extra.get("effective_context_window_percent", 95)) if info is not None else 95
             maximum = supported * max(0, min(100, percent)) // 100
             signature = hashlib.sha256(json.dumps({"policy": policy, "node_repl_policy_eligible": node_repl_policy_eligible,

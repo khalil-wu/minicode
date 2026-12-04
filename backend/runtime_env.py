@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -586,44 +587,111 @@ def _git_config_param_entry(key: str, value: str) -> str:
     return f"'{escaped_key}={escaped_value}'"
 
 
+_GIT_FILTER_SECTION_RE = re.compile(r'^\s*\[\s*filter\s+"((?:\\.|[^"\\])+)"\s*\]', re.IGNORECASE)
+_GIT_INCLUDE_PATH_RE = re.compile(r'^\s*path\s*=\s*(.+?)\s*$', re.IGNORECASE)
+
+
+def _discover_git_config_paths(repo_dir: Path) -> list[Path]:
+    paths: list[Path] = []
+    # Locate repository .git dir (directory or linked worktree gitfile) without spawning subprocesses.
+    cursor = repo_dir.resolve()
+    git_dir: Path | None = None
+    for candidate in (cursor, *cursor.parents):
+        dot_git = candidate / ".git"
+        if dot_git.is_dir():
+            git_dir = dot_git
+            break
+        if dot_git.is_file():
+            try:
+                raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                break
+            if raw.lower().startswith("gitdir:"):
+                rel = raw.split(":", 1)[1].strip()
+                resolved = Path(rel)
+                if not resolved.is_absolute():
+                    resolved = (candidate / resolved).resolve()
+                git_dir = resolved
+            break
+    if git_dir is not None:
+        local_cfg = git_dir / "config"
+        if local_cfg.is_file():
+            paths.append(local_cfg)
+        common_file = git_dir / "commondir"
+        if common_file.is_file():
+            try:
+                common_rel = common_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if common_rel:
+                    common_dir = (git_dir / common_rel).resolve()
+                    common_cfg = common_dir / "config"
+                    if common_cfg.is_file() and common_cfg not in paths:
+                        paths.append(common_cfg)
+            except OSError:
+                pass
+    global_override = os.environ.get("GIT_CONFIG_GLOBAL", "").strip()
+    if global_override:
+        p = Path(global_override).expanduser()
+        if p.is_file():
+            paths.append(p)
+    else:
+        for candidate in (Path.home() / ".gitconfig", Path.home() / ".config" / "git" / "config"):
+            if candidate.is_file():
+                paths.append(candidate)
+    if os.environ.get("GIT_CONFIG_NOSYSTEM", "").strip() not in {"1", "true", "yes"}:
+        sys_override = os.environ.get("GIT_CONFIG_SYSTEM", "").strip()
+        sys_cfg = Path(sys_override).expanduser() if sys_override else Path("/etc/gitconfig")
+        if sys_cfg.is_file():
+            paths.append(sys_cfg)
+    return paths
+
+
 def _configured_git_filter_names(cwd: str | Path | None) -> tuple[str, ...]:
+    """Read configured Git [filter "<name>"] sections directly from config files without host subprocesses."""
     if not cwd:
         return ()
     repo_dir = Path(cwd)
     if not repo_dir.exists():
         return ()
-    env = sanitized_git_env(repo_dir)
-    env["GIT_LFS_SKIP_SMUDGE"] = "1"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    try:
-        completed = subprocess.run(
-            [*worktree_safe_git_prefix(), "config", "--name-only", "--get-regexp", r"^filter\."],
-            cwd=str(repo_dir),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ()
-    if completed.returncode != 0 or not completed.stdout:
-        return ()
     names: list[str] = []
-    seen: set[str] = set()
-    for raw_line in completed.stdout.splitlines():
-        line = raw_line.strip()
-        if not line.lower().startswith("filter."):
+    seen_names: set[str] = set()
+    visited_files: set[Path] = set()
+    queue = _discover_git_config_paths(repo_dir)
+    while queue:
+        cfg_path = queue.pop(0)
+        try:
+            resolved = cfg_path.resolve()
+        except OSError:
             continue
-        rest = line[len("filter.") :]
-        filter_name, sep, _ = rest.rpartition(".")
-        if not sep or not filter_name:
+        if resolved in visited_files or not resolved.is_file():
             continue
-        if filter_name not in seen:
-            seen.add(filter_name)
-            names.append(filter_name)
+        visited_files.add(resolved)
+        try:
+            text = resolved.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        in_include = False
+        for raw_line in text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith(("#", ";")):
+                continue
+            if stripped.startswith("["):
+                in_include = stripped.lower().startswith("[include")
+                match = _GIT_FILTER_SECTION_RE.match(stripped)
+                if match:
+                    filter_name = match.group(1).replace(r'\"', '"').replace(r"\\", "\\").strip()
+                    if filter_name and filter_name not in seen_names:
+                        seen_names.add(filter_name)
+                        names.append(filter_name)
+                continue
+            if in_include:
+                inc = _GIT_INCLUDE_PATH_RE.match(stripped)
+                if inc:
+                    inc_raw = inc.group(1).strip().strip('"').strip("'")
+                    if inc_raw:
+                        inc_path = Path(inc_raw).expanduser()
+                        if not inc_path.is_absolute():
+                            inc_path = resolved.parent / inc_path
+                        queue.append(inc_path)
     return tuple(names)
 
 
