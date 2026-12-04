@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GeneralTab } from "./GeneralTab";
 import { OpenSourceLicenses } from "./OpenSourceLicenses";
@@ -10,6 +10,7 @@ import type { DesktopPreferenceTargets } from "../desktop/runtime";
 const fixture = vi.hoisted(() => ({ update: vi.fn(), updates: vi.fn(), platform: "linux",
   quickChat: null as Record<string, unknown> | null,
   help: null as Record<string, unknown> | null,
+  regionScreenshot: null as Record<string, unknown> | null,
   getOpenSourceLicenses: vi.fn(async () => ""),
   preferences: {
   defaultTaskDirectory: "C:/AuthoredTasks", taskDirectoryOverride: "C:/AuthoredTasks",
@@ -28,11 +29,13 @@ vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ enabl
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => true, desktop: () => ({ platformInfo: { platform: fixture.platform },
   ...(fixture.quickChat ? { quickChat: fixture.quickChat } : {}),
   ...(fixture.help ? { help: fixture.help } : {}),
+  ...(fixture.regionScreenshot ? { regionScreenshot: fixture.regionScreenshot } : {}),
   preferences: { ...sidebarWidthHost, getStartupStatus: async () => false, getOpenSourceLicenses: fixture.getOpenSourceLicenses }, updates: { getStatus: fixture.updates } }) }));
 beforeEach(() => {
   vi.clearAllMocks(); fixture.update.mockResolvedValue(undefined);
   fixture.quickChat = null;
   fixture.help = null;
+  fixture.regionScreenshot = null;
   fixture.getOpenSourceLicenses.mockReset().mockResolvedValue("");
   fixture.targets = { fileOpenTargets: [{ id: "minicode", label: "MiniCode", kind: "editor" }], terminalShellTargets: [] };
   fixture.targetsError = "";
@@ -220,4 +223,42 @@ it("DTX-10: paginates OpenSourceLicenses via offset/limit instead of blocking on
   expect(await screen.findByText(/PAGE-2-NOTICES/)).toBeTruthy();
   expect(fixture.getOpenSourceLicenses).toHaveBeenNthCalledWith(2, { offset: 65536, limit: 65536 });
   expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+});
+
+it("W11DESK-15: configures region screenshot hotkeys, surfaces conflicts, and triggers selection capture", async () => {
+  const getHotkeys = vi.fn(async () => ({
+    hotkeys: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    status: {
+      screenshotToCurrentChat: { accelerator: "Control+Shift+4", registered: true, error: "" },
+      screenshotToNewChat: { accelerator: "Control+Alt+Shift+4", registered: false, error: "Shortcut in use by another app" },
+    },
+    defaults: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    platform: "darwin",
+  }));
+  const setHotkeys = vi.fn(async (patch: Record<string, string | null>) => ({
+    hotkeys: { screenshotToCurrentChat: patch.screenshotToCurrentChat ?? "Control+Shift+4", screenshotToNewChat: patch.screenshotToNewChat ?? "Control+Alt+Shift+4" },
+    status: {},
+    defaults: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    platform: "darwin",
+  }));
+  const triggerSelection = vi.fn(async () => ({ ok: true }));
+  fixture.regionScreenshot = {
+    getHotkeys,
+    setHotkeys,
+    triggerSelection,
+    onHotkeysChanged: () => () => {},
+    onSelectionShortcut: () => () => {},
+  };
+
+  render(<GeneralTab onOpenLicenses={vi.fn()} />);
+  expect(await screen.findByText("Shortcut in use by another app")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "立即截图" }));
+  expect(triggerSelection).toHaveBeenCalledWith({ destination: "current" });
+
+  fireEvent.click(screen.getByRole("button", { name: "截图并新建" }));
+  expect(triggerSelection).toHaveBeenCalledWith({ destination: "new" });
+
+  fireEvent.click(screen.getByRole("button", { name: "清除区域截图到当前对话热键" }));
+  await waitFor(() => expect(setHotkeys).toHaveBeenCalledWith({ screenshotToCurrentChat: null }));
 });

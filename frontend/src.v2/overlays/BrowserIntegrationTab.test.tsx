@@ -17,13 +17,15 @@ vi.hoisted(() => {
 });
 const { list, settings, update, historySearch, historyRemove, preferenceState, preferenceUpdate, pickDirectory, settingsListeners, clearData, downloadList, downloadAction, downloadListeners, importProfiles, importBrowserProfile, isImportAllowed } = vi.hoisted(() => ({ clearData: vi.fn(async () => true), list: vi.fn(), settings: vi.fn(), update: vi.fn(), historySearch: vi.fn(), historyRemove: vi.fn(), preferenceState: { current: null as Record<string, unknown> | null }, preferenceUpdate: vi.fn(), pickDirectory: vi.fn(async (): Promise<string | null> => null), settingsListeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(), downloadList: vi.fn(), downloadAction: vi.fn(), downloadListeners: new Set<(records: unknown[]) => void>(), importProfiles: vi.fn(), importBrowserProfile: vi.fn(), isImportAllowed: vi.fn(async () => true) }));
 const personalData = vi.hoisted(() => ({ listPasswords: vi.fn(async () => ({ available: true, passwordAutofillEnabled: true, contactAutofillEnabled: true, items: [] })), listContacts: vi.fn(async () => []) }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile, isImportAllowed }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); } } }), isDesktop: () => true,
+const extensionsBridge = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
+vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile, isImportAllowed }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); }, ...(extensionsBridge.current ?? {}) } }), isDesktop: () => true,
   embeddedBrowserList: list, embeddedBrowserGetSettings: settings, embeddedBrowserSetSettings: update, browserHistorySearch: historySearch, browserHistoryRemove: historyRemove,
   onEmbeddedBrowserEvent: () => () => {},
   onEmbeddedBrowserSettingsChanged: (listener: (settings: EmbeddedBrowserSettingsSnapshot) => void) => { settingsListeners.add(listener); return () => { settingsListeners.delete(listener); }; } }));
 vi.mock("../lib/browser-data", () => ({ clearBrowserData: clearData }));
 beforeEach(() => {
   vi.clearAllMocks();
+  extensionsBridge.current = null;
   settingsListeners.clear();
   downloadListeners.clear();
   downloadList.mockResolvedValue([]);
@@ -523,4 +525,82 @@ it("W10SELF-10: supports bookmark import toggle and enforces managed isImportAll
   } finally {
     toastSpy.mockRestore();
   }
+});
+
+it("W11DESK-13: renders real BrowserExtensionsSettings, loads unpacked extension strictly without allowFileAccess, toggles enable/toolbar, and removes extension", async () => {
+  let state = {
+    supported: true,
+    toolbarVisible: true,
+    extensions: [
+      {
+        id: "ext-react-dev",
+        name: "React DevTools",
+        version: "5.2.0",
+        description: "Inspect React trees",
+        path: "/Users/dev/exts/react-dev",
+        enabled: true,
+        loaded: true,
+        permissions: ["storage", "tabs"],
+      },
+    ],
+  };
+  const listExtensions = vi.fn(async () => state);
+  const loadExtension = vi.fn(async (payload: Record<string, unknown>) => {
+    const added = {
+      id: "ext-unpacked-1",
+      name: "My Unpacked Helper",
+      version: "1.0.0",
+      description: "Test unpacked extension",
+      path: String(payload.path),
+      enabled: true,
+      loaded: true,
+      permissions: ["activeTab"],
+    };
+    state = { ...state, extensions: [...state.extensions, added] };
+    return { ok: true, extension: added, ...state };
+  });
+  const setExtensionEnabled = vi.fn(async ({ id, enabled }: { id: string; enabled: boolean }) => {
+    state = { ...state, extensions: state.extensions.map((e) => (e.id === id ? { ...e, enabled } : e)) };
+    return { ok: true, id, enabled, ...state };
+  });
+  const removeExtension = vi.fn(async ({ id }: { id: string }) => {
+    state = { ...state, extensions: state.extensions.filter((e) => e.id !== id) };
+    return { ok: true, id, ...state };
+  });
+  const setExtensionsToolbarVisible = vi.fn(async ({ visible }: { visible: boolean }) => {
+    state = { ...state, toolbarVisible: visible };
+    return { ok: true, toolbarVisible: visible, ...state };
+  });
+  extensionsBridge.current = {
+    listExtensions,
+    loadExtension,
+    setExtensionEnabled,
+    removeExtension,
+    setExtensionsToolbarVisible,
+    onExtensionsChanged: vi.fn(() => () => {}),
+  };
+  pickDirectory.mockResolvedValueOnce("/Users/dev/exts/my-helper");
+
+  render(<BrowserIntegrationTab />);
+  const manageBtn = await screen.findByRole("button", { name: "管理扩展程序" });
+  fireEvent.click(manageBtn);
+
+  expect(await screen.findByText("React DevTools")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "加载已解压的扩展程序" }));
+  await waitFor(() => expect(loadExtension).toHaveBeenCalledOnce());
+  // Security redline: NEVER pass allowFileAccess (especially never allowFileAccess: true)
+  const loadArg = loadExtension.mock.calls[0][0];
+  expect(loadArg).toEqual({ path: "/Users/dev/exts/my-helper" });
+  expect(loadArg).not.toHaveProperty("allowFileAccess");
+  expect(await screen.findByText("My Unpacked Helper")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("switch", { name: "在浏览器工具栏显示扩展图标" }));
+  await waitFor(() => expect(setExtensionsToolbarVisible).toHaveBeenCalledWith({ visible: false }));
+
+  fireEvent.click(screen.getByRole("switch", { name: "启用扩展 React DevTools" }));
+  await waitFor(() => expect(setExtensionEnabled).toHaveBeenCalledWith({ id: "ext-react-dev", enabled: false }));
+
+  fireEvent.click(screen.getByRole("button", { name: "移除扩展 My Unpacked Helper" }));
+  await waitFor(() => expect(removeExtension).toHaveBeenCalledWith({ id: "ext-unpacked-1" }));
 });

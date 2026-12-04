@@ -1,7 +1,7 @@
 /**
  * Diagnostics tab — backend health, LLM info, MCP status, agent capabilities.
  */
-import { RefreshCw, Wrench } from 'lucide-react'
+import { RefreshCw, Wrench } from '../../lib/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   apiBase,

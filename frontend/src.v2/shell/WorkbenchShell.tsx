@@ -8,8 +8,6 @@ import { HeaderBar } from "./HeaderBar";
 import { SidebarLeft } from "./SidebarLeft";
 import { NavigationRail } from "./NavigationRail";
 import { SidebarRight } from "./SidebarRight";
-import { BottomDock } from "./BottomDock";
-import { WorkbenchStatusBar } from "./WorkbenchStatusBar";
 import { MainSlots } from "./MainSlots";
 import { ChatPane } from "../chat/ChatPane";
 import { OrdinaryVisualizationProvider } from "../chat/visualizations/OrdinaryVisualizationSurface";
@@ -30,6 +28,8 @@ import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main
 const SkillsMarketplace = lazy(() => import("../overlays/SkillsMarketplace").then((m) => ({ default: m.SkillsMarketplace })));
 const ProjectsPage = lazy(() => import("./ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
 const ScheduledTasksPage = lazy(() => import("../overlays/ScheduledTasksPage").then(module => ({ default: module.ScheduledTasksPage })));
+const LazyBottomDock = lazy(() => import("./BottomDock").then((m) => ({ default: m.BottomDock })));
+const LazyWorkbenchStatusBar = lazy(() => import("./WorkbenchStatusBar").then((m) => ({ default: m.WorkbenchStatusBar })));
 
 const useWorkbenchWidth = () => {
   const [width, setWidth] = useState(() => window.innerWidth);
@@ -251,6 +251,9 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   const editorExplorerOpen = useAppStore((s) => s.editorExplorerOpen);
   const setEditorExplorerOpen = useAppStore((s) => s.setEditorExplorerOpen);
   const panelSlots = useAppStore((s) => s.panelSlots);
+  const bottomDockOpen = useAppStore((s) => !s.dockCollapsed);
+  const [bottomDockVisited, setBottomDockVisited] = useState(bottomDockOpen);
+  useEffect(() => { if (bottomDockOpen) setBottomDockVisited(true); }, [bottomDockOpen]);
   const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
   const rightPanelExpanded = useAppStore((s) => s.rightPanelExpanded);
   const setRightPanelExpanded = useAppStore((s) => s.setRightPanelExpanded);
@@ -436,7 +439,11 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
                 </div>
               </PanelVisibilityContext.Provider>
               <div hidden={!bottomVisible} style={{ display: bottomVisible ? "contents" : "none" }}>
-                <BottomDock visible={bottomVisible} />
+                {(bottomDockVisited || bottomDockOpen) && (
+                  <Suspense fallback={null}>
+                    <LazyBottomDock visible={bottomVisible} />
+                  </Suspense>
+                )}
               </div>
             </div>
             {projectsOpen && <Suspense fallback={null}><ProjectsPage /></Suspense>}
@@ -462,7 +469,11 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
         </div>
       </div>
 
-      {appMode === "code" && !settingsOpen && <WorkbenchStatusBar />}
+      {appMode === "code" && !settingsOpen && (
+        <Suspense fallback={null}>
+          <LazyWorkbenchStatusBar />
+        </Suspense>
+      )}
 
       {compact && !automationsOpen && !projectsOpen && leftPanelAvailable && compactPanel === "left" && (
         <NarrowSidebarDrawer id="left-sidebar-drawer" label={tr("左侧栏")} side="left" open={!settingsOpen} onClose={() => setCompactPanel(null)}>

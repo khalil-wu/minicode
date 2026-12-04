@@ -83,6 +83,7 @@ import { BrowserDesignPanel } from "./BrowserDesignPanel";
 import { BrowserCommentOverlay } from "./BrowserCommentOverlay";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { BrowserErrorSurface } from "./BrowserErrorSurface";
+import { BrowserAgentCursorOverlay, BrowserCuaPipControl, type BrowserAgentViewportLock } from "./BrowserAgentControlOverlay";
 import { PreviewServerManager } from "./PreviewServerManager";
 import { pushToast } from "../overlays/ToastContainer";
 import { captureBrowserAnnotationAttachments } from "./browser-annotation-capture";
@@ -150,7 +151,7 @@ function formatBrowserAnnotationCaptureError(error: unknown): string {
   return stripped;
 }
 
-const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek';
+const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
 const COMPOSER_REGION = ".workbench-primary .chat-pane-composer-region";
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
 const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}`;
@@ -438,6 +439,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [designModePage, setDesignModePage] = useState<string | null>(null);
   const [commentBubblePage, setCommentBubblePage] = useState<string | null>(null);
   const [zoomBanner, setZoomBanner] = useState<{ tabId: string; percent: number } | null>(null);
+  const [aiViewportByTab, setAiViewportByTab] = useState<Record<string, BrowserAgentViewportLock | null>>({});
+  const [agentControlByTab, setAgentControlByTab] = useState<Record<string, boolean>>({});
   const zoomBannerTimerRef = useRef<number | null>(null);
   const zoomBannerHoveredRef = useRef(false);
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -1182,6 +1185,15 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (event.type === "comment-overlay-opened" && event.id === activeIdRef.current) {
           const active = tabsRef.current.find((tab) => tab.id === event.id);
           if (active?.url) setCommentBubblePage(`${event.conversationId}:${event.id}:${active.url}`);
+        } else if (event.type === "browser-use-viewport") {
+          const vp = event.viewport && event.viewport.locked
+            ? { width: event.viewport.width, height: event.viewport.height, locked: true }
+            : null;
+          setAiViewportByTab((cur) => ({ ...cur, [event.id]: vp }));
+          if (vp) setAgentControlByTab((cur) => ({ ...cur, [event.id]: true }));
+        } else if (event.type === "browser-use-page-released") {
+          setAiViewportByTab((cur) => ({ ...cur, [event.id]: null }));
+          setAgentControlByTab((cur) => ({ ...cur, [event.id]: false }));
         }
         return;
       }
@@ -2144,6 +2156,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           <Camera size={15} />
         </button>
         <BrowserDownloadsControl onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
+        <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
         <PreviewServerManager onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
         <button ref={moreMenuButtonRef} type="button" aria-label={t("更多浏览器操作")} title={t("更多浏览器操作")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -2397,6 +2410,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       )}
 
       <div ref={surfaceRef} className="mc-browser-surface" data-empty={!activeTab.url ? "true" : "false"} data-device={Boolean(viewport && activeTab.url)}>
+        {activeTab.url && (
+          <BrowserAgentCursorOverlay
+            conversationId={conversationId}
+            tabId={activeTab.id}
+            aiViewport={aiViewportByTab[activeTab.id] ?? null}
+            agentControlled={Boolean(agentControlByTab[activeTab.id])}
+            onAgentReleased={() => {
+              setAiViewportByTab((cur) => ({ ...cur, [activeTab.id]: null }));
+              setAgentControlByTab((cur) => ({ ...cur, [activeTab.id]: false }));
+            }}
+          />
+        )}
         <div className="mc-browser-native-stage" style={{ position: "absolute", top: 0, bottom: 0, left: nativeStageInset, right: 0, pointerEvents: "none" }}>
         {viewport && activeTab.url && activeDeviceLayout && (viewport.presetId || "responsive") === "responsive" && <BrowserDeviceResizeHandles key={pageKey}
           viewport={viewport} layout={activeDeviceLayout} onChange={setViewport} onResizeActiveChange={setDeviceResizeActive} />}

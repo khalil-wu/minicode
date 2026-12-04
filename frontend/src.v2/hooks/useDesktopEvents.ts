@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget } from "../desktop/runtime";
+import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
 import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
@@ -549,24 +549,51 @@ export const useDesktopEvents = () => {
         pushToast(trace.lastError, "error", 6000);
       }
     });
+    const decodeDataUrlImageFile = (dataUrl: string, mimeHint: string | undefined, defaultBaseName: string): File | null => {
+      const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(dataUrl);
+      if (!match) return null;
+      const mimeType = mimeHint || match[1] || "image/png";
+      const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+      const rawName = defaultBaseName.replace(/[\\/:*?"<>|]/g, "_").trim() || "image";
+      const fileName = /\.[a-z0-9]{2,5}$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+      const binary = atob(match[2]);
+      const bytes = new Uint8Array(binary.length);
+      for (let idx = 0; idx < binary.length; idx += 1) bytes[idx] = binary.charCodeAt(idx);
+      return new File([bytes], fileName, { type: mimeType });
+    };
     const removeAttachImageListener = desktopRuntime?.embeddedBrowser?.onAttachImage?.((payload: BrowserAttachImagePayload) => {
       if (!payload?.dataUrl || typeof payload.dataUrl !== "string") return;
-      const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(payload.dataUrl);
-      if (!match) return;
-      const mimeType = payload.mimeType || match[1] || "image/png";
-      const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
-      const rawName = (payload.fileName || payload.alt || "browser-image").replace(/[\\/:*?"<>|]/g, "_").trim() || "browser-image";
-      const fileName = /\.[a-z0-9]{2,5}$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
       try {
-        const binary = atob(match[2]);
-        const bytes = new Uint8Array(binary.length);
-        for (let idx = 0; idx < binary.length; idx += 1) bytes[idx] = binary.charCodeAt(idx);
-        const file = new File([bytes], fileName, { type: mimeType });
+        const file = decodeDataUrlImageFile(payload.dataUrl, payload.mimeType, payload.fileName || payload.alt || "browser-image");
+        if (!file) return;
         uploadComposerFiles([file]);
         window.dispatchEvent(new Event("composer:focus"));
       } catch (reason) {
         pushToast(reason instanceof Error ? reason.message : String(reason), "error");
       }
+    });
+    const removeRegionScreenshotListener = desktopRuntime?.regionScreenshot?.onSelectionShortcut?.((payload: RegionScreenshotSelectionPayload) => {
+      if (!payload) return;
+      const store = useAppStore.getState();
+      if (store.settingsOpen) store.toggleSettings();
+      if (payload.destination === "new") {
+        store.startConversationDraft(currentNewConversationOptions(store));
+      }
+      if (payload.imageDataUrl && typeof payload.imageDataUrl === "string") {
+        try {
+          const file = decodeDataUrlImageFile(
+            payload.imageDataUrl,
+            payload.mimeType,
+            `region-screenshot-${Date.now()}`,
+          );
+          if (file) {
+            uploadComposerFiles([file]);
+          }
+        } catch (reason) {
+          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+        }
+      }
+      window.dispatchEvent(new Event("composer:focus"));
     });
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
@@ -778,6 +805,7 @@ export const useDesktopEvents = () => {
       removeDeepLinkListener?.();
       removeTraceListener?.();
       removeAttachImageListener?.();
+      removeRegionScreenshotListener?.();
       cancelPendingDeepLinkSwitch?.();
       removeMenuState();
       removeImagePreviewContext();

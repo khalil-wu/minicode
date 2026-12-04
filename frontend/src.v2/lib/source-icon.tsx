@@ -1,5 +1,5 @@
 import { forwardRef } from "react";
-import type { LucideProps } from "lucide-react";
+import type { LucideProps } from "./icons";
 
 type Artwork = { viewBox: string; body: string };
 

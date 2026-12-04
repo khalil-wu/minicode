@@ -144,13 +144,19 @@ const runtimeMocks = vi.hoisted(() => ({
   downloadAction: vi.fn(async () => ({ ok: true })),
   onDownloadsChanged: vi.fn((_cb: (records: Array<Record<string, unknown>>) => void) => () => {}),
   onDownloadPeek: vi.fn((_cb: (record: Record<string, unknown>) => void) => () => {}),
+  cursorArrived: vi.fn(async () => ({ ok: true })),
+  releaseAgentControl: vi.fn(async () => 1),
+  onCursorState: vi.fn((_cb: (state: Record<string, unknown>) => void) => () => {}),
+  cuaPip: { current: null as null | Record<string, unknown> },
 }));
 const nativeListeners = new Set<(event: EmbeddedBrowserState) => void>();
 const downloadListListeners = new Set<(records: Array<Record<string, unknown>>) => void>();
 const downloadPeekListeners = new Set<(record: Record<string, unknown>) => void>();
+const cursorStateListeners = new Set<(state: Record<string, unknown>) => void>();
 const emitNative = (event: EmbeddedBrowserState) => { for (const listener of [...nativeListeners]) listener(event); };
 const emitDownloadsChanged = (records: Array<Record<string, unknown>>) => { for (const listener of [...downloadListListeners]) listener(records); };
 const emitDownloadPeek = (record: Record<string, unknown>) => { for (const listener of [...downloadPeekListeners]) listener(record); };
+const emitCursorState = (state: Record<string, unknown>) => { for (const listener of [...cursorStateListeners]) listener(state); };
 const feedbackMocks = vi.hoisted(() => ({ send: vi.fn(async (_options: Record<string, unknown>) => true) }));
 vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: feedbackMocks.send }));
 
@@ -168,7 +174,10 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
       downloadAction: runtimeMocks.downloadAction,
       onDownloadsChanged: runtimeMocks.onDownloadsChanged,
       onDownloadPeek: runtimeMocks.onDownloadPeek,
-    }, browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
+      cursorArrived: runtimeMocks.cursorArrived,
+      releaseAgentControl: runtimeMocks.releaseAgentControl,
+      onCursorState: runtimeMocks.onCursorState,
+    }, ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
       defaultTaskDirectory: "C:/browser-tasks", defaultPermissionMode: "bypass", defaultWorkspaceFullView: false,
     }) } }),
     browserBookmarksList: runtimeMocks.bookmarks,
@@ -404,9 +413,12 @@ describe("BrowserPanel", () => {
     nativeListeners.clear();
     downloadListListeners.clear();
     downloadPeekListeners.clear();
+    cursorStateListeners.clear();
+    runtimeMocks.cuaPip.current = null;
     runtimeMocks.onEvent.mockImplementation(callback => { nativeListeners.add(callback); return () => { nativeListeners.delete(callback); }; });
     runtimeMocks.onDownloadsChanged.mockImplementation(callback => { downloadListListeners.add(callback); return () => { downloadListListeners.delete(callback); }; });
     runtimeMocks.onDownloadPeek.mockImplementation(callback => { downloadPeekListeners.add(callback); return () => { downloadPeekListeners.delete(callback); }; });
+    runtimeMocks.onCursorState.mockImplementation(callback => { cursorStateListeners.add(callback); return () => { cursorStateListeners.delete(callback); }; });
     runtimeMocks.onSettingsChanged.mockImplementation((_callback) => () => {});
     __resetOpenWebInBrowserForTests();
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
@@ -3058,5 +3070,118 @@ describe("BrowserPanel", () => {
       conversationId: "conv-browser",
       action: "copy-screenshot",
     })));
+  });
+
+  it("W11DESK-07: renders AI virtual cursor overlay, ACKs cursorArrived(moveSequence), shows locked viewport, and releases agent control on takeover", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-cua", "Agent Page", "https://agent.example/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Agent Page" });
+
+    act(() => emitNative({
+      ...page("tab-cua", "Agent Page", "https://agent.example/", true),
+      type: "browser-use-viewport",
+      viewport: { width: 1280, height: 720, locked: true },
+    }));
+    act(() => emitCursorState({
+      id: "tab-cua",
+      conversationId: "conv-browser",
+      visible: true,
+      x: 160,
+      y: 92,
+      moveSequence: 7,
+      animateMovement: false,
+      action: "click",
+      label: "Clicking Checkout",
+    }));
+
+    const cursorEl = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-browser-ai-cursor="true"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(cursorEl.getAttribute("data-move-sequence")).toBe("7");
+    expect(cursorEl.textContent).toContain("Clicking Checkout");
+    await waitFor(() => expect(runtimeMocks.cursorArrived).toHaveBeenCalledWith({
+      id: "tab-cua",
+      conversation_id: "conv-browser",
+      moveSequence: 7,
+    }));
+
+    const controlBar = document.querySelector<HTMLElement>('[data-browser-agent-control-bar="true"]')!;
+    expect(controlBar).not.toBeNull();
+    expect(controlBar.querySelector('[data-browser-ai-viewport="1280x720"]')).not.toBeNull();
+
+    fireEvent.click(controlBar.querySelector<HTMLButtonElement>('[data-browser-takeover-control="true"]')!);
+    await waitFor(() => expect(runtimeMocks.releaseAgentControl).toHaveBeenCalledWith({
+      conversation_id: "conv-browser",
+    }));
+    await waitFor(() => expect(document.querySelector('[data-browser-agent-control-bar="true"]')).toBeNull());
+  });
+
+  it("W11DESK-14: drives desktop.cuaPip show/hide, corner togglePosition, hide-for-chat, and hide-globally controls", async () => {
+    let pipState = {
+      visible: false,
+      position: "bottom-right",
+      width: 360,
+      height: 240,
+      conversationId: null as string | null,
+      hiddenGlobally: false,
+      hiddenConversations: [] as string[],
+    };
+    const showPip = vi.fn(async (payload: { conversationId?: string }) => {
+      pipState = { ...pipState, visible: true, conversationId: payload.conversationId ?? null };
+      return pipState;
+    });
+    const hidePip = vi.fn(async () => {
+      pipState = { ...pipState, visible: false };
+      return pipState;
+    });
+    const togglePosition = vi.fn(async () => {
+      pipState = { ...pipState, position: "top-left" };
+      return pipState;
+    });
+    const setHiddenForChat = vi.fn(async (cid: string, hidden: boolean) => {
+      pipState = { ...pipState, hiddenConversations: hidden ? [cid] : [] };
+      return pipState;
+    });
+    const setHiddenGlobally = vi.fn(async (hidden: boolean) => {
+      pipState = { ...pipState, hiddenGlobally: hidden };
+      return pipState;
+    });
+    runtimeMocks.cuaPip.current = {
+      getState: vi.fn(async () => pipState),
+      show: showPip,
+      hide: hidePip,
+      pushFrame: vi.fn(async () => true),
+      togglePosition,
+      setHiddenForChat,
+      setHiddenGlobally,
+      onStateChanged: vi.fn(() => () => {}),
+    };
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-pip", "PiP Page", "https://pip.example/", true)]);
+    useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
+
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "PiP Page" });
+
+    const pipBtn = document.querySelector<HTMLButtonElement>('[data-cua-pip-trigger="true"]')!;
+    expect(pipBtn).not.toBeNull();
+    fireEvent.click(pipBtn);
+    const popover = document.querySelector<HTMLElement>('[data-cua-pip-popover="true"]')!;
+    expect(popover).not.toBeNull();
+
+    fireEvent.click(within(popover).getByRole("button", { name: "显示画中画窗口" }));
+    await waitFor(() => expect(showPip).toHaveBeenCalledWith({ conversationId: "conv-browser" }));
+
+    fireEvent.click(popover.querySelector<HTMLButtonElement>("[data-cua-pip-position]")!);
+    await waitFor(() => expect(togglePosition).toHaveBeenCalledOnce());
+
+    fireEvent.click(within(popover).getByRole("switch", { name: "本对话禁用画中画" }));
+    await waitFor(() => expect(setHiddenForChat).toHaveBeenCalledWith("conv-browser", true));
+
+    fireEvent.click(within(popover).getByRole("switch", { name: "全局隐藏画中画" }));
+    await waitFor(() => expect(setHiddenGlobally).toHaveBeenCalledWith(true));
   });
 });

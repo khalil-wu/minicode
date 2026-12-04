@@ -40,7 +40,7 @@ import { setCodeMainChatVisible } from "./code-main-chat";
 import { pickFilesBrowserDirectory, reuseCodeExplorerForFiles, shouldReuseCodeExplorerForFiles } from "./code-files-navigation";
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
 import { pushToast } from "../overlays/ToastContainer";
-import { NewTabPage, type NewTabAction, type NewTabArtifact } from "./NewTabPage";
+import type { NewTabAction, NewTabArtifact } from "./NewTabPage";
 import { openArtifactPreview } from "../chat/openAttachmentPreview";
 import { BrowserTab } from "../panels/BrowserTab";
 import { TerminalTab } from "../panels/TerminalTab";
@@ -51,7 +51,6 @@ import { allowDebugMenu } from "../lib/desktop-debug";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { closeThreadAutomationEditor, useThreadAutomationEditors } from "../lib/automations-navigation";
 import { markPlanSidePanelClosed, registerPlanSidePanelCloseHandler, usePlanSidePanels } from "../lib/plan-side-panel";
-import { ProposedPlanSidePanel } from "../panels/ProposedPlanSidePanel";
 import {
   clearSideChatComposerFocus,
   discardSideChatThread,
@@ -161,6 +160,8 @@ const LazyDiagnosticsTab = lazy(() =>
 );
 const LazySchedulerTab = lazy(() => import("../overlays/SchedulerTab").then(module => ({ default: module.SchedulerTab })));
 const LazySideChatPanel = lazy(() => import("../panels/SideChatPanel").then(module => ({ default: module.SideChatPanel })));
+const LazyNewTabPage = lazy(() => import("./NewTabPage").then(module => ({ default: module.NewTabPage })));
+const LazyProposedPlanSidePanel = lazy(() => import("../panels/ProposedPlanSidePanel").then(module => ({ default: module.ProposedPlanSidePanel })));
 
 const MAX_SCOPED_TAB_ORDERS = 64;
 
@@ -1460,10 +1461,12 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           </Suspense>}
           {panelTab.startsWith("mcp-app:") && <McpAppPanelSlot id={panelTab.slice("mcp-app:".length)} />}
           {panelTab.startsWith("plan:") && (
-            <ProposedPlanSidePanel
-              planKey={panelTab.slice("plan:".length)}
-              onClose={() => closeOpenTab(panelTab)}
-            />
+            <Suspense fallback={<PanelSkeleton kind="inspector" />}>
+              <LazyProposedPlanSidePanel
+                planKey={panelTab.slice("plan:".length)}
+                onClose={() => closeOpenTab(panelTab)}
+              />
+            </Suspense>
           )}
           {panelTab.startsWith("file:") && <Suspense fallback={<PanelSkeleton kind="preview" />}><LazyFileViewerPanel tabId={panelTab.slice(5)} active={ownerVisible && activeTab === panelTab} /></Suspense>}
           {panelTab === "sidechat" && <Suspense fallback={<PanelSkeleton kind="preview" />}>
@@ -1495,8 +1498,12 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           </Suspense>}
           {panelTab === "files" && <Suspense fallback={<PanelSkeleton kind="inspector" />}><LazyFilesPanel active={ownerVisible && activeTab === "files"}
             reuseCodeExplorer={initialTab === undefined && reuseCodeExplorer} /></Suspense>}
-          {panelTab === "newtab" && <NewTabPage actions={newTabActions} onSelect={chooseNewTabAction} artifacts={newTabArtifacts} onOpenArtifact={openNewTabArtifact}
-            active={ownerVisible && activeTab === "newtab"} onOpenFile={openNewTabFile} onOpenUrl={openNewTabUrl} />}
+          {panelTab === "newtab" && (
+            <Suspense fallback={<PanelSkeleton kind="preview" />}>
+              <LazyNewTabPage actions={newTabActions} onSelect={chooseNewTabAction} artifacts={newTabArtifacts} onOpenArtifact={openNewTabArtifact}
+                active={ownerVisible && activeTab === "newtab"} onOpenFile={openNewTabFile} onOpenUrl={openNewTabUrl} />
+            </Suspense>
+          )}
           {panelTab === "goal" && goalsEnabled && <Suspense fallback={<PanelSkeleton kind="inspector" />}><LazyGoalPanel key={conversationId || ""}
             active={ownerVisible && activeTab === "goal"} onClose={closeGoalEditor} /></Suspense>}
           {panelTab === "tasks" && <ScrollablePanel><ActivityTab /></ScrollablePanel>}

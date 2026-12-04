@@ -2,7 +2,7 @@ import { useI18n, type TranslationKey } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FollowUpBehavior, SendShortcut } from "../stores/types";
-import { desktop, isDesktop, type DesktopHelpTraceState, type QuickChatHotkeyState } from "../desktop/runtime";
+import { desktop, isDesktop, type DesktopHelpTraceState, type QuickChatHotkeyState, type RegionScreenshotHotkeysState } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";
@@ -106,6 +106,7 @@ export const GeneralTab = ({
 
       {isDesktop() && <PopoutWindowPreferences active={active} />}
       {isDesktop() && <QuickChatHotkeyPreferences active={active} />}
+      {isDesktop() && <RegionScreenshotHotkeyPreferences active={active} />}
       {isDesktop() && <DesktopHelpDiagnosticsPreferences active={active} />}
       {isDesktop() && <ToysPreferences />}
     </div>
@@ -548,6 +549,162 @@ const QuickChatHotkeyPreferences = ({ active }: { active: boolean }) => {
       </div>
     </SettingsRow>
   </SettingsGroup>;
+};
+
+const RegionScreenshotHotkeyPreferences = ({ active }: { active: boolean }) => {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const screenshotApi = desktop()?.regionScreenshot;
+  const [snapshot, setSnapshot] = useState<RegionScreenshotHotkeysState | null>(null);
+  const [capturingKey, setCapturingKey] = useState<"screenshotToCurrentChat" | "screenshotToNewChat" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [captureError, setCaptureError] = useState("");
+
+  useEffect(() => {
+    if (!active) { setCapturingKey(null); return; }
+    if (!screenshotApi?.getHotkeys) return;
+    let alive = true;
+    void screenshotApi.getHotkeys()
+      .then((next) => { if (alive && next) setSnapshot(next); })
+      .catch(() => {});
+    const unsub = screenshotApi.onHotkeysChanged?.((next) => {
+      if (alive && next) setSnapshot(next);
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [active, screenshotApi]);
+
+  const saveHotkey = async (key: "screenshotToCurrentChat" | "screenshotToNewChat", accelerator: string | null) => {
+    if (!screenshotApi?.setHotkeys) return;
+    setCapturingKey(null);
+    setSaving(true);
+    setCaptureError("");
+    try {
+      const next = await screenshotApi.setHotkeys({ [key]: accelerator });
+      if (next) setSnapshot(next);
+    } catch (reason) {
+      setCaptureError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!capturingKey || !active) return;
+    const capture = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") { setCapturingKey(null); return; }
+      const binding = shortcutFromEvent(event);
+      if (!binding) return;
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !/^F\d+$/.test(event.key)) {
+        setCaptureError(t("快捷键需要 Ctrl/Cmd、Alt 或功能键。"));
+        return;
+      }
+      void saveHotkey(capturingKey, toElectronAccelerator(binding));
+    };
+    window.addEventListener("keydown", capture, true);
+    return () => window.removeEventListener("keydown", capture, true);
+  }, [active, capturingKey, t]);
+
+  if (!screenshotApi?.getHotkeys && !screenshotApi?.setHotkeys) return null;
+
+  const rows: Array<{
+    key: "screenshotToCurrentChat" | "screenshotToNewChat";
+    destination: "current" | "new";
+    title: string;
+    description: string;
+    editLabel: string;
+    clearLabel: string;
+    triggerLabel: string;
+  }> = [
+    {
+      key: "screenshotToCurrentChat",
+      destination: "current",
+      title: isEn ? "Region screenshot to current chat" : "区域截图发送到当前对话",
+      description: isEn ? "Capture a screen region and attach it to the active chat composer." : "框选屏幕区域并直接附加到当前对话输入框。",
+      editLabel: isEn ? "Set screenshot-to-current-chat hotkey" : "设置区域截图到当前对话热键",
+      clearLabel: isEn ? "Clear screenshot-to-current-chat hotkey" : "清除区域截图到当前对话热键",
+      triggerLabel: isEn ? "Capture now" : "立即截图",
+    },
+    {
+      key: "screenshotToNewChat",
+      destination: "new",
+      title: isEn ? "Region screenshot to new chat" : "区域截图发送到新对话",
+      description: isEn ? "Capture a screen region, open a fresh chat draft, and attach the screenshot." : "框选屏幕区域后新建对话草稿并自动附加截图。",
+      editLabel: isEn ? "Set screenshot-to-new-chat hotkey" : "设置区域截图到新对话热键",
+      clearLabel: isEn ? "Clear screenshot-to-new-chat hotkey" : "清除区域截图到新对话热键",
+      triggerLabel: isEn ? "Capture to new" : "截图并新建",
+    },
+  ];
+
+  return (
+    <SettingsGroup title={isEn ? "Region Screenshot Hotkeys" : "区域截图热键"}>
+      {rows.map((row) => {
+        const value = snapshot?.hotkeys?.[row.key] ?? null;
+        const statusError = snapshot?.status?.[row.key]?.error ?? "";
+        const recording = capturingKey === row.key;
+        return (
+          <SettingsRow
+            key={row.key}
+            title={row.title}
+            description={<>
+              {row.description}
+              {statusError && (
+                <span className="settings-popout-error" role="alert" data-region-screenshot-conflict={row.key}>
+                  {statusError}
+                </span>
+              )}
+              {recording && captureError && <span className="settings-popout-error" role="alert">{captureError}</span>}
+            </>}
+          >
+            <div className="settings-popout-shortcut" data-shortcut-recording={recording || undefined} data-region-screenshot-hotkey={row.key}>
+              <span>
+                {recording
+                  ? t("按下快捷键…")
+                  : value
+                    ? formatShortcutForDisplay(value.replace("CommandOrControl", "Mod"))
+                    : t("关闭")}
+              </span>
+              <button
+                type="button"
+                className="settings-icon-button"
+                aria-label={row.editLabel}
+                disabled={saving}
+                onClick={() => { setCaptureError(""); setCapturingKey(recording ? null : row.key); }}
+              >
+                <SettingsHotkeySourceIcon icon="pencil" />
+              </button>
+              {value && (
+                <button
+                  type="button"
+                  className="settings-icon-button"
+                  aria-label={row.clearLabel}
+                  disabled={saving}
+                  onClick={() => void saveHotkey(row.key, null)}
+                >
+                  <SettingsHotkeySourceIcon icon="trash" />
+                </button>
+              )}
+              {screenshotApi?.triggerSelection && (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  disabled={saving}
+                  onClick={() => void screenshotApi.triggerSelection({ destination: row.destination })}
+                >
+                  {row.triggerLabel}
+                </button>
+              )}
+            </div>
+          </SettingsRow>
+        );
+      })}
+    </SettingsGroup>
+  );
 };
 
 const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {

@@ -1198,4 +1198,72 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("desktop:trace-state", onTraceEvent);
     }
   });
+
+  it("W11DESK-15: consumes regionScreenshot.onSelectionShortcut for both current chat and new chat draft creation + Composer image upload", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    const startDraftSpy = vi.spyOn(useAppStore.getState(), "startConversationDraft");
+    let emitSelection: ((payload: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    window.addEventListener("composer:focus", focusSpy);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        regionScreenshot: {
+          getHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          setHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          triggerSelection: vi.fn(async () => ({ ok: true })),
+          onSelectionShortcut: (cb: (payload: Record<string, unknown>) => void) => {
+            emitSelection = cb;
+            return () => { emitSelection = null; };
+          },
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      const view = render(<Harness />);
+      expect(emitSelection).toBeTypeOf("function");
+
+      act(() => {
+        emitSelection!({
+          destination: "current",
+          imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mimeType: "image/png",
+          width: 320,
+          height: 200,
+        });
+      });
+      expect(startDraftSpy).not.toHaveBeenCalled();
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect((uploadSpy.mock.calls[0][0] as File[])[0].type).toBe("image/png");
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emitSelection!({
+          destination: "new",
+          imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mimeType: "image/png",
+          width: 640,
+          height: 480,
+        });
+      });
+      expect(startDraftSpy).toHaveBeenCalledTimes(1);
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(focusSpy).toHaveBeenCalledTimes(2);
+      view.unmount();
+    } finally {
+      uploadSpy.mockRestore();
+      startDraftSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+    }
+  });
 });
