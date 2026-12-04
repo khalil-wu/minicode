@@ -596,6 +596,7 @@ async def package_plugin_api(request: PluginPackageRequest, response: Response) 
             package_plugin_directory,
             request.source_path,
             request.output_dir,
+            restrict_output_to_trusted=True,
         )
     except PluginSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
