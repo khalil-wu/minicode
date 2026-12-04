@@ -4246,4 +4246,39 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       draft: "Keep unsent chat draft",
     });
   });
+
+  it("W10FW2-02 (SETTINGS-01): keeps worktrees and storage tabs reachable on remote hosts without redirecting to general", async () => {
+    const remoteHost = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    runtimeHostOverride.value = remoteHost;
+    useSettingsHostStore.setState({
+      selectedHostId: "ssh-prod",
+      hosts: [{ id: "local", displayName: "Local", kind: "local" }, remoteHost],
+      error: "",
+    });
+    try {
+      act(() => {
+        useAppStore.setState({ settingsOpen: true, settingsTab: "worktrees" });
+      });
+      render(<SettingsCenter />);
+      await waitFor(() => {
+        expect(useAppStore.getState().settingsTab).toBe("worktrees");
+      });
+      expect(screen.getByRole("button", { name: "Worktrees" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "设备存储" })).toBeTruthy();
+
+      act(() => {
+        useAppStore.setState({ settingsTab: "storage" });
+      });
+      await waitFor(() => {
+        expect(useAppStore.getState().settingsTab).toBe("storage");
+      });
+    } finally {
+      runtimeHostOverride.value = null;
+      useSettingsHostStore.setState({
+        selectedHostId: "local",
+        hosts: [{ id: "local", displayName: "Local", kind: "local" }],
+        error: "",
+      });
+    }
+  });
 });

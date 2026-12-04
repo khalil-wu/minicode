@@ -368,4 +368,63 @@ describe("ThreadNavigation native behavior chain", () => {
     expect(filteredList.textContent).toContain("Build authentication flow");
     expect(filteredList.textContent).not.toContain("Fix test coverage");
   });
+
+  it("W10FW2-10 (W11UI-01): anchors Topic Rail inside chat pane (no body portal), keeps >8 topics, and supports 1-3 turn bookmark trigger", () => {
+    const onBookmarkChange = vi.fn();
+    const shortItems: ThreadNavigationItem[] = [
+      { id: "s0", turnKey: "t0", isLoaded: true, isHeartbeat: false, bookmarkId: "s0", isBookmarked: false,
+        getLabel: () => "Short turn topic", getPreview: () => ({ response: "Done", outputs: [] }) },
+      { id: "s1", turnKey: "t1", isLoaded: true, isHeartbeat: false, bookmarkId: "s1", isBookmarked: true,
+        getLabel: () => "Second turn topic", getPreview: () => ({ response: "Ok", outputs: [] }) },
+    ];
+    const shortFixture = transcript(shortItems);
+    const shortView = render(
+      <ThreadNavigation
+        getScrollElement={shortFixture.getScrollElement}
+        items={shortItems}
+        reducedMotion={false}
+        onBeforeScroll={() => {}}
+        onRevealItem={async () => {}}
+        onBookmarkChange={onBookmarkChange}
+      />,
+    );
+    flushFrames();
+    expect(screen.queryByRole("navigation")).toBeNull();
+    const shortTrigger = screen.getByTestId("thread-topic-rail-trigger");
+    fireEvent.click(shortTrigger);
+    const shortPanel = screen.getByTestId("thread-topic-rail");
+    expect(shortPanel.parentElement).not.toBe(document.body);
+    expect(shortPanel.closest(".thread-navigation-rail")).toBeTruthy();
+    shortView.unmount();
+
+    const topics = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"];
+    const manyItems: ThreadNavigationItem[] = topics.map((word, index) => ({
+      id: `m${index}`,
+      turnKey: `mt${index}`,
+      isLoaded: true,
+      isHeartbeat: false,
+      bookmarkId: `m${index}`,
+      isBookmarked: false,
+      getLabel: () => `${word}module task`,
+      getPreview: () => ({ response: "ok", outputs: [] }),
+    }));
+    const manyFixture = transcript(manyItems);
+    const manyView = render(
+      <ThreadNavigation
+        getScrollElement={manyFixture.getScrollElement}
+        items={manyItems}
+        reducedMotion={false}
+        onBeforeScroll={() => {}}
+        onRevealItem={async () => {}}
+        onBookmarkChange={onBookmarkChange}
+      />,
+    );
+    flushFrames();
+    fireEvent.click(screen.getByTestId("thread-topic-rail-trigger"));
+    const manyPanel = screen.getByTestId("thread-topic-rail");
+    expect(manyPanel.parentElement).not.toBe(document.body);
+    expect(manyPanel.closest(".thread-navigation-rail")).toBeTruthy();
+    expect(manyPanel.querySelectorAll(".thread-topic-rail-chip").length).toBeGreaterThanOrEqual(10);
+    manyView.unmount();
+  });
 });

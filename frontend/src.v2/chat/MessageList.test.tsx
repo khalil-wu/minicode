@@ -2170,4 +2170,33 @@ describe("MessageList cell UI", () => {
       releaseConversationReadingState(convId);
     }
   });
+
+  it("W10FW2-03 (UI13-03): keeps archived read-only transcript interactive (inert=false) while switch-pending preview stays inert", () => {
+    useAppStore.setState({
+      conversationId: "conv-active",
+      conversationMessages: {
+        "conv-archived": [
+          { id: "a1", role: "user", content: "Selectable archived prompt", artifacts: [], timestamp: 1 },
+        ],
+      },
+      messages: [
+        { id: "m1", role: "user", content: "Active prompt", artifacts: [], timestamp: 2 },
+      ],
+    });
+    const archivedView = render(<MessageList previewConversationId="conv-archived" archivedReadOnly />);
+    try {
+      const shell = archivedView.getByTestId("message-list-shell");
+      expect(shell.inert).toBe(false);
+    } finally {
+      archivedView.unmount();
+    }
+
+    const switchingView = render(<MessageList previewConversationId="conv-archived" />);
+    try {
+      const shell = switchingView.getByTestId("message-list-shell");
+      expect(shell.inert).toBe(true);
+    } finally {
+      switchingView.unmount();
+    }
+  });
 });

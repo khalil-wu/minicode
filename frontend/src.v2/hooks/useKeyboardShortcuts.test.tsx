@@ -479,4 +479,16 @@ describe("useKeyboardShortcuts modal routing", () => {
     modal.remove();
     view.unmount();
   });
+
+  it("W10FW2-01 (A11Y-02): does not swallow native-menu chord sequence prefixes while a modal is open", () => {
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, newConversation: ["Mod+G Mod+N"] },
+    });
+    const view = render(<ShortcutHarness />);
+    const event = new KeyboardEvent("keydown", { key: "g", code: "KeyG", ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    view.unmount();
+  });
 });

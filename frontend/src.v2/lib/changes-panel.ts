@@ -61,6 +61,20 @@ export function toggleChangesPanel() {
 }
 
 let pendingPullRequestTarget: string | null = null;
+let pendingPullRequestCreate = false;
+
+export const requestPullRequestCreate = (): void => {
+  pendingPullRequestCreate = true;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("pull-requests:open-create"));
+  }
+};
+
+export const consumePendingPullRequestCreate = (): boolean => {
+  const current = pendingPullRequestCreate;
+  pendingPullRequestCreate = false;
+  return current;
+};
 
 export const requestPullRequestSelection = (pullRequest: string): void => {
   const value = pullRequest.trim();

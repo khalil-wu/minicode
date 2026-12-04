@@ -459,4 +459,27 @@ describe("FileTree directory request ownership", () => {
     expect(screen.queryByRole("textbox", { name: "搜索工作区文件" })).toBeNull();
     await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
   });
+
+  it("W10FW2-08: renders unified 5-view Code Activity Bar with inline Source Control, Testing, and Settings gear", async () => {
+    useAppStore.setState({ appMode: "code", workingDirectory: "workspace-a", settingsOpen: false });
+    mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
+    render(<FileTree />);
+    await screen.findByRole("treeitem", { name: "src" });
+
+    expect(screen.getByRole("button", { name: "资源管理器视图" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "全局搜索视图" })).toBeTruthy();
+    const gitBtn = screen.getByRole("button", { name: "源代码管理视图" });
+    const testBtn = screen.getByRole("button", { name: "测试资源管理器视图" });
+    expect(screen.getByRole("button", { name: "运行与调试视图" })).toBeTruthy();
+    const settingsBtn = screen.getByRole("button", { name: "设置" });
+
+    fireEvent.click(gitBtn);
+    expect(await screen.findByTestId("code-source-control-sidebar")).toBeTruthy();
+
+    fireEvent.click(testBtn);
+    expect(await screen.findByTestId("code-testing-sidebar")).toBeTruthy();
+
+    fireEvent.click(settingsBtn);
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+  });
 });

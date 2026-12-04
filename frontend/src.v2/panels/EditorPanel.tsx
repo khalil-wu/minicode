@@ -73,6 +73,7 @@ import type { MarkdownEditorSession } from "./LiveMarkdownEditor";
 import { EditorActions, type EditorAction } from "./EditorActions";
 import { EditorBreadcrumbs, type BreadcrumbSymbol } from "./EditorBreadcrumbs";
 import { FileTree } from "../shell/FileTree";
+import { openWorkspaceGitView } from "../shell/codeSidebarStore";
 import { publishWorkbenchEditorStatus, useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
 import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
 import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices, registerMiniCodeEditorOpener } from "./monacoLanguageServices";
@@ -2689,6 +2690,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       onNextEditPrediction={!canRenderMarkdown && activeTab && !activeTab.readOnly && isEditablePath(activeTab.path) ? () => { void nextEdit.trigger(); } : undefined}
       onOpenTimeline={activeTab && !activeTab.loading && !activeTab.error && !activeTab.largeFile && isEditablePath(activeTab.path) ? () => setTimelineOpen(true) : undefined}
       compact={isCodeWorkbench || compactToolbar}
+      hideFindButton={isCodeWorkbench}
       overflowItems={toolbarOverflowItems}
     />
     {!isCodeWorkbench && !canRenderMarkdown && !compactToolbar && <button type="button" className="mc-editor-symbol-button" aria-label={tr("文件大纲")} title={tr("文件大纲 · {v0}（Shift 点击：项目符号）", { v0: outlineShortcut })} onClick={(event) => setSymbolMode(event.shiftKey ? "project" : "file")}><Braces size={15} /></button>}
@@ -2741,7 +2743,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   };
 
   useEffect(() => {
-    if (!isCodeWorkbench || !globalStatusBarMounted) return;
+    if (!isCodeWorkbench) return;
     const isCodeTextFile = Boolean(activeTab && !canRenderMarkdown && !isImagePath(activeTab.path) && !isPdfPath(activeTab.path));
     const canPredict = Boolean(isCodeTextFile && activeTab && !activeTab.readOnly && !activeTab.largeFile);
     publishWorkbenchEditorStatus({
@@ -2752,6 +2754,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       cursorText: showEditorToolbar ? selectionStatus : "",
       canGoToLine,
       onGoToLine: canGoToLine ? () => statusCallbacksRef.current.onGoToLine() : undefined,
+      canGoBack: navigation.index > 0,
+      canGoForward: navigation.index >= 0 && navigation.index < navigation.entries.length - 1,
       indentLabel: isCodeTextFile
         ? (bufferFormat.insertSpaces ? tr("Spaces: {v0}", { v0: bufferFormat.tabSize }) : tr("Tabs: {v0}", { v0: bufferFormat.tabSize }))
         : "",
@@ -2779,6 +2783,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     showEditorToolbar,
     selectionStatus,
     canGoToLine,
+    navigation.index,
+    navigation.entries.length,
     bufferFormat.insertSpaces,
     bufferFormat.tabSize,
     bufferFormat.eol,
@@ -2829,7 +2835,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       }
         }}>
         <div ref={isCodeWorkbench ? toolbarRef : undefined} className="mc-editor-tabbar">
-          <button
+          {!isCodeWorkbench && <button
             type="button"
             className="mc-editor-explorer-toggle"
             aria-label={editorExplorerOpen ? tr("收起项目文件") : tr("展开项目文件")}
@@ -2837,7 +2843,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             aria-expanded={editorExplorerOpen}
             aria-controls={explorerId}
             onClick={() => setEditorExplorerOpen(!editorExplorerOpen)}
-          ><FolderTree size={16} aria-hidden="true" /></button>
+          ><FolderTree size={16} aria-hidden="true" /></button>}
       {showEditorTabs && tabs.length > 0 && (
         <div ref={tabListRef} role="tablist" aria-label={tr("打开的文件")} className="mc-editor-tabs"
           onDragOver={(event) => {
@@ -3734,7 +3740,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   title={tr("当前 Git 分支：{v0} · 点击打开 Git 面板", { v0: currentGitBranch })}
                   onClick={() => {
                     setStatusOverflowOpen(false);
-                    useAppStore.getState().openBottomTab("git");
+                    openWorkspaceGitView();
                   }}
                 >
                   <GitBranch size={12} aria-hidden="true" />

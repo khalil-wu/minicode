@@ -40,6 +40,7 @@ import { AppshotsSourceIcon } from "../lib/appshot-source-icons";
 import { useAppshotsAvailability, useAppshotsState } from "../desktop/appshots";
 import { useFileTypeHandlersVisible } from "../hooks/usePluginViewerCatalog";
 import { useSettingsHost } from "../hooks/useSettingsHost";
+import { currentSettingsHost } from "../protocol/settings-host";
 import { SelectMenu } from "../components/SelectMenu";
 import { SettingsHostIcon } from "./SettingsHostIcon";
 
@@ -402,9 +403,15 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const navigationTab = settingsPanelTab(activeTab);
   const activeTabMeta = tabs.find((tab) => tab.id === navigationTab)!;
   const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  const windowSettingsHost = currentSettingsHost();
   const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
+  const isDifferentFromWindowHost = Boolean(selectedHost && selectedHost.id !== windowSettingsHost.id);
   const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
-  const remoteSupportedTabs = useMemo(() => new Set<Tab>(["config", "personalization", "fileTypeHandlers", "hooks", "codeReview", "connections"]), []);
+  // Remote hosts support config/hooks/etc. AND host-scoped Worktrees/Storage (which show active-host controls when matching windowHost or mismatch guidance otherwise).
+  const remoteSupportedTabs = useMemo(
+    () => new Set<Tab>(["config", "personalization", "fileTypeHandlers", "hooks", "codeReview", "connections", "worktrees", "storage"]),
+    [],
+  );
   useEffect(() => {
     if (settingsOpen && isRemoteSettingsHost && !remoteSupportedTabs.has(activeTab)) {
       setActiveTab("config");
@@ -629,13 +636,15 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   >
                     <SettingsHostIcon host={selectedHost} />
                     <span>{selectedHost.kind === "local" ? (locale === "en-US" ? "Local" : "本地") : selectedHost.displayName}</span>
-                    {isRemoteSettingsHost && (
+                    {isDifferentFromWindowHost && (
                       <button
                         type="button"
                         className="settings-active-host-switch-local"
-                        onClick={() => selectSettingsHost("local")}
+                        onClick={() => selectSettingsHost(windowSettingsHost.id)}
                       >
-                        {locale === "en-US" ? "Local" : "切回本地"}
+                        {windowSettingsHost.kind === "local"
+                          ? (locale === "en-US" ? "Local" : "切回本地")
+                          : (locale === "en-US" ? `Switch to ${windowSettingsHost.displayName}` : `切回 ${windowSettingsHost.displayName}`)}
                       </button>
                     )}
                   </span>

@@ -12,7 +12,6 @@ import {
   Square,
   Copy,
   SquarePen,
-  Wifi,
   WifiOff,
   X,
 } from "../lib/icons";
@@ -30,6 +29,8 @@ import { pushToast } from "../overlays/ToastContainer";
 import { navigatePageHistory, usePageHistory } from "../lib/page-navigation";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
+import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
+import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 
 interface HeaderBarProps {
   nativeTitlebar?: boolean;
@@ -75,11 +76,11 @@ export const HeaderBar = ({
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((state) => state.appMode);
   const setAppMode = useAppStore((state) => state.setAppMode);
-  const editorExplorerOpen = useAppStore((state) => state.editorExplorerOpen);
-  const setEditorExplorerOpen = useAppStore((state) => state.setEditorExplorerOpen);
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const settingsOpen = useAppStore((state) => state.settingsOpen || state.modelsOpen);
-  const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
+  const toggleQuickOpen = useAppStore((s) => s.toggleQuickOpen);
+  const editorCanGoBack = useWorkbenchStatusStore((s) => Boolean(s.editorSnapshot?.canGoBack));
+  const editorCanGoForward = useWorkbenchStatusStore((s) => Boolean(s.editorSnapshot?.canGoForward));
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
   const rightPanelExpanded = useAppStore((s) => s.rightPanelExpanded);
   const panelSlots = useAppStore((s) => s.panelSlots);
@@ -91,7 +92,7 @@ export const HeaderBar = ({
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const terminalVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed && activeBottomTab === "terminal";
   const isCodeChrome = appMode === "code" && !settingsOpen;
-  const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+K"]).filter(Boolean));
+  const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+P"]).filter(Boolean));
 
   const connection = getConnectionPresentation({
     isConnected,
@@ -103,8 +104,10 @@ export const HeaderBar = ({
     connectionError,
   }, tr);
   const projectName = workingDirectory.split(/[\\/]/).filter(Boolean).pop() || "MiniCode";
-  const conversationTitle = useAppStore((state) =>
+  const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
+  const activeConversationTitle = useAppStore((state) =>
     state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
+  const conversationTitle = archivedPreviewTitle ?? activeConversationTitle;
   const titleProjectName = useAppStore((state) => {
     const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
     return root ? state.recentWorkspaces.find((item) => item.path === root)?.name
@@ -207,8 +210,34 @@ export const HeaderBar = ({
           </div>
         )}
         {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
-          <button type="button" className="mc-titlebar-navigation" aria-label={tr("后退")} title={tr("后退")} disabled={!canGoBack} onClick={() => navigatePageHistory(-1)}><ChevronLeft size={16} /></button>
-          <button type="button" className="mc-titlebar-navigation" aria-label={tr("前进")} title={tr("前进")} disabled={!canGoForward} onClick={() => navigatePageHistory(1)}><ChevronRight size={16} /></button>
+          <button
+            type="button"
+            className="mc-titlebar-navigation"
+            aria-label={tr("后退")}
+            title={tr("后退")}
+            disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
+            onClick={() => {
+              if (isCodeChrome && editorCanGoBack) {
+                window.dispatchEvent(new Event("editor:navigate-back"));
+                return;
+              }
+              navigatePageHistory(-1);
+            }}
+          ><ChevronLeft size={16} /></button>
+          <button
+            type="button"
+            className="mc-titlebar-navigation"
+            aria-label={tr("前进")}
+            title={tr("前进")}
+            disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
+            onClick={() => {
+              if (isCodeChrome && editorCanGoForward) {
+                window.dispatchEvent(new Event("editor:navigate-forward"));
+                return;
+              }
+              navigatePageHistory(1);
+            }}
+          ><ChevronRight size={16} /></button>
         </span>}
       </div>
 
@@ -234,8 +263,8 @@ export const HeaderBar = ({
               className="mc-code-command-center"
               data-testid="code-command-center"
               aria-label={tr("命令面板")}
-              title={quickOpenShortcut ? `${tr("命令面板")} · ${quickOpenShortcut}` : tr("命令面板")}
-              onClick={() => toggleCommandPalette()}
+              title={quickOpenShortcut ? `${tr("快速打开文件")} · ${quickOpenShortcut}` : tr("快速打开文件")}
+              onClick={() => toggleQuickOpen()}
             >
               <Search size={13} aria-hidden="true" />
               <span className="mc-code-command-center-label">{projectName}</span>
@@ -258,15 +287,6 @@ export const HeaderBar = ({
 
       <div className="mc-header-end">
         {isCodeChrome && <>
-        <IconButton
-          label={editorExplorerOpen ? (isEn ? "Hide explorer" : "收起资源管理器") : (isEn ? "Show explorer" : "打开资源管理器")}
-          onClick={() => setEditorExplorerOpen(!editorExplorerOpen)}
-          active={editorExplorerOpen}
-          expanded={editorExplorerOpen}
-          className="mc-header-code-utility"
-        >
-          <PanelLeft />
-        </IconButton>
         {rightPanelAvailable && preferences?.showBottomPanel !== false && (
           <IconButton
             label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
@@ -301,7 +321,6 @@ export const HeaderBar = ({
           data-connected={isConnected ? "true" : "false"}
           data-kind={connection.kind}
         >
-          {connection.kind === "connected" && <Wifi aria-hidden="true" />}
           {connection.kind === "preview" && <Monitor aria-hidden="true" />}
           {(connection.kind === "connecting" || connection.kind === "reconnecting") && <LoaderCircle className="mc-connection-status-spinner" aria-hidden="true" />}
           {(connection.kind === "warning" || connection.kind === "failed") && <WifiOff aria-hidden="true" />}

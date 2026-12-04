@@ -136,6 +136,65 @@
   min-height: 0;
 }
 
+.mc-bottom-terminal-layout {
+  height: 100%;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mc-bottom-terminal-layout[hidden] {
+  display: none;
+}
+
+.mc-bottom-terminal-viewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.mc-bottom-terminal-sidebar {
+  flex: 0 0 156px;
+  width: 156px;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-left: 1px solid var(--mc-code-border, var(--border-subtle));
+  background: var(--mc-code-sidebar-bg, var(--workbench-tool));
+}
+
+.mc-bottom-terminal-sidebar .mc-terminal-tab-host {
+  display: block;
+  min-width: 0;
+}
+
+.mc-bottom-terminal-sidebar .mc-sidebar-right-tab-frame {
+  width: 100%;
+  min-height: 26px;
+  padding-right: 2px;
+  border-radius: 5px;
+}
+
+.mc-bottom-terminal-sidebar .mc-sidebar-right-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 6px;
+  justify-content: flex-start;
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .mc-bottom-terminal-sidebar {
+    flex-basis: 120px;
+    width: 120px;
+  }
+}
+
 .mc-output-panel {
   height: 100%;
   display: flex;

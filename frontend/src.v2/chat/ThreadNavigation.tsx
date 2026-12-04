@@ -43,7 +43,7 @@ function buildTopicClusters(items: ThreadNavigationItem[]): TopicCluster[] {
       clusters.set(normalizedKey, { key: normalizedKey, label, itemIds: [item.id] });
     }
   }
-  return Array.from(clusters.values()).slice(0, 8);
+  return Array.from(clusters.values());
 }
 
 export function ThreadNavigation(props: Props) {
@@ -98,10 +98,12 @@ export function ThreadNavigation(props: Props) {
     document.addEventListener("keydown", navigate);
     return () => { document.removeEventListener("keydown", navigate); };
   }, [getScrollElement, items, jump]);
-  return items.length >= 4 ? <NavigationRail {...props} onJump={jump} /> : null;
+  const showFullRail = items.length >= 4;
+  const showBookmarkEntry = items.length > 0 && Boolean(props.onBookmarkChange);
+  return (showFullRail || showBookmarkEntry) ? <NavigationRail {...props} showMarkers={showFullRail} onJump={jump} /> : null;
 }
 
-function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, hasPartialCoverage = false, onJump: jump }: Props & { onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
+function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, hasPartialCoverage = false, showMarkers = true, onJump: jump }: Props & { showMarkers?: boolean; onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const tooltipId = useId();
@@ -311,8 +313,10 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   }, [topicRailOpen]);
 
   if (!portal) return null;
-  return createPortal(<nav ref={navRef} className="thread-navigation-rail" aria-label={t("用户消息")}
+  const RailTag = showMarkers ? "nav" : "div";
+  return createPortal(<RailTag ref={navRef as React.RefObject<HTMLDivElement>} className="thread-navigation-rail" aria-label={showMarkers ? t("用户消息") : undefined}
     data-reduced-motion={reducedMotion || undefined}
+    data-compact-rail={!showMarkers || undefined}
     onPointerLeave={event => {
       if (pointerRef.current || previewRef.current?.contains(event.relatedTarget as Node) || previewRef.current?.contains(document.activeElement)) return;
       setPreviewId(null);
@@ -332,7 +336,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       </svg>
       {bookmarkedCount > 0 && <span className="thread-topic-rail-count">{bookmarkedCount}</span>}
     </button>
-    <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
+    {showMarkers && <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
       data-scrubbing={scrubId !== null || undefined} data-fade-top={fade.top || undefined} data-fade-bottom={fade.bottom || undefined}
       onScroll={updateFade}
       onPointerEnter={() => { hoveringRef.current = true; }}
@@ -381,14 +385,14 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
           </button>;
         })}
       </div>)}
-    </div>
+    </div>}
     {previewItem && createPortal(<div ref={previewRef} id={tooltipId} role={onBookmarkChange ? "dialog" : "tooltip"}
       className="thread-navigation-preview" data-thread-user-message-navigation-tooltip-preview
       style={{ left: previewPosition?.left ?? 0, top: previewPosition?.top ?? 0, visibility: previewPosition ? "visible" : "hidden" } as CSSProperties}
       onPointerLeave={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(document.activeElement)) setPreviewId(null); }}>
       <NavigationPreview item={previewItem} onBookmarkChange={onBookmarkChange} />
     </div>, document.body)}
-    {topicRailOpen && createPortal(
+    {topicRailOpen && (
       <div
         ref={topicRailRef}
         role="region"
@@ -491,10 +495,9 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
             })
           )}
         </div>
-      </div>,
-      document.body,
+      </div>
     )}
-  </nav>, portal);
+  </RailTag>, portal);
 }
 
 function NavigationPreview({ item, onBookmarkChange }: Pick<Props, "onBookmarkChange"> & { item: ThreadNavigationItem }) {

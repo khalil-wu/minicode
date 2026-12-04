@@ -23,6 +23,7 @@ import { fileWorkspaceScope } from "../protocol/file-workspace";
 import type { WorkspaceFileSearchTarget } from "../stores/types";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { setCodeMainChatVisible } from "../shell/code-main-chat";
+import { openWorkspaceGitView } from "../shell/codeSidebarStore";
 import { cancelEditorTextFocus, requestEditorTextFocus } from "../panels/editorTextFocus";
 import { getWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
 import type { EditorTextSurface } from "../panels/editor-text-surface";
@@ -597,7 +598,7 @@ const CommandPaletteActions = ({
       label: tr("打开 Git"),
       hint: tr("代码改动"),
       group: "工作区",
-      run: () => openBottomTab("git"),
+      run: () => openWorkspaceGitView(),
     },
     {
       id: "dock.terminal",

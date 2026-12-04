@@ -43,6 +43,7 @@ export async function openArchivedConversationPreview(conversation: Conversation
     store.setAppMode("cowork");
   }
 
+  ensureArchivedPreviewStoreSync();
   const epoch = ++fetchEpoch;
   activeFetchController?.abort();
   const controller = new AbortController();
@@ -121,20 +122,32 @@ export async function retryArchivedConversationPreview(): Promise<void> {
   await openArchivedConversationPreview(current);
 }
 
-// Keep archived read-only preview synchronized with main navigation and archive mutations.
-useAppStore.subscribe((state, previous) => {
-  const preview = useArchivedPreviewStore.getState().conversation;
-  if (!preview) return;
-  if (
-    (state.pendingConversationSwitchId && state.pendingConversationSwitchId !== previous.pendingConversationSwitchId)
-    || (state.activeConversationDraftId && state.activeConversationDraftId !== previous.activeConversationDraftId)
-    || (state.conversationId !== previous.conversationId && state.conversationId !== preview.id)
-  ) {
+let storeSyncSubscribed = false;
+
+function ensureArchivedPreviewStoreSync(): void {
+  if (storeSyncSubscribed) return;
+  storeSyncSubscribed = true;
+  // Keep archived read-only preview synchronized with main navigation and archive mutations.
+  useAppStore.subscribe((state, previous) => {
+    const preview = useArchivedPreviewStore.getState().conversation;
+    if (!preview) return;
+    if (
+      (state.pendingConversationSwitchId && state.pendingConversationSwitchId !== previous.pendingConversationSwitchId)
+      || (state.activeConversationDraftId && state.activeConversationDraftId !== previous.activeConversationDraftId)
+      || (state.conversationId !== previous.conversationId && state.conversationId !== preview.id)
+    ) {
+      closeArchivedConversationPreview();
+      return;
+    }
+    const latestMeta = state.conversations.find((item) => item.id === preview.id);
+    if (latestMeta && !latestMeta.archived) {
+      closeArchivedConversationPreview();
+    }
+  });
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("minicode:close-archived-preview", () => {
     closeArchivedConversationPreview();
-    return;
-  }
-  const latestMeta = state.conversations.find((item) => item.id === preview.id);
-  if (latestMeta && !latestMeta.archived) {
-    closeArchivedConversationPreview();
-  }
-});
+  });
+}

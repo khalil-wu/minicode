@@ -179,7 +179,12 @@ export const useDesktopEvents = () => {
       const store = useAppStore.getState();
       store.setContextCardPinned(store.contextCardCollapsed || !store.contextCardPinned);
     };
+    const hasBlockingModalOpen = () => {
+      const store = useAppStore.getState();
+      return isTopLevelModalOpen(store) || isModalTarget(document.activeElement);
+    };
     const navigateThread = (direction: -1 | 1) => {
+      if (hasBlockingModalOpen()) return;
       const store = useAppStore.getState();
       const chats = store.conversations.filter(chat => !chat.archived);
       const current = chats.findIndex(chat => chat.id === store.conversationId);
@@ -205,7 +210,7 @@ export const useDesktopEvents = () => {
         if (action === "find") window.dispatchEvent(new Event("settings:request-search"));
         return;
       }
-      if (store.modelsOpen) return;
+      if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
       const editor = store.appMode === "code" && store.panelSlots.find(slot => slot.focused)?.kind === "editor"
         && !document.activeElement?.closest(".mc-sidebar-right");
       window.dispatchEvent(new Event(editor ? `editor:${action}` : action === "find" ? "chat:request-search" : `chat:${action}`));
@@ -223,10 +228,12 @@ export const useDesktopEvents = () => {
         if (routeQueuedMessageHistory("redo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextRedo");
       },
       "new-conversation": () => {
+        if (hasBlockingModalOpen()) return;
         const store = useAppStore.getState();
         store.startConversationDraft(currentNewConversationOptions(store));
       },
       "quick-chat": () => {
+        if (hasBlockingModalOpen()) return;
         useAppStore.getState().startConversationDraft({ appMode: "cowork", bindWorkspace: false });
       },
       "open-settings": (event: Event) => {
@@ -239,7 +246,10 @@ export const useDesktopEvents = () => {
         if (store.settingsOpen) store.toggleSettings();
         useAppStore.setState({ modelsOpen: false, skillsMarketplaceOpen: false, projectEditTarget: "create" });
       },
-      "open-browser-tab": openNewBrowserTab,
+      "open-browser-tab": () => {
+        if (hasBlockingModalOpen()) return;
+        openNewBrowserTab();
+      },
       "focus-browser-address-bar": () => {
         if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
         focusBrowserAddressBar();
@@ -282,6 +292,7 @@ export const useDesktopEvents = () => {
         else store.setRightStackTab("tasks");
       },
       "open-import-modal": () => {
+        if (hasBlockingModalOpen()) return;
         void openWorkspaceFolder();
       },
       "open-command-menu": openCommandMenu,

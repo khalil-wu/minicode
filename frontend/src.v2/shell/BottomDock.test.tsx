@@ -221,9 +221,12 @@ describe("BottomDock", () => {
     render(<BottomDock />);
     const first = await screen.findByRole("tab", { name: "终端 1", exact: true });
     const second = await screen.findByRole("tab", { name: "终端 2", exact: true });
-    expect(first.closest('[role="tablist"]')).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "终端", exact: true })).toBeNull();
-    fireEvent.keyDown(first, { key: "ArrowRight" });
+    const sidebar = screen.getByTestId("bottom-terminal-sidebar");
+    expect(sidebar.contains(first)).toBe(true);
+    expect(sidebar.contains(second)).toBe(true);
+    // W10FW2-07: static 终端 top-level tab remains intact alongside the 3 sibling Code tabs.
+    expect(screen.getByRole("tab", { name: "终端", exact: true })).toBeTruthy();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
     expect(second.getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "新建终端", exact: true }));
     expect(await screen.findByRole("tab", { name: "终端 3", exact: true })).toBeTruthy();
@@ -236,6 +239,17 @@ describe("BottomDock", () => {
     fireEvent.click(screen.getByRole("button", { name: "终止终端" }));
     await waitFor(() => expect(terminalCloseMock).toHaveBeenCalledWith("fixture-terminal-3"));
     expect(useAppStore.getState()).toMatchObject({ activeBottomTab: "terminal", draft: "Keep bottom draft" });
+  });
+
+  it("W10FW2-07: enables New Terminal button once lazy TerminalPanel mounts even with zero initial sessions", async () => {
+    terminalFixtureCount = 0;
+    useAppStore.setState({ activeBottomTab: "terminal", activeTerminalSessionId: null });
+    render(<BottomDock />);
+    await screen.findByText("终端面板");
+    const createBtn = screen.getByRole("button", { name: "新建终端", exact: true }) as HTMLButtonElement;
+    await waitFor(() => expect(createBtn.disabled).toBe(false));
+    fireEvent.click(createBtn);
+    expect(terminalCreateMock).toHaveBeenCalledOnce();
   });
 
   it("routes focused terminal actions before the right panel and closes the drawer only after the last success", async () => {

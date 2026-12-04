@@ -1421,10 +1421,12 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
 
   useEffect(() => () => cancelBottomScroll(), [cancelBottomScroll]);
 
+  const switchPendingPreview = Boolean(previewConversationId && !archivedReadOnly);
+
   return (
     <div
       data-testid="message-list-shell"
-      ref={node => { if (node) node.inert = Boolean(previewConversationId); }}
+      ref={node => { if (node) node.inert = switchPendingPreview; }}
       className="relative flex-1 min-h-0 h-full flex flex-col"
       style={{ position: "relative", flex: 1, minHeight: 0, height: "100%", display: "flex", flexDirection: "column" }}
     >
@@ -1502,7 +1504,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                     >
                       <SafeBoundary fallback={<TurnRenderFallback />}>
                         <Suspense fallback={null}>
-                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={previewConversationId ? undefined : captureHistoryScroll} />
+                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                         </Suspense>
                       </SafeBoundary>
                     </div>
@@ -1528,7 +1530,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                 <div ref={isTail ? tailContentRef : undefined}>
                 <SafeBoundary fallback={<TurnRenderFallback />}>
                   <Suspense fallback={null}>
-                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={previewConversationId ? undefined : captureHistoryScroll} />
+                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                   </Suspense>
                 </SafeBoundary>
                 </div>

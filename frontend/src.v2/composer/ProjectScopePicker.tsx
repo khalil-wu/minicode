@@ -1,7 +1,8 @@
 import { useI18n } from "../i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, GitBranch, Laptop, Plus, Search, X } from "../lib/icons";
+import { Check, Folder, FolderPlus, GitBranch, Laptop, Search, X } from "../lib/icons";
+import { openWorkspaceGitView } from "../shell/codeSidebarStore";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/openWorkspaceFolder";
@@ -177,7 +178,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       {!filtered.length && <p className="composer-add-status">{tr("没有匹配的项目")}</p>}
     </div>
     <div className="composer-project-actions">
-      <button type="button" onClick={() => { close(); useAppStore.setState({ projectEditTarget: "create" }); }}><Plus size={16} /><span>{tr("新建项目")}</span></button>
+      <button type="button" onClick={() => { close(); useAppStore.setState({ projectEditTarget: "create" }); }}><FolderPlus size={16} /><span>{tr("新建项目")}</span></button>
       <button type="button" aria-pressed={!workspaceRoot} onClick={clearProject}><X size={16} /><span>{tr("不在项目中工作")}</span></button>
     </div>
   </div>, document.body) : null;
@@ -233,6 +234,6 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       {dropdownMenu}
     </div>
     {!localCoworkHome && location}
-    {branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => useAppStore.getState().openBottomTab("git")}><GitBranch size={16} /><span>{branch}</span></button>}
+    {branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => openWorkspaceGitView()}><GitBranch size={16} /><span>{branch}</span></button>}
   </div>;
 }

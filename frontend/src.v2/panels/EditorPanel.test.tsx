@@ -723,7 +723,10 @@ describe("EditorPanel", () => {
     useAppStore.getState().openEditorFile("main.ts", "main.ts", { exact: true });
     render(<EditorPanel />);
     await screen.findByTestId("monaco-editor");
-    fireEvent.click(screen.getByRole("button", { name: "查找" }));
+    // W10FW2-06: Code workbench removes standalone duplicate Find icon and places Find inside overflow menu.
+    expect(screen.queryByRole("button", { name: "查找" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^查找(?!并替换|所有引用)/ }));
     fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /^转到定义/ }));
     fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
@@ -816,13 +819,15 @@ describe("EditorPanel", () => {
     vi.mocked(readWorkspaceFile).mockResolvedValue({ path: "src/main.ts", content: "export const ready = true;", content_hash: "source" });
     const view = render(<EditorPanel />);
     fireEvent.click(await screen.findByRole("button", { name: "搜索项目内容" }));
+    // W10FW2-06 / W10FW2-08: Code workbench removes duplicate FolderTree explorer button from tabbar.
+    expect(screen.queryByRole("button", { name: "收起项目文件" })).toBeNull();
     expect(screen.getByRole("region", { name: "项目内容搜索" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "收起项目文件" }));
+    act(() => useAppStore.getState().setEditorExplorerOpen(false));
 
     act(() => useAppStore.getState().requestFileTreeReveal("src", "folder"));
 
     expect(screen.queryByRole("region", { name: "项目内容搜索" })).toBeNull();
-    expect(screen.getByRole("button", { name: "收起项目文件" }).getAttribute("aria-expanded")).toBe("true");
+    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
     await waitFor(() => expect(view.container.querySelector('[data-tree-path="src"]')?.getAttribute("aria-expanded")).toBe("true"));
     await waitFor(() => expect(useAppStore.getState().fileTreeRevealRequests).toHaveLength(0));
     fireEvent.click(screen.getByText("main.ts", { selector: "span" }));
@@ -3426,7 +3431,8 @@ describe("EditorPanel", () => {
       act(() => emitToolbarWidth(495));
       expect(toolbar.hasAttribute("data-compact")).toBe(false);
       expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
-      expect(within(toolbar).getByRole("button", { name: "查找" })).toBeTruthy();
+      expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
+      expect(within(toolbar).getByRole("button", { name: "在右侧拆分编辑器" })).toBeTruthy();
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "跳转到行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "自动换行" })).toBeNull();
@@ -3438,7 +3444,7 @@ describe("EditorPanel", () => {
       await waitFor(() => expect(toolbar.getAttribute("data-compact")).toBe("true"));
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
       expect(within(toolbar).getByRole("button", { name: "提问" }).getAttribute("title")).toBe("将当前所选代码带入侧边对话 · Ctrl+K");
-      expect(within(toolbar).getByRole("button", { name: "查找" })).toBeTruthy();
+      expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "跳转到行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "自动换行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "文件大纲" })).toBeNull();
@@ -3458,7 +3464,7 @@ describe("EditorPanel", () => {
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "前进到下一位置" })).toBeNull();
       expect(within(toolbar).getByRole("button", { name: "提问" })).toBeTruthy();
-      expect(within(toolbar).getByRole("button", { name: "查找" })).toBeTruthy();
+      expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
 
       fireEvent.click(within(toolbar).getByRole("button", { name: "更多编辑器操作" }));
       expect((screen.getByRole("menuitem", { name: /返回上一位置/ }) as HTMLButtonElement).disabled).toBe(true);

@@ -157,7 +157,7 @@ export const MainSlots = ({
     </Tip>}
   </>;
   const codeChromeTitlebarClean = appMode === "code" && showEditorLayout && nativeTitlebar;
-
+  const codeWorkspaceClean = appMode === "code" && showEditorLayout;
   const toggleCodeSplitLayout = () => {
     if (rightToolSidebarInline) {
       toggleRightPanel();
@@ -169,6 +169,44 @@ export const MainSlots = ({
   const toggleCompactCodePane = () => {
     setCodeMainChatVisible(!chatVisible, { auxiliarySlotId: auxiliarySlot?.id, preserveSplitLayout: true });
   };
+  const hasCodeCompactControls = Boolean(
+    codeWorkspaceClean && (
+      (activeSlot.kind === "editor" && previewReturnTarget)
+      || (compact && !rightToolSidebarInline)
+      || Boolean(effectiveMaximizedSlot)
+    ),
+  );
+  const codeCompactLayoutActions = hasCodeCompactControls && (
+    <div className="mc-workbench-layout-actions" role="group" aria-label={tr("工作区布局")}>
+      {activeSlot.kind === "editor" && previewReturnTarget && <button
+        type="button"
+        className="btn-ghost mc-icon-button"
+        aria-label={tr("返回预览")}
+        title={previewReturnTarget.url ? tr("返回预览 · {url}", { url: previewReturnTarget.url }) : tr("返回预览")}
+        onClick={() => {
+          if (previewReturnTarget.tab === "browser" && previewReturnTarget.targetId && previewReturnTarget.url) {
+            returnToBrowserPage({ conversationId: previewReturnTarget.conversationId, targetId: previewReturnTarget.targetId, url: previewReturnTarget.url });
+          } else setRightStackTab(previewReturnTarget.tab);
+        }}
+      ><ArrowLeft size={15} /></button>}
+      {compact && !rightToolSidebarInline && <button
+        type="button"
+        className="btn-ghost mc-icon-button"
+        aria-label={chatVisible ? tr("切换到编辑器") : tr("切换到主聊天")}
+        title={chatVisible ? tr("切换到编辑器") : tr("切换到主聊天")}
+        aria-pressed={chatVisible}
+        onClick={toggleCompactCodePane}
+      >{chatVisible ? <Code2 size={15} /> : <MessageCircle size={15} />}</button>}
+      {effectiveMaximizedSlot && <button
+        type="button"
+        className="btn-ghost mc-icon-button"
+        aria-label={tr("退出专注模式")}
+        title={tr("退出专注模式")}
+        aria-pressed={true}
+        onClick={() => togglePanelMaximized(activeSlot.id)}
+      ><Minimize2 size={15} /></button>}
+    </div>
+  );
   const layoutActions = showEditorLayout && (
     <div className="mc-workbench-layout-actions" role="group" aria-label={tr("工作区布局")}>
       {activeSlot.kind === "editor" && previewReturnTarget && <button
@@ -246,9 +284,9 @@ export const MainSlots = ({
       data-home={home || undefined}
       style={{ ...mainCanvasStyle, position: "relative", background: "var(--surface-base)" }}
     >
-      {titlebarActions && createPortal(<>{!codeChromeTitlebarClean && search}{layoutActions}{!codeChromeTitlebarClean && taskActions}{maximizedRightAction}</>, titlebarActions)}
+      {titlebarActions && createPortal(<>{!codeChromeTitlebarClean && search}{codeChromeTitlebarClean ? codeCompactLayoutActions : layoutActions}{!codeChromeTitlebarClean && taskActions}{maximizedRightAction}</>, titlebarActions)}
       <main style={mainCanvasStyle}>
-        {!nativeTitlebar && (conversationTitle || showEditorLayout || activeSlot.kind === "chat") && (
+        {!nativeTitlebar && !codeWorkspaceClean && (conversationTitle || showEditorLayout || activeSlot.kind === "chat") && (
           <div className="mc-workbench-toolbar" data-home={home || undefined} data-code-workspace={showEditorLayout || undefined}>
             {conversationTitle && <span className="mc-workbench-title" title={conversationTitle}><Folder size={17} aria-hidden="true" />{conversationTitle}</span>}
             {search}
@@ -259,6 +297,12 @@ export const MainSlots = ({
                 type="button" className="btn-ghost mc-icon-button" aria-label={tr("新建标签页")} title={tr("新建标签页")}
                 aria-controls="workbench-right-sidebar" onClick={() => openNewBrowserTab()}><PanelRightOpen size={17} /></button>)}
             </div>
+          </div>
+        )}
+        {!nativeTitlebar && codeWorkspaceClean && (hasCodeCompactControls || Boolean(maximizedRightAction)) && (
+          <div className="mc-workbench-toolbar" data-code-workspace="true" data-code-compact-strip="true">
+            {codeCompactLayoutActions}
+            <div className="mc-workbench-task-actions">{maximizedRightAction}</div>
           </div>
         )}
         {fileSlots.length > 0 && !forceChat && (

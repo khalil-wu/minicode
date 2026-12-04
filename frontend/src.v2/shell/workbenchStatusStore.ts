@@ -8,6 +8,8 @@ export interface WorkbenchEditorStatusSnapshot {
   cursorText: string;
   canGoToLine: boolean;
   onGoToLine?: () => void;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
   indentLabel: string;
   encoding: string;
   eol: "LF" | "CRLF" | "";

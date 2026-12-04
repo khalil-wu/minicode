@@ -644,6 +644,16 @@ describe("ChatPane search shortcuts", () => {
       fireEvent.click(screen.getByRole("button", { name: "返回" }));
       expect(screen.queryByTestId("archived-conversation-readonly-banner")).toBeNull();
       expect(screen.getByRole("textbox", { name: "composer" })).toBeTruthy();
+
+      // W10FW2-03: clicking the already-active conversation exits archived preview via store event.
+      act(() => {
+        useArchivedPreviewStore.setState({ conversation: archivedMeta, loading: false, error: "" });
+      });
+      expect(screen.getByTestId("archived-conversation-readonly-banner")).toBeTruthy();
+      await act(async () => {
+        await useAppStore.getState().requestConversationSwitch("conv-chat-pane");
+      });
+      expect(screen.queryByTestId("archived-conversation-readonly-banner")).toBeNull();
     } finally {
       closeArchivedConversationPreview();
     }

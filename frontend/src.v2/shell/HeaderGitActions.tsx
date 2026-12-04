@@ -14,7 +14,13 @@ import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
-import { fetchWorkspaceGitStatus } from "../protocol/workspace";
+import {
+  fetchWorkspaceGitStatus,
+  fetchWorkspaceGitWorktree,
+  switchWorkspaceGitWorktree,
+} from "../protocol/workspace";
+import { requestPullRequestCreate } from "../lib/changes-panel";
+import { requestTerminalTaskCommand } from "../lib/workspace-tasks";
 
 interface DeliveryStatusSummary {
   is_git_repo: boolean;
@@ -22,6 +28,8 @@ interface DeliveryStatusSummary {
   remotes: string[];
   registration_id?: string;
 }
+
+const shellQuoteArg = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 export function HeaderGitActions() {
   const { locale } = useI18n();
@@ -34,9 +42,10 @@ export function HeaderGitActions() {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (!workingDirectory) return null;
-
   const branch = workspaceGit?.branch || conversationBranch || "";
+  const confirmedNonGitRepo = Boolean(workspaceGit !== null && !branch && !workspaceGit.isWorktree);
+  if (!workingDirectory || confirmedNonGitRepo) return null;
+
   const buildDeliveryUrl = () => {
     const url = new URL("/api/workspace/git/delivery", apiBase());
     url.searchParams.set("workspace_root", workingDirectory);
@@ -167,6 +176,59 @@ export function HeaderGitActions() {
     }
   };
 
+  const handleSwitchBranch = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const branchesUrl = new URL("/api/workspace/git/branches", apiBase());
+      branchesUrl.searchParams.set("workspace_root", workingDirectory);
+      appendWorkspaceOwner(branchesUrl, workspaceRequestOwner());
+      const [branchPayload, worktreePayload] = await Promise.all([
+        fetchWithTimeout(branchesUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetchWorkspaceGitWorktree(workingDirectory).catch(() => null),
+      ]);
+      const branches = Array.isArray((branchPayload as { branches?: unknown } | null)?.branches)
+        ? ((branchPayload as { branches: string[] }).branches)
+        : [];
+      const candidates = branches.filter((item) => item && item !== branch).slice(0, 8);
+      const hint = candidates.length > 0
+        ? (isEn ? `Available branches: ${candidates.join(", ")}` : `可选分支：${candidates.join("、")}`)
+        : (isEn ? "Enter an existing branch name to switch to:" : "输入要切换的已有分支名称：");
+      const picked = await showPrompt({
+        title: isEn ? "Switch Git branch" : "切换 Git 分支",
+        message: hint,
+        defaultValue: candidates[0] ?? "",
+        placeholder: "main",
+        confirmLabel: isEn ? "Switch branch" : "切换分支",
+      });
+      const target = picked?.trim() ?? "";
+      if (!target || target === branch) return;
+      const matchingWorktree = worktreePayload?.worktrees?.find((wt) => wt.branch === target && wt.path);
+      if (matchingWorktree?.path) {
+        const switched = await switchWorkspaceGitWorktree(workingDirectory, matchingWorktree.path);
+        const nextRoot = switched?.project?.root_path || matchingWorktree.path;
+        if (nextRoot) {
+          useAppStore.getState().setWorkingDirectory(nextRoot);
+        }
+        await refreshGitSnapshot();
+        pushToast(isEn ? `Switched to worktree branch ${target}` : `已切换到分支 ${target}`, "success");
+        return;
+      }
+      useAppStore.getState().openTerminal();
+      requestTerminalTaskCommand(`git switch -- ${shellQuoteArg(target)}`);
+      pushToast(isEn ? `Running git switch ${target} in terminal` : `已在终端执行 git switch ${target}`, "info");
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : (isEn ? "Failed to switch branch" : "切换分支失败"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreatePullRequest = () => {
+    requestPullRequestCreate();
+    useAppStore.getState().setPullRequestsOpen(true);
+  };
+
   const handleOpenPullRequests = () => {
     useAppStore.getState().setPullRequestsOpen(true);
   };
@@ -189,9 +251,20 @@ export function HeaderGitActions() {
       disabled: busy,
       onClick: () => { void handleCreateBranch(); },
     },
+    {
+      label: isEn ? "Switch branch…" : "切换分支…",
+      icon: <GitBranch size={14} />,
+      disabled: busy,
+      onClick: () => { void handleSwitchBranch(); },
+    },
     { label: "", separator: true },
     {
-      label: isEn ? "Create / view Pull Requests" : "创建 / 查看 Pull Request",
+      label: isEn ? "Create Pull Request…" : "创建 Pull Request…",
+      icon: <GitPullRequest size={14} />,
+      onClick: handleCreatePullRequest,
+    },
+    {
+      label: isEn ? "View Pull Requests" : "查看 Pull Requests",
       icon: <GitPullRequest size={14} />,
       onClick: handleOpenPullRequests,
     },
