@@ -3446,6 +3446,7 @@ async def run_thread_turn(
             turn_base_metadata["client_user_message_id"] = raw_client_msg_id
         if clean_responses_meta:
             turn_base_metadata["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
+            turn_base_metadata["_source_responses_metadata"] = copy.deepcopy(clean_responses_meta)
         while True:
             query_kwargs: dict[str, Any] = {
                 "run_context": run_context,

@@ -169,6 +169,10 @@ class DurableUserMessageQueue:
                     "Unable to release durable queue owner lease %s",
                     self._owner_id,
                 )
+            try:
+                self._lease_path(self._owner_id).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
     def _owner_is_live_unlocked(self, owner_id: str) -> bool:
@@ -178,7 +182,10 @@ class DurableUserMessageQueue:
         if owner == self._owner_id:
             return not self._closed and self._owner_lease.is_locked
 
-        probe = FileLock(str(self._lease_path(owner)), timeout=0)
+        lease_path = self._lease_path(owner)
+        if not lease_path.exists():
+            return False
+        probe = FileLock(str(lease_path), timeout=0)
         try:
             probe.acquire(timeout=0)
         except Timeout:
@@ -194,6 +201,10 @@ class DurableUserMessageQueue:
             return True
         else:
             probe.release(force=True)
+            try:
+                lease_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             return False
 
     @contextmanager

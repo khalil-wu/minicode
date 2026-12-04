@@ -2628,6 +2628,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._sessions: set[JsonRpcSession] = set()
         self._thread_subscribers: dict[str, set[JsonRpcSession]] = {}
         self._thread_status_cache: dict[str, dict[str, Any]] = {}
+        self._shared_ws_queues: dict[Path, Any] = {}
         self._queued_messages: dict[str, list[dict[str, Any]]] = self._load_persisted_queues()
         self._post_turn_dispatch_tasks: dict[str, asyncio.Task[Any]] = {}
         self._elicitation_counts: dict[str, int] = {}
@@ -3608,6 +3609,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._active_turns.clear()
+        self._close_shared_ws_queues()
         if self.mcp_manager is not None:
             for unreg_name, cb in (
                 ("remove_status_listener", self._on_mcp_status_changed),
@@ -3939,25 +3941,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return JsonRpcError(code, message, data=payload)
 
         if not isinstance(edits, list) or not edits:
-            raise _write_error(INVALID_PARAMS, "At least one config edit is required", "config_validation_error")
+            raise _write_error(INVALID_PARAMS, "At least one config edit is required", "configValidationError")
 
         effective_cwd = (cwd or self.default_workspace).resolve()
         stack_before = await to_thread_cancel_safe(load_config_layer_stack, cwd=effective_cwd)
         user_settings = backend_config.SETTINGS_FILE.resolve()
-        user_config_toml = (user_settings.parent / "config.toml").resolve()
         project_config_toml = (effective_cwd / ".minicode" / "config.toml").resolve()
-        project_settings_json = (effective_cwd / ".minicode" / "settings.json").resolve()
 
+        # Only expose paths actually loaded by `config_layers.py` (never black-hole
+        # `~/.minicode/config.toml` or `<cwd>/.minicode/settings.json`).
         writable_paths: dict[Path, tuple[str, ConfigLayerSource]] = {
             user_settings: ("json", ConfigLayerSource("user", file=str(user_settings))),
-            user_config_toml: ("toml", ConfigLayerSource("user", file=str(user_config_toml))),
-            project_config_toml: (
-                "toml",
-                ConfigLayerSource("project", project_config_folder=str(project_config_toml.parent)),
-            ),
-            project_settings_json: ("json", ConfigLayerSource("project", file=str(project_settings_json))),
         }
         readonly_paths: set[Path] = set()
+        if stack_before.project_trusted:
+            writable_paths[project_config_toml] = (
+                "toml",
+                ConfigLayerSource("project", project_config_folder=str(project_config_toml.parent)),
+            )
+        else:
+            # Untrusted workspace cannot be written even before `.minicode/` exists.
+            readonly_paths.add(project_config_toml)
+
         for layer in stack_before.get_layers(include_disabled=True):
             layer_fp = self._config_layer_file_path(layer.source)
             if not layer_fp:
@@ -3965,9 +3970,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             resolved_fp = Path(layer_fp).resolve()
             if layer.source.kind in {"system", "mdm", "enterprise_managed", "policy", "legacy_managed_config_file"}:
                 readonly_paths.add(resolved_fp)
+                writable_paths.pop(resolved_fp, None)
             elif layer.source.kind == "project":
-                if layer.is_disabled:
+                if layer.is_disabled or not stack_before.project_trusted:
                     readonly_paths.add(resolved_fp)
+                    writable_paths.pop(resolved_fp, None)
                 else:
                     writable_paths[resolved_fp] = ("toml", layer.source)
             elif layer.source.kind == "user":
@@ -3978,47 +3985,84 @@ class AppServerService(AppServerExtendedHandlersMixin):
             target_path = user_settings
         else:
             if not isinstance(file_path, str):
-                raise _write_error(INVALID_PARAMS, "filePath must be a string", "config_validation_error")
+                raise _write_error(INVALID_PARAMS, "filePath must be a string", "configValidationError")
             candidate = Path(file_path.strip()).expanduser().resolve()
             if candidate in readonly_paths:
                 raise _write_error(
                     INVALID_REQUEST,
                     f"Config layer is read-only: {file_path}",
-                    "config_layer_readonly",
+                    "configLayerReadonly",
                     {"filePath": str(candidate)},
                 )
             if candidate not in writable_paths:
                 raise _write_error(
                     INVALID_PARAMS,
                     f"Unsupported config filePath: {file_path}",
-                    "config_path_not_found",
+                    "configPathNotFound",
                     {"filePath": str(candidate)},
                 )
             target_path = candidate
 
         target_format, target_source = writable_paths[target_path]
 
+        def _validate_mcp_server_identity(srv_name: str, req_entry: Any, cand_fields: Mapping[str, Any]) -> None:
+            if not isinstance(req_entry, Mapping):
+                return
+            req_identity = req_entry.get("identity") if isinstance(req_entry.get("identity"), Mapping) else req_entry
+            req_cmd = req_identity.get("command")
+            req_url = req_identity.get("url")
+            if isinstance(req_cmd, str) and req_cmd.strip():
+                if "url" in cand_fields and cand_fields.get("url") is not None:
+                    raise RequirementViolation(
+                        f"mcp_servers.{srv_name}.url",
+                        cand_fields.get("url"),
+                        {"command": req_cmd},
+                        requirements.source_for("mcp_servers"),
+                    )
+                if "command" in cand_fields and str(cand_fields.get("command") or "").strip() != req_cmd.strip():
+                    raise RequirementViolation(
+                        f"mcp_servers.{srv_name}.command",
+                        cand_fields.get("command"),
+                        req_cmd,
+                        requirements.source_for("mcp_servers"),
+                    )
+            if isinstance(req_url, str) and req_url.strip():
+                if "command" in cand_fields and cand_fields.get("command") is not None:
+                    raise RequirementViolation(
+                        f"mcp_servers.{srv_name}.command",
+                        cand_fields.get("command"),
+                        {"url": req_url},
+                        requirements.source_for("mcp_servers"),
+                    )
+                if "url" in cand_fields and str(cand_fields.get("url") or "").strip() != req_url.strip():
+                    raise RequirementViolation(
+                        f"mcp_servers.{srv_name}.url",
+                        cand_fields.get("url"),
+                        req_url,
+                        requirements.source_for("mcp_servers"),
+                    )
+
         parsed_edits: list[tuple[list[str], Any, str]] = []
         requirements = stack_before.requirements
         for raw_edit in edits:
             if not isinstance(raw_edit, Mapping):
-                raise _write_error(INVALID_PARAMS, "Each config edit must be an object", "config_validation_error")
+                raise _write_error(INVALID_PARAMS, "Each config edit must be an object", "configValidationError")
             raw_key_path = raw_edit.get("keyPath")
             if not isinstance(raw_key_path, str) or not raw_key_path.strip():
-                raise _write_error(INVALID_PARAMS, "keyPath must be a non-empty string", "config_validation_error")
+                raise _write_error(INVALID_PARAMS, "keyPath must be a non-empty string", "configValidationError")
             segments = raw_key_path.strip().split(".")
             if any(not seg or seg in _FORBIDDEN_CONFIG_KEY_SEGMENTS for seg in segments):
-                raise _write_error(INVALID_PARAMS, f"Invalid config keyPath: {raw_key_path}", "config_validation_error")
+                raise _write_error(INVALID_PARAMS, f"Invalid config keyPath: {raw_key_path}", "configValidationError")
             strategy = str(raw_edit.get("mergeStrategy") or "upsert").strip().lower()
             if strategy not in {"upsert", "replace"}:
-                raise _write_error(INVALID_PARAMS, f"Unsupported mergeStrategy: {strategy}", "config_validation_error")
+                raise _write_error(INVALID_PARAMS, f"Unsupported mergeStrategy: {strategy}", "configValidationError")
             value = raw_edit.get("value")
 
             if target_source.kind == "project" and segments[0] in _PROJECT_LOCAL_CONFIG_DENYLIST:
                 raise _write_error(
                     INVALID_REQUEST,
                     f"Project config cannot modify restricted key: {segments[0]}",
-                    "config_validation_error",
+                    "configValidationError",
                     {"keyPath": raw_key_path},
                 )
 
@@ -4064,30 +4108,54 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 elif segments[0] == "mcp_servers":
                     req_mcp = requirements.value_for("mcp_servers")
                     if isinstance(req_mcp, Mapping):
-                        target_servers = (
-                            [segments[1]]
-                            if len(segments) >= 2
-                            else (list(value.keys()) if isinstance(value, Mapping) else [])
-                        )
-                        for srv_name in target_servers:
-                            if srv_name not in req_mcp:
-                                raise RequirementViolation(
-                                    f"mcp_servers.{srv_name}",
-                                    srv_name,
-                                    sorted(req_mcp.keys()),
-                                    requirements.source_for("mcp_servers"),
-                                )
+                        if len(segments) == 2:
+                            srv_name = segments[1]
+                            # Allow deleting (`None`) non-allowlisted legacy MCP servers.
+                            if value is not None:
+                                if srv_name not in req_mcp:
+                                    raise RequirementViolation(
+                                        f"mcp_servers.{srv_name}",
+                                        srv_name,
+                                        sorted(req_mcp.keys()),
+                                        requirements.source_for("mcp_servers"),
+                                    )
+                                if isinstance(value, Mapping):
+                                    _validate_mcp_server_identity(srv_name, req_mcp[srv_name], value)
+                        elif len(segments) >= 3:
+                            srv_name = segments[1]
+                            if value is not None:
+                                if srv_name not in req_mcp:
+                                    raise RequirementViolation(
+                                        f"mcp_servers.{srv_name}",
+                                        srv_name,
+                                        sorted(req_mcp.keys()),
+                                        requirements.source_for("mcp_servers"),
+                                    )
+                                _validate_mcp_server_identity(srv_name, req_mcp[srv_name], {segments[2]: value})
+                        elif len(segments) == 1 and isinstance(value, Mapping):
+                            for srv_name, srv_val in value.items():
+                                if srv_val is None:
+                                    continue
+                                if srv_name not in req_mcp:
+                                    raise RequirementViolation(
+                                        f"mcp_servers.{srv_name}",
+                                        srv_name,
+                                        sorted(req_mcp.keys()),
+                                        requirements.source_for("mcp_servers"),
+                                    )
+                                if isinstance(srv_val, Mapping):
+                                    _validate_mcp_server_identity(srv_name, req_mcp[srv_name], srv_val)
             except RequirementViolation as exc:
-                raise _write_error(INVALID_REQUEST, str(exc), "config_requirements_violation") from exc
+                raise _write_error(INVALID_REQUEST, str(exc), "configRequirementReadonly") from exc
             except ValueError as exc:
-                raise _write_error(INVALID_PARAMS, str(exc), "config_validation_error") from exc
+                raise _write_error(INVALID_PARAMS, str(exc), "configValidationError") from exc
 
             parsed_edits.append((segments, value, strategy))
 
         normalized_expected_version: str | None = None
         if expected_version is not None:
             if not isinstance(expected_version, str):
-                raise _write_error(INVALID_PARAMS, "expectedVersion must be a string", "config_validation_error")
+                raise _write_error(INVALID_PARAMS, "expectedVersion must be a string", "configValidationError")
             if expected_version.strip():
                 normalized_expected_version = expected_version.strip()
 
@@ -4096,7 +4164,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             raise_if_config_change_blocked(hook_result, source=hook_source, file_path=str(target_path))
         except ConfigChangeHookBlocked as exc:
-            raise _write_error(INVALID_REQUEST, str(exc), "config_validation_error") from exc
+            raise _write_error(INVALID_REQUEST, str(exc), "configValidationError") from exc
 
         def _deep_merge(target: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
             merged = dict(target)
@@ -4126,13 +4194,29 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise _write_error(
                     INVALID_PARAMS,
                     "Config version mismatch",
-                    "config_version_conflict",
+                    "configVersionConflict",
                     {
                         "expectedVersion": normalized_expected_version,
                         "actualVersion": current_sha,
                         "actualLayerVersion": layer_ver,
                     },
                 )
+
+        def _snapshot_prior_file() -> tuple[bool, bytes | None]:
+            with file_mutation_locks([target_path]):
+                if target_path.exists():
+                    return True, target_path.read_bytes()
+                return False, None
+
+        def _rollback_prior_file(existed: bool, prior_bytes: bytes | None) -> None:
+            with file_mutation_locks([target_path]):
+                if existed and prior_bytes is not None:
+                    atomic_write_text(target_path, prior_bytes.decode("utf-8", errors="replace"))
+                elif not existed and target_path.exists():
+                    try:
+                        target_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         def _mutate_json(settings_data: dict[str, Any]) -> None:
             _check_version_under_lock(settings_data)
@@ -4179,16 +4263,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(target_path, tomlkit.dumps(doc))
 
+        prior_existed, prior_bytes = await to_thread_cancel_safe(_snapshot_prior_file)
         if target_format == "toml":
             await to_thread_cancel_safe(_write_toml_atomic)
         else:
             await to_thread_cancel_safe(backend_config._update_settings_json, _mutate_json, settings_file=target_path)
 
-        if reload_user_config:
-            try:
+        try:
+            if reload_user_config:
                 await to_thread_cancel_safe(reload_application_config, lambda: load_config(cwd=effective_cwd))
-            except SettingsError as exc:
-                raise _write_error(INVALID_PARAMS, str(exc), "config_validation_error") from exc
+            else:
+                await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
+        except (SettingsError, ValueError) as exc:
+            await to_thread_cancel_safe(_rollback_prior_file, prior_existed, prior_bytes)
+            raise _write_error(INVALID_PARAMS, str(exc), "configValidationError") from exc
 
         new_version = await to_thread_cancel_safe(_file_sha256, target_path)
         after_stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=effective_cwd)
@@ -4224,7 +4312,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if eff_cursor != requested_val:
                 overridden_metadata = {
                     "message": f"Config key `{key_path}` was written but overridden by higher-precedence layer `{origin_meta.source.display()}`.",
-                    "overridingLayer": self._config_layer_source_payload(origin_meta.source),
+                    "overridingLayer": {
+                        "name": self._config_layer_source_payload(origin_meta.source),
+                        "version": origin_meta.version,
+                    },
                     "effectiveValue": copy.deepcopy(eff_cursor),
                 }
                 break
@@ -5485,11 +5576,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 guards = conversation_query_guards()
                 if guards.active_claim(tid) is not None or guards.has_transition(tid):
                     return
-                if session is None or (self._sessions and session not in self._sessions):
+                dispatch_session = session
+                if dispatch_session is None or (self._sessions and dispatch_session not in self._sessions):
+                    subscribers = self._thread_subscribers.get(tid) or set()
+                    live_sub = next(
+                        (s for s in subscribers if not self._sessions or s in self._sessions),
+                        None,
+                    )
+                    dispatch_session = live_sub or (next(iter(self._sessions)) if self._sessions else None)
+                if dispatch_session is None:
                     return
 
                 # 1. User-queued follow-up messages take precedence over automatic goal continuation.
-                self._merge_shared_durable_queue_for_thread(tid)
+                await self._merge_shared_durable_queue_for_thread_async(tid)
                 queue = self._queued_messages.get(tid, [])
                 if queue:
                     removed = queue.pop(0)
@@ -5497,16 +5596,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         self._queued_messages.pop(tid, None)
                     try:
                         turn_params = self._build_turn_start_params_from_queue_entry(tid, removed)
-                        await self.handle_turn_start(turn_params, session)
+                        await self.handle_turn_start(turn_params, dispatch_session)
                     except Exception:
                         restored = self._queued_messages.setdefault(tid, [])
                         restored.insert(0, removed)
-                        self._save_persisted_queues()
-                        self._sync_thread_queue_to_shared_durable(tid)
+                        await self._save_persisted_queues_async()
+                        await self._sync_thread_queue_to_shared_durable_async(tid)
                         return
-                    self._save_persisted_queues()
-                    self._sync_thread_queue_to_shared_durable(tid)
-                    await self._notify_queue_changed(session, tid)
+                    await self._save_persisted_queues_async()
+                    await self._sync_thread_queue_to_shared_durable_async(tid)
+                    await self._notify_queue_changed(dispatch_session, tid)
                     return
 
                 # 2. Automatic goal continuation when an active goal still has `_continuation_pending`.
@@ -5532,7 +5631,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         "input": [{"type": "text", "text": prompt_text}],
                         "_goal_continuation": str(goal.get("id") or ""),
                     },
-                    session,
+                    dispatch_session,
                 )
             except asyncio.CancelledError:
                 raise
@@ -5629,17 +5728,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not preview_action.should_update:
             raise JsonRpcError(INVALID_PARAMS, preview_action.outcome.message or "objective is required when setting a new goal")
 
-        if accounting is not None and (goal_req.objective is not None or goal_req.status is not None):
+        if goal_req.objective is not None or goal_req.status is not None:
             try:
+                active_ctx_builder = getattr(active_rc, "context_builder", None) if active_rc is not None else None
                 _recorded, instruction = await to_thread_cancel_safe(
                     lambda: self.repository.append_user_goal_update(
                         tid,
                         objective=goal_req.objective,
                         status=goal_req.status,
                         clear=False,
+                        context_builder=active_ctx_builder,
                     )
                 )
-                if instruction is not None:
+                if accounting is not None and instruction is not None:
                     accounting.pending_user_updates.append(instruction)
             except Exception:
                 pass
@@ -5704,7 +5805,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
         accounting = getattr(active_rc, "goal_accounting", None) if active_rc is not None else None
         if accounting is not None:
             await to_thread_cancel_safe(accounting.prepare_external_update)
-        await to_thread_cancel_safe(self.repository.update_goal, tid, {})
+        try:
+            active_ctx_builder = getattr(active_rc, "context_builder", None) if active_rc is not None else None
+            _recorded, instruction = await to_thread_cancel_safe(
+                lambda: self.repository.append_user_goal_update(
+                    tid,
+                    clear=True,
+                    context_builder=active_ctx_builder,
+                )
+            )
+            if accounting is not None and instruction is not None:
+                accounting.pending_user_updates.append(instruction)
+        except Exception:
+            pass
+        mutated = await to_thread_cancel_safe(
+            lambda: self.repository.mutate_goal(
+                tid,
+                lambda _live: {},
+                expected_goal_id=previous_goal.get("id"),
+            )
+        )
+        if mutated is None:
+            await to_thread_cancel_safe(self.repository.update_goal, tid, {})
         if accounting is not None:
             accounting.apply_external_update({}, previous_goal)
         else:
@@ -5712,11 +5834,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
 
-            ws = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+            # Pass workspace_root=None so attachments created before a worktree switch
+            # (where execution_cwd != workspace_root) are also cleaned for this conversation.
             await to_thread_cancel_safe(
                 cleanup_goal_attachments_for_conversation,
                 conversation_id=tid,
-                workspace_root=ws,
+                workspace_root=None,
                 goal=previous_goal,
             )
         except Exception:
@@ -6290,18 +6413,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 try:
                     from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
 
-                    prior_ws = (
-                        getattr(prior_record, "execution_cwd", None)
-                        or getattr(prior_record, "workspace_root", None)
-                        or self.default_workspace
-                        if prior_record is not None
-                        else None
-                    )
                     prior_goal = getattr(prior_record, "goal", None) if prior_record is not None else None
                     await to_thread_cancel_safe(
                         cleanup_goal_attachments_for_conversation,
                         conversation_id=tid,
-                        workspace_root=prior_ws,
+                        workspace_root=None,
                         goal=prior_goal if isinstance(prior_goal, dict) else None,
                     )
                 except Exception:
@@ -9401,7 +9517,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit
 
         tid = await self._require_existing_thread(params)
-        self._merge_shared_durable_queue_for_thread(tid)
+        await self._merge_shared_durable_queue_for_thread_async(tid)
         start = _parse_offset_cursor(params.get("cursor"))
         limit = _parse_ext_limit(params.get("limit"), default=50, maximum=200)
         all_items = copy.deepcopy(self._queued_messages.get(tid, []))
@@ -9415,7 +9531,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_queue_enqueue(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
-        self._merge_shared_durable_queue_for_thread(tid)
+        await self._merge_shared_durable_queue_for_thread_async(tid)
         raw_text = params.get("text")
         raw_input = params.get("input")
         if isinstance(raw_input, list) and len(raw_input) > 0:
@@ -9452,8 +9568,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
         queue = self._queued_messages.setdefault(tid, [])
         queue.append(entry)
-        self._save_persisted_queues()
-        self._sync_thread_queue_to_shared_durable(tid)
+        await self._save_persisted_queues_async()
+        await self._sync_thread_queue_to_shared_durable_async(tid)
         await self._notify_queue_changed(session, tid)
 
         # When deliveryMode == "triggerTurn" and the thread is idle, pop and start a turn immediately.
@@ -9472,14 +9588,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 turn_params = self._build_turn_start_params_from_queue_entry(tid, removed)
                 turn_result = await self.handle_turn_start(turn_params, session)
                 triggered_turn = turn_result.get("turn", turn_result)
-                self._save_persisted_queues()
-                self._sync_thread_queue_to_shared_durable(tid)
+                await self._save_persisted_queues_async()
+                await self._sync_thread_queue_to_shared_durable_async(tid)
                 await self._notify_queue_changed(session, tid)
             except Exception:
                 restored = self._queued_messages.setdefault(tid, [])
                 restored.insert(0, removed)
-                self._save_persisted_queues()
-                self._sync_thread_queue_to_shared_durable(tid)
+                await self._save_persisted_queues_async()
+                await self._sync_thread_queue_to_shared_durable_async(tid)
 
         response: dict[str, Any] = {
             "threadId": tid,
@@ -9493,7 +9609,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_queue_cancel(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
-        self._merge_shared_durable_queue_for_thread(tid)
+        await self._merge_shared_durable_queue_for_thread_async(tid)
         item_id = str(params.get("itemId") or params.get("messageId") or "").strip()
         if not item_id:
             raise JsonRpcError(INVALID_PARAMS, "itemId is required")
@@ -9505,18 +9621,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 self._queued_messages[tid] = kept
             else:
                 self._queued_messages.pop(tid, None)
-            self._save_persisted_queues()
-            self._sync_thread_queue_to_shared_durable(tid)
+            await self._save_persisted_queues_async()
+            await self._sync_thread_queue_to_shared_durable_async(tid)
             await self._notify_queue_changed(session, tid)
         return {"threadId": tid, "cancelled": cancelled, "items": copy.deepcopy(self._queued_messages.get(tid, []))}
 
     async def handle_thread_queue_clear(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = await self._require_existing_thread(params)
-        self._merge_shared_durable_queue_for_thread(tid)
+        await self._merge_shared_durable_queue_for_thread_async(tid)
         cleared = len(self._queued_messages.pop(tid, []))
         if cleared:
-            self._save_persisted_queues()
-            self._sync_thread_queue_to_shared_durable(tid)
+            await self._save_persisted_queues_async()
+            await self._sync_thread_queue_to_shared_durable_async(tid)
         await self._notify_queue_changed(session, tid)
         return {"threadId": tid, "cleared": cleared}
 
