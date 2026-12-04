@@ -1,3 +1,5 @@
+@import "../styles/editor-tokens.css";
+
 .unified-search-backdrop {
   position: fixed;
   inset: 0;
@@ -158,4 +160,16 @@
   padding: 3px 8px;
   font-size: var(--text-xs);
   opacity: 1;
+}
+
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"], [data-selected="true"]),
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"], [data-selected="true"]) {
+  background: var(--mc-code-list-hover, var(--surface-hover));
+}
+
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option[aria-selected="true"],
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option[data-selected="true"],
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option[aria-selected="true"],
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option[data-selected="true"] {
+  background: var(--mc-code-list-active, var(--surface-active));
 }

@@ -1,5 +1,5 @@
 import { useI18n, type Translate } from "../i18n";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import { ArrowLeft, ArrowRight, Braces, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
@@ -710,6 +710,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     selectedText: string;
     suffix: string;
     range: InlineEditRange;
+    anchorTop?: number;
   } | null>(null);
   const [predictionReady, setPredictionReady] = useState(false);
   const [conflictIndex, setConflictIndex] = useState(0);
@@ -741,6 +742,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; path: string; workspaceRoot: string } | null>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+  const syncTabOverflow = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) {
+      setTabOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  useEffect(() => {
+    syncTabOverflow();
+    const el = tabListRef.current;
+    if (!el) return;
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncTabOverflow) : null;
+    observer?.observe(el);
+    return () => observer?.disconnect();
+  }, [tabs.length, syncTabOverflow]);
+  const tabDirHints = useMemo(() => {
+    const groups = new Map<string, Array<{ id: string; parts: string[] }>>();
+    for (const tab of tabs) {
+      const display = toWorkspaceDisplayPath(tab.path, workingDirectory).replace(/\\/g, "/");
+      const parts = display.split("/").filter(Boolean);
+      const name = parts[parts.length - 1] ?? basename(tab.path);
+      const list = groups.get(name) ?? [];
+      list.push({ id: tab.id, parts: parts.slice(0, -1) });
+      groups.set(name, list);
+    }
+    const hints = new Map<string, string>();
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      for (const entry of list) {
+        if (entry.parts.length === 0) continue;
+        let depth = 1;
+        while (depth < entry.parts.length) {
+          const candidate = entry.parts.slice(-depth).join("/");
+          const unique = list.every((other) => other.id === entry.id || other.parts.slice(-depth).join("/") !== candidate);
+          if (unique) break;
+          depth += 1;
+        }
+        hints.set(entry.id, entry.parts.slice(-depth).join("/"));
+      }
+    }
+    return hints;
+  }, [tabs, workingDirectory]);
   const pendingCloseTabsRef = useRef(new Map<string, Promise<boolean>>());
   const draggedTabRef = useRef<{ id: string; workspaceRoot: string } | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
@@ -2306,6 +2353,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const lineLabel = ctx.range.startLineNumber === ctx.range.endLineNumber
       ? `L${ctx.range.startLineNumber}`
       : `L${ctx.range.startLineNumber}-L${ctx.range.endLineNumber}`;
+    const scrolled = (editor as unknown as {
+      getScrolledVisiblePosition?: (pos: { lineNumber: number; column: number }) => { top: number; height: number } | null;
+    } | null)?.getScrolledVisiblePosition?.({ lineNumber: ctx.range.startLineNumber, column: 1 });
+    const anchorTop = scrolled ? Math.max(8, Math.min(260, Math.round(scrolled.top + scrolled.height + 6))) : 12;
     setInlineEditSession({
       path: activeTab.path,
       lineLabel,
@@ -2313,6 +2364,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       selectedText: ctx.selected,
       suffix: ctx.suffix,
       range: ctx.range,
+      anchorTop,
     });
   };
 
@@ -2932,6 +2984,18 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           ><FolderTree size={16} aria-hidden="true" /></button>}
       {showEditorTabs && tabs.length > 0 && (
         <div ref={tabListRef} role="tablist" aria-label={tr("打开的文件")} className="mc-editor-tabs"
+          data-overflow-left={tabOverflow.left || undefined}
+          data-overflow-right={tabOverflow.right || undefined}
+          onScroll={syncTabOverflow}
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            if (el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+              event.preventDefault();
+              el.scrollLeft += event.deltaY;
+              syncTabOverflow();
+            }
+          }}
           onDragOver={(event) => {
             const position = tabDropPosition(event.clientX);
             if (!position) return;
@@ -2956,6 +3020,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           {tabs.map((tab, tabIndex) => {
             const tabDirty = tab.content !== tab.original;
             const active = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
+            const dirHint = tabDirHints.get(tab.id);
             return (
               <div
                 key={tab.id}
@@ -3016,6 +3081,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
                   {basename(tab.path)}
                 </span>
+                {dirHint && <span className="editor-tab-dir">{dirHint}</span>}
                 </button>
                 <button
                   type="button"
@@ -3051,6 +3117,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           <EditorBreadcrumbs path={activeTab!.path} displayPath={activeDisplayPath} workspaceRoot={workingDirectory}
             owner={resolveEditorWorkspaceOwner(activeTab!.workspaceOwner, activeTab!.path, workingDirectory)} interactive={isCodeWorkbench}
             symbols={breadcrumbSymbols}
+            allSymbols={outlineSymbols}
             onSelectSymbol={(sym) => {
               const ed = editorRef.current;
               if (!ed) return;
@@ -3140,7 +3207,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
 
       {(() => {
         const primaryPane = (
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col relative" style={{ background: "var(--surface-base)" }}>
+      <div className="mc-editor-primary-pane flex-1 min-h-0 overflow-hidden flex flex-col relative">
         {mergeConflicts.length > 0 && activeTab && !activeTab.readOnly && (
           <div
             role="region"
@@ -3234,6 +3301,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             prefix={inlineEditSession.prefix}
             suffix={inlineEditSession.suffix}
             lineLabel={inlineEditSession.lineLabel}
+            anchorTop={inlineEditSession.anchorTop}
             onApply={(replacement) => {
               if (activeTab.readOnly) {
                 setInlineEditSession(null);
@@ -3241,12 +3309,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 return;
               }
               const editor = editorRef.current as unknown as {
+                pushUndoStop?: () => unknown;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
+              editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-inline-edit", [
                 { range: inlineEditSession.range, text: replacement, forceMoveMarkers: true },
               ]));
+              editor?.pushUndoStop?.();
               if (!applied && !activeTab.readOnly) {
                 updateTabContent(
                   activeTab.path,
@@ -3526,7 +3597,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   renderLineHighlight: "all",
                   renderWhitespace: preferences.renderWhitespace,
                   roundedSelection: false,
-                  padding: { top: 0, bottom: 16 },
+                  padding: { top: isCodeWorkbench ? 6 : 4, bottom: 16 },
                   lineNumbersMinChars: 1,
                   lineDecorationsWidth: 12,
                   renderFinalNewline: "dimmed",

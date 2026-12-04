@@ -108,6 +108,8 @@ it("finds unopened C++ workspace symbols via LSP workspace/symbol and deduplicat
   const option = await screen.findByRole("option", { name: /audit_project_only/ });
   expect(option.textContent).toContain("cold.cpp");
   expect(option.textContent).toContain("1");
+  // W8ED-09: LSP SymbolKind.Function (12) maps to Monaco Function (11) -> semantic 'function' icon group
+  expect(option.querySelector(".mc-symbol-kind-icon")?.getAttribute("data-kind-group")).toBe("function");
   expect(seenWorkspaceQueries).toContain("audit_project_only");
 
   fireEvent.click(option);

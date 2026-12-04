@@ -439,7 +439,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
           </button>
         </div>
         <div className="mc-git-delivery-row"><input aria-label={tr("新分支名称")} placeholder={tr("新分支名称")} value={branch} onChange={(event) => setBranch(event.target.value)} /><button type="button" disabled={!status || !branch.trim() || Boolean(busy)} onClick={() => void run("branch")}>{tr("创建")}</button></div>
-        <div className="mc-git-delivery-row"><SelectMenu ariaLabel={tr("推送远端")} value={remote} onValueChange={setRemote} disabled={Boolean(busy) || !status?.remotes?.length} style={{ flex: 1, minWidth: 0 }}>{!status?.remotes?.length && <option value="">{tr("没有远端")}</option>}{status?.remotes?.map((item) => <option key={item} value={item}>{item}</option>)}</SelectMenu>
+        <div className="mc-git-delivery-row"><SelectMenu popoverClassName="mc-editor-select-popover" ariaLabel={tr("推送远端")} value={remote} onValueChange={setRemote} disabled={Boolean(busy) || !status?.remotes?.length} style={{ flex: 1, minWidth: 0 }}>{!status?.remotes?.length && <option value="">{tr("没有远端")}</option>}{status?.remotes?.map((item) => <option key={item} value={item}>{item}</option>)}</SelectMenu>
           <button type="button" disabled={!remote || Boolean(busy) || status?.detached} onClick={() => void run("push")}><Upload size={13} />{tr("推送")}</button></div>
       </details>
       {status?.cherry_pick_in_progress && (

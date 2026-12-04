@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Sparkles, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -93,6 +93,7 @@ export function EditorInlineEditBar({
   prefix,
   suffix,
   lineLabel,
+  anchorTop,
   onApply,
   onClose,
 }: {
@@ -102,6 +103,7 @@ export function EditorInlineEditBar({
   prefix: string;
   suffix: string;
   lineLabel: string;
+  anchorTop?: number;
   onApply: (replacement: string) => void;
   onClose: () => void;
 }) {
@@ -169,8 +171,13 @@ export function EditorInlineEditBar({
       role="region"
       aria-label={tr("行内 AI 编辑")}
       className="mc-inline-edit-bar"
+      style={anchorTop !== undefined ? ({ "--mc-inline-edit-top": `${anchorTop}px` } as CSSProperties) : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          handleClose();
+        } else if ((event.metaKey || event.ctrlKey) && event.key === "Backspace" && proposal !== null) {
           event.preventDefault();
           event.stopPropagation();
           handleClose();
@@ -265,7 +272,7 @@ export function EditorInlineEditBar({
               onClick={handleClose}
             >
               <span>{tr("放弃")}</span>
-              <span className="mc-inline-edit-kbd" aria-hidden="true">Esc</span>
+              <span className="mc-inline-edit-kbd" aria-hidden="true">⌘⌫</span>
             </button>
             <button
               type="button"

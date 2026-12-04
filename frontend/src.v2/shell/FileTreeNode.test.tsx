@@ -15,6 +15,7 @@ vi.hoisted(() => {
 });
 
 import { useAppStore } from "../stores";
+import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { TreeNode } from "./FileTreeNode";
 
 const originalOpenEditorFile = useAppStore.getState().openEditorFile;
@@ -200,5 +201,61 @@ describe("TreeNode", () => {
 
     fireEvent.keyDown(compactedItem, { key: "ArrowLeft" });
     expect(onToggleExpanded).toHaveBeenNthCalledWith(2, "a/b/c", false, ["a", "a/b", "a/b/c"]);
+  });
+
+  it("W8ED-16: renders borderless 'R' badge for renamed files and shows bubbled folder dot only while collapsed", () => {
+    const movedKey = workspaceFilePathComparisonKey("src/moved.ts", "/workspace");
+    const srcKey = workspaceFilePathComparisonKey("src", "/workspace");
+    const { container, rerender } = render(
+      <>
+        <TreeNode
+          node={{ name: "moved.ts", path: "src/moved.ts", is_dir: false }}
+          depth={1}
+          gitMap={new Map([[movedKey, "renamed"]])}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+        />
+        <TreeNode
+          node={{ name: "src", path: "src", is_dir: true, children: [] }}
+          depth={0}
+          gitMap={new Map()}
+          folderGitMap={new Map([[srcKey, "modified"]])}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+        />
+      </>,
+    );
+    expect(screen.getByText("R")).toBeTruthy();
+    expect(container.querySelector(".file-tree-folder-git-dot")).toBeTruthy();
+
+    rerender(
+      <TreeNode
+        node={{ name: "src", path: "src", is_dir: true, children: [] }}
+        depth={0}
+        gitMap={new Map()}
+        folderGitMap={new Map([[srcKey, "modified"]])}
+        loadingPaths={new Set()}
+        expandedPaths={new Set(["src"])}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+    expect(container.querySelector(".file-tree-folder-git-dot")).toBeNull();
   });
 });

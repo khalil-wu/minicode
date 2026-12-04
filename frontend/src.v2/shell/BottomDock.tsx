@@ -352,7 +352,7 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
           )}
           {isOpen && visibleTab === "debug" && (
             <ChunkErrorBoundary>
-              <Suspense fallback={<div className="p-3"><DebugLog /></div>}>
+              <Suspense fallback={<PanelSkeleton kind="inspector" />}>
                 <LazyDapDebugPanel />
               </Suspense>
             </ChunkErrorBoundary>
@@ -478,20 +478,4 @@ const cacheStatsStyle: React.CSSProperties = {
   borderRadius: "var(--radius-sm, 7px)",
   background: "var(--surface-soft)",
   fontSize: "var(--text-xs)",
-};
-
-const DebugLog = () => {
-  const { t: tr } = useI18n();
-  const messageCount = useAppStore((s) => s.messages.length);
-  const toolCallCount = useAppStore((s) => s.toolCallCount);
-  const isStreaming = useAppStore((s) => s.isStreaming);
-  const isConnected = useAppStore((s) => s.isConnected);
-  return (
-    <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
-      <div>{tr("连接：")}{String(isConnected)}</div>
-      <div>{tr("流式输出：")}{String(isStreaming)}</div>
-      <div>{tr("消息：")}{messageCount}</div>
-      <div>{tr("工具调用：")}{toolCallCount}</div>
-    </div>
-  );
 };

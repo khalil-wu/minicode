@@ -288,10 +288,27 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     );
     for (const file of gitChanges.workingTree) {
       const patch = file.patch ?? "";
-      next.set(treePath(file.path), patch.includes("deleted file mode") ? "deleted" : "modified");
+      const status: GitStatus = patch.includes("deleted file mode")
+        ? "deleted"
+        : patch.includes("rename from ")
+          ? "renamed"
+          : patch.includes("new file mode")
+            ? "added"
+            : "modified";
+      next.set(treePath(file.path), status);
     }
     for (const path of gitChanges.untracked) next.set(treePath(path), "untracked");
-    for (const file of gitChanges.staged) next.set(treePath(file.path), "staged");
+    for (const file of gitChanges.staged) {
+      const patch = file.patch ?? "";
+      const status: GitStatus = patch.includes("deleted file mode")
+        ? "deleted"
+        : patch.includes("rename from ")
+          ? "renamed"
+          : patch.includes("new file mode")
+            ? "added"
+            : "staged";
+      next.set(treePath(file.path), status);
+    }
     return next;
   }, [gitChanges, workingDirectory]);
 

@@ -1,3 +1,5 @@
+@import "../styles/editor-tokens.css";
+
 /* Code Workbench compact horizontal Activity Bar (30px) + right-edge Resize Sash. */
 .file-tree-activity-bar {
   display: flex;
@@ -542,8 +544,7 @@
 }
 
 .file-tree-open-editor-row:hover .file-tree-open-editor-close,
-.file-tree-open-editor-row:focus-within .file-tree-open-editor-close,
-.file-tree-open-editor-row[data-active="true"][data-dirty="false"] .file-tree-open-editor-close {
+.file-tree-open-editor-row:focus-within .file-tree-open-editor-close {
   opacity: 1;
 }
 

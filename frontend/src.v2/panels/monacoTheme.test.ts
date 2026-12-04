@@ -170,4 +170,22 @@ describe("MiniCode native code syntax", () => {
       expect(model.getLanguageId()).toBe("plaintext");
     } finally { model.dispose(); applyAppearanceColors("dark", emptyAppearanceColors()); }
   });
+
+  it.each(["dark", "light"] as const)("W8ED-11: populates complete Monaco widget, dropdown, button, and find-range colors in %s mode", (mode) => {
+    applyThemeTokens(mode);
+    defineMiniCodeMonacoTheme(Monaco, mode);
+    Monaco.editor.setTheme(miniCodeMonacoThemeName(mode));
+    const theme = StandaloneServices.get(IStandaloneThemeService).getColorTheme();
+    for (const id of [
+      "editorWidget.resizeBorder",
+      "editor.findRangeHighlightBackground",
+      "dropdown.background",
+      "dropdown.border",
+      "button.background",
+      "button.foreground",
+      "inputValidation.errorBorder",
+    ]) {
+      expect(theme.getColor(id)).toBeTruthy();
+    }
+  });
 });

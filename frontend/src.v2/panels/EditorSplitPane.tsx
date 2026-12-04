@@ -2,6 +2,7 @@ import { useEffect, useRef, type ComponentType } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import { RefreshCcw, X } from "../lib/icons";
+import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { SelectMenu } from "../components/SelectMenu";
 import { useI18n } from "../i18n";
 import { basename } from "../lib/workspace-display";
@@ -104,6 +105,13 @@ export function EditorSplitPane({
       }}
     >
       <div className="mc-editor-split-header">
+        <span
+          className="mc-editor-split-file-icon"
+          style={{ color: fileGlyphColor(secondaryTab.path) }}
+          aria-hidden="true"
+        >
+          {fileIcon(secondaryTab.path, { size: 15 })}
+        </span>
         <SelectMenu
           className="mc-editor-split-select"
           popoverClassName="mc-editor-select-popover"
@@ -194,6 +202,7 @@ export function EditorSplitPane({
               lineNumbers: preferences.lineNumbers ? "on" : "off",
               cursorBlinking: reducedMotion ? "solid" : "smooth",
               renderWhitespace: preferences.renderWhitespace,
+              padding: { top: 6, bottom: 16 },
               smoothScrolling: !reducedMotion,
               overviewRulerBorder: false,
             }}

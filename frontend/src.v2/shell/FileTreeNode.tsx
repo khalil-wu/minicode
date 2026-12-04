@@ -438,7 +438,7 @@ export const TreeNode = memo(({
             {GIT_STATUS_LABEL[gitStatus]}
           </span>
         )}
-        {!gitStatus && folderGitStatus && (
+        {!gitStatus && !expanded && folderGitStatus && (
           <span
             className="file-tree-folder-git-dot"
             style={{ background: GIT_STATUS_COLOR[folderGitStatus] }}

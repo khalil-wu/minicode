@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, Bug, ChevronDown, ChevronRight, Play, Square, Trash2 } from "../lib/icons";
+import { ArrowDown, ArrowRight, ArrowUp, Bug, ChevronDown, ChevronRight, PencilLine, Play, Square, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { toWorkspaceRelativePath } from "./useGitGutterDecorations";
@@ -374,21 +374,21 @@ export function DapDebugPanel() {
                       </button>
                       <button
                         type="button"
-                        className="border-0 bg-transparent px-1 py-0 cursor-pointer text-[10px]"
-                        style={{ color: "var(--text-muted)" }}
+                        className="mc-dap-row-action"
+                        aria-label={tr("设置条件")}
                         title={tr("设置条件")}
                         onClick={() => {
                           setEditingCondKey((prev) => (prev === bpKey ? null : bpKey));
                           setCondDraft(cond);
                         }}
                       >
-                        ?
+                        <PencilLine size={11} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
-                        className="border-0 bg-transparent p-0 cursor-pointer"
-                        style={{ color: "var(--text-muted)" }}
+                        className="mc-dap-row-action"
                         aria-label={bpKey}
+                        title={bpKey}
                         onClick={() => {
                           if (!workingDirectory) return;
                           const updated = toggleDebugBreakpoint(workingDirectory, file, ln);
@@ -397,7 +397,7 @@ export function DapDebugPanel() {
                           }
                         }}
                       >
-                        ×
+                        <X size={11} aria-hidden="true" />
                       </button>
                     </div>
                     {editingCondKey === bpKey && workingDirectory && (

@@ -658,6 +658,7 @@ export interface WorkspaceSymbolMatch {
   path: string;
   line: number;
   column: number;
+  kind?: number;
 }
 
 export async function requestWorkspaceSymbols(
@@ -696,6 +697,7 @@ export async function requestWorkspaceSymbols(
         path: uri.fsPath,
         line: range?.startLineNumber ?? 1,
         column: range?.startColumn ?? 1,
+        ...(typeof item.kind === "number" ? { kind: Math.max(0, item.kind - 1) } : {}),
       });
     }
     return rows;

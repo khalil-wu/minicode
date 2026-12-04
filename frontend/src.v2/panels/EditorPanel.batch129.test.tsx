@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { EditorPanel } from "./EditorPanel";
+import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
+import { EditorInlineEditBar } from "./EditorInlineEditBar";
 
 const fixture = vi.hoisted(() => ({
   read: vi.fn(),
@@ -357,5 +361,106 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
       if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, "scrollWidth", origScrollWidth);
       vi.stubGlobal("ResizeObserver", OriginalResizeObserver);
     }
+  });
+
+  it("W8ED-05 & W8ED-15: disambiguates duplicate basenames in tabs, scrolls tabs horizontally on mouse wheel, and sets overflow fade attributes", async () => {
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains("mc-editor-tabs")) return 200;
+        return origClientWidth?.get ? origClientWidth.get.call(this) : 900;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains("mc-editor-tabs")) return 480;
+        return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
+      },
+    });
+    try {
+      act(() => {
+        useAppStore.setState({
+          appMode: "code",
+          editorTabs: [
+            { id: "dup-a", path: "src/a/index.ts", content: "export const a = 1;", original: "export const a = 1;", loading: false },
+            { id: "dup-b", path: "src/b/index.ts", content: "export const b = 2;", original: "export const b = 2;", loading: false },
+          ],
+          activeTabPath: "src/a/index.ts",
+          activeEditorPath: "src/a/index.ts",
+        });
+      });
+
+      const { container } = render(<EditorPanel />);
+      const dirHints = Array.from(container.querySelectorAll(".editor-tab-dir")).map((el) => el.textContent);
+      expect(dirHints).toEqual(["a", "b"]);
+
+      const tabList = container.querySelector<HTMLElement>(".mc-editor-tabs")!;
+      expect(tabList.getAttribute("data-overflow-right")).toBe("true");
+      expect(tabList.getAttribute("data-overflow-left")).toBeNull();
+
+      fireEvent.wheel(tabList, { deltaY: 120, deltaX: 0 });
+      expect(tabList.scrollLeft).toBe(120);
+      expect(tabList.getAttribute("data-overflow-left")).toBe("true");
+    } finally {
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", origClientWidth);
+      if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, "scrollWidth", origScrollWidth);
+    }
+  });
+
+  it("W8ED-10 & W8ED-11: renders floating anchored Cmd+K bar with anchorTop and sibling symbol picker on EditorBreadcrumbs", async () => {
+    const onClose = vi.fn();
+    const { container } = render(
+      <EditorInlineEditBar
+        workingDirectory="/repo"
+        filePath="src/app.ts"
+        selectedText="const a = 1;"
+        prefix=""
+        suffix=""
+        lineLabel="L1"
+        anchorTop={84}
+        onApply={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    const bar = container.querySelector<HTMLElement>(".mc-inline-edit-bar")!;
+    expect(bar.style.getPropertyValue("--mc-inline-edit-top")).toBe("84px");
+    fireEvent.keyDown(bar, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    const onSelectSymbol = vi.fn();
+    render(
+      <EditorBreadcrumbs
+        path="src/app.ts"
+        displayPath="src/app.ts"
+        workspaceRoot="/repo"
+        interactive
+        symbols={[{ name: "alpha", line: 10, column: 1, kind: 11 }]}
+        allSymbols={[
+          { name: "alpha", line: 10, column: 1, kind: 11, depth: 0 },
+          { name: "beta", line: 24, column: 3, kind: 5, depth: 1 },
+        ]}
+        onSelectSymbol={onSelectSymbol}
+      />,
+    );
+    const symBtn = screen.getByRole("button", { name: "alpha" });
+    fireEvent.click(symBtn);
+    const listbox = await screen.findByRole("listbox", { name: "文档符号列表" });
+    expect(listbox).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /beta/ }));
+    expect(onSelectSymbol).toHaveBeenCalledWith(expect.objectContaining({ name: "beta", line: 24 }));
+  });
+
+  it("W8ED-13: centralizes --mc-code-* tokens in styles/editor-tokens.css and imports it across code surfaces", () => {
+    const tokensCss = readFileSync(path.resolve(__dirname, "../styles/editor-tokens.css"), "utf8");
+    const chromeCss = readFileSync(path.resolve(__dirname, "EditorChrome.css"), "utf8");
+    const quickPickCss = readFileSync(path.resolve(__dirname, "../overlays/UnifiedSearchDialog.css"), "utf8");
+    expect(tokensCss).toContain('.unified-search-backdrop[data-code-quick-pick="true"]');
+    expect(tokensCss).toContain("--mc-code-editor-bg: #1f1f1f;");
+    expect(tokensCss).toContain("--mc-code-tabs-bg: #181818;");
+    expect(chromeCss).toContain('@import "../styles/editor-tokens.css";');
+    expect(quickPickCss).toContain('@import "../styles/editor-tokens.css";');
   });
 });
