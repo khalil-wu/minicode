@@ -33,6 +33,7 @@ vi.mock("./overlays/AgentEditor", () => ({ AgentEditor: () => {
 vi.mock("./overlays/CommandPalette", () => ({ CommandPalette: () => <main>Command palette page</main> }));
 vi.mock("./overlays/CodeReviewPage", () => ({ CodeReviewPage: () => <main>Code review route</main> }));
 vi.mock("./overlays/PluginEditorPage", () => ({ PluginEditorPage: () => <main>Plugin editor route</main> }));
+vi.mock("./overlays/FeedbackDiagnosticsModal", () => ({ FeedbackDiagnosticsModal: ({ onClose }: { onClose: () => void }) => <div role="dialog">Feedback modal<button type="button" onClick={onClose}>close-feedback</button></div> }));
 vi.mock("./shell/WorkbenchShell", () => ({ WorkbenchShell: () => {
   const [draft, setDraft] = useState("");
   const draftRef = useRef<HTMLTextAreaElement>(null);
@@ -237,4 +238,14 @@ it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigate
   closeCodeReview();
   closePluginEditor();
   window.history.replaceState(null, "", "/");
+});
+
+it("W11SET-10: opens lazy FeedbackDiagnosticsModal when desktop dispatches send-feedback event", async () => {
+  render(<App />);
+  act(() => {
+    window.dispatchEvent(new Event("send-feedback"));
+  });
+  expect(await screen.findByText("Feedback modal")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "close-feedback" }));
+  expect(screen.queryByText("Feedback modal")).toBeNull();
 });

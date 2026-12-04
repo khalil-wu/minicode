@@ -4,14 +4,14 @@ import { createPortal } from "react-dom";
 import { Search, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { isDesktop } from "../desktop/runtime";
+import { desktop, isDesktop } from "../desktop/runtime";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { ExternalBrowserLinkShortcut, PrimaryNumberShortcutTarget } from "../lib/shortcut-navigation";
 
@@ -151,6 +151,44 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     return true;
   };
 
+  const checkDesktopShortcutConflicts = async (
+    action: ShortcutActionId,
+    candidateBinding: string,
+    previousBinding: string | null,
+    mode: ShortcutCapture["mode"],
+  ): Promise<string | null> => {
+    const checker = desktop()?.shortcuts?.checkConflicts;
+    if (!isDesktop() || typeof checker !== "function") return null;
+    const accel = toElectronAccelerator(candidateBinding) ?? candidateBinding;
+    const current = useAppStore.getState().shortcutBindings;
+    const nextList = mode === "append"
+      ? [...current[action], accel]
+      : mode === "replace" && previousBinding
+        ? current[action].map((item) => (shortcutsEqual(item, previousBinding) ? accel : item))
+        : [accel];
+    const keymapPayload: Record<string, string[]> = {};
+    for (const def of SETTINGS_SHORTCUT_DEFINITIONS) {
+      const list = def.id === action ? nextList : current[def.id];
+      const key = "nativeId" in def && def.nativeId ? def.nativeId : def.id;
+      keymapPayload[key] = list.map((b) => toElectronAccelerator(b) ?? b);
+    }
+    try {
+      const res = await checker(keymapPayload);
+      const targetKey = SETTINGS_SHORTCUT_DEFINITIONS.find((d) => d.id === action);
+      const targetAliases = new Set<string>([action, ...("nativeId" in (targetKey ?? {}) && (targetKey as { nativeId?: string }).nativeId ? [(targetKey as { nativeId: string }).nativeId] : [])]);
+      const blocking = (res?.conflicts ?? []).find((item) =>
+        item.actions.some((a) => targetAliases.has(a))
+        && item.actions.some((a) => !targetAliases.has(a)),
+      );
+      if (!blocking) return null;
+      const otherAction = blocking.actions.find((a) => !targetAliases.has(a)) ?? blocking.actions[0];
+      const otherDef = SETTINGS_SHORTCUT_DEFINITIONS.find((d) => d.id === otherAction || ("nativeId" in d && d.nativeId === otherAction));
+      return otherDef ? translateShortcutLabel(otherDef, tr, locale) : otherAction;
+    } catch {
+      return null;
+    }
+  };
+
   const commitCapture = (binding: string, capture: ShortcutCapture) => {
     clearPendingChord(); setCaptureConflict(null);
     if (capture.previousBinding && capture.mode !== "append" && shortcutsEqual(capture.previousBinding, binding)) {
@@ -164,6 +202,30 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     const makeUpdate = (accelerator: string): ShortcutBindingUpdate => capture.mode === "replace"
       ? { type: "replace", previousAccelerator: capture.previousBinding!, accelerator }
       : { type: capture.mode, accelerator };
+    const finalizeUpdate = (accelerator: string) => {
+      const hasDesktopChecker = isDesktop() && typeof desktop()?.shortcuts?.checkConflicts === "function";
+      if (!hasDesktopChecker) {
+        applyShortcutUpdate(capture.action, makeUpdate(accelerator));
+        cancelCapture(true);
+        return;
+      }
+      void checkDesktopShortcutConflicts(capture.action, accelerator, capture.previousBinding, capture.mode).then((conflictLabel) => {
+        if (conflictLabel) {
+          setCaptureConflict(conflictLabel);
+          setRowError({ action: capture.action, message: tr("已用于“{v0}”。", { v0: conflictLabel }) });
+          pushToast(
+            locale === "en-US"
+              ? `Shortcut conflicts with "${conflictLabel}" and was reverted.`
+              : `快捷键与“${conflictLabel}”冲突，已自动回滚。`,
+            "warning",
+            4500,
+          );
+          return;
+        }
+        applyShortcutUpdate(capture.action, makeUpdate(accelerator));
+        cancelCapture(true);
+      });
+    };
     if (conflicts.length === 1) {
       const conflict = conflicts[0];
       const destination = availableShortcuts.find(shortcut => shortcut.id === capture.action)!.label;
@@ -181,8 +243,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
       });
       return;
     }
-    applyShortcutUpdate(capture.action, makeUpdate(binding));
-    cancelCapture(true);
+    finalizeUpdate(binding);
   };
   const captureKey = (event: ReactKeyboardEvent<HTMLInputElement>, capture: ShortcutCapture) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;

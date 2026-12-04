@@ -57,6 +57,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "sidePanel", group: "panels", nativeId: "toggleSidePanel", label: "切换右侧栏", description: "切换右侧栏", action: "Toggle Changes Panel", defaultBinding: "Mod+Alt+B" },
   { id: "browserTab", group: "panels", nativeId: "newTab", label: "新建标签页", description: "打开新标签页", action: "New tab", defaultBinding: "Mod+T" },
   { id: "browserAddress", group: "navigation", nativeId: "focusBrowserAddressBar", label: "聚焦浏览器地址栏", description: "聚焦应用内浏览器地址栏", action: "Focus browser address bar", defaultBinding: "Mod+L" },
+  { id: "goToLine", group: "navigation", label: "跳转到行", description: "在当前代码编辑器中跳转到指定行号。", action: "Go to line", defaultBinding: "Mod+L", codeOnly: true },
   { id: "browserReload", nativeId: "reloadBrowserPage", label: "重新加载浏览器页面", description: "重新加载浏览器页面", action: "Reload Browser Page", defaultBinding: "Mod+R" },
   { id: "browserHardReload", nativeId: "hardReloadBrowserPage", label: "强制重新加载浏览器页面", description: "强制重新加载浏览器页面", action: "Force Reload Browser Page", defaultBinding: "Mod+Shift+R" },
   { id: "browserBack", label: "浏览器后退", description: "浏览器后退", action: "Browser Back", defaultBinding: "Alt+ArrowLeft" },
@@ -80,6 +81,7 @@ export type ShortcutBindings = Record<ShortcutActionId, string[]>;
 
 const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string>> = {
   spotlightSearch: "Open Spotlight search across chats, actions, files, text, browser tabs, and skills.",
+  goToLine: "Jump to a specific line number in the active code editor.",
   togglePlanMode: "Toggle plan mode in the composer (Shift+Tab inside composer).",
   toggleFastMode: "Toggle Fast speed tier for the active model.",
   increaseReasoningEffort: "Increase reasoning effort by one step.",
@@ -356,8 +358,34 @@ export const shortcutPrefixesConflict = (left: string, right: string): boolean =
   return length > 0 && leftChords.slice(0, length).every((chord, index) => shortcutsEqual(chord, rightChords[index]));
 };
 
+// Codex 5-group context coexistence exemption matrix (400187.2ef54b8a93.js@1525661, aligned with desktop/preferences.js).
+export const SHORTCUT_COEXISTENCE_GROUPS: readonly (readonly string[])[] = [
+  ["closeTab", "closeWindow"],
+  ["goToLine", "focusBrowserAddressBar", "browserAddress"],
+  ["browser.bookmarkPage", "presentation.duplicateSelection"],
+  ["file.goToDefinition", "navigateForward"],
+  ["composer.toggleDictation", "globalDictationHold", "globalDictationSingleTap"],
+] as const;
+
+export const canShortcutsCoexist = (actionA: string, actionB: string): boolean => {
+  if (!actionA || !actionB || actionA === actionB) return true;
+  if (
+    (actionA === "globalDictationHold" && actionB === "globalDictationSingleTap")
+    || (actionA === "globalDictationSingleTap" && actionB === "globalDictationHold")
+  ) {
+    return false;
+  }
+  if (
+    (actionA === "leftSidebar" && actionB === "saveAllFiles")
+    || (actionA === "saveAllFiles" && actionB === "leftSidebar")
+  ) {
+    return true;
+  }
+  return SHORTCUT_COEXISTENCE_GROUPS.some((group) => group.includes(actionA) && group.includes(actionB));
+};
+
 export const shortcutActionsShareBinding = (left: ShortcutActionId, right: ShortcutActionId): boolean =>
-  left === right || [left, right].includes("leftSidebar") && [left, right].includes("saveAllFiles");
+  canShortcutsCoexist(left, right);
 
 export const FIXED_SHORTCUT_ACTIONS = ["find", "findNext", "findPrevious"] as const;
 const fixedShortcutBindings = (action: typeof FIXED_SHORTCUT_ACTIONS[number]) =>

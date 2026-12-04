@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, MoreHorizontal, RefreshCw, X } from "../lib/icons";
-import { desktop, type DesktopPet, type DesktopPetState } from "../desktop/runtime";
+import { desktop, type DesktopPet, type DesktopPetState, type DesktopPetVisibility } from "../desktop/runtime";
+import { formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } from "../lib/keyboard-shortcuts";
 import { computePetLookDirection, PetSprite, type PetAnimation } from "../pets/PetSprite";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useI18n } from "../i18n";
@@ -11,13 +12,20 @@ import "./SourcePetsTab.css";
 export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = false, toolbarHost }: {
   active?: boolean; onCreatePet: () => void | Promise<void>; isCreatingPet?: boolean; toolbarHost?: HTMLElement | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const api = desktop()?.pets;
   const [state, setState] = useState<DesktopPetState>();
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [visibilityError, setVisibilityError] = useState("");
+  const [recordingOverlayShortcut, setRecordingOverlayShortcut] = useState(false);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [shortcutError, setShortcutError] = useState("");
+  const [upgradingPetId, setUpgradingPetId] = useState<string | null>(null);
+  const [upgradeNotice, setUpgradeNotice] = useState("");
   const [customizing, setCustomizing] = useState(false);
   const [sizeDraft, setSizeDraft] = useState<number | null>(null);
   const [sizeError, setSizeError] = useState(false);
@@ -146,19 +154,237 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     catch (reason) { setError(String(reason)); }
     finally { setCreating(false); }
   };
-  const card = (pet: DesktopPet) => <button type="button" className="settings-pet-card" key={pet.id}
-    aria-label={`${pet.displayName} ${pet.description}`} aria-pressed={state!.selectedPetId === pet.id} disabled={busy}
-    onPointerMove={(event) => handleCardPointerMove(pet, event)}
-    onPointerLeave={() => handleCardPointerLeave(pet.id)}
-    onClick={() => void run(() => api!.update({ selectedPetId: pet.id }))}>
-    <span className="settings-pet-card-artwork"><PetSprite pet={pet} size={96} active={active} reducedMotion={state!.reducedMotion} lookDirection={state!.reducedMotion ? undefined : cardLookDirections[pet.id]} /></span>
-    <span className="settings-pet-card-name">{pet.displayName}</span><span className="settings-pet-card-description">{pet.description}</span>
-  </button>;
+  const updateVisibility = async (petVisibility: DesktopPetVisibility) => {
+    if (!active || !api || busy) return;
+    setVisibilityError("");
+    const subscription = subscriptionVersion.current;
+    const broadcast = broadcastVersion.current;
+    setBusy(true);
+    try {
+      const next = await api.update({ petVisibility });
+      if (subscription === subscriptionVersion.current && broadcast === broadcastVersion.current) setState(next);
+    } catch (reason) {
+      if (subscription === subscriptionVersion.current) {
+        setVisibilityError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (subscription === subscriptionVersion.current) setBusy(false);
+    }
+  };
+  const saveOverlayShortcut = async (shortcut: string | null) => {
+    if (!active || !api?.setOpenAvatarOverlayShortcut || shortcutBusy) return;
+    setShortcutBusy(true);
+    setShortcutError("");
+    const subscription = subscriptionVersion.current;
+    const broadcast = broadcastVersion.current;
+    try {
+      const next = await api.setOpenAvatarOverlayShortcut(shortcut);
+      if (subscription === subscriptionVersion.current && broadcast === broadcastVersion.current) setState(next);
+      setRecordingOverlayShortcut(false);
+    } catch (reason) {
+      if (subscription === subscriptionVersion.current) {
+        setShortcutError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (subscription === subscriptionVersion.current) setShortcutBusy(false);
+    }
+  };
+  const handleOverlayShortcutKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!recordingOverlayShortcut) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      setRecordingOverlayShortcut(false);
+      return;
+    }
+    const binding = shortcutFromEvent(event.nativeEvent);
+    if (!binding) return;
+    const accelerator = toElectronAccelerator(binding);
+    if (!accelerator) {
+      setShortcutError(isEn ? "Shortcut must be a single key combination." : "唤出快捷键必须为单次组合键。");
+      return;
+    }
+    void saveOverlayShortcut(accelerator);
+  };
+  const upgradeCustomPet = async (pet: DesktopPet) => {
+    if (!active || !api?.updateCustomPet || upgradingPetId) return;
+    setUpgradingPetId(pet.id);
+    setError("");
+    setUpgradeNotice("");
+    const subscription = subscriptionVersion.current;
+    const broadcast = broadcastVersion.current;
+    try {
+      const result = await api.updateCustomPet({ id: pet.id });
+      if (subscription !== subscriptionVersion.current) return;
+      if (result?.state && broadcast === broadcastVersion.current) setState(result.state);
+      else {
+        const refreshed = await api.getState();
+        if (subscription === subscriptionVersion.current && broadcast === broadcastVersion.current) setState(refreshed);
+      }
+      setUpgradeNotice(
+        result?.alreadyLatest
+          ? (isEn ? `${pet.displayName} is already on the latest format.` : `${pet.displayName} 已是最新版本。`)
+          : (isEn ? `Updated ${pet.displayName} to sprite v2.` : `已将 ${pet.displayName} 升级至 v2 精灵图。`),
+      );
+    } catch (reason) {
+      if (subscription === subscriptionVersion.current) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (subscription === subscriptionVersion.current) setUpgradingPetId(null);
+    }
+  };
+  const card = (pet: DesktopPet) => {
+    const canUpgradeCustom = Boolean(
+      api?.updateCustomPet
+      && pet.id.startsWith("custom:")
+      && (pet.spriteVersionNumber < 2 || Boolean(pet.upgradeDirectoryPath)),
+    );
+    const selectButton = (
+      <button
+        type="button"
+        className="settings-pet-card"
+        key={canUpgradeCustom ? undefined : pet.id}
+        aria-label={`${pet.displayName} ${pet.description}`}
+        aria-pressed={state!.selectedPetId === pet.id}
+        disabled={busy || upgradingPetId === pet.id}
+        onPointerMove={(event) => handleCardPointerMove(pet, event)}
+        onPointerLeave={() => handleCardPointerLeave(pet.id)}
+        onClick={() => void run(() => api!.update({ selectedPetId: pet.id }))}
+      >
+        <span className="settings-pet-card-artwork"><PetSprite pet={pet} size={96} active={active} reducedMotion={state!.reducedMotion} lookDirection={state!.reducedMotion ? undefined : cardLookDirections[pet.id]} /></span>
+        <span className="settings-pet-card-name">{pet.displayName}</span>
+        <span className="settings-pet-card-description">{pet.description}</span>
+      </button>
+    );
+    if (!canUpgradeCustom) return selectButton;
+    return (
+      <div className="settings-pet-card-shell" key={pet.id}>
+        {selectButton}
+        <button
+          type="button"
+          className="settings-action-button settings-pet-card-upgrade"
+          data-testid={`pet-upgrade-${pet.id}`}
+          aria-label={isEn ? `Update ${pet.displayName}` : `更新 ${pet.displayName}`}
+          disabled={busy || Boolean(upgradingPetId)}
+          onClick={() => void upgradeCustomPet(pet)}
+        >
+          {upgradingPetId === pet.id ? (isEn ? "Updating…" : "更新中…") : (isEn ? "Update" : "更新")}
+        </button>
+      </div>
+    );
+  };
   if (!api) return <p className="settings-page-note">{t("Mini 仅可在桌面端使用。")}</p>;
   const showMiniButton = <button type="button" className="settings-action-button" disabled={busy || loading || !state} onClick={() => void run(() => api.toggleMini())}>{t(state?.miniOpen ? "隐藏 Mini" : "显示 Mini")}</button>;
   const previewAnimationState: PetAnimation = previewWaving ? "waving" : "idle";
+  const currentVisibility: DesktopPetVisibility = state?.petVisibility === "on-demand" ? "on-demand" : "always-visible";
+  const formattedOverlayShortcut = state?.openAvatarOverlayShortcut
+    ? formatShortcutForDisplay(state.openAvatarOverlayShortcut.replaceAll("CommandOrControl", "Mod"))
+    : "";
+  const activeShortcutError = shortcutError || state?.openAvatarOverlayShortcutError || "";
   return <>
     {toolbarHost ? (active && createPortal(showMiniButton, toolbarHost)) : <div className="settings-pets-intro"><p className="settings-page-note">{t("Mini 管理聊天并显示需要关注的事项")}</p>{showMiniButton}</div>}
+    {state && (
+      <div className="settings-card settings-pets-behavior-card" data-testid="pet-visibility-control">
+        <div className="settings-pets-behavior-row">
+          <div className="settings-pets-behavior-copy">
+            <strong>{isEn ? "Mini visibility" : "Mini 可见性模式"}</strong>
+            <span>
+              {currentVisibility === "always-visible"
+                ? (isEn ? "Keep your Mini on your desktop." : "让 Mini 常驻在你的桌面上。")
+                : formattedOverlayShortcut
+                  ? (isEn
+                      ? `Show with ${formattedOverlayShortcut}. Hide when you click away.`
+                      : `按 ${formattedOverlayShortcut} 唤出，点击外部区域自动隐藏。`)
+                  : (isEn
+                      ? "Show from the menu. Hide when you click away."
+                      : "从菜单唤出，点击外部区域自动隐藏。")}
+            </span>
+          </div>
+          <div className="settings-pets-visibility-toggle" role="radiogroup" aria-label={isEn ? "Mini visibility mode" : "Mini 可见性模式"}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={currentVisibility === "always-visible"}
+              className="settings-action-button"
+              data-active={currentVisibility === "always-visible" ? "true" : "false"}
+              disabled={busy}
+              onClick={() => void updateVisibility("always-visible")}
+            >
+              {isEn ? "Always visible" : "常驻桌面"}
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={currentVisibility === "on-demand"}
+              className="settings-action-button"
+              data-active={currentVisibility === "on-demand" ? "true" : "false"}
+              disabled={busy}
+              onClick={() => void updateVisibility("on-demand")}
+            >
+              {isEn ? "On demand" : "按需唤出"}
+            </button>
+          </div>
+        </div>
+        {visibilityError && <p className="settings-pets-error" data-testid="pet-visibility-error" role="alert">{visibilityError}</p>}
+        {typeof api.setOpenAvatarOverlayShortcut === "function" && (
+          <div className="settings-pets-behavior-row settings-pets-shortcut-row" data-testid="pet-overlay-shortcut-editor">
+            <div className="settings-pets-behavior-copy">
+              <strong>{isEn ? "Summon Mini shortcut" : "唤出 Mini 快捷键"}</strong>
+              <span>
+                {isEn
+                  ? "Global shortcut to summon or hide Mini overlay anywhere."
+                  : "全局快捷键，用于在任意窗口随时唤出或收起 Mini。"}
+                {state.openAvatarOverlayShortcut && (
+                  <em className="settings-pets-shortcut-status" data-active={state.openAvatarOverlayShortcutActive ? "true" : "false"}>
+                    {" · "}
+                    {state.openAvatarOverlayShortcutActive
+                      ? (isEn ? "Active" : "已生效")
+                      : (isEn ? "Inactive" : "未激活")}
+                  </em>
+                )}
+              </span>
+            </div>
+            <div className="settings-pets-shortcut-controls">
+              <button
+                type="button"
+                className="settings-action-button"
+                data-testid="pet-overlay-shortcut-record"
+                data-shortcut-recording={recordingOverlayShortcut ? "true" : undefined}
+                disabled={shortcutBusy}
+                onClick={() => {
+                  setShortcutError("");
+                  setRecordingOverlayShortcut((v) => !v);
+                }}
+                onKeyDown={handleOverlayShortcutKeyDown}
+                onBlur={() => setRecordingOverlayShortcut(false)}
+              >
+                {recordingOverlayShortcut
+                  ? (isEn ? "Press shortcut… (Esc to cancel)" : "请按下快捷键…（Esc 取消）")
+                  : formattedOverlayShortcut || (isEn ? "Set shortcut" : "录制快捷键")}
+              </button>
+              {state.openAvatarOverlayShortcut && (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  data-testid="pet-overlay-shortcut-clear"
+                  disabled={shortcutBusy}
+                  onClick={() => void saveOverlayShortcut(null)}
+                >
+                  {isEn ? "Clear" : "清除"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {activeShortcutError && (
+          <p className="settings-pets-error" data-testid="pet-overlay-shortcut-error" role="alert">
+            {activeShortcutError}
+          </p>
+        )}
+      </div>
+    )}
     {state && selected && <div className="settings-card settings-pet-preview" onPointerMove={handlePreviewPointerMove} onPointerLeave={handlePreviewPointerLeave}>
       <div className="settings-pet-preview-scene" aria-hidden="true" style={{ height: Math.ceil(displayedSize * 208 / 192) + 56 }} onClick={() => { if (!state.reducedMotion) triggerPreviewWave(); }}>
         <span ref={previewSpriteHostRef} style={{ display: "inline-flex" }}>
@@ -175,6 +401,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         </div>
       </div>
       {loading && !state && <p className="settings-page-note" role="status">{t("正在加载宠物…")}</p>}
+      {upgradeNotice && <p className="settings-page-note" data-testid="pet-upgrade-notice" role="status">{upgradeNotice}</p>}
       {error && <p className="settings-pets-error" role="alert">{t("无法更新宠物状态：{v0}", { v0: error })}</p>}
       {state && <><div className="settings-pets-grid">
         <button type="button" className="settings-pet-card" aria-label={`${t("无")} ${t("轻量级 Mini 小伙伴")}`} aria-pressed={state.selectedPetId === null} disabled={busy}

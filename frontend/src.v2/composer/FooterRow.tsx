@@ -706,12 +706,30 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     queueMicrotask(() => dropdownRef.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true }));
   };
 
+  const captureAppshotFromMenu = () => {
+    const api = desktop()?.appshots;
+    if (!api) {
+      pushToast(pick("应用快照仅可在桌面端使用。", "Appshot capture is available in MiniCode Desktop."), "info");
+      return;
+    }
+    void import("../desktop/AppshotsBridge")
+      .then(({ attachFrontmostAppshot }) => attachFrontmostAppshot(api, tr))
+      .then((attached) => {
+        if (!attached) {
+          pushToast(pick("未检测到可截取的前台应用窗口，或已被取消。", "No frontmost application window available or capture was cancelled."), "info");
+        }
+      })
+      .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+  const appshotMenuAvailable = isDesktop() && typeof desktop()?.appshots?.capture === "function";
+
   return (
     <div ref={footerRef} className="flex flex-col gap-0">
       {addOpen && <ComposerAddMenu key={contextSuggestions?.ownerKey} workspaceRoot={workingDirectory} planMode={agentMode === "plan"} planAvailable={!modeControlsBusy}
         showGoal={capabilityFeatureEnabled(runtimeCapabilities, "goals")} goalAvailable={!modeControlsBusy}
         onFiles={openFilePicker}
         onRemoteFiles={remoteHost ? () => void openRemoteFilePicker() : undefined}
+        onCaptureAppshot={appshotMenuAvailable ? captureAppshotFromMenu : undefined}
         onGoal={() => void editGoal()} onPlan={togglePlanMode}
         onPlugin={reference => useAppStore.getState().addSelectedMention(reference)}
         query={contextSuggestions?.state?.query} source={contextSuggestions?.state?.source}
@@ -852,7 +870,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
 
         <span className="composer-footer-spacer" aria-hidden="true" />
 
-        {!minimal && (!isDesktop() || preferences?.showContextWindowUsage || Boolean(activeOfficialConnection?.quota?.windows?.length)) && (
+        {!minimal && (!isDesktop() || preferences?.showContextWindowUsage !== false || Boolean(activeOfficialConnection?.quota?.windows?.length)) && (
           <ContextUsageRing
             officialQuota={activeOfficialConnection?.quota ?? null}
             officialAccountLabel={activeOfficialConnection?.auth.label || activeOfficialConnection?.name}
@@ -893,7 +911,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
               </span>
               {modelOpen && activeModelView === "simple" && <span className="composer-model-open-label">{effortTitle}</span>}
             </span>
-            <PromptSourceIcon icon="model-chevron-down" />
+            <span className="composer-model-chevron" aria-hidden="true">
+              <PromptSourceIcon icon="model-chevron-down" />
+            </span>
           </button>
           {modelOpen && <ModelPickerMenu
             view={activeModelView}

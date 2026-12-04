@@ -885,4 +885,80 @@ describe("CommandPalette pending user action guard", () => {
     fireEvent.click(within(main).getByText("模型提供商与网关"));
     expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
   });
+
+  it("W11SET-10 + W7FE4-03 + W10APP-04: wires copySessionId, captureAppshot, and FeedbackDiagnosticsModal archive/progress/reveal/retry flow", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
+    const { closeFeedbackDiagnosticsModal, getFeedbackDiagnosticsState } = await import("../lib/feedback-diagnostics-navigation");
+    closeFeedbackDiagnosticsModal();
+
+    // 1. CommandPalette exposes copySessionId, captureAppshot, and sendFeedback commands
+    useAppStore.setState({ commandPaletteOpen: true, conversationId: "session-uuid-9a1", appMode: "cowork" });
+    const paletteView = render(<CommandPalette />);
+    const dialog = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "copy session id" } });
+    fireEvent.click(within(dialog).getByRole("option", { name: /复制会话 ID/ }));
+    expect(writeText).toHaveBeenCalledWith("session-uuid-9a1");
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const dialog2 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.change(within(dialog2).getByRole("combobox"), { target: { value: "appshot" } });
+    expect(within(dialog2).getByRole("option", { name: /截取应用窗口快照/ })).toBeTruthy();
+
+    fireEvent.change(within(dialog2).getByRole("combobox"), { target: { value: "feedback" } });
+    fireEvent.click(within(dialog2).getByRole("option", { name: /发送反馈与本地诊断归档/ }));
+    await waitFor(() => expect(getFeedbackDiagnosticsState().open).toBe(true));
+    paletteView.unmount();
+    closeFeedbackDiagnosticsModal();
+
+    // 2. FeedbackDiagnosticsModal end-to-end: progress -> retry on failure -> export -> copy ID -> reveal archive -> safe GitHub Issue link
+    let progressCb: ((ev: { reportId: string; phase: string; progress: number; message: string }) => void) | null = null;
+    const exportMock = vi.fn()
+      .mockRejectedValueOnce(new Error("disk busy"))
+      .mockImplementationOnce(async () => {
+        progressCb?.({ reportId: "mc-diag-20261205-abcd", phase: "archiving", progress: 0.75, message: "Building bounded ZIP" });
+        return { reportId: "mc-diag-20261205-abcd", path: "/tmp/diag/mc-diag-20261205-abcd.zip", bytes: 4096, entryCount: 4, redacted: true };
+      });
+    const revealDiagnosticArchive = vi.fn(async (p: string) => ({ revealed: true, path: p }));
+    const openExternalMock = vi.fn(async () => true);
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        openExternal: openExternalMock,
+        diagnostics: {
+          export: exportMock,
+          revealDiagnosticArchive,
+          onProgress: (cb: typeof progressCb) => { progressCb = cb; return () => { progressCb = null; }; },
+        },
+      } as never,
+    };
+
+    try {
+      const onClose = vi.fn();
+      render(<FeedbackDiagnosticsModal onClose={onClose} />);
+      fireEvent.change(screen.getByTestId("feedback-summary-input"), { target: { value: "Freeze when switching tab" } });
+      fireEvent.click(screen.getByTestId("feedback-export-btn"));
+      expect(await screen.findByTestId("feedback-error-panel")).toBeTruthy();
+
+      // Retry succeeds
+      fireEvent.click(screen.getByTestId("feedback-retry-btn"));
+      expect(await screen.findByTestId("feedback-archive-ready")).toBeTruthy();
+      expect(screen.getByTestId("feedback-report-id").textContent).toBe("mc-diag-20261205-abcd");
+
+      fireEvent.click(screen.getByTestId("feedback-copy-report-id"));
+      expect(writeText).toHaveBeenCalledWith("mc-diag-20261205-abcd");
+
+      fireEvent.click(screen.getByTestId("feedback-reveal-archive"));
+      await waitFor(() => expect(revealDiagnosticArchive).toHaveBeenCalledWith("/tmp/diag/mc-diag-20261205-abcd.zip"));
+
+      fireEvent.click(screen.getByTestId("feedback-open-github-issue"));
+      expect(openExternalMock).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/github\.com\/minicode-ai\/minicode\/issues\/new\?/));
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
 });

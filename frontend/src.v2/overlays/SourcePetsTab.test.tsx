@@ -11,17 +11,28 @@ let state: DesktopPetState;
 let changed: (next: DesktopPetState) => void;
 let api: {
   getState: ReturnType<typeof vi.fn>; refresh: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn>;
+  setOpenAvatarOverlayShortcut: ReturnType<typeof vi.fn>; updateCustomPet: ReturnType<typeof vi.fn>;
   toggleMini: ReturnType<typeof vi.fn>; openFolder: ReturnType<typeof vi.fn>; getSprite: ReturnType<typeof vi.fn>; onStateChanged: ReturnType<typeof vi.fn>;
 };
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   state = { pets: [{ id: "codex", displayName: "Codex", description: "The original Codex companion.", assetRef: "codex", spriteVersionNumber: 2, updatedAt: 0 },
     { id: "dewey", displayName: "Dewey", description: "A calm companion", assetRef: "dewey", spriteVersionNumber: 2, updatedAt: 0 }],
-    selectedPetId: "codex", size: 112, miniOpen: false, petVisible: true, petDirectory: "C:/private-minicode/pets", reducedMotion: false, mutedConversationIds: [],
+    selectedPetId: "codex", size: 112, miniOpen: false, petVisible: true, petVisibility: "always-visible",
+    openAvatarOverlayShortcut: null, openAvatarOverlayShortcutActive: false, openAvatarOverlayShortcutError: "",
+    petDirectory: "C:/private-minicode/pets", reducedMotion: false, mutedConversationIds: [],
     activity: { running: false, waiting: false, failed: false, review: false, tasks: [] }, issues: [] };
   api = {
     getState: vi.fn(async () => state), refresh: vi.fn(async () => state),
     update: vi.fn(async patch => { state = { ...state, ...patch }; return state; }),
+    setOpenAvatarOverlayShortcut: vi.fn(async (shortcut: string | null) => {
+      state = { ...state, openAvatarOverlayShortcut: shortcut, openAvatarOverlayShortcutActive: Boolean(shortcut), openAvatarOverlayShortcutError: "" };
+      return state;
+    }),
+    updateCustomPet: vi.fn(async ({ id }: { id: string }) => {
+      state = { ...state, pets: state.pets.map((p) => (p.id === id ? { ...p, spriteVersionNumber: 2, upgradeDirectoryPath: undefined } : p)) };
+      return { upgraded: true, id, state };
+    }),
     toggleMini: vi.fn(async () => { state = { ...state, miniOpen: !state.miniOpen }; return state; }),
     openFolder: vi.fn(async () => {}), getSprite: vi.fn(async () => "data:image/webp;base64,fixture"),
     onStateChanged: vi.fn(callback => { changed = callback; return vi.fn(); }),
@@ -305,4 +316,35 @@ it("SKL-07: plays waving animation on wake and tracks pointer gaze across Row 9-
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("SETTINGS-04: toggles Mini visibility mode, records/clears openAvatarOverlay shortcut, and upgrades custom v1 pets", async () => {
+  state = {
+    ...state,
+    pets: [
+      ...state.pets,
+      { id: "custom:pixel-cat", displayName: "Pixel Cat", description: "Legacy v1 custom pet", spriteVersionNumber: 1, updatedAt: 1, upgradeDirectoryPath: "C:/pets/pixel-cat" },
+    ],
+  };
+  render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  expect(await screen.findByTestId("pet-visibility-control")).toBeTruthy();
+
+  // 1. Visibility mode: always-visible -> on-demand
+  fireEvent.click(screen.getByRole("radio", { name: "按需唤出" }));
+  await waitFor(() => expect(api.update).toHaveBeenCalledWith({ petVisibility: "on-demand" }));
+
+  // 2. Inline openAvatarOverlay shortcut recorder + active badge + clear
+  const recordBtn = screen.getByTestId("pet-overlay-shortcut-record");
+  fireEvent.click(recordBtn);
+  fireEvent.keyDown(recordBtn, { code: "KeyM", key: "m", ctrlKey: true, shiftKey: true });
+  await waitFor(() => expect(api.setOpenAvatarOverlayShortcut).toHaveBeenCalledWith(expect.stringMatching(/Shift\+M$/)));
+  expect(await screen.findByText(/已生效/)).toBeTruthy();
+  fireEvent.click(screen.getByTestId("pet-overlay-shortcut-clear"));
+  await waitFor(() => expect(api.setOpenAvatarOverlayShortcut).toHaveBeenCalledWith(null));
+
+  // 3. Custom pet v1 upgrade button invokes updateCustomPet and updates feedback
+  const upgradeBtn = screen.getByTestId("pet-upgrade-custom:pixel-cat");
+  fireEvent.click(upgradeBtn);
+  await waitFor(() => expect(api.updateCustomPet).toHaveBeenCalledWith({ id: "custom:pixel-cat" }));
+  expect(await screen.findByTestId("pet-upgrade-notice")).toBeTruthy();
 });

@@ -17,6 +17,7 @@ import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotli
 import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
 import { closePluginEditor, openPluginEditor, parsePluginEditorRoute, usePluginEditorRoute } from "./lib/plugin-editor-navigation";
 import { closeCodeReview, openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
+import { closeFeedbackDiagnosticsModal, openFeedbackDiagnosticsModal, useFeedbackDiagnosticsState } from "./lib/feedback-diagnostics-navigation";
 import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
@@ -34,6 +35,7 @@ const ProjectDialogHost = lazy(() => import("./overlays/ProjectDialog").then(m =
 const DeferredDesktopEffects = lazy(() => import("./desktop/DeferredDesktopEffects").then(m => ({ default: m.DeferredDesktopEffects })));
 const PluginEditorPage = lazy(() => import("./overlays/PluginEditorPage").then((m) => ({ default: m.PluginEditorPage })));
 const CodeReviewPage = lazy(() => import("./overlays/CodeReviewPage").then((m) => ({ default: m.CodeReviewPage })));
+const FeedbackDiagnosticsModal = lazy(() => import("./overlays/FeedbackDiagnosticsModal").then((m) => ({ default: m.FeedbackDiagnosticsModal })));
 
 const DeferredDesktopEffectsHost = () => {
   const [ready, setReady] = useState(false);
@@ -91,6 +93,7 @@ const AppContent = () => {
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const pluginEditorRoute = usePluginEditorRoute();
   const codeReviewRoute = useCodeReviewRoute();
+  const feedbackDiagnosticsState = useFeedbackDiagnosticsState();
   const settingsStageRef = useRef<HTMLDivElement>(null);
   const settingsReturnFocus = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => useAppStore.subscribe(
@@ -117,7 +120,12 @@ const AppContent = () => {
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
   useEffect(() => {
     registerHandoffStoreSnapshotGetter(() => useAppStore.getState());
-    return () => registerHandoffStoreSnapshotGetter(null);
+    const onSendFeedback = () => openFeedbackDiagnosticsModal();
+    window.addEventListener("send-feedback", onSendFeedback);
+    return () => {
+      window.removeEventListener("send-feedback", onSendFeedback);
+      registerHandoffStoreSnapshotGetter(null);
+    };
   }, []);
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -227,6 +235,17 @@ const AppContent = () => {
         <ChunkErrorBoundary resetKey={`code-review:${codeReviewRoute.prRef?.url || codeReviewRoute.initialNumber || "list"}`}>
           <Suspense fallback={<RouteLoading label={isEn ? "Loading code review workspace" : "正在加载代码审查工作区"} />}>
             <CodeReviewPage route={codeReviewRoute} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {feedbackDiagnosticsState.open && (
+        <ChunkErrorBoundary resetKey="feedback-diagnostics">
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading feedback dialog" : "正在加载反馈与诊断窗口"} />}>
+            <FeedbackDiagnosticsModal
+              initialCategory={feedbackDiagnosticsState.initialCategory}
+              initialSummary={feedbackDiagnosticsState.initialSummary}
+              onClose={closeFeedbackDiagnosticsModal}
+            />
           </Suspense>
         </ChunkErrorBoundary>
       )}

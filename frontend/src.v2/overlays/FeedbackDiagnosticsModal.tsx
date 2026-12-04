@@ -1,0 +1,445 @@
+import { useEffect, useId, useMemo, useState } from "react";
+import { AlertTriangle, Check, Copy, ExternalLink, Folder, LoaderCircle, RefreshCw, ShieldCheck, X } from "../lib/icons";
+import {
+  desktop,
+  isDesktop,
+  openExternal,
+  type DesktopDiagnosticArchiveResult,
+  type DesktopDiagnosticProgressEvent,
+} from "../desktop/runtime";
+import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useI18n } from "../i18n";
+import { isSafeHttpUrl } from "../lib/code-review-navigation";
+import { useAppStore } from "../stores";
+import { pushToast } from "./ToastContainer";
+import "./FeedbackDiagnosticsModal.css";
+
+const GITHUB_ISSUES_BASE_URL = "https://github.com/minicode-ai/minicode/issues";
+
+type FeedbackCategory = "bug" | "performance" | "ui" | "other";
+
+function formatArchiveBytes(bytes?: number): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+export function FeedbackDiagnosticsModal({
+  onClose,
+  initialCategory = "bug",
+  initialSummary = "",
+}: {
+  onClose: () => void;
+  initialCategory?: FeedbackCategory;
+  initialSummary?: string;
+}) {
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const titleId = useId();
+  const dialogRef = useFocusTrap(true);
+  const conversationId = useAppStore((s) => s.conversationId);
+  const appMode = useAppStore((s) => s.appMode);
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
+
+  const diagnosticsApi = desktop()?.diagnostics;
+  const helpApi = desktop()?.help;
+  const desktopAvailable = isDesktop() && typeof diagnosticsApi?.export === "function";
+
+  const [category, setCategory] = useState<FeedbackCategory>(initialCategory);
+  const [summary, setSummary] = useState(initialSummary);
+  const [includeContext, setIncludeContext] = useState(true);
+  const [phase, setPhase] = useState<"idle" | "exporting" | "done" | "error">("idle");
+  const [progress, setProgress] = useState<DesktopDiagnosticProgressEvent | null>(null);
+  const [archive, setArchive] = useState<DesktopDiagnosticArchiveResult | null>(null);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [copiedId, setCopiedId] = useState(false);
+  const [revealing, setRevealing] = useState(false);
+
+  useEffect(() => {
+    if (!diagnosticsApi?.onProgress) return;
+    return diagnosticsApi.onProgress((event) => {
+      setProgress(event);
+    });
+  }, [diagnosticsApi]);
+
+  const progressPercent = useMemo(() => {
+    if (phase === "done") return 100;
+    if (!progress || !Number.isFinite(progress.progress)) return phase === "exporting" ? 15 : 0;
+    const raw = progress.progress <= 1 ? progress.progress * 100 : progress.progress;
+    return Math.min(100, Math.max(0, Math.round(raw)));
+  }, [phase, progress]);
+
+  const safeOpenExternal = (url: string) => {
+    if (!isSafeHttpUrl(url)) {
+      pushToast(
+        isEn ? "Blocked unsafe URL (only http:// and https:// links are allowed)." : "已拦截不安全的外链协议。",
+        "error",
+        4000,
+      );
+      return;
+    }
+    if (isDesktop() && desktop()?.openExternal) {
+      void openExternal(url);
+      return;
+    }
+    window.open(url, "_blank", "noopener");
+  };
+
+  const buildGitHubNewIssueUrl = () => {
+    const title = summary.trim()
+      ? `[${category}] ${summary.trim().split("\n")[0].slice(0, 72)}`
+      : `[${category}] MiniCode feedback`;
+    const bodyLines = [
+      "### Summary",
+      summary.trim() || "(Describe what happened)",
+      "",
+      "### Diagnostics",
+      `- Report ID: ${archive?.reportId || "not generated"}`,
+      `- Platform: ${desktop()?.platformInfo?.platform || navigator.platform}`,
+      `- Mode: ${appMode}`,
+      archive?.path ? `- Local archive: attached from local diagnostics ZIP (${archive.reportId})` : "",
+    ].filter(Boolean);
+    const params = new URLSearchParams({
+      title,
+      body: bodyLines.join("\n"),
+    });
+    return `${GITHUB_ISSUES_BASE_URL}/new?${params.toString()}`;
+  };
+
+  const handleExportDiagnostics = async () => {
+    if (!desktopAvailable || !diagnosticsApi || phase === "exporting") return;
+    setPhase("exporting");
+    setErrorMessage("");
+    setArchive(null);
+    setProgress({
+      reportId: "",
+      phase: "collecting",
+      progress: 0.1,
+      message: isEn ? "Collecting redacted diagnostics…" : "正在收集脱敏诊断信息…",
+    });
+    pushToast(
+      isEn ? "Generating redacted local diagnostic archive…" : "正在生成本地脱敏诊断归档…",
+      "info",
+      3000,
+    );
+    try {
+      const extraAttachments: Array<{ name: string; data: string }> = [];
+      if (summary.trim() || includeContext) {
+        const lines = [
+          `category=${category}`,
+          `mode=${appMode}`,
+          `locale=${locale}`,
+          ...(includeContext && conversationId ? [`conversationId=${conversationId}`] : []),
+          ...(includeContext && workingDirectory ? [`hasWorkspace=true`] : []),
+          "",
+          summary.trim() || "(no user summary provided)",
+        ];
+        extraAttachments.push({ name: "feedback-summary.txt", data: `${lines.join("\n")}\n` });
+      }
+      const result = await diagnosticsApi.export({ extraAttachments });
+      if (result?.disabled) {
+        setArchive(result);
+        setPhase("error");
+        setErrorMessage(
+          result.disabledReason
+            || (isEn
+              ? "Diagnostic export is disabled by configuration or policy."
+              : "当前配置或策略已禁用诊断归档导出。"),
+        );
+        return;
+      }
+      setArchive(result);
+      setPhase("done");
+      pushToast(
+        result?.reportId
+          ? (isEn ? `Diagnostic archive ready (${result.reportId}).` : `诊断归档已生成（${result.reportId}）。`)
+          : (isEn ? "Diagnostic archive exported." : "诊断归档已导出。"),
+        "success",
+        5000,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setPhase("error");
+      setErrorMessage(msg);
+      pushToast(msg, "error", 5000);
+    }
+  };
+
+  const handleCopyReportId = () => {
+    const reportId = archive?.reportId;
+    if (!reportId) return;
+    void navigator.clipboard?.writeText(reportId).then(() => {
+      setCopiedId(true);
+      pushToast(isEn ? `Copied report ID: ${reportId}` : `已复制报告 ID：${reportId}`, "success", 2500);
+      window.setTimeout(() => setCopiedId(false), 1800);
+    }).catch(() => {
+      pushToast(isEn ? "Failed to copy report ID." : "复制报告 ID 失败。", "error", 3000);
+    });
+  };
+
+  const handleRevealArchive = async () => {
+    const archivePath = archive?.path;
+    if (!archivePath || revealing) return;
+    const revealFn = diagnosticsApi?.revealDiagnosticArchive ?? diagnosticsApi?.reveal;
+    if (!revealFn) return;
+    setRevealing(true);
+    try {
+      await revealFn(archivePath);
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error", 4000);
+    } finally {
+      setRevealing(false);
+    }
+  };
+
+  const handleShowLocalTrace = async () => {
+    if (!helpApi?.toggleTrace) return;
+    try {
+      await helpApi.toggleTrace();
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error", 4000);
+    }
+  };
+
+  const categories: Array<{ id: FeedbackCategory; label: string }> = [
+    { id: "bug", label: isEn ? "Bug report" : "问题缺陷" },
+    { id: "performance", label: isEn ? "Performance" : "性能卡顿" },
+    { id: "ui", label: isEn ? "UI / Layout" : "界面样式" },
+    { id: "other", label: isEn ? "Other" : "其他建议" },
+  ];
+
+  return (
+    <div className="mc-feedback-backdrop" onClick={onClose}>
+      <section
+        ref={dialogRef}
+        className="mc-feedback-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-testid="feedback-diagnostics-modal"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }
+        }}
+      >
+        <header className="mc-feedback-header">
+          <div>
+            <h2 id={titleId}>{isEn ? "Send feedback & diagnostics" : "发送反馈与本地诊断归档"}</h2>
+            <p className="mc-feedback-subtitle">
+              {isEn
+                ? "Generate a redacted local ZIP bundle (logs, crash reports, connectivity) before filing an issue."
+                : "生成本地脱敏诊断 ZIP（含脱敏日志、崩溃记录与网络配置），便于定位问题与反馈。"}
+            </p>
+          </div>
+          <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="mc-feedback-field">
+          <span>{isEn ? "Category" : "反馈分类"}</span>
+          <div className="mc-feedback-categories" role="radiogroup" aria-label={isEn ? "Feedback category" : "反馈分类"}>
+            {categories.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={category === item.id}
+                className="mc-feedback-pill"
+                data-active={category === item.id ? "true" : "false"}
+                onClick={() => setCategory(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="mc-feedback-field">
+          <span>{isEn ? "What happened?" : "问题描述"}</span>
+          <textarea
+            className="mc-feedback-textarea"
+            data-testid="feedback-summary-input"
+            placeholder={isEn
+              ? "Describe reproduction steps, expected behavior, and observed errors…"
+              : "请描述复现步骤、预期行为与实际报错信息…"}
+            value={summary}
+            onChange={(event) => setSummary(event.target.value)}
+          />
+        </label>
+
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
+          <input
+            type="checkbox"
+            checked={includeContext}
+            onChange={(event) => setIncludeContext(event.target.checked)}
+          />
+          <span>
+            {isEn
+              ? "Include sanitized session metadata (session ID, mode, locale — secrets are redacted)"
+              : "附带脱敏会话元数据（会话 ID、工作模式与语言，敏感凭据将自动脱敏）"}
+          </span>
+        </label>
+
+        {!desktopAvailable && (
+          <div className="mc-feedback-banner" data-testid="feedback-disabled-notice" role="status">
+            <strong>{isEn ? "Local diagnostic archive export requires MiniCode Desktop" : "本地诊断归档导出仅在桌面端可用"}</strong>
+            <span>
+              {isEn
+                ? "Diagnostic ZIP collection is unavailable in browser-only mode or disabled by configuration. You can still file a GitHub Issue below."
+                : "当前为浏览器模式或诊断导出已被配置禁用，无法收集本地日志归档；你仍可直接前往 GitHub Issue 反馈。"}
+            </span>
+          </div>
+        )}
+
+        {phase === "exporting" && (
+          <div className="mc-feedback-banner" data-testid="feedback-progress-panel" role="status">
+            <div className="mc-feedback-kv">
+              <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+                <span>{progress?.message || (isEn ? "Collecting diagnostics…" : "正在收集诊断信息…")}</span>
+              </strong>
+              <span>{progressPercent}%</span>
+            </div>
+            <div className="mc-feedback-progress-track" aria-hidden="true">
+              <div className="mc-feedback-progress-fill" style={{ width: `${progressPercent}%` }} />
+            </div>
+          </div>
+        )}
+
+        {phase === "error" && (
+          <div className="mc-feedback-banner" data-tone="error" data-testid="feedback-error-panel" role="alert">
+            <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>{isEn ? "Diagnostic archive export failed" : "诊断归档生成失败"}</span>
+            </strong>
+            <span>{errorMessage}</span>
+            {desktopAvailable && !archive?.disabled && (
+              <div>
+                <button
+                  type="button"
+                  className="mc-feedback-btn"
+                  data-testid="feedback-retry-btn"
+                  onClick={() => void handleExportDiagnostics()}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>{tr("重试")}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {phase === "done" && archive && (
+          <div className="mc-feedback-banner" data-tone="success" data-testid="feedback-archive-ready" role="status">
+            <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>{isEn ? "Redacted diagnostic archive ready" : "本地脱敏诊断归档已就绪"}</span>
+            </strong>
+            {archive.reportId && (
+              <div className="mc-feedback-kv">
+                <span>
+                  {isEn ? "Report ID:" : "报告 ID："} <code data-testid="feedback-report-id">{archive.reportId}</code>
+                </span>
+                <button
+                  type="button"
+                  className="mc-feedback-btn"
+                  data-testid="feedback-copy-report-id"
+                  onClick={handleCopyReportId}
+                >
+                  {copiedId ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  <span>{copiedId ? (isEn ? "Copied" : "已复制") : (isEn ? "Copy ID" : "复制报告 ID")}</span>
+                </button>
+              </div>
+            )}
+            {archive.path && (
+              <div className="mc-feedback-kv">
+                <code>{archive.path}</code>
+                {(archive.bytes || archive.entryCount) && (
+                  <span>
+                    {[
+                      archive.entryCount ? (isEn ? `${archive.entryCount} files` : `${archive.entryCount} 个文件`) : "",
+                      formatArchiveBytes(archive.bytes),
+                    ].filter(Boolean).join(" · ")}
+                  </span>
+                )}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+              {archive.path && (diagnosticsApi?.revealDiagnosticArchive || diagnosticsApi?.reveal) && (
+                <button
+                  type="button"
+                  className="mc-feedback-btn"
+                  data-testid="feedback-reveal-archive"
+                  disabled={revealing}
+                  onClick={() => void handleRevealArchive()}
+                >
+                  <Folder size={13} aria-hidden="true" />
+                  <span>{isEn ? "Reveal archive" : "在访达/资源管理器中显示"}</span>
+                </button>
+              )}
+              {typeof helpApi?.toggleTrace === "function" && (
+                <button
+                  type="button"
+                  className="mc-feedback-btn"
+                  data-testid="feedback-show-trace"
+                  onClick={() => void handleShowLocalTrace()}
+                >
+                  <span>{isEn ? "Performance trace" : "录制/查看本地 Trace"}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <footer className="mc-feedback-actions">
+          <div className="mc-feedback-links">
+            <button
+              type="button"
+              className="mc-feedback-btn"
+              data-testid="feedback-open-github-issue"
+              onClick={() => safeOpenExternal(buildGitHubNewIssueUrl())}
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              <span>{isEn ? "Open GitHub Issue" : "新建 GitHub Issue"}</span>
+            </button>
+            <button
+              type="button"
+              className="mc-feedback-btn"
+              data-testid="feedback-view-existing-issues"
+              onClick={() => safeOpenExternal(GITHUB_ISSUES_BASE_URL)}
+            >
+              <span>{isEn ? "Existing issues" : "查看已有 Issue"}</span>
+            </button>
+          </div>
+          <button type="button" className="mc-feedback-btn" onClick={onClose}>
+            {tr("关闭")}
+          </button>
+          <button
+            type="button"
+            className="mc-feedback-btn"
+            data-primary="true"
+            data-testid="feedback-export-btn"
+            disabled={!desktopAvailable || phase === "exporting"}
+            onClick={() => void handleExportDiagnostics()}
+          >
+            {phase === "exporting" ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : null}
+            <span>
+              {phase === "done"
+                ? (isEn ? "Export again" : "重新生成诊断包")
+                : (isEn ? "Export diagnostics" : "生成本地诊断包")}
+            </span>
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+export default FeedbackDiagnosticsModal;

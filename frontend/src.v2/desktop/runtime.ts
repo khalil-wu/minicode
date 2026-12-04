@@ -86,6 +86,48 @@ export interface DesktopPet {
   assetRef?: string;
   spriteVersionNumber: number;
   updatedAt: number;
+  upgradeDirectoryPath?: string;
+}
+
+export type DesktopPetVisibility = "always-visible" | "on-demand";
+
+export interface DesktopPetCustomUpgradeResult {
+  upgraded: boolean;
+  alreadyLatest?: boolean;
+  id: string;
+  pet?: DesktopPet | null;
+  state?: DesktopPetState;
+}
+
+export interface DesktopDiagnosticProgressEvent {
+  reportId: string;
+  phase: string;
+  progress: number;
+  message: string;
+}
+
+export interface DesktopDiagnosticArchiveResult {
+  reportId?: string;
+  path?: string;
+  bytes?: number;
+  entryCount?: number;
+  redacted?: boolean;
+  createdAt?: string;
+  tracePath?: string;
+  disabled?: boolean;
+  disabledReason?: string;
+  [key: string]: unknown;
+}
+
+export interface DesktopShortcutConflictItem {
+  binding: string;
+  actions: string[];
+  pairs?: Array<[string, string]>;
+}
+
+export interface DesktopShortcutConflictCheckResult {
+  conflicts: DesktopShortcutConflictItem[];
+  coexistenceGroups: string[][];
 }
 
 export interface DesktopPetTask {
@@ -113,6 +155,10 @@ export interface DesktopPetState {
   selectedPetId: string | null;
   size: number;
   petVisible: boolean;
+  petVisibility?: DesktopPetVisibility;
+  openAvatarOverlayShortcut?: string | null;
+  openAvatarOverlayShortcutActive?: boolean;
+  openAvatarOverlayShortcutError?: string;
   miniOpen: boolean;
   petDirectory: string;
   reducedMotion: boolean;
@@ -1097,7 +1143,14 @@ export interface MiniCodeDesktop {
   pets: {
     getState(): Promise<DesktopPetState>;
     refresh(): Promise<DesktopPetState>;
-    update(patch: Partial<Pick<DesktopPetState, "selectedPetId" | "size" | "petVisible" | "reducedMotion">>): Promise<DesktopPetState>;
+    update(patch: Partial<Pick<DesktopPetState, "selectedPetId" | "size" | "petVisible" | "petVisibility" | "reducedMotion">>): Promise<DesktopPetState>;
+    setOpenAvatarOverlayShortcut?(shortcut: string | null): Promise<DesktopPetState>;
+    updateCustomPet?(request: string | {
+      id: string;
+      spritesheetPath?: string;
+      spritesheetDataUrl?: string;
+      spritesheetBytes?: Uint8Array;
+    }): Promise<DesktopPetCustomUpgradeResult>;
     toggleMini(): Promise<DesktopPetState>;
     setNotificationMuted(request: { conversationId: string; muted: boolean }): Promise<DesktopPetState>;
     openFolder(): Promise<void>;
@@ -1106,6 +1159,12 @@ export interface MiniCodeDesktop {
     onActionRequested(callback: (request: { id: string; taskId: string } & ({ kind: "action"; actionId: string } | { kind: "followup"; prompt: string })) => void): () => void;
     completeAction(result: { id: string; error?: string }): Promise<void>;
     onStateChanged(callback: (state: DesktopPetState) => void): () => void;
+  };
+  shortcuts?: {
+    checkConflicts(
+      keymap?: Record<string, string | string[]>,
+      extraBindings?: Record<string, string | string[]>,
+    ): Promise<DesktopShortcutConflictCheckResult>;
   };
   connections?: {
     list(): Promise<RemoteDesktopConnection[]>;
@@ -1228,7 +1287,16 @@ export interface MiniCodeDesktop {
   skills: {
     reveal(request: { path: string; workspaceRoot: string }): Promise<boolean>;
   };
-  diagnostics: { export(): Promise<unknown> };
+  diagnostics: {
+    export(options?: {
+      reportId?: string;
+      backendDiagnostics?: unknown;
+      extraAttachments?: Array<{ name: string; data: string }>;
+    }): Promise<DesktopDiagnosticArchiveResult>;
+    reveal?(archivePath: string): Promise<{ revealed: boolean; path: string }>;
+    revealDiagnosticArchive?(archivePath: string): Promise<{ revealed: boolean; path: string }>;
+    onProgress?(callback: (event: DesktopDiagnosticProgressEvent) => void): () => void;
+  };
   webUtils?: {
     getPathForFile(file: File): string;
   };

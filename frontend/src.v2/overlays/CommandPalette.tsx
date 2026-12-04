@@ -8,6 +8,8 @@ import { buildRuntimeSlashPaletteItems, executeRuntimeSlashCommand } from "../li
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { openCodeReview } from "../lib/code-review-navigation";
+import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
+import { pushToast } from "./ToastContainer";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
@@ -776,6 +778,76 @@ const CommandPaletteActions = ({
       keywords: "code review pull request pr mr merge checks gitlab github",
       group: "工作区",
       run: () => queueMicrotask(() => openCodeReview()),
+    },
+    {
+      id: "composer.captureAppshot",
+      label: locale === "en-US" ? "Capture App Snapshot (Appshot)" : "截取应用窗口快照 (Appshot)",
+      hint: "appshot / window capture",
+      keywords: "appshot capture window screenshot snapshot 应用快照 截屏",
+      group: "命令",
+      run: () => {
+        const api = desktop()?.appshots;
+        if (!api || typeof api.capture !== "function") {
+          pushToast(
+            locale === "en-US"
+              ? "Appshot capture is only available in MiniCode Desktop."
+              : "应用窗口快照仅可在 MiniCode 桌面端使用。",
+            "info",
+          );
+          return;
+        }
+        void import("../desktop/AppshotsBridge")
+          .then(({ attachFrontmostAppshot }) => attachFrontmostAppshot(api, tr))
+          .then((attached) => {
+            if (!attached) {
+              pushToast(
+                locale === "en-US"
+                  ? "No frontmost application window available or capture was cancelled."
+                  : "未检测到可截取的前台应用窗口，或操作已取消。",
+                "info",
+              );
+            }
+          })
+          .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+      },
+    },
+    {
+      id: "conversation.copySessionId",
+      label: locale === "en-US" ? "Copy session ID" : "复制会话 ID",
+      hint: conversationId ? conversationId.slice(0, 12) : "session / thread id",
+      keywords: "copy session id conversation thread uuid 复制 会话",
+      group: "命令",
+      run: () => {
+        const activeId = useAppStore.getState().conversationId;
+        if (!activeId) {
+          pushToast(
+            locale === "en-US" ? "No active conversation session to copy." : "当前暂无活动会话可复制 ID。",
+            "info",
+          );
+          return;
+        }
+        void navigator.clipboard?.writeText(activeId).then(() => {
+          pushToast(
+            locale === "en-US" ? `Copied session ID: ${activeId}` : `已复制会话 ID：${activeId}`,
+            "success",
+            3000,
+          );
+        }).catch(() => {
+          pushToast(
+            locale === "en-US" ? "Failed to copy session ID." : "复制会话 ID 失败。",
+            "error",
+            3000,
+          );
+        });
+      },
+    },
+    {
+      id: "app.sendFeedback",
+      label: locale === "en-US" ? "Send feedback & diagnostics" : "发送反馈与本地诊断归档",
+      hint: "feedback / diagnostics zip",
+      keywords: "feedback bug report diagnostics logs trace archive 反馈 诊断 日志",
+      group: "命令",
+      run: () => queueMicrotask(() => openFeedbackDiagnosticsModal()),
     },
     {
       id: "workspace.dap-debugger",
