@@ -606,7 +606,8 @@ export interface SettingsHost { id: string; displayName: string; kind: "local" |
 export type SettingsAction = "read-memory" | "update-memory" | "read-instructions" | "update-instructions" | "reset-memory"
   | "read-config" | "update-config"
   | "read-code-navigation" | "update-code-navigation" | "stop-code-navigation-server"
-  | "read-viewer-catalog" | "open-plugin-viewer";
+  | "read-viewer-catalog" | "open-plugin-viewer"
+  | "read-hooks" | "update-hooks";
 export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   type: "capture" | "prepare" | "stop" | "start"; requestId: string; claimId: string; callId: string;
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;

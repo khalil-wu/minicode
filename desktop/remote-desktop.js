@@ -318,6 +318,8 @@ class RemoteDesktop {
       "stop-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/stop"],
       "read-viewer-catalog": ["GET", "/api/settings/file-type-handlers/catalog"],
       "open-plugin-viewer": ["POST", "/api/mcp/apps/viewer/open"],
+      "read-hooks": ["GET", "/api/settings/hooks"],
+      "update-hooks": ["PUT", "/api/settings/hooks"],
     };
     if (!Object.hasOwn(operations, action)) throw new Error("Unknown settings operation");
     const runtime = this.settingsRuntime(hostId, localRuntime);

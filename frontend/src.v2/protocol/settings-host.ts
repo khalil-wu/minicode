@@ -25,6 +25,8 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     "stop-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/stop"],
     "read-viewer-catalog": ["GET", "/api/settings/file-type-handlers/catalog"],
     "open-plugin-viewer": ["POST", "/api/mcp/apps/viewer/open"],
+    "read-hooks": ["GET", "/api/settings/hooks"],
+    "update-hooks": ["PUT", "/api/settings/hooks"],
   } as const;
   const [method, path] = operations[action];
   const url = new URL(path, apiBase());

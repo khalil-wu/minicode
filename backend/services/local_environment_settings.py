@@ -192,13 +192,32 @@ def release_worktree_environment(worktree: Path) -> None:
             atomic_write_text(SELECTIONS_FILE, json.dumps(selections, ensure_ascii=False, indent=2))
 
 
-def read_environment(root: Path, config_path: str = "") -> dict:
+def read_environment(root: Path, config_path: str = "", *, allow_invalid: bool = False) -> dict:
     path = config_path_for(root, config_path)
     exists = path.exists()
     raw = path.read_bytes() if exists else b""
-    environment = LocalEnvironment.model_validate(tomllib.loads(raw.decode("utf-8"))) if exists else None
-    return {"config_path": str(path), "revision": hashlib.sha256(raw).hexdigest(),
-            "environment": environment.model_dump(exclude_none=True) if environment is not None else None}
+    revision = hashlib.sha256(raw).hexdigest()
+    if not exists:
+        return {"config_path": str(path), "revision": revision, "environment": None}
+    try:
+        environment = LocalEnvironment.model_validate(tomllib.loads(raw.decode("utf-8")))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError) as exc:
+        if not allow_invalid:
+            raise
+        return {
+            "config_path": str(path),
+            "revision": revision,
+            "environment": None,
+            "error": {
+                "code": "invalid_environment_toml",
+                "message": str(exc),
+            },
+        }
+    return {
+        "config_path": str(path),
+        "revision": revision,
+        "environment": environment.model_dump(exclude_none=True),
+    }
 
 
 def _toml_value(value) -> str:
@@ -239,8 +258,9 @@ def save_environment(root: Path, config_path: str, revision: str, environment: L
         if not action.name or not action.command: raise ValueError("Every action needs both a name and a script.")
     path = config_path_for(root, config_path)
     with file_mutation_locks([path]):
-        current = read_environment(root, str(path))
-        if current["revision"] != revision:
+        current_raw = path.read_bytes() if path.exists() else b""
+        current_revision = hashlib.sha256(current_raw).hexdigest()
+        if current_revision != revision:
             raise EnvironmentConflict("The environment file changed since it was opened. Your draft has been kept.")
         # Unknown TOML fields travel through the editable document, just as the
         # original configuration does; saving never rewrites a different file.

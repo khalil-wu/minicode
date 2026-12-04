@@ -2,7 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { openManagedSettingsTarget } from "../desktop/runtime";
+import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { desktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { Tip } from "../components/Tooltip";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
@@ -32,7 +34,8 @@ const projectFromHook = (hook: Hook) => hook.source_path.replaceAll("\\", "/").r
 const sourceIcon = (source: string) => source === "plugin" ? "plugins" : source === "project" ? "environmentProject" : source === "user" ? "personalization" : "config";
 const normalizeSource = (source: string) => source === "sessionFlags" ? "session_flags" : source;
 export function HooksTab({ active = true, toolbarHost }: { active?: boolean; toolbarHost?: HTMLElement | null }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,23 +52,29 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
     const controller = readOperation.current = new AbortController();
     setError("");
     setLoading(true);
-    const url = new URL("/api/settings/hooks", apiBase());
-    void fetchWithTimeout(url, { headers: authHeaders(), signal: controller.signal }).then(async response => {
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return response.json() as Promise<Snapshot>;
-    }).then(value => { if (!controller.signal.aborted) setSnapshot(value); })
+    const load = (hostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
+      ? settingsRequest<Snapshot>(hostId, "read-hooks", undefined, controller.signal)
+      : fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { headers: authHeaders(), signal: controller.signal }).then(async response => {
+          if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+          return response.json() as Promise<Snapshot>;
+        });
+    void load.then(value => { if (!controller.signal.aborted) setSnapshot(value); })
       .catch(reason => { if (!controller.signal.aborted) setError(String(reason)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [active, revision]);
+  }, [active, revision, hostId]);
   const update = async (updates: { key: string; enabled?: boolean; trusted_hash?: string }[]) => {
     readOperation.current?.abort();
     setLoading(false);
     setBusy(true); setError("");
     try {
-      const response = await fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { method: "PUT", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ workspace_root: "", updates }) });
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      setSnapshot(await response.json() as Snapshot); setError("");
+      const next = (hostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
+        ? await settingsRequest<Snapshot>(hostId, "update-hooks", { workspace_root: "", updates })
+        : await fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { method: "PUT", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ workspace_root: "", updates }) }).then(async response => {
+            if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+            return response.json() as Promise<Snapshot>;
+          });
+      setSnapshot(next); setError("");
     } catch (reason) { setError(String(reason)); }
     finally { readOperation.current?.abort(); setLoading(false); setBusy(false); }
   };
@@ -152,6 +161,21 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
   const errorMessage = error && <p role="alert" className="settings-hooks-error">{error}</p>;
   const reload = <Tip content={t("重新加载钩子")}><button type="button" className="settings-icon-button settings-refresh-button settings-hooks-refresh" aria-label={t("重新加载钩子")} disabled={busy || loading} aria-busy={loading} onClick={() => setRevision(value => value + 1)}><SettingsSourceIcon icon="refresh" /></button></Tip>;
   return <>
+    {selectedHost && selectedHost.kind !== "local" && (
+      <div className="settings-host-scope-banner" role="status" data-testid="hooks-remote-host-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Managing hooks on remote host: ${selectedHost.displayName}`
+              : `当前正在管理远程主机「${selectedHost.displayName}」的钩子配置`}
+          </span>
+        </span>
+        <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
+          {locale === "en-US" ? "Switch to Local" : "切回本地"}
+        </button>
+      </div>
+    )}
     {toolbarHost && active && createPortal(reload, toolbarHost)}
     {!toolbarHost && reload}
     {!dialogOpen && errorMessage}

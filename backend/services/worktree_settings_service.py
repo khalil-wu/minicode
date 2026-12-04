@@ -566,8 +566,17 @@ def list_managed_worktrees(*, repository=None, ws_manager=None) -> list[dict]:
             reason = "live_workspace_resources"
         elif path in live_agent_paths:
             reason = "live_agent"
+        has_local_changes = False
+        try:
+            from backend.workspace.worktree import NotGitRepositoryError, WorktreeManager
+            from backend.sandbox.runner import SandboxUnavailableError
+
+            has_local_changes = WorktreeManager(repo_root).has_local_changes(path)
+        except (NotGitRepositoryError, OSError, subprocess.SubprocessError, SandboxUnavailableError):
+            has_local_changes = False
         results.append({**record, "conversation_ids": ids, "pinned": any(conversation.pinned for conversation in matches),
             "auto_cleanup_eligible": record.get("auto_cleanup_eligible", True),
+            "has_local_changes": has_local_changes,
             "last_used_at": max([record["last_used_at"], *(conversation.updated_at for conversation in matches)]),
             "can_remove": not reason, "protection_reason": reason})
     return sorted(results, key=lambda record: record["last_used_at"], reverse=True)
@@ -579,6 +588,7 @@ def remove_managed_worktree(
     repository=None,
     ws_manager=None,
     archive_conversations: bool = False,
+    force: bool = False,
 ) -> dict:
     from backend.agent.conversation_query_guard import conversation_query_guards
     from backend.conversations.repository import ConversationRepository
@@ -605,12 +615,12 @@ def remove_managed_worktree(
             dirty = manager.has_local_changes(target)
         except (NotGitRepositoryError, OSError, subprocess.SubprocessError, SandboxUnavailableError) as error:
             return {"removed": False, "error": f"Could not inspect worktree: {error}"}
-        if dirty:
+        if dirty and not force:
             return {"removed": False, "error": "Worktree has local changes"}
         snapshot = manager.snapshot_worktree(target, branch=record["branch"], label="Before managed worktree cleanup")
         if snapshot is None:
             return {"removed": False, "error": "Worktree snapshot failed"}
-        removal = manager.safe_remove_worktree(target, snapshot=False)
+        removal = manager.safe_remove_worktree(target, force=force, snapshot=False)
         if not removal.removed:
             return {"removed": False, "snapshot_id": snapshot.id, "error": removal.error}
         archived_conversation_ids: list[str] = []

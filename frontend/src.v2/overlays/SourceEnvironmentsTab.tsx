@@ -22,7 +22,7 @@ type ProjectEnvironmentEntry = EnvironmentDocument & {
   distance?: number;
   inherited?: boolean;
   config_dir_kind?: "minicode" | "codex";
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string } | null;
 };
 type ProjectEnvironmentsWithDiscovery = ProjectEnvironments & {
   project_environments?: ProjectEnvironmentEntry[];
@@ -34,6 +34,7 @@ type Draft = EnvironmentDocument & {
   initial: LocalEnvironment;
   selectionWorktree: string;
   conflict?: boolean;
+  parseError?: { code?: string; message?: string } | null;
 };
 const platforms = ["default", "darwin", "linux", "win32"] as const;
 const actionIcons = { tool: Settings2, run: Play, debug: Bug, test: FlaskConical };
@@ -63,7 +64,7 @@ const areEnvironmentsEqual = (left: LocalEnvironment, right: LocalEnvironment): 
   JSON.stringify(normalizeEnvironment(left)) === JSON.stringify(normalizeEnvironment(right));
 
 export function SourceEnvironmentsTab({ active = true, hideIntroDescription = false }: { active?: boolean; hideIntroDescription?: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const currentRoot = useAppStore(state => state.workingDirectory);
   const recent = useAppStore(state => state.recentWorkspaces);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -128,6 +129,7 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
           initial,
           selectionWorktree: worktreePath,
           conflict: false,
+          parseError: document.error ?? null,
         },
       }));
       setEditPath(configPath);
@@ -234,6 +236,17 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
       <EnvironmentAdvancedTools active={active} />
     </> : draft ? <div key={`${draft.config_path}:${editorInstanceKey}`}>
       <header className="settings-page-heading"><h2>{t("编辑本地环境")}</h2></header>
+      {draft.parseError && (
+        <div className="settings-card source-environment-project-state source-environment-project-error" role="alert" data-testid="invalid-environment-warning">
+          <span>
+            {locale === "en-US"
+              ? "This environment file is invalid. Saving will replace its contents."
+              : "此环境文件无效，保存将覆盖其内容。"}
+          </span>
+          {draft.parseError.message && <p>{draft.parseError.message}</p>}
+          <code>{draft.config_path}</code>
+        </div>
+      )}
       <div className="settings-card source-environment-name"><label>{t("名称")}<input aria-label={t("环境名称")} value={draft.environment.name} disabled={busy} onChange={event => updateDraft({ ...draft.environment, name: event.target.value })} /></label></div>
       <ScriptEditor kind="setup" value={draft.environment.setup} disabled={busy} onChange={setup => updateDraft({ ...draft.environment, setup })} />
       <ScriptEditor kind="cleanup" value={draft.environment.cleanup} disabled={busy} onChange={cleanup => updateDraft({ ...draft.environment, cleanup })} />
@@ -246,7 +259,7 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
           : <button type="button" className="settings-action-button" disabled={busy || Boolean(saveDisabledReason)} title={saveDisabledReason || undefined} aria-describedby={showNoChangesHint ? saveHintId : undefined} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>}
       </div>
     </div> : info ? <>
-      <header className="source-environment-section-heading source-environment-summary-heading"><h2>{document?.environment?.name || project.name}</h2><button type="button" className="settings-action-button" disabled={busy} aria-label={document?.environment ? t("编辑环境 {name}", { name: document.environment.name }) : undefined} onClick={() => document ? void openEditor(document.config_path) : createEnvironment()}>{document?.environment ? <><Pencil size={14} />{t("编辑")}</> : t("创建本地环境")}</button></header>
+      <header className="source-environment-section-heading source-environment-summary-heading"><h2>{document?.environment?.name || project.name}</h2><button type="button" className="settings-action-button" disabled={busy} aria-label={document?.environment ? t("编辑环境 {name}", { name: document.environment.name }) : undefined} onClick={() => document ? void openEditor(document.config_path) : createEnvironment()}>{(document?.environment || document?.error) ? <><Pencil size={14} />{t("编辑")}</> : t("创建本地环境")}</button></header>
       {document?.error ? <div className="settings-card source-environment-project-state source-environment-project-error" role="alert"><span>{document.file_name || document.config_path}</span><p>{document.error.message || document.error.code}</p><code>{document.config_path}</code></div> : document?.environment ? <div className="source-environment-summary" key={document.config_path}>
         <ScriptSummary kind="setup" value={document.environment.setup} />
         <ScriptSummary kind="cleanup" value={document.environment.cleanup} />

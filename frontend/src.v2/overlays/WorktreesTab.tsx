@@ -16,7 +16,7 @@ type CreationPreference = "ask" | "always" | "dirty" | "never";
 type RepositoryPreference = { repository: { host_id: "local"; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
 const creationLabels = { ask: "需要时询问", always: "始终允许", dirty: "工作区有未提交更改时允许", never: "从不创建" } as const;
 type Preferences = { default_creation_preference: CreationPreference; confirm_before_delete: boolean; worktree_root: string; default_worktree_root: string; auto_cleanup_enabled: boolean; keep_count: number; upstream_refresh_mode: "best-effort" | "never" };
-type ManagedWorktree = { path: string; repo_root: string; branch: string; pinned: boolean; conversation_ids: string[]; can_remove: boolean; protection_reason: string; last_used_at?: string };
+type ManagedWorktree = { path: string; repo_root: string; branch: string; pinned: boolean; conversation_ids: string[]; can_remove: boolean; protection_reason: string; last_used_at?: string; has_local_changes?: boolean };
 type PendingFocusAction =
   | { mode: "trigger"; element: HTMLElement }
   | { mode: "after-delete"; deletedPath: string; neighborPaths: string[] };
@@ -64,7 +64,7 @@ function collectNeighborRowPaths(trigger: HTMLElement | null): string[] {
 }
 
 export function WorktreesTab({ active = true }: { active?: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const conversations = useAppStore(state => active ? state.conversations : EMPTY_CONVERSATIONS);
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [repositories, setRepositories] = useState<RepositoryPreference[]>([]);
@@ -194,11 +194,18 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     const neighborPaths = collectNeighborRowPaths(trigger ?? null);
     setRemoving(true); setError("");
     try {
-      if (preferences?.confirm_before_delete !== false) {
+      const hasLocalChanges = Boolean(tree.has_local_changes);
+      const needsConfirm = hasLocalChanges || preferences?.confirm_before_delete !== false;
+      if (needsConfirm) {
         let dontAskAgain = false;
+        const confirmCopy = hasLocalChanges
+          ? (locale === "en-US"
+            ? "This worktree has uncommitted changes that you may lose. Deleting it removes its files and archives chats that use it as their workspace. A snapshot will be saved before deletion."
+            : "此工作树包含未提交的更改，删除后可能丢失。这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。")
+          : t("这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。");
         const confirmed = await showConfirm({ title: t("删除此工作树？"), confirmLabel: t("删除工作树"), danger: true,
-          message: <div className="settings-worktree-delete-copy"><p>{t("这将删除工作树中的文件并归档使用此工作树的聊天。删除前会保存快照，以便恢复。")}</p><code>{tree.path}</code>
-            <label className="settings-worktree-delete-remember"><input type="checkbox" name="dontAskAgain" onChange={event => { dontAskAgain = event.target.checked; }} /><span>{t("不再询问")}</span></label></div> });
+          message: <div className="settings-worktree-delete-copy"><p>{confirmCopy}</p><code>{tree.path}</code>
+            {!hasLocalChanges && <label className="settings-worktree-delete-remember"><input type="checkbox" name="dontAskAgain" onChange={event => { dontAskAgain = event.target.checked; }} /><span>{t("不再询问")}</span></label>}</div> });
         if (!current()) return;
         if (!confirmed) {
           if (trigger) pendingFocusRef.current = { mode: "trigger", element: trigger };
@@ -210,7 +217,8 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
           if (!saved) pushToast(t("无法保存工作树删除偏好。"), "error");
         }
       }
-      const response = await fetchWithTimeout(new URL("/api/settings/worktrees/remove", apiBase()), { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ path: tree.path }) });
+      const payload = hasLocalChanges ? { path: tree.path, force: true } : { path: tree.path };
+      const response = await fetchWithTimeout(new URL("/api/settings/worktrees/remove", apiBase()), { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(payload) });
       if (!current()) return;
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       const result = await response.json() as { removed: boolean; error?: string };

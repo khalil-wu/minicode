@@ -39,6 +39,9 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { AppshotsSourceIcon } from "../lib/appshot-source-icons";
 import { useAppshotsAvailability, useAppshotsState } from "../desktop/appshots";
 import { useFileTypeHandlersVisible } from "../hooks/usePluginViewerCatalog";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { SelectMenu } from "../components/SelectMenu";
+import { SettingsHostIcon } from "./SettingsHostIcon";
 
 const OpenSourceLicenses = lazy(() => import("./OpenSourceLicenses").then(m => ({ default: memo(m.OpenSourceLicenses) })));
 const NotificationsTab = lazy(() => import("./NotificationsTab").then(m => ({ default: memo(m.NotificationsTab) })));
@@ -363,13 +366,23 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [activeTab, pluginCount, settingsOpen, setActiveTab, skillCount, marketplaceCount, pluginsEnabled]);
   const navigationTab = settingsPanelTab(activeTab);
   const activeTabMeta = tabs.find((tab) => tab.id === navigationTab)!;
+  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
+  const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
+  const remoteSupportedTabs = useMemo(() => new Set<Tab>(["config", "personalization", "fileTypeHandlers", "hooks", "codeReview", "connections"]), []);
+  useEffect(() => {
+    if (settingsOpen && isRemoteSettingsHost && !remoteSupportedTabs.has(activeTab)) {
+      setActiveTab("config");
+    }
+  }, [settingsOpen, isRemoteSettingsHost, activeTab, remoteSupportedTabs, setActiveTab]);
   const documentationHref = activeTab === "config" ? "https://developers.openai.com/codex/config-basic"
     : activeTab === "hooks" ? "https://developers.openai.com/codex/hooks"
     : activeTab === "advanced" ? "https://developers.openai.com/codex/app/local-environments" : null;
   const normalizedSettingsQuery = settingsQuery.trim().toLowerCase();
   const availableTabs = tabs.filter(tab => (tab.id !== "computerUse" || computerUse.data?.navigation_visible)
     && (tab.id !== "appshots" || appshotsVisible)
-    && (tab.id !== "fileTypeHandlers" || fileTypeHandlersVisible || activeTab === "fileTypeHandlers"));
+    && (tab.id !== "fileTypeHandlers" || fileTypeHandlersVisible || activeTab === "fileTypeHandlers")
+    && (!isRemoteSettingsHost || remoteSupportedTabs.has(tab.id)));
   const navigationTabs = availableTabs.filter(tab => !["skills", "connectors", "marketplace", "provider", "features", "scheduler"].includes(tab.id));
   const visibleTabs = normalizedSettingsQuery ? [] : navigationTabs;
 
@@ -480,6 +493,34 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
           {settingsQuery.length > 0 && <button type="button" className="settings-search-clear" aria-label={tr("清除搜索")}
             onClick={() => { settingsSearchRef.current!.focus(); clearSettingsSearch(); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
         </div>
+        {showGlobalHostSelector && (
+          <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
+            <SelectMenu
+              className="settings-select settings-global-host-select"
+              ariaLabel={locale === "en-US" ? "Settings host" : "选择设置主机"}
+              value={settingsHostId}
+              align="start"
+              menuWidth={228}
+              sideOffset={6}
+              menuTitle={locale === "en-US" ? "Host" : "主机"}
+              optionListMaxHeight={180}
+              onOpen={() => { void loadSettingsHosts(); }}
+              onValueChange={selectSettingsHost}
+              renderOptionIcon={value => {
+                const matched = settingsHosts.find(host => host.id === value);
+                return matched ? <SettingsHostIcon host={matched} /> : null;
+              }}
+            >
+              {settingsHosts.map(host => (
+                <option key={host.id} value={host.id}>
+                  {host.kind === "local"
+                    ? (locale === "en-US" ? "All settings" : "全部设置（本地）")
+                    : host.displayName}
+                </option>
+              ))}
+            </SelectMenu>
+          </div>
+        )}
         <nav className="settings-center-tabs" data-search-active={normalizedSettingsQuery ? "true" : undefined} aria-label={tr("设置分类")} onKeyDown={event => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           const current = (event.target as Element).closest<HTMLButtonElement>("button[data-settings-panel]");

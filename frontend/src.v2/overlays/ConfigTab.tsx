@@ -29,11 +29,11 @@ const pageHostId = (key: string): string | null => {
 };
 const pendingConfigWrites = new Map<string, Promise<void>>();
 export function ConfigTab({ active, children }: { active: boolean; children?: ReactNode }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
   const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
   const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
-  const { hostId } = useSettingsHost(active);
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const configCwd = hostId === "local" && currentSettingsHost().id === "local" ? workspaceRoot || null : null;
   const pageId = JSON.stringify([hostId, configCwd]);
   const activeViewRef = useRef({ active, hostId, configCwd, pageId });
@@ -210,6 +210,21 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const webOptions = ["disabled", "cached", "indexed", "live"].filter(option => !config?.requirements.allowed_web_search_modes
     || config.requirements.allowed_web_search_modes.includes(option));
   return <>
+    {selectedHost && selectedHost.kind !== "local" && (
+      <div className="settings-host-scope-banner" role="status" data-testid="config-remote-host-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Editing agent configuration on remote host: ${selectedHost.displayName}`
+              : `当前正在编辑远程主机「${selectedHost.displayName}」的智能体配置`}
+          </span>
+        </span>
+        <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
+          {locale === "en-US" ? "Switch to Local" : "切回本地"}
+        </button>
+      </div>
+    )}
     <section className="settings-group">
       <h3 className="settings-group-title">{t("智能体配置")}</h3>
       {config?.warnings.map((warning, index) => <div className="config-scope-warning" role="alert" key={`${index}:${warning}`}><span>{warning}</span></div>)}

@@ -37,9 +37,9 @@ const normalizeCodeNavigationErrorDetail = (reason: unknown): string =>
 const pendingCodeNavigationWrites = new Map<string, Promise<void>>();
 
 export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const workingDirectory = useAppStore((s) => s.workingDirectory);
-  const { hostId } = useSettingsHost(active);
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const effectiveWorkspace = hostId === currentSettingsHost().id ? workingDirectory || "" : "";
   const pageId = JSON.stringify([hostId, effectiveWorkspace]);
   const [pages, setPages] = useState<Record<string, CodeNavigationPageState>>({});
@@ -163,6 +163,21 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
 
   return (
     <div className="settings-general-groups">
+      {selectedHost && selectedHost.kind !== "local" && (
+        <div className="settings-host-scope-banner" role="status" data-testid="code-nav-remote-host-banner">
+          <span className="settings-host-scope-banner-copy">
+            <span className="settings-host-scope-dot" aria-hidden="true" />
+            <span>
+              {locale === "en-US"
+                ? `Managing code navigation on remote host: ${selectedHost.displayName}`
+                : `当前正在管理远程主机「${selectedHost.displayName}」的代码导航设置`}
+            </span>
+          </span>
+          <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
+            {locale === "en-US" ? "Switch to Local" : "切回本地"}
+          </button>
+        </div>
+      )}
       <section className="settings-group">
         <h3 className="settings-group-title">{t("审查指令")}</h3>
         <div className="settings-card">

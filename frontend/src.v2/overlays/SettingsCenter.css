@@ -2401,3 +2401,40 @@
     margin-left: 0;
   }
 }
+
+.settings-global-host-selector {
+  padding: 0 0 8px;
+}
+
+.settings-global-host-select {
+  width: 100%;
+}
+
+.settings-host-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--mc-control-radius);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: var(--mc-font-secondary);
+}
+
+.settings-host-scope-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-host-scope-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--state-success);
+  flex-shrink: 0;
+}
