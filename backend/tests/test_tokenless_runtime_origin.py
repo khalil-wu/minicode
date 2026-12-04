@@ -38,7 +38,7 @@ def tokenless(monkeypatch):
 
 
 @pytest.mark.parametrize("origin", [
-    "https://evil.example", "http://evil.example:5173", "null", "",
+    "https://evil.example", "http://evil.example:5173", "null", "", "file://",
     "http://mcp-app-abc.localhost:8000",
 ])
 def test_tokenless_rejects_cross_site_and_opaque_origins(tokenless, origin) -> None:
@@ -51,8 +51,19 @@ def test_tokenless_rejects_cross_site_and_opaque_origins(tokenless, origin) -> N
     "http://localhost:5173",  # vite dev server
     "http://127.0.0.1:5199",  # dev regex range
 ])
-def test_tokenless_keeps_loopback_and_non_browser_callers(tokenless, origin) -> None:
+def test_tokenless_keeps_loopback_and_non_browser_callers(tokenless, monkeypatch, origin) -> None:
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     assert _is_runtime_authorized(_request(origin))
+
+
+def test_production_mode_disables_broad_dev_cors_regex_even_in_source_checkout(tokenless, monkeypatch) -> None:
+    monkeypatch.setattr(main, "IS_PRODUCTION", True)
+    assert main._build_cors_origin_regex() is None
+    assert _is_runtime_authorized(_request(None))
+    assert _is_runtime_authorized(_request("http://127.0.0.1:8000"))
+    assert not _is_runtime_authorized(_request("http://localhost:5173"))
+    assert not _is_runtime_authorized(_request("http://127.0.0.1:5199"))
+    assert not _is_runtime_authorized(_request("http://127.0.0.1:8088"))
 
 
 def test_tokenless_still_rejects_non_loopback_clients(tokenless) -> None:

@@ -65,6 +65,20 @@ def _legacy_fields_colon_free(*values: str) -> bool:
     return all(":" not in value for value in values)
 
 
+def _legacy_root_colon_safe(value: str) -> bool:
+    """Allow colon-free roots or a single Windows drive-letter prefix (e.g. C:\\repo)."""
+    if ":" not in value:
+        return True
+    return (
+        len(value) >= 3
+        and value[0].isascii()
+        and value[0].isalpha()
+        and value[1] == ":"
+        and value[2] in ("\\", "/")
+        and ":" not in value[2:]
+    )
+
+
 def _signed_token_parts(token: str, ttl_seconds: int) -> tuple[int, str] | None:
     """Split ``expires_at.signature``, rejecting expired or over-long lifetimes."""
     expires_at_text, separator, signature = token.partition(".")
@@ -215,7 +229,10 @@ def _is_workspace_raw_token_authorized(request: Request) -> bool:
     )
     if _constant_time_equal(supplied_signature, canonical):
         return True
-    if not _legacy_fields_colon_free(session_id, conversation_id, environment_id, raw_path):
+    if not (
+        _legacy_fields_colon_free(session_id, conversation_id, environment_id, raw_path)
+        and _legacy_root_colon_safe(workspace_root)
+    ):
         return False
     expected_signature = _workspace_raw_token_signature(
         raw_path,
@@ -299,7 +316,10 @@ def _is_workspace_browser_raw_token_authorized(request: Request) -> bool:
     )
     if _constant_time_equal(supplied_signature, canonical):
         return True
-    if not _legacy_fields_colon_free(session_id, conversation_id, environment_id, path):
+    if not (
+        _legacy_fields_colon_free(session_id, conversation_id, environment_id, path)
+        and _legacy_root_colon_safe(execution_cwd)
+    ):
         return False
     expected = _workspace_browser_raw_token_signature(
         session_id,

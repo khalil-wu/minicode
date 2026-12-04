@@ -20,7 +20,7 @@ from backend.config import (
     save_llm_settings,
 )
 from backend.hooks.runtime import run_config_change_hook, raise_if_config_change_blocked
-from backend.llm.bedrock import aws_session, bedrock_base_url, bedrock_models
+from backend.llm.bedrock import aws_session, bedrock_base_url, bedrock_models, discover_bedrock
 from backend.llm.model_metadata import source_guardian_model_metadata
 from backend.vault.store import EnvVault
 from backend.application_network import application_network_policy, reload_application_config
@@ -81,6 +81,12 @@ def _ensure_bedrock_login_allowed(config=None) -> None:
         normalized = {str(method).strip().lower() for method in methods if str(method).strip()}
         if "api" not in normalized:
             raise ValueError("Amazon Bedrock login is disabled. Use ChatGPT login instead.")
+
+
+def discover_bedrock_for_account(config=None) -> dict:
+    """Enforce managed `allowed_login_methods` before discovering AWS Bedrock profiles/env."""
+    _ensure_bedrock_login_allowed(config=config)
+    return discover_bedrock()
 
 
 async def setup_bedrock(request: BedrockSetupRequest):
