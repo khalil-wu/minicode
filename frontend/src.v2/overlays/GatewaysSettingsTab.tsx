@@ -1,0 +1,1163 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleDashed,
+  LoaderCircle,
+  LockKeyhole,
+  Plus,
+  RefreshCw,
+  Server,
+  ShieldAlert,
+  Trash2,
+  X,
+  XCircle,
+} from "../lib/icons";
+import { useI18n } from "../i18n";
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { useAppStore } from "../stores";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { openModelsAccounts } from "../lib/settings-navigation";
+import { desktop, isDesktop } from "../desktop/runtime";
+import type { LLMSettingsPayload, ProviderHistoryEntry } from "./settingsShared";
+import "./GatewaysSettingsTab.css";
+
+export type GatewayProviderKind =
+  | "bedrock_runtime"
+  | "bedrock_mantle"
+  | "gcp_vertex"
+  | "custom_gateway";
+
+export type GatewayConnectionStatus =
+  | "untested"
+  | "checking"
+  | "connected"
+  | "failed"
+  | "pending_restart";
+
+interface BedrockDiscoveryPayload {
+  profiles?: string[];
+  default_region?: string;
+  has_env_credentials?: boolean;
+  has_bedrock_api_key?: boolean;
+  has_access_keys?: boolean;
+}
+
+interface ConfigLayersPayload {
+  layers?: Array<{
+    source?: string;
+    managed?: boolean;
+    read_only?: boolean;
+    keys?: string[];
+    config?: Record<string, unknown>;
+  }>;
+  requirements?: Record<string, unknown>;
+  managed?: boolean;
+}
+
+interface GatewayRowItem {
+  id: string;
+  provider: string;
+  profileId: string;
+  kind: GatewayProviderKind;
+  name: string;
+  subtitle: string;
+  baseUrl: string;
+  model: string;
+  wireApi: string;
+  active: boolean;
+  entry: ProviderHistoryEntry;
+}
+
+const GCP_MODELS = ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"] as const;
+const GCP_ASCII_ID_RE = /^[A-Za-z0-9-]+$/;
+
+export function buildVertexBaseUrl(projectId: string, location: string): string {
+  const cleanProject = projectId.trim();
+  const cleanLocation = (location.trim() || "global").trim();
+  if (!cleanProject || !GCP_ASCII_ID_RE.test(cleanProject)) {
+    throw new Error("Google Cloud Project ID must be non-empty and contain only ASCII letters, digits, and hyphens.");
+  }
+  if (!cleanLocation || !GCP_ASCII_ID_RE.test(cleanLocation)) {
+    throw new Error("Google Cloud Location must contain only ASCII letters, digits, and hyphens.");
+  }
+  return `https://aiplatform.googleapis.com/v1/projects/${cleanProject}/locations/${cleanLocation}/publishers/openai/v1`;
+}
+
+export function classifyGcpDiagnostic(message: string): "gcloud_missing" | "credential_file_invalid" | "token_failed" {
+  if (/gcloud|command not found|enoent|not recognized/i.test(message)) return "gcloud_missing";
+  if (/json|credential|service_account|private_key|file/i.test(message)) return "credential_file_invalid";
+  return "token_failed";
+}
+
+function inferGatewayKind(entry: ProviderHistoryEntry): GatewayProviderKind {
+  const url = (entry.base_url || "").toLowerCase();
+  if (entry.aws?.endpoint === "runtime" || url.includes("bedrock-runtime")) return "bedrock_runtime";
+  if (entry.aws?.endpoint === "mantle" || entry.aws || url.includes("bedrock-mantle")) return "bedrock_mantle";
+  if (entry.provider === "gcp" || url.includes("aiplatform.googleapis.com")) return "gcp_vertex";
+  return "custom_gateway";
+}
+
+function hasRunningConversations(): boolean {
+  const state = useAppStore.getState();
+  if (state.isStreaming) return true;
+  return Object.values(state.conversationStreaming || {}).some(Boolean);
+}
+
+export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const { selectedHost, selectHost } = useSettingsHost(active);
+  const isStreaming = useAppStore((state) => state.isStreaming);
+  const conversationStreaming = useAppStore((state) => state.conversationStreaming);
+  const anyChatRunning = isStreaming || Object.values(conversationStreaming || {}).some(Boolean);
+
+  const [payload, setPayload] = useState<LLMSettingsPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [managedReadOnly, setManagedReadOnly] = useState(false);
+  const [managedReason, setManagedReason] = useState("");
+  const [restartRequired, setRestartRequired] = useState(false);
+  const [statuses, setStatuses] = useState<Record<string, { state: GatewayConnectionStatus; detail?: string }>>({});
+  const [bedrockDiscovery, setBedrockDiscovery] = useState<BedrockDiscoveryPayload | null>(null);
+
+  // Add / Edit / View wizard modal state
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardReadOnly, setWizardReadOnly] = useState(false);
+  const [wizardKind, setWizardKind] = useState<GatewayProviderKind>("bedrock_runtime");
+  const [wizardBusy, setWizardBusy] = useState(false);
+  const [wizardError, setWizardError] = useState("");
+
+  // Bedrock fields
+  const [awsRegion, setAwsRegion] = useState("us-east-1");
+  const [awsAuthMode, setAwsAuthMode] = useState<"profile" | "environment" | "amazonBedrock" | "amazonBedrockAccessKeys">("profile");
+  const [awsProfile, setAwsProfile] = useState("default");
+  const [awsProfileFilter, setAwsProfileFilter] = useState("");
+  const [awsApiKey, setAwsApiKey] = useState("");
+  const [awsAccessKeyId, setAwsAccessKeyId] = useState("");
+  const [awsSecretAccessKey, setAwsSecretAccessKey] = useState("");
+  const [awsSessionToken, setAwsSessionToken] = useState("");
+
+  // Google Cloud Vertex AI fields
+  const [gcpName, setGcpName] = useState("Google Cloud Vertex AI");
+  const [gcpProjectId, setGcpProjectId] = useState("");
+  const [gcpLocation, setGcpLocation] = useState("global");
+  const [gcpAuthMode, setGcpAuthMode] = useState<"adc" | "credential_file">("adc");
+  const [gcpCredentialFile, setGcpCredentialFile] = useState("");
+  const [gcpModel, setGcpModel] = useState<string>(GCP_MODELS[0]);
+
+  // Custom Gateway fields
+  const [customName, setCustomName] = useState("");
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [customAuthMode, setCustomAuthMode] = useState<"env" | "none">("env");
+  const [customEnvVar, setCustomEnvVar] = useState("OPENAI_API_KEY");
+  const [customApiKey, setCustomApiKey] = useState("");
+  const [customModel, setCustomModel] = useState("gpt-5");
+  const [customWireApi, setCustomWireApi] = useState<"responses" | "chat" | "anthropic">("responses");
+
+  // Delete active provider replacement modal state
+  const [deleteTarget, setDeleteTarget] = useState<GatewayRowItem | null>(null);
+  const [replacementId, setReplacementId] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError("");
+    try {
+      const [settingsRes, layersRes, bedrockRes] = await Promise.all([
+        fetchWithTimeout(new URL("/api/llm/settings", apiBase()), { headers: authHeaders(), cache: "no-store", signal }),
+        fetchWithTimeout(new URL("/api/settings/config-layers", apiBase()), { headers: authHeaders(), cache: "no-store", signal }).catch(() => null),
+        fetchWithTimeout(new URL("/api/llm/bedrock/discover", apiBase()), { headers: authHeaders(), cache: "no-store", signal }).catch(() => null),
+      ]);
+      if (!settingsRes.ok) {
+        throw new Error(errorMessageFromResponseText(await settingsRes.text(), settingsRes.statusText));
+      }
+      const nextPayload = (await settingsRes.json()) as LLMSettingsPayload;
+      if (!signal?.aborted) setPayload(nextPayload);
+
+      if (layersRes && layersRes.ok) {
+        const layers = (await layersRes.json()) as ConfigLayersPayload;
+        const managedLayer = layers.layers?.find((layer) => layer.managed || layer.read_only || layer.source === "managed" || layer.source === "mdm");
+        const hasProviderLock = Boolean(
+          layers.managed
+          || managedLayer?.keys?.some((k) => /model_provider|model_providers|llm\.|allowed_login_methods/i.test(k))
+          || (layers.requirements && Object.keys(layers.requirements).some((k) => /model_provider|allowed_login_methods|gateways/i.test(k))),
+        );
+        if (!signal?.aborted) {
+          setManagedReadOnly(hasProviderLock);
+          setManagedReason(
+            hasProviderLock
+              ? (isEn ? "Model providers and gateways are managed by your organization policy (read-only)." : "模型提供商与网关由组织 MDM/托管策略控制，当前为只读模式。")
+              : "",
+          );
+        }
+      }
+
+      if (bedrockRes && bedrockRes.ok) {
+        const discovered = (await bedrockRes.json()) as BedrockDiscoveryPayload;
+        if (!signal?.aborted) {
+          setBedrockDiscovery(discovered);
+          if (discovered.default_region) setAwsRegion((current) => current || discovered.default_region!);
+          if (discovered.profiles?.length) setAwsProfile((current) => current || discovered.profiles![0]);
+        }
+      }
+    } catch (reason) {
+      if (!signal?.aborted) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [isEn]);
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    void loadAll(controller.signal);
+    return () => controller.abort();
+  }, [active, loadAll]);
+
+  const rows = useMemo<GatewayRowItem[]>(() => {
+    if (!payload) return [];
+    const items: GatewayRowItem[] = [];
+    const seen = new Set<string>();
+    const activeProviderId = payload.active_provider_id || payload.active_custom_provider_id || payload.provider || "";
+
+    const pushEntry = (key: string, entry: ProviderHistoryEntry) => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      const kind = inferGatewayKind(entry);
+      const kindLabel =
+        kind === "bedrock_runtime" ? "Amazon Bedrock Runtime"
+          : kind === "bedrock_mantle" ? "Amazon Bedrock Mantle"
+            : kind === "gcp_vertex" ? "Google Cloud Vertex AI"
+              : (entry.display_name || entry.name || entry.provider || "Custom Gateway");
+      const profileId = entry.profile_id || entry.provider_id || key;
+      const isActive = Boolean(
+        profileId && activeProviderId && (profileId === activeProviderId || entry.provider_id === activeProviderId)
+        || (entry.provider === payload.provider && entry.base_url && entry.base_url === payload.custom?.base_url),
+      );
+      items.push({
+        id: profileId,
+        provider: entry.provider || "custom",
+        profileId,
+        kind,
+        name: entry.display_name || entry.name || kindLabel,
+        subtitle:
+          kind === "bedrock_runtime"
+            ? `${isEn ? "Cross-region" : "跨区推理"} · ${entry.aws?.region || "us-east-1"}`
+            : kind === "bedrock_mantle"
+              ? `${isEn ? "Single-region" : "单区推理"} · ${entry.aws?.region || "us-east-1"}`
+              : kind === "gcp_vertex"
+                ? entry.base_url || "Vertex AI"
+                : entry.base_url || entry.wire_api || "OpenAI-compatible",
+        baseUrl: entry.base_url || "",
+        model: entry.model || "",
+        wireApi: entry.wire_api || "responses",
+        active: isActive,
+        entry,
+      });
+    };
+
+    if (payload.provider_profiles) {
+      for (const [profileKey, section] of Object.entries(payload.provider_profiles)) {
+        pushEntry(profileKey, { ...section, profile_id: section.profile_id || profileKey });
+      }
+    }
+    for (const entry of payload.provider_history ?? []) {
+      const key = entry.profile_id || entry.provider_id || `${entry.provider || "custom"}:${entry.base_url || ""}:${entry.model || ""}`;
+      pushEntry(key, entry);
+    }
+    if (items.length === 0 && payload.custom?.base_url) {
+      pushEntry(payload.custom.profile_id || "custom-default", { ...payload.custom, provider: "custom" });
+    }
+    return items;
+  }, [payload, isEn]);
+
+  const setRowStatus = (id: string, state: GatewayConnectionStatus, detail?: string) => {
+    setStatuses((current) => ({ ...current, [id]: { state, detail } }));
+  };
+
+  const testGatewayRow = async (row: GatewayRowItem) => {
+    setRowStatus(row.id, "checking");
+    try {
+      const response = await fetchWithTimeout(new URL("/api/llm/models/refresh", apiBase()), {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          provider: row.provider === "openai" || row.provider === "anthropic" ? row.provider : "custom",
+          profile_id: row.profileId,
+          custom: {
+            profile_id: row.profileId,
+            display_name: row.name,
+            base_url: row.baseUrl,
+            model: row.model,
+            wire_api: row.wireApi,
+            api_key: row.entry.api_key || "",
+            headers: row.entry.headers || {},
+            aws: row.entry.aws ?? null,
+          },
+          confirm_sensitive_change: false,
+        }),
+      });
+      if (!response.ok) {
+        const message = errorMessageFromResponseText(await response.text(), response.statusText);
+        throw new Error(message);
+      }
+      const data = (await response.json()) as { models?: string[]; message?: string };
+      const count = Array.isArray(data.models) ? data.models.length : 0;
+      setRowStatus(
+        row.id,
+        "connected",
+        count > 0
+          ? (isEn ? `${count} models verified` : `已验证 ${count} 个可用模型`)
+          : (data.message || (isEn ? "Endpoint reachable" : "连接测试通过")),
+      );
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      if (row.kind === "gcp_vertex") {
+        const diag = classifyGcpDiagnostic(msg);
+        const hint =
+          diag === "gcloud_missing"
+            ? (isEn ? "gcloud CLI not installed or not in PATH." : "未检测到 gcloud CLI，请安装并执行 gcloud auth application-default login。")
+            : diag === "credential_file_invalid"
+              ? (isEn ? "Google Cloud credential JSON file is invalid or unreadable." : "Google Cloud 凭证 JSON 文件格式无效或无法读取。")
+              : msg;
+        setRowStatus(row.id, "failed", hint);
+      } else {
+        setRowStatus(row.id, "failed", msg);
+      }
+    }
+  };
+
+  const activateGatewayRow = async (row: GatewayRowItem) => {
+    if (managedReadOnly) return;
+    if (hasRunningConversations()) {
+      setError(isEn ? "Finish running chats before changing sign-in or active provider." : "请先完成当前运行中的聊天，再切换模型提供商或登录方式。");
+      return;
+    }
+    setError("");
+    try {
+      const response = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
+        method: "PUT",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          provider: row.provider === "openai" || row.provider === "anthropic" ? row.provider : "custom",
+          profile_id: row.profileId,
+          profile_mode: "activate",
+          custom: {
+            profile_id: row.profileId,
+            display_name: row.name,
+            base_url: row.baseUrl,
+            model: row.model,
+            wire_api: row.wireApi,
+            aws: row.entry.aws ?? null,
+          },
+          confirm_sensitive_change: true,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      }
+      const next = (await response.json()) as LLMSettingsPayload;
+      setPayload(next);
+      setRestartRequired(true);
+      setRowStatus(row.id, "pending_restart", isEn ? "Restart required to apply to running workers" : "配置已保存，重启后对所有工作进程生效");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const openAddWizard = (kind: GatewayProviderKind) => {
+    if (managedReadOnly) return;
+    if (hasRunningConversations()) {
+      setError(isEn ? "Finish running chats before changing sign-in or adding a provider." : "请先完成当前运行中的聊天，再新增或切换模型提供商。");
+      return;
+    }
+    setWizardReadOnly(false);
+    setWizardKind(kind);
+    setWizardError("");
+    setWizardOpen(true);
+  };
+
+  const openViewRow = (row: GatewayRowItem) => {
+    setWizardReadOnly(true);
+    setWizardKind(row.kind);
+    setWizardError("");
+    if (row.kind === "bedrock_runtime" || row.kind === "bedrock_mantle") {
+      setAwsRegion(row.entry.aws?.region || "us-east-1");
+      setAwsProfile(row.entry.aws?.profile || "default");
+    } else if (row.kind === "gcp_vertex") {
+      setGcpName(row.name);
+      const match = row.baseUrl.match(/\/projects\/([^/]+)\/locations\/([^/]+)\//);
+      setGcpProjectId(match?.[1] || "");
+      setGcpLocation(match?.[2] || "global");
+      setGcpModel(row.model || GCP_MODELS[0]);
+    } else {
+      setCustomName(row.name);
+      setCustomBaseUrl(row.baseUrl);
+      setCustomModel(row.model);
+      setCustomWireApi((row.wireApi as "responses" | "chat" | "anthropic") || "responses");
+    }
+    setWizardOpen(true);
+  };
+
+  const submitWizard = async () => {
+    if (wizardReadOnly || managedReadOnly || wizardBusy) return;
+    if (hasRunningConversations()) {
+      setWizardError(isEn ? "Finish running chats before changing sign-in." : "请先完成当前运行中的聊天，再变更提供商配置。");
+      return;
+    }
+    setWizardBusy(true);
+    setWizardError("");
+    try {
+      if (wizardKind === "bedrock_runtime" || wizardKind === "bedrock_mantle") {
+        const endpoint = wizardKind === "bedrock_runtime" ? "runtime" : "mantle";
+        const response = await fetchWithTimeout(new URL("/api/llm/bedrock/setup", apiBase()), {
+          method: "POST",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({
+            type: awsAuthMode,
+            region: awsRegion.trim(),
+            profile: awsAuthMode === "profile" ? awsProfile.trim() : null,
+            endpoint,
+            apiKey: awsAuthMode === "amazonBedrock" ? awsApiKey.trim() : "",
+            accessKeyId: awsAuthMode === "amazonBedrockAccessKeys" ? awsAccessKeyId.trim() : "",
+            secretAccessKey: awsAuthMode === "amazonBedrockAccessKeys" ? awsSecretAccessKey.trim() : "",
+            sessionToken: awsAuthMode === "amazonBedrockAccessKeys" && awsSessionToken.trim() ? awsSessionToken.trim() : null,
+            confirm_sensitive_change: true,
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+        }
+        const next = (await response.json()) as LLMSettingsPayload;
+        setPayload(next);
+        setRestartRequired(true);
+        setWizardOpen(false);
+        return;
+      }
+
+      if (wizardKind === "gcp_vertex") {
+        const baseUrl = buildVertexBaseUrl(gcpProjectId, gcpLocation);
+        if (gcpAuthMode === "credential_file") {
+          const credPath = gcpCredentialFile.trim();
+          if (!credPath || !/\.json$/i.test(credPath)) {
+            throw new Error(
+              isEn
+                ? "Google Cloud credential file must be a valid .json service account file path."
+                : "Google Cloud 凭证文件必须为有效的 .json 服务账号文件路径。",
+            );
+          }
+        }
+        const headers: Record<string, string> = {
+          "X-GCP-Project-ID": gcpProjectId.trim(),
+          "X-GCP-Location": gcpLocation.trim() || "global",
+          "X-GCP-Auth-Mode": gcpAuthMode,
+          ...(gcpAuthMode === "credential_file" ? { "X-GCP-Credential-File": gcpCredentialFile.trim() } : {}),
+        };
+        const response = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
+          method: "PUT",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({
+            provider: "custom",
+            profile_mode: "create",
+            custom: {
+              display_name: gcpName.trim() || `Google Cloud (${gcpProjectId.trim()})`,
+              base_url: baseUrl,
+              wire_api: "responses",
+              model: gcpModel || GCP_MODELS[0],
+              available_models: [...GCP_MODELS],
+              headers,
+              api_key: "",
+            },
+            confirm_sensitive_change: true,
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+        }
+        const next = (await response.json()) as LLMSettingsPayload;
+        setPayload(next);
+        setRestartRequired(true);
+        setWizardOpen(false);
+        return;
+      }
+
+      // Custom Gateway
+      const baseUrl = customBaseUrl.trim();
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        throw new Error(isEn ? "Gateway Base URL must start with http:// or https://." : "网关 Base URL 必须以 http:// 或 https:// 开头。");
+      }
+      const headers: Record<string, string> =
+        customAuthMode === "env" && customEnvVar.trim()
+          ? { "X-API-Key-Env": customEnvVar.trim() }
+          : {};
+      const response = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
+        method: "PUT",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          provider: "custom",
+          profile_mode: "create",
+          custom: {
+            display_name: customName.trim() || baseUrl,
+            base_url: baseUrl,
+            wire_api: customWireApi,
+            model: customModel.trim() || "gpt-5",
+            api_key: customAuthMode === "env" ? customApiKey.trim() : "",
+            headers,
+          },
+          confirm_sensitive_change: true,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      }
+      const next = (await response.json()) as LLMSettingsPayload;
+      setPayload(next);
+      setRestartRequired(true);
+      setWizardOpen(false);
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      if (wizardKind === "gcp_vertex") {
+        const diag = classifyGcpDiagnostic(msg);
+        if (diag === "gcloud_missing") {
+          setWizardError(isEn ? `gcloud CLI unavailable: ${msg}` : `未检测到 gcloud CLI：${msg}`);
+        } else if (diag === "credential_file_invalid") {
+          setWizardError(isEn ? `Invalid credential file: ${msg}` : `凭证文件无效：${msg}`);
+        } else {
+          setWizardError(msg);
+        }
+      } else {
+        setWizardError(msg);
+      }
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  const requestDeleteRow = (row: GatewayRowItem) => {
+    if (managedReadOnly) return;
+    if (hasRunningConversations()) {
+      setError(isEn ? "Finish running chats before removing an active provider." : "请先完成当前运行中的聊天，再移除模型提供商。");
+      return;
+    }
+    const alternatives = rows.filter((item) => item.id !== row.id);
+    if (row.active) {
+      setDeleteTarget(row);
+      setReplacementId(alternatives[0]?.id ?? "");
+      setDeleteError("");
+      return;
+    }
+    void performDeleteRow(row, null);
+  };
+
+  const performDeleteRow = async (row: GatewayRowItem, replacement: GatewayRowItem | null) => {
+    setDeleteBusy(true);
+    setDeleteError("");
+    setError("");
+    try {
+      if (row.active) {
+        if (!replacement) {
+          throw new Error(
+            isEn
+              ? "Select a replacement provider before deleting the currently active provider."
+              : "删除当前激活的提供商前，必须先选择一个替代提供商。",
+          );
+        }
+        const switchRes = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
+          method: "PUT",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({
+            provider: replacement.provider === "openai" || replacement.provider === "anthropic" ? replacement.provider : "custom",
+            profile_id: replacement.profileId,
+            profile_mode: "activate",
+            custom: {
+              profile_id: replacement.profileId,
+              display_name: replacement.name,
+              base_url: replacement.baseUrl,
+              model: replacement.model,
+              wire_api: replacement.wireApi,
+              aws: replacement.entry.aws ?? null,
+            },
+            confirm_sensitive_change: true,
+          }),
+        });
+        if (!switchRes.ok) {
+          throw new Error(errorMessageFromResponseText(await switchRes.text(), switchRes.statusText));
+        }
+      }
+      const deleteRes = await fetchWithTimeout(new URL("/api/llm/provider-history", apiBase()), {
+        method: "DELETE",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          provider: row.provider,
+          profile_id: row.profileId,
+          provider_id: row.entry.provider_id || row.profileId,
+          base_url: row.baseUrl,
+          model: row.model,
+          wire_api: row.wireApi,
+          clear_api_key: true,
+          confirm_sensitive_change: true,
+        }),
+      });
+      if (!deleteRes.ok) {
+        throw new Error(errorMessageFromResponseText(await deleteRes.text(), deleteRes.statusText));
+      }
+      const next = (await deleteRes.json()) as LLMSettingsPayload;
+      setPayload(next);
+      setDeleteTarget(null);
+      setRestartRequired(true);
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      if (deleteTarget) setDeleteError(msg);
+      else setError(msg);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const filteredAwsProfiles = useMemo(() => {
+    const profiles = bedrockDiscovery?.profiles ?? [];
+    const q = awsProfileFilter.trim().toLowerCase();
+    if (!q) return profiles;
+    return profiles.filter((p) => p.toLowerCase().includes(q));
+  }, [bedrockDiscovery, awsProfileFilter]);
+
+  const renderStatusBadge = (row: GatewayRowItem) => {
+    const status = statuses[row.id] ?? { state: "untested" as GatewayConnectionStatus };
+    const labelMap: Record<GatewayConnectionStatus, string> = {
+      untested: isEn ? "Untested" : "未测试",
+      checking: isEn ? "Checking…" : "检测中…",
+      connected: isEn ? "Connected" : "已连接",
+      failed: isEn ? "Failed" : "连接失败",
+      pending_restart: isEn ? "Pending restart" : "待重启生效",
+    };
+    return (
+      <span
+        className="mc-gateway-status-badge"
+        data-status={status.state}
+        title={status.detail || labelMap[status.state]}
+      >
+        {status.state === "checking" && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
+        {status.state === "connected" && <CheckCircle2 size={12} aria-hidden="true" />}
+        {status.state === "failed" && <XCircle size={12} aria-hidden="true" />}
+        {status.state === "pending_restart" && <AlertTriangle size={12} aria-hidden="true" />}
+        {status.state === "untested" && <CircleDashed size={12} aria-hidden="true" />}
+        <span>{labelMap[status.state]}</span>
+      </span>
+    );
+  };
+
+  const replacementChoices = deleteTarget ? rows.filter((item) => item.id !== deleteTarget.id) : [];
+
+  return (
+    <div className="mc-gateways-page" data-testid="gateways-settings-page">
+      {selectedHost && selectedHost.kind !== "local" && (
+        <div className="settings-host-scope-banner" role="status" data-testid="gateways-remote-host-banner">
+          <span className="settings-host-scope-banner-copy">
+            <span className="settings-host-scope-dot" aria-hidden="true" />
+            <span>
+              {isEn
+                ? `Managing model providers & gateways on remote host: ${selectedHost.displayName}`
+                : `当前正在查看远程主机「${selectedHost.displayName}」的模型提供商与网关`}
+            </span>
+          </span>
+          <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
+            {isEn ? "Switch to Local" : "切回本地"}
+          </button>
+        </div>
+      )}
+
+      {managedReadOnly && (
+        <div className="mc-gateways-banner" data-tone="managed" role="status" data-testid="gateways-managed-lock">
+          <LockKeyhole size={15} aria-hidden="true" />
+          <span>{managedReason}</span>
+        </div>
+      )}
+
+      {anyChatRunning && (
+        <div className="mc-gateways-banner" data-tone="warning" role="status" data-testid="gateways-busy-guard">
+          <ShieldAlert size={15} aria-hidden="true" />
+          <span>
+            {isEn
+              ? "Finish running chats before changing sign-in or switching active model providers."
+              : "检测到正在运行中的聊天回合：请等待回合结束后再切换激活的模型提供商或登录方式。"}
+          </span>
+        </div>
+      )}
+
+      {restartRequired && (
+        <div className="mc-gateways-banner" data-tone="restart" role="status" data-testid="gateways-restart-banner">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>
+            {isEn
+              ? "Provider changes saved. Restart or reload the app for all background workers to pick up the new gateway."
+              : "提供商与网关变更已保存。重启或重新加载应用后生效（当前活跃聊天将停止）。"}
+          </span>
+          <button
+            type="button"
+            className="settings-action-button"
+            onClick={() => {
+              setRestartRequired(false);
+              void loadAll();
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{isEn ? "Apply & Refresh" : "应用并刷新"}</span>
+          </button>
+        </div>
+      )}
+
+      {error && <p role="alert" className="mc-gateways-error">{error}</p>}
+
+      <section className="settings-group">
+        <div className="mc-gateways-section-header">
+          <h3 className="settings-group-title">{isEn ? "Add provider or gateway" : "添加模型提供商或网关"}</h3>
+          <button type="button" className="settings-action-button" onClick={() => openModelsAccounts()}>
+            {isEn ? "Open full Models & Accounts" : "打开完整模型目录"}
+          </button>
+        </div>
+        <div className="mc-gateways-provider-cards">
+          <button
+            type="button"
+            className="mc-gateway-provider-card"
+            disabled={managedReadOnly || anyChatRunning}
+            onClick={() => openAddWizard("bedrock_runtime")}
+          >
+            <Server size={16} aria-hidden="true" />
+            <strong>Amazon Bedrock Runtime</strong>
+            <span>{isEn ? "Cross-region inference on AWS" : "AWS 跨区域推理端点 (Runtime)"}</span>
+          </button>
+          <button
+            type="button"
+            className="mc-gateway-provider-card"
+            disabled={managedReadOnly || anyChatRunning}
+            onClick={() => openAddWizard("bedrock_mantle")}
+          >
+            <Server size={16} aria-hidden="true" />
+            <strong>Amazon Bedrock Mantle</strong>
+            <span>{isEn ? "Single-region inference on AWS" : "AWS 单区域推理端点 (Mantle)"}</span>
+          </button>
+          <button
+            type="button"
+            className="mc-gateway-provider-card"
+            disabled={managedReadOnly || anyChatRunning}
+            onClick={() => openAddWizard("gcp_vertex")}
+          >
+            <Server size={16} aria-hidden="true" />
+            <strong>Google Cloud Vertex AI</strong>
+            <span>{isEn ? "Inference through your Google Cloud project" : "通过 Google Cloud 项目与 ADC / 服务账号推理"}</span>
+          </button>
+          <button
+            type="button"
+            className="mc-gateway-provider-card"
+            disabled={managedReadOnly || anyChatRunning}
+            onClick={() => openAddWizard("custom_gateway")}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <strong>{isEn ? "Gateway or custom provider" : "自定义网关 / 兼容提供商"}</strong>
+            <span>{isEn ? "OpenAI-compatible model endpoints" : "OpenAI / Anthropic 兼容网关端点"}</span>
+          </button>
+        </div>
+      </section>
+
+      <section className="settings-group">
+        <h3 className="settings-group-title">{isEn ? "Configured providers & gateways" : "已配置的提供商与网关"}</h3>
+        <div className="settings-card">
+          {loading && !payload && (
+            <div className="settings-row">
+              <span role="status">{isEn ? "Loading providers…" : "正在加载提供商配置…"}</span>
+            </div>
+          )}
+          {!loading && rows.length === 0 && (
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{isEn ? "No gateways configured yet" : "尚未配置模型网关"}</div>
+                <div className="settings-row-description">
+                  {isEn ? "Add Bedrock Runtime, Bedrock Mantle, Google Cloud Vertex AI, or a custom gateway above." : "点击上方卡片添加 Bedrock Runtime、Bedrock Mantle、Google Cloud Vertex AI 或自定义网关。"}
+                </div>
+              </div>
+            </div>
+          )}
+          {rows.map((row) => {
+            const status = statuses[row.id];
+            return (
+              <div className="settings-row mc-gateway-row" key={row.id} data-active={row.active ? "true" : undefined}>
+                <div className="settings-row-copy">
+                  <div className="mc-gateway-row-title-line">
+                    <span className="settings-row-title">{row.name}</span>
+                    {row.active && <span className="mc-gateway-active-pill">{isEn ? "Active" : "当前激活"}</span>}
+                    {renderStatusBadge(row)}
+                  </div>
+                  <div className="settings-row-description">
+                    {row.subtitle}
+                    {row.model ? ` · ${row.model}` : ""}
+                  </div>
+                  {status?.state === "failed" && status.detail && (
+                    <div className="mc-gateway-row-error" role="alert">{status.detail}</div>
+                  )}
+                </div>
+                <div className="mc-gateway-row-actions">
+                  <button
+                    type="button"
+                    className="settings-action-button"
+                    disabled={status?.state === "checking"}
+                    onClick={() => { void testGatewayRow(row); }}
+                  >
+                    {status?.state === "failed"
+                      ? (isEn ? "Retry test" : "重试测试")
+                      : (isEn ? "Test connection" : "测试连接")}
+                  </button>
+                  {managedReadOnly ? (
+                    <button type="button" className="settings-action-button" onClick={() => openViewRow(row)}>
+                      {isEn ? "View" : "查看"}
+                    </button>
+                  ) : (
+                    <>
+                      {!row.active && (
+                        <button
+                          type="button"
+                          className="settings-action-button"
+                          disabled={anyChatRunning}
+                          onClick={() => { void activateGatewayRow(row); }}
+                        >
+                          {isEn ? "Use" : "切换使用"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="settings-action-button"
+                        aria-label={isEn ? `Delete ${row.name}` : `删除 ${row.name}`}
+                        disabled={anyChatRunning}
+                        onClick={() => requestDeleteRow(row)}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {wizardOpen && (
+        <div className="mc-gateway-modal-backdrop" onClick={() => { if (!wizardBusy) setWizardOpen(false); }}>
+          <form
+            className="mc-gateway-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              wizardKind === "bedrock_runtime" ? "Amazon Bedrock Runtime"
+                : wizardKind === "bedrock_mantle" ? "Amazon Bedrock Mantle"
+                  : wizardKind === "gcp_vertex" ? "Google Cloud Vertex AI"
+                    : (isEn ? "Custom Gateway" : "自定义模型网关")
+            }
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitWizard();
+            }}
+          >
+            <header className="mc-gateway-modal-header">
+              <h3>
+                {wizardKind === "bedrock_runtime" ? "Amazon Bedrock Runtime (Cross-Region)"
+                  : wizardKind === "bedrock_mantle" ? "Amazon Bedrock Mantle (Single-Region)"
+                    : wizardKind === "gcp_vertex" ? "Google Cloud Vertex AI"
+                      : (isEn ? "Gateway or custom provider" : "配置自定义模型网关")}
+              </h3>
+              <button type="button" className="mc-gateway-close-btn" aria-label={isEn ? "Close" : "关闭"} onClick={() => setWizardOpen(false)}>
+                <X size={15} aria-hidden="true" />
+              </button>
+            </header>
+
+            {(wizardKind === "bedrock_runtime" || wizardKind === "bedrock_mantle") && (
+              <div className="mc-gateway-form-body">
+                <p className="mc-gateway-form-hint">
+                  {wizardKind === "bedrock_runtime"
+                    ? (isEn ? "Uses AWS Bedrock Runtime endpoint for cross-region inference." : "使用 AWS Bedrock Runtime 端点进行跨区域推理。")
+                    : (isEn ? "Uses AWS Bedrock Mantle endpoint for single-region inference." : "使用 AWS Bedrock Mantle 端点进行单区域推理。")}
+                </p>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "AWS Region" : "AWS 区域 (Region)"}</span>
+                  <input value={awsRegion} disabled={wizardReadOnly} required onChange={(e) => setAwsRegion(e.target.value)} placeholder="us-east-1" />
+                </label>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Authentication method" : "认证方式"}</span>
+                  <select value={awsAuthMode} disabled={wizardReadOnly} onChange={(e) => setAwsAuthMode(e.target.value as typeof awsAuthMode)}>
+                    <option value="profile">{isEn ? "AWS Profile (~/.aws/credentials)" : "AWS Profile（本地凭证文件）"}</option>
+                    <option value="environment">
+                      {isEn ? "Environment credentials" : "环境变量凭证"}
+                      {bedrockDiscovery?.has_env_credentials ? (isEn ? " (Detected)" : "（已检测到）") : ""}
+                    </option>
+                    <option value="amazonBedrock">{isEn ? "Bedrock API Key" : "Bedrock API Key"}</option>
+                    <option value="amazonBedrockAccessKeys">{isEn ? "AWS Access Keys (AK/SK)" : "AWS Access Keys (AK/SK)"}</option>
+                  </select>
+                </label>
+                {awsAuthMode === "profile" && (
+                  <>
+                    {(bedrockDiscovery?.profiles?.length ?? 0) > 0 && (
+                      <label className="mc-gateway-field">
+                        <span>{isEn ? "Search discovered AWS profiles" : "筛选本地 AWS Profile"}</span>
+                        <input
+                          value={awsProfileFilter}
+                          disabled={wizardReadOnly}
+                          placeholder={isEn ? "Filter profiles…" : "搜索 Profile 名称…"}
+                          onChange={(e) => setAwsProfileFilter(e.target.value)}
+                        />
+                        <div className="mc-gateway-profile-chips">
+                          {filteredAwsProfiles.map((profile) => (
+                            <button
+                              key={profile}
+                              type="button"
+                              className="mc-gateway-chip"
+                              data-active={awsProfile === profile ? "true" : undefined}
+                              onClick={() => setAwsProfile(profile)}
+                            >
+                              {profile}
+                            </button>
+                          ))}
+                        </div>
+                      </label>
+                    )}
+                    <label className="mc-gateway-field">
+                      <span>{isEn ? "AWS Profile name" : "AWS Profile 名称"}</span>
+                      <input value={awsProfile} disabled={wizardReadOnly} required onChange={(e) => setAwsProfile(e.target.value)} placeholder="default" />
+                    </label>
+                  </>
+                )}
+                {awsAuthMode === "amazonBedrock" && (
+                  <label className="mc-gateway-field">
+                    <span>Bedrock API Key</span>
+                    <input type="password" value={awsApiKey} disabled={wizardReadOnly} required onChange={(e) => setAwsApiKey(e.target.value)} />
+                  </label>
+                )}
+                {awsAuthMode === "amazonBedrockAccessKeys" && (
+                  <>
+                    <label className="mc-gateway-field">
+                      <span>AWS Access Key ID</span>
+                      <input value={awsAccessKeyId} disabled={wizardReadOnly} required onChange={(e) => setAwsAccessKeyId(e.target.value)} />
+                    </label>
+                    <label className="mc-gateway-field">
+                      <span>AWS Secret Access Key</span>
+                      <input type="password" value={awsSecretAccessKey} disabled={wizardReadOnly} required onChange={(e) => setAwsSecretAccessKey(e.target.value)} />
+                    </label>
+                    <label className="mc-gateway-field">
+                      <span>AWS Session Token ({isEn ? "Optional" : "可选"})</span>
+                      <input type="password" value={awsSessionToken} disabled={wizardReadOnly} onChange={(e) => setAwsSessionToken(e.target.value)} />
+                    </label>
+                  </>
+                )}
+              </div>
+            )}
+
+            {wizardKind === "gcp_vertex" && (
+              <div className="mc-gateway-form-body">
+                <p className="mc-gateway-form-hint">
+                  {isEn
+                    ? "Routes through aiplatform.googleapis.com using OpenAI Responses wire API (aligned with backend/llm/gcp.py)."
+                    : "通过 aiplatform.googleapis.com Vertex AI OpenAI Responses 端点路由（与 backend/llm/gcp.py 对齐）。"}
+                </p>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Display name" : "显示名称"}</span>
+                  <input value={gcpName} disabled={wizardReadOnly} onChange={(e) => setGcpName(e.target.value)} />
+                </label>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Google Cloud Project ID" : "Google Cloud 项目 ID (Project ID)"}</span>
+                  <input
+                    aria-label="Google Cloud Project ID"
+                    value={gcpProjectId}
+                    disabled={wizardReadOnly}
+                    required
+                    placeholder="my-gcp-project-123"
+                    onChange={(e) => setGcpProjectId(e.target.value)}
+                  />
+                </label>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Location (optional, default: global)" : "区域 Location（可选，默认 global）"}</span>
+                  <input
+                    aria-label="Google Cloud Location"
+                    value={gcpLocation}
+                    disabled={wizardReadOnly}
+                    placeholder="global"
+                    onChange={(e) => setGcpLocation(e.target.value)}
+                  />
+                </label>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Authentication" : "认证方式"}</span>
+                  <select value={gcpAuthMode} disabled={wizardReadOnly} onChange={(e) => setGcpAuthMode(e.target.value as "adc" | "credential_file")}>
+                    <option value="adc">{isEn ? "Application Default Credentials (gcloud ADC)" : "Application Default Credentials (gcloud ADC)"}</option>
+                    <option value="credential_file">{isEn ? "Credential file (Service Account JSON)" : "凭证文件（服务账号 JSON）"}</option>
+                  </select>
+                </label>
+                {gcpAuthMode === "credential_file" && (
+                  <label className="mc-gateway-field">
+                    <span>{isEn ? "Credential JSON path" : "凭证 JSON 文件路径"}</span>
+                    <div className="mc-gateway-file-row">
+                      <input
+                        aria-label="Credential JSON path"
+                        value={gcpCredentialFile}
+                        disabled={wizardReadOnly}
+                        required
+                        placeholder="/path/to/service-account.json"
+                        onChange={(e) => setGcpCredentialFile(e.target.value)}
+                      />
+                      {!wizardReadOnly && isDesktop() && (
+                        <button
+                          type="button"
+                          className="settings-action-button"
+                          onClick={() => {
+                            void desktop()?.attachments?.pickFiles?.(
+                              isEn ? "Select Google Cloud credential JSON" : "选择 Google Cloud 凭证 JSON 文件",
+                            ).then((picked) => {
+                              const first = picked?.[0];
+                              if (first?.path) setGcpCredentialFile(first.path);
+                            }).catch(() => {});
+                          }}
+                        >
+                          {isEn ? "Browse…" : "浏览…"}
+                        </button>
+                      )}
+                    </div>
+                  </label>
+                )}
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Default Vertex model" : "默认 Vertex 模型"}</span>
+                  <select value={gcpModel} disabled={wizardReadOnly} onChange={(e) => setGcpModel(e.target.value)}>
+                    {GCP_MODELS.map((modelId) => (
+                      <option key={modelId} value={modelId}>{modelId}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+
+            {wizardKind === "custom_gateway" && (
+              <div className="mc-gateway-form-body">
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Gateway name" : "网关名称"}</span>
+                  <input value={customName} disabled={wizardReadOnly} required placeholder="Corporate AI Gateway" onChange={(e) => setCustomName(e.target.value)} />
+                </label>
+                <label className="mc-gateway-field">
+                  <span>Base URL</span>
+                  <input value={customBaseUrl} disabled={wizardReadOnly} required placeholder="https://gateway.internal/v1" onChange={(e) => setCustomBaseUrl(e.target.value)} />
+                </label>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Authentication" : "认证方式"}</span>
+                  <select value={customAuthMode} disabled={wizardReadOnly} onChange={(e) => setCustomAuthMode(e.target.value as "env" | "none")}>
+                    <option value="env">{isEn ? "Environment variable / API key" : "环境变量 / API 密钥"}</option>
+                    <option value="none">{isEn ? "None (no authentication header)" : "无认证 (None)"}</option>
+                  </select>
+                </label>
+                {customAuthMode === "env" && (
+                  <>
+                    <label className="mc-gateway-field">
+                      <span>{isEn ? "API key environment variable" : "API 密钥环境变量名"}</span>
+                      <input value={customEnvVar} disabled={wizardReadOnly} placeholder="OPENAI_API_KEY" onChange={(e) => setCustomEnvVar(e.target.value)} />
+                    </label>
+                    <label className="mc-gateway-field">
+                      <span>{isEn ? "API key (optional if set via env)" : "API 密钥（若已设环境变量可留空）"}</span>
+                      <input type="password" value={customApiKey} disabled={wizardReadOnly} onChange={(e) => setCustomApiKey(e.target.value)} />
+                    </label>
+                  </>
+                )}
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Wire API" : "协议类型 (Wire API)"}</span>
+                  <select value={customWireApi} disabled={wizardReadOnly} onChange={(e) => setCustomWireApi(e.target.value as typeof customWireApi)}>
+                    <option value="responses">OpenAI Responses</option>
+                    <option value="chat">OpenAI Chat Completions</option>
+                    <option value="anthropic">Anthropic Messages</option>
+                  </select>
+                </label>
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Default model" : "默认模型"}</span>
+                  <input value={customModel} disabled={wizardReadOnly} placeholder="gpt-5" onChange={(e) => setCustomModel(e.target.value)} />
+                </label>
+              </div>
+            )}
+
+            {wizardError && <p role="alert" className="mc-gateways-error">{wizardError}</p>}
+
+            <footer className="mc-gateway-modal-footer">
+              <button type="button" className="settings-action-button" disabled={wizardBusy} onClick={() => setWizardOpen(false)}>
+                {wizardReadOnly ? (isEn ? "Close" : "关闭") : (isEn ? "Cancel" : "取消")}
+              </button>
+              {!wizardReadOnly && (
+                <button type="submit" className="settings-action-button" data-primary="true" disabled={wizardBusy}>
+                  {wizardBusy ? (isEn ? "Saving…" : "保存中…") : (isEn ? "Save gateway" : "保存配置")}
+                </button>
+              )}
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="mc-gateway-modal-backdrop" onClick={() => { if (!deleteBusy) setDeleteTarget(null); }}>
+          <div
+            className="mc-gateway-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={isEn ? "Replace active provider before deleting" : "删除当前激活提供商"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="mc-gateway-modal-header">
+              <h3>{isEn ? "Select a replacement provider" : "删除前请选择替代提供商"}</h3>
+              <button type="button" className="mc-gateway-close-btn" aria-label={isEn ? "Close" : "关闭"} onClick={() => setDeleteTarget(null)}>
+                <X size={15} aria-hidden="true" />
+              </button>
+            </header>
+            <div className="mc-gateway-form-body">
+              <p className="mc-gateway-form-hint">
+                {isEn
+                  ? `"${deleteTarget.name}" is currently active. Choose another provider to switch to before removing it.`
+                  : `「${deleteTarget.name}」当前正在使用。删除前必须先选择另一个替代提供商：`}
+              </p>
+              {replacementChoices.length === 0 ? (
+                <p role="alert" className="mc-gateways-error">
+                  {isEn ? "Add another provider first before removing the last active provider." : "当前没有其他可切换的提供商，请先添加一个新提供商后再删除。"}
+                </p>
+              ) : (
+                <label className="mc-gateway-field">
+                  <span>{isEn ? "Switch to" : "切换到"}</span>
+                  <select
+                    aria-label={isEn ? "Replacement provider" : "替代提供商"}
+                    value={replacementId}
+                    onChange={(event) => setReplacementId(event.target.value)}
+                  >
+                    {replacementChoices.map((choice) => (
+                      <option key={choice.id} value={choice.id}>
+                        {choice.name} ({choice.subtitle})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {deleteError && <p role="alert" className="mc-gateways-error">{deleteError}</p>}
+            </div>
+            <footer className="mc-gateway-modal-footer">
+              <button type="button" className="settings-action-button" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>
+                {isEn ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="button"
+                className="settings-action-button"
+                data-primary="true"
+                disabled={deleteBusy || !replacementId}
+                onClick={() => {
+                  const chosen = replacementChoices.find((item) => item.id === replacementId) ?? null;
+                  void performDeleteRow(deleteTarget, chosen);
+                }}
+              >
+                {deleteBusy ? (isEn ? "Switching & deleting…" : "切换并删除中…") : (isEn ? "Switch & delete" : "切换并删除")}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

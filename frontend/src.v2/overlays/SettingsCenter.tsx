@@ -63,6 +63,7 @@ const ConfigTab = lazy(() => import("./ConfigTab").then(m => ({ default: memo(m.
 const HooksTab = lazy(() => import("./HooksTab").then(m => ({ default: memo(m.HooksTab) })));
 const StorageTab = lazy(() => import("./StorageTab").then(m => ({ default: memo(m.StorageTab) })));
 const WorktreesTab = lazy(() => import("./WorktreesTab").then(m => ({ default: memo(m.WorktreesTab) })));
+const GatewaysSettingsTab = lazy(() => import("./GatewaysSettingsTab").then(m => ({ default: memo(m.GatewaysSettingsTab) })));
 const SourcePetsTab = lazy(() => import("./SourcePetsTab").then(m => ({ default: memo(m.SourcePetsTab) })));
 const ComputerUseSettings = lazy(() => import("./ComputerUseSettings").then(m => ({ default: memo(m.ComputerUseSettings) })));
 
@@ -240,6 +241,9 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     return () => window.removeEventListener("settings:set-integration-search", onSetIntegrationSearch);
   }, [settingsOpen, activeTab]);
   const [licensesOpen, setLicensesOpen] = useState(false);
+  const [gatewaysOpen, setGatewaysOpen] = useState(false);
+  const [gatewaysVisited, setGatewaysVisited] = useState(false);
+  useEffect(() => { if (gatewaysOpen) setGatewaysVisited(true); }, [gatewaysOpen]);
   const generalBeforeLicenses = useRef(0);
   const openLicenses = useCallback(() => { generalBeforeLicenses.current = contentRef.current?.scrollTop || 0; setLicensesOpen(true); }, []);
   const closeLicenses = useCallback(() => setLicensesOpen(false), []);
@@ -258,15 +262,22 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         setVoiceRecordingId(intent.params.recording);
       }
       const subpath = (intent.subpath || "").trim().toLowerCase();
-      if (intent.section === "general" && subpath === "licenses") {
+      if (subpath === "gateways" || (intent.sectionPath || "").trim().toLowerCase() === "gateways") {
+        setGatewaysOpen(true);
+      } else if (intent.section === "general" && subpath === "licenses") {
+        setGatewaysOpen(false);
         openLicenses();
       } else if (intent.section === "plugins" && (subpath === "marketplaces" || subpath === "sources")) {
+        setGatewaysOpen(false);
         setMarketplaceRequest(v => v + 1);
       } else if (intent.section === "connectors" && (subpath === "add" || subpath === "new")) {
+        setGatewaysOpen(false);
         setMcpEditorRequest(v => v + 1);
       } else if (intent.section === "connections") {
+        setGatewaysOpen(false);
         setConnectionsDeepLink(intent);
       } else if (intent.section === "advanced") {
+        setGatewaysOpen(false);
         setEnvironmentsDeepLink(intent);
       }
       const anchor = (intent.hash || intent.app || intent.params?.view || "").trim().replace(/^#/, "");
@@ -465,6 +476,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     (searchResultsRef.current!.children[highlightedSearchIndex] as HTMLElement).scrollIntoView({ block: "nearest" });
   }, [highlightedSearchIndex]);
   const selectSearchOption = (option: typeof matchingOptions[number]) => {
+    setGatewaysOpen(false);
     if (option.tab === "provider" && option.target?.sourceTitle === "听写模型" && runtime()?.remoteHost) {
       void openDictationProviderSettings().catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
       return;
@@ -610,13 +622,28 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                     key={tab.id}
                     ref={navigationTab === tab.id ? activeTabButtonRef : undefined}
                     aria-label={tab.label}
-                    aria-current={navigationTab === tab.id ? "page" : undefined}
-                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
+                    aria-current={!gatewaysOpen && navigationTab === tab.id ? "page" : undefined}
+                    onClick={() => { setGatewaysOpen(false); setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
                   >
                     <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
                     <span className="settings-center-tab-label">{tab.label}</span>
                   </button>
                 ))}
+                {group === tr("编码") && (
+                  <button
+                    type="button"
+                    className="settings-center-tab"
+                    data-settings-panel="gateways"
+                    key="gateways"
+                    ref={gatewaysOpen ? activeTabButtonRef : undefined}
+                    aria-label={locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}
+                    aria-current={gatewaysOpen ? "page" : undefined}
+                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setGatewaysOpen(true); }}
+                  >
+                    <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="provider" /></span>
+                    <span className="settings-center-tab-label">{locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}</span>
+                  </button>
+                )}
               </div>
             );
           })}
@@ -626,11 +653,11 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         <LeftSidebarResizeHandle {...resizeHandleProps} />
       </aside>
 
-      <section className="settings-center-main" data-settings-panel={activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
+      <section className="settings-center-main" data-settings-panel={gatewaysOpen ? "gateways" : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
-                <h1 id="settings-page-title">{activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
+                <h1 id="settings-page-title">{gatewaysOpen ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关") : activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
                 {showGlobalHostSelector && selectedHost && (
                   <span
                     className="settings-active-host-badge"
@@ -656,7 +683,8 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   </span>
                 )}
               </div>
-              {activeTab === "general" && <p>{activeTabMeta.description}</p>}
+              {gatewaysOpen && <p>{locale === "en-US" ? "Configure Amazon Bedrock Runtime/Mantle, Google Cloud Vertex AI, and custom OpenAI-compatible gateways." : "配置 Amazon Bedrock Runtime/Mantle、Google Cloud Vertex AI 与自定义兼容网关。"}</p>}
+              {!gatewaysOpen && activeTab === "general" && <p>{activeTabMeta.description}</p>}
               {activeTab === "import" && <p>{activeTabMeta.description}</p>}
               {activeTab === "appearance" && <p>{activeTabMeta.description}</p>}
               {activeTab === "notifications" && <p>{activeTabMeta.description}</p>}
@@ -712,8 +740,15 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               }}><X size={16} aria-hidden="true" /></button>}
             </label></div>}
             <div className="settings-page-body">
+              {(gatewaysOpen || gatewaysVisited) && (
+                <div className="settings-tab-pane" data-settings-tab="gateways" hidden={!gatewaysOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <GatewaysSettingsTab active={settingsOpen && gatewaysOpen} />
+                  </Suspense>
+                </div>
+              )}
               {Array.from(new Set([...visitedTabs, ...(settingsOpen ? [activeTab, ...(integrationOpen ? ["plugins" as const, "connectors" as const, "skills" as const] : [])] : [])])).filter(tab => tab !== "marketplace" && tab !== "provider").map((tab) => <div
-                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins")}>
+                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={gatewaysOpen || (tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins"))}>
               <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
               {tab === "appearance" && <AppearanceTab active={settingsOpen && tab === activeTab} />}
               {tab === "notifications" && <NotificationsTab active={settingsOpen && tab === activeTab} />}

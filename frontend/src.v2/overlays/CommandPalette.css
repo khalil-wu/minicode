@@ -118,6 +118,76 @@
   white-space: nowrap;
 }
 
+/* W8FE1-04: Multi-scope tabs & text file-mask bar */
+.command-palette-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+}
+.command-palette-scope-tab {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium, 500);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.command-palette-scope-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.command-palette-scope-tab[data-active="true"] {
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  color: var(--text-primary);
+}
+.command-palette-scope-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-base);
+}
+.command-palette-mask-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.command-palette-mask-chip,
+.command-palette-folder-chip {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+.command-palette-mask-chip:hover,
+.command-palette-folder-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
 .command-palette-footer {
   display: flex;
   align-items: center;

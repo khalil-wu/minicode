@@ -158,6 +158,8 @@ export function ImagePreviewOverlay() {
 
         <ImagePreviewWorkspace
           item={activeItem}
+          items={items}
+          onSelectItem={(index) => setImagePreviewActiveIndex(index)}
           presentation="overlay"
           navigationDisabled={isEditing}
           onEditingModeChange={setEditingMode}

@@ -1059,3 +1059,99 @@ it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selec
     window.getSelection()?.removeAllRanges();
   }
 });
+
+it("W11UI-23: supports Show/Hide changes stepper, Ctrl+G Go to Line, CSV table sort/filter/raw toggle, GitHub blob URL, and LSP 5-filter references + Fix in chat", async () => {
+  const { buildGitHubBlobUrl, parseDelimitedTable } = await import("./file-viewer-extras");
+  expect(buildGitHubBlobUrl({
+    remoteUrl: "git@github.com:acme/minicode.git",
+    branch: "main",
+    relativePath: "src/app.ts",
+    line: 42,
+  })).toBe("https://github.com/acme/minicode/blob/main/src/app.ts#L42");
+  expect(parseDelimitedTable("name,score\nBob,10\nAlice,25\n")).toEqual({
+    headers: ["name", "score"],
+    rows: [["Bob", "10"], ["Alice", "25"]],
+  });
+
+  // 1. CSV structured preview with sort, filter, and raw toggle
+  const csvOwner = { scopeId: "conversation:csv-1", conversationId: "csv-1", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "csv-1", draft: "" });
+  mocks.preview.mockResolvedValue({
+    path: "data/metrics.csv",
+    file_name: "metrics.csv",
+    content: "name,score\nBob,10\nAlice,25\n",
+    media_type: "text/csv",
+    kind: "text",
+    truncated: false,
+  });
+  const csvTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "data/metrics.csv");
+  const csvView = render(<FileViewerPanel tabId={csvTabId} />);
+  const tablePreview = await screen.findByTestId("file-viewer-csv-preview");
+  expect(within(tablePreview).getByText("Alice")).toBeTruthy();
+  fireEvent.change(within(tablePreview).getByRole("textbox", { name: "筛选表格行" }), { target: { value: "Alice" } });
+  expect(within(tablePreview).queryByText("Bob")).toBeNull();
+  fireEvent.click(within(tablePreview).getByRole("button", { name: "查看原文" }));
+  expect(screen.queryByTestId("file-viewer-csv-preview")).toBeNull();
+  csvView.unmount();
+
+  // 2. Code file: change hunk stepper, Ctrl+G Go to line, and LSP references 5-filter + Fix in chat
+  mocks.branches.mockResolvedValue({ is_git_repo: true, default_base_branch: "HEAD", current_branch: "main", branches: ["main"] });
+  mocks.diff.mockResolvedValue({ diff: "@@ -1,2 +1,3 @@\n line1\n+const added = 1;\n line2\n" });
+  mocks.preview.mockResolvedValue({
+    path: "src/calc.ts",
+    file_name: "calc.ts",
+    content: "import { foo } from './foo';\nconst added = foo();\nadded = 2;\nconsole.log(added);\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+  const apiMod = await import("../protocol/api");
+  const lspFetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language")) {
+      return new Response(JSON.stringify({
+        result: [
+          { uri: "file:///proj/src/calc.ts", range: { start: { line: 1, character: 6 }, end: { line: 1, character: 11 } } },
+          { uri: "file:///proj/src/calc.ts", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 5 } } },
+          { uri: "file:///proj/src/calc.ts", range: { start: { line: 3, character: 12 }, end: { line: 3, character: 17 } } },
+        ],
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const codeTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "src/calc.ts");
+    const codeView = render(<FileViewerPanel tabId={codeTabId} />);
+    const stepper = await screen.findByTestId("file-viewer-change-stepper");
+    expect(within(stepper).getByText("1/1")).toBeTruthy();
+    fireEvent.click(within(stepper).getByRole("button", { name: "隐藏变更" }));
+    expect(within(stepper).getByRole("button", { name: "显示变更" })).toBeTruthy();
+
+    // Ctrl+G opens Go to Line dialog and jumps to line 3
+    const panel = screen.getByRole("region", { name: "文件查看器：calc.ts" });
+    fireEvent.keyDown(panel, { key: "g", ctrlKey: true });
+    const gotoDialog = screen.getByRole("dialog", { name: "转到行" });
+    fireEvent.change(within(gotoDialog).getByRole("textbox", { name: "行号" }), { target: { value: "3" } });
+    fireEvent.click(within(gotoDialog).getByRole("button", { name: "跳转" }));
+    expect(screen.queryByRole("dialog", { name: "转到行" })).toBeNull();
+
+    // Right-click a line -> Find References -> 5 filter tabs rendered
+    const lines = fileBody(codeView.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(within(lspPanel).getAllByRole("tab")).toHaveLength(5);
+    expect(within(lspPanel).getByRole("tab", { name: /全部 \(3\)/ })).toBeTruthy();
+
+    // When LSP fails, Fix in chat populates composer draft
+    lspFetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ disabled: true, disabled_reason: "pyright not installed" }), { status: 200 }));
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    const fixBtn = await within(screen.getByTestId("file-viewer-lsp-panel")).findByRole("button", { name: "在聊天中修复" });
+    fireEvent.click(fixBtn);
+    expect(useAppStore.getState().draft).toContain("pyright not installed");
+  } finally {
+    lspFetchSpy.mockRestore();
+  }
+});

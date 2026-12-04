@@ -37,6 +37,16 @@ export type ImagePreviewSourceKind =
   | "local"
   | "skill";
 
+export interface ImageAnimationMetadata {
+  gifUrl?: string;
+  spritesheetUrl?: string;
+  frames?: string[];
+  frameCount?: number;
+  columns?: number;
+  rows?: number;
+  fps?: number;
+}
+
 export interface ImagePreviewItem {
   id: string;
   src: string;
@@ -44,6 +54,7 @@ export interface ImagePreviewItem {
   title?: string;
   mediaType?: string;
   sourceImage?: { transparentBackground?: boolean };
+  animation?: ImageAnimationMetadata;
   filePath?: string;
   workspaceRoot?: string;
   conversationId?: string;

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImageViewDialog, type ImageViewDialogProps } from "./ImageViewDialog";
 import { downloadImageView } from "./image-view-dialog-download";
@@ -2622,5 +2622,77 @@ describe("image preview batch 83 reliability fixes", () => {
       offsetWidthSpy.mockRestore();
       offsetHeightSpy.mockRestore();
     }
+  });
+
+  it("W11UI-04: upgrades ImagePreviewWorkspace with Focused/Canvas dual view, multi-select batch annotation, spatial layer commands, and Original/GIF/Spritesheet switcher", async () => {
+    const items = [
+      {
+        id: "gen-1",
+        src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        alt: "Hero sprite",
+        title: "hero.gif",
+        mediaType: "image/gif",
+        animation: {
+          gifUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+          spritesheetUrl: "data:image/png;base64,iVBORw0KGgo=",
+          frames: [
+            "data:image/png;base64,frame1",
+            "data:image/png;base64,frame2",
+            "data:image/png;base64,frame3",
+          ],
+          columns: 3,
+          rows: 1,
+          frameCount: 3,
+          fps: 6,
+        },
+      },
+      {
+        id: "gen-2",
+        src: "data:image/png;base64,iVBORw0KGgo=",
+        alt: "Background concept",
+        title: "bg.png",
+        mediaType: "image/png",
+      },
+    ];
+    useAppStore.setState({ draft: "" });
+    render(
+      <ImagePreviewWorkspace
+        item={items[0]}
+        items={items}
+        presentation="panel"
+      />,
+    );
+
+    // 1. Animation variant switcher (Original / GIF / Spritesheet) + frame stepper
+    const strip = screen.getByTestId("image-playground-strip");
+    expect(within(strip).getByRole("tab", { name: /Original|原图/ })).toBeTruthy();
+    expect(within(strip).getByRole("tab", { name: "GIF" })).toBeTruthy();
+    fireEvent.click(within(strip).getByRole("tab", { name: /Spritesheet|精灵图/ }));
+    const spritePreview = await screen.findByTestId("image-spritesheet-preview");
+    expect(within(spritePreview).getByText(/Frame 1 \/ 3/)).toBeTruthy();
+    fireEvent.click(within(spritePreview).getByRole("button", { name: /Next frame|下一帧/ }));
+    expect(within(spritePreview).getByText(/Frame 2 \/ 3/)).toBeTruthy();
+
+    // 2. Spatial layer commands (Move / Scale / Rotate / Delete) with normalized x/y axis ranges
+    fireEvent.click(within(strip).getByRole("button", { name: /Spatial layers|空间图层/ }));
+    const layerPanel = await screen.findByTestId("image-spatial-layer-panel");
+    fireEvent.click(within(layerPanel).getByRole("radio", { name: /Rotate|旋转/ }));
+    fireEvent.change(within(layerPanel).getByRole("textbox", { name: /Layer instruction note|图层操作备注/ }), { target: { value: "Tilt logo" } });
+    fireEvent.click(within(layerPanel).getByRole("button", { name: /Add|添加指令/ }));
+    fireEvent.click(within(layerPanel).getByRole("button", { name: /Apply layer commands to composer|将图层指令填入对话框/ }));
+    expect(useAppStore.getState().draft).toContain("Rotate layer [x: 20.0%–65.0%, y: 20.0%–65.0%]");
+    expect(useAppStore.getState().draft).toContain("Tilt logo");
+
+    // 3. Canvas view + multi-select batch annotation assembled into structured Composer prompt
+    useAppStore.setState({ draft: "" });
+    fireEvent.click(within(strip).getByRole("tab", { name: /Canvas|画布视图/ }));
+    const canvas = await screen.findByTestId("image-playground-canvas");
+    fireEvent.click(within(strip).getByRole("button", { name: /Multi-select annotate|多选批注/ }));
+    fireEvent.click(within(canvas).getByRole("checkbox", { name: /Select bg\.png|选择图像 bg\.png/ }));
+    fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for hero\.gif|hero\.gif 的批量批注/ }), { target: { value: "Make glow brighter" } });
+    fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for bg\.png|bg\.png 的批量批注/ }), { target: { value: "Warm sunset palette" } });
+    fireEvent.click(within(canvas).getByRole("button", { name: /Send batch prompt to composer|合并批注回填对话框/ }));
+    expect(useAppStore.getState().draft).toContain("Make glow brighter");
+    expect(useAppStore.getState().draft).toContain("Warm sunset palette");
   });
 });

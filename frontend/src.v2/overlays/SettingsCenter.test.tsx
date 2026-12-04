@@ -3204,7 +3204,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       "import", "archived", "storage",
     ]);
     expect(Array.from(groupNodes[3].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees",
+      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees", "gateways",
     ]);
 
     // GeneralTab no longer embeds Notification switches/selects
@@ -4306,5 +4306,91 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     const { SettingsSourceIcon } = await import("./SettingsSourceIcon");
     const featuresIcon = render(<SettingsSourceIcon icon="features" />);
     expect(featuresIcon.container.querySelector('svg[data-source-icon="flask-light-16"]')).toBeTruthy();
+  });
+
+  it("W11SET-01: renders /settings/gateways page with GCP Vertex wizard, Bedrock Runtime/Mantle split, 5-state test badge, active delete replacement modal, and busy/managed guards", async () => {
+    const { GatewaysSettingsTab, buildVertexBaseUrl } = await import("./GatewaysSettingsTab");
+    expect(buildVertexBaseUrl("my-proj-1", "us-central1")).toBe(
+      "https://aiplatform.googleapis.com/v1/projects/my-proj-1/locations/us-central1/publishers/openai/v1",
+    );
+    expect(() => buildVertexBaseUrl("bad project!", "global")).toThrow();
+
+    const apiMod = await import("../protocol/api");
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/settings/config-layers")) {
+        return new Response(JSON.stringify({ layers: [], managed: false }), { status: 200 });
+      }
+      if (url.includes("/api/llm/bedrock/discover")) {
+        return new Response(JSON.stringify({ profiles: ["dev-aws", "prod-aws"], default_region: "us-west-2", has_env_credentials: true }), { status: 200 });
+      }
+      if (url.includes("/api/llm/models/refresh")) {
+        return new Response(JSON.stringify({ models: ["gpt-6.1-sol", "gpt-6-luna"] }), { status: 200 });
+      }
+      if (url.includes("/api/llm/settings") && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({
+          provider: "custom",
+          active_provider_id: body.profile_id || "gcp-vertex",
+          provider_profiles: {
+            "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+            "gcp-vertex": { profile_id: "gcp-vertex", provider: "custom", display_name: body.custom?.display_name || "Vertex AI", base_url: body.custom?.base_url || "https://aiplatform.googleapis.com/v1/projects/p1/locations/global/publishers/openai/v1", model: "gpt-6.1-sol" },
+          },
+        }), { status: 200 });
+      }
+      if (url.includes("/api/llm/provider-history") && init?.method === "DELETE") {
+        return new Response(JSON.stringify({
+          provider: "custom",
+          active_provider_id: "bedrock-rt",
+          provider_profiles: {
+            "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+          },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        provider: "custom",
+        active_provider_id: "bedrock-rt",
+        provider_profiles: {
+          "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+          "bedrock-mantle": { profile_id: "bedrock-mantle", provider: "custom", display_name: "Bedrock Mantle", base_url: "https://bedrock-mantle.us-east-1.api.aws", aws: { endpoint: "mantle", region: "us-east-1" }, model: "claude-sonnet" },
+        },
+      }), { status: 200 });
+    });
+
+    try {
+      useAppStore.setState({ isStreaming: false, conversationStreaming: {}, settingsOpen: true, settingsTab: "general" });
+      render(<GatewaysSettingsTab active />);
+      expect(await screen.findByText("Bedrock RT")).toBeTruthy();
+      expect(screen.getByText("Amazon Bedrock Runtime")).toBeTruthy();
+      expect(screen.getByText("Amazon Bedrock Mantle")).toBeTruthy();
+
+      // Inline test connection updates badge from Untested -> Connected
+      const testButtons = screen.getAllByRole("button", { name: "测试连接" });
+      fireEvent.click(testButtons[0]);
+      await waitFor(() => expect(screen.getByText("已连接")).toBeTruthy());
+
+      // Open Google Cloud Vertex AI wizard and save
+      fireEvent.click(screen.getByRole("button", { name: /Google Cloud Vertex AI/ }));
+      const gcpDialog = screen.getByRole("dialog", { name: "Google Cloud Vertex AI" });
+      fireEvent.change(within(gcpDialog).getByRole("textbox", { name: "Google Cloud Project ID" }), { target: { value: "demo-gcp-42" } });
+      fireEvent.click(within(gcpDialog).getByRole("button", { name: "保存配置" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Google Cloud Vertex AI" })).toBeNull());
+      expect(screen.getByTestId("gateways-restart-banner")).toBeTruthy();
+
+      // Deleting currently active provider opens mandatory replacement dialog
+      fireEvent.click(screen.getByRole("button", { name: "删除 Google Cloud Vertex AI" }));
+      const replaceDialog = screen.getByRole("dialog", { name: "删除当前激活提供商" });
+      expect(within(replaceDialog).getByRole("combobox", { name: "替代提供商" })).toBeTruthy();
+      fireEvent.click(within(replaceDialog).getByRole("button", { name: "切换并删除" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "删除当前激活提供商" })).toBeNull());
+
+      // Running chat activates busy switch guard
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(screen.getByTestId("gateways-busy-guard")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Amazon Bedrock Runtime/ })).toHaveProperty("disabled", true);
+    } finally {
+      fetchSpy.mockRestore();
+      useAppStore.setState({ isStreaming: false, conversationStreaming: {} });
+    }
   });
 });

@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -797,5 +797,58 @@ describe("CommandPalette pending user action guard", () => {
       style.remove();
       root.remove();
     }
+  });
+
+  it("W8FE1-04: cycles 7 unified scopes with Tab/Shift+Tab/F6, filters skills & browser tabs, and renders standalone Spotlight with Alt+K shortcut", async () => {
+    const { SpotlightPage } = await import("./SpotlightPage");
+    const { SHORTCUT_DEFINITIONS } = await import("../lib/keyboard-shortcuts");
+    const { writeBrowserWorkbench } = await import("../stores/browser-workbench");
+
+    expect(SHORTCUT_DEFINITIONS.find((d) => d.id === "spotlightSearch")?.defaultBinding).toBe("Alt+K");
+
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      conversationId: "conv-spot",
+      workingDirectory: "/repo",
+      availableSkills: [{ name: "review-pr", description: "Review pull requests", path: "/repo/skills/review-pr/SKILL.md" } as never],
+      draft: "",
+    });
+    writeBrowserWorkbench("conv-spot", {
+      tabs: [{ id: "bt-1", title: "Local Docs", url: "https://docs.example.com", draftUrl: "https://docs.example.com" }],
+      activeId: "bt-1",
+    });
+
+    const view = render(<CommandPalette />);
+    const dialog = screen.getByRole("dialog", { name: "命令面板" });
+    const tabs = within(dialog).getAllByRole("tab");
+    expect(tabs).toHaveLength(7);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+
+    // Tab cycles All -> Chats -> Actions -> Files -> Text -> Browser tabs -> Skills
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(within(dialog).getByRole("tab", { name: "聊天" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(within(dialog).getByRole("tab", { name: "全部" }).getAttribute("aria-selected")).toBe("true");
+
+    // Switch to Text scope -> exposes file types glob mask and F6 focuses it
+    fireEvent.click(within(dialog).getByRole("tab", { name: "文本" }));
+    const maskInput = within(dialog).getByRole("textbox", { name: "文件类型掩码" });
+    fireEvent.keyDown(dialog, { key: "F6" });
+    expect(document.activeElement).toBe(maskInput);
+
+    // Switch to Browser tabs & Skills scopes
+    fireEvent.click(within(dialog).getByRole("tab", { name: "浏览器标签页" }));
+    expect(within(dialog).getByText("Local Docs")).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("tab", { name: "技能" }));
+    fireEvent.click(within(dialog).getByText("$review-pr"));
+    expect(useAppStore.getState().draft).toContain("$review-pr");
+
+    view.unmount();
+
+    // Standalone SpotlightPage renders as main surface with all 7 scopes
+    render(<SpotlightPage standalone />);
+    const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
+    expect(within(main).getAllByRole("tab")).toHaveLength(7);
   });
 });

@@ -20,7 +20,19 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { searchResultConversation } from "../protocol/conversation-search";
 import { revealConversationMessage } from "../chat/revealConversationMessage";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
-import { fileWorkspaceScope } from "../protocol/file-workspace";
+import { currentFileWorkspaceOwner, fileWorkspaceScope, searchFileWorkspace } from "../protocol/file-workspace";
+import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
+import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { fsSearchFiles, isDesktop, pickDirectory } from "../desktop/runtime";
+import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
+import { openWebInBrowser } from "../chat/openWebInBrowser";
+import {
+  readFileMaskHistory,
+  rememberFileMask,
+  UNIFIED_SEARCH_SCOPES,
+  useSpotlightStore,
+  type UnifiedSearchScope,
+} from "./spotlight-store";
 import type { WorkspaceFileSearchTarget } from "../stores/types";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { setCodeMainChatVisible } from "../shell/code-main-chat";
@@ -182,6 +194,101 @@ const CommandPaletteActions = ({
   const globalSearchEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
   const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
   const [query, setQuery] = useState("");
+  const [paletteScope, setPaletteScope] = useState<UnifiedSearchScope>("all");
+  const [fileMask, setFileMask] = useState("");
+  const [maskHistory, setMaskHistory] = useState<string[]>(() => readFileMaskHistory());
+  const [searchFolder, setSearchFolder] = useState(workingDirectory);
+  const [scopeFileHits, setScopeFileHits] = useState<Array<{ path: string; name: string }>>([]);
+  const [scopeTextHits, setScopeTextHits] = useState<WorkspaceSearchFile[]>([]);
+  const [scopeSearchLoading, setScopeSearchLoading] = useState(false);
+  const [scopeSearchError, setScopeSearchError] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const scopeTabsRef = useRef<HTMLDivElement | null>(null);
+  const maskInputRef = useRef<HTMLInputElement | null>(null);
+  const availableSkills = useAppStore((s) => s.availableSkills);
+  const isConnected = useAppStore((s) => s.isConnected);
+  const effectiveSearchRoot = searchFolder.trim() || workingDirectory.trim();
+  useEffect(() => {
+    setSearchFolder((current) => current || workingDirectory);
+  }, [workingDirectory]);
+  useEffect(() => {
+    if (!commandPaletteOpen) {
+      setPaletteScope("all");
+      setScopeSearchError("");
+    }
+  }, [commandPaletteOpen]);
+  useEffect(() => {
+    if (!commandPaletteOpen || paletteScope !== "files" || !effectiveSearchRoot) {
+      setScopeFileHits([]);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setScopeSearchLoading(true);
+    setScopeSearchError("");
+    const timer = window.setTimeout(() => {
+      const load = async () => {
+        try {
+          if (isConnected) {
+            const owner = currentFileWorkspaceOwner(useAppStore.getState());
+            const response = await searchFileWorkspace({ ...owner, browserRoot: effectiveSearchRoot }, query.trim(), controller.signal);
+            return (response.results ?? []).filter((e) => !e.is_dir).slice(0, 30).map((e) => ({
+              path: e.path,
+              name: e.name || e.path.split(/[/\\]/).pop() || e.path,
+            }));
+          }
+          const local = await fsSearchFiles(effectiveSearchRoot, query.trim(), 30);
+          return local.map((e) => ({ path: e.path, name: e.name }));
+        } catch {
+          return [];
+        }
+      };
+      void load().then((hits) => {
+        if (!cancelled) {
+          setScopeFileHits(hits);
+          setScopeSearchLoading(false);
+        }
+      });
+    }, 100);
+    return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
+  }, [commandPaletteOpen, paletteScope, effectiveSearchRoot, query, isConnected]);
+  useEffect(() => {
+    if (!commandPaletteOpen || paletteScope !== "text" || !query.trim() || !effectiveSearchRoot) {
+      setScopeTextHits([]);
+      setScopeSearchError("");
+      if (paletteScope === "text") setScopeSearchLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setScopeSearchLoading(true);
+    setScopeSearchError("");
+    if (fileMask.trim()) setMaskHistory(rememberFileMask(fileMask));
+    const timer = window.setTimeout(() => {
+      const owner = currentFileWorkspaceOwner(useAppStore.getState());
+      void searchWorkspaceText(
+        effectiveSearchRoot,
+        { query: query.trim(), regex: false, caseSensitive: false, wholeWord: false, include: fileMask, exclude: "" },
+        [],
+        controller.signal,
+        owner.conversationId ? owner : undefined,
+      )
+        .then((result) => {
+          if (!cancelled) {
+            setScopeTextHits(result.files ?? []);
+            setScopeSearchLoading(false);
+          }
+        })
+        .catch((reason) => {
+          if (!cancelled && !controller.signal.aborted) {
+            setScopeTextHits([]);
+            setScopeSearchError(reason instanceof Error ? reason.message : String(reason));
+            setScopeSearchLoading(false);
+          }
+        });
+    }, 150);
+    return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
+  }, [commandPaletteOpen, paletteScope, effectiveSearchRoot, query, fileMask]);
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
@@ -719,6 +826,26 @@ const CommandPaletteActions = ({
       group: "导航",
       run: () => runRuntimeSlashCommand("/skills"),
     },
+    {
+      id: "spotlight.open",
+      label: locale === "en-US" ? "Open Spotlight search" : "打开全局 Spotlight 搜索",
+      hint: formatShortcut(shortcuts.spotlightSearch),
+      keywords: "spotlight search files text chats browser tabs skills",
+      group: "导航",
+      run: () => {
+        useSpotlightStore.getState().openSpotlight();
+      },
+    },
+    {
+      id: "settings.gateways",
+      label: locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关设置",
+      keywords: "gateways bedrock mantle runtime gcp vertex ai custom provider",
+      group: "导航",
+      run: () => {
+        openSettings("general");
+        window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "general", subpath: "gateways" } }));
+      },
+    },
     ...runtimeSlashActions,
   ];
   const groupOrder: PaletteAction["group"][] = ["最近会话", "导航", "工作区", "命令"];
@@ -728,12 +855,88 @@ const CommandPaletteActions = ({
     )
     : [];
 
+  const scopedExtraActions: PaletteAction[] = (() => {
+    if (!commandPaletteOpen || paletteScope === "all" || paletteScope === "chats" || paletteScope === "actions") return [];
+    if (paletteScope === "files") {
+      return scopeFileHits.map((hit) => ({
+        id: `scope-file:${hit.path}`,
+        label: hit.name,
+        preview: hit.path,
+        group: "工作区" as const,
+        run: () => openWorkspaceSourceFile(hit.path, effectiveSearchRoot),
+      }));
+    }
+    if (paletteScope === "text") {
+      const results: PaletteAction[] = [];
+      for (const file of scopeTextHits) {
+        for (const match of file.matches.slice(0, 5)) {
+          results.push({
+            id: `scope-text:${file.path}:${match.line}:${match.column}`,
+            label: `${file.path}:${match.line}`,
+            preview: match.snippet.trim(),
+            hint: `L${match.line}`,
+            group: "工作区" as const,
+            run: () => openWorkspaceSourceFile(file.path, effectiveSearchRoot, match.line),
+          });
+        }
+        if (results.length >= 40) break;
+      }
+      return results;
+    }
+    if (paletteScope === "browser") {
+      const state = useAppStore.getState();
+      const owner = browserOwnerId(state);
+      const tabs = owner ? (readBrowserWorkbench(owner)?.tabs ?? []) : [];
+      return tabs
+        .filter((tab) => !trimmedQuery || `${tab.title} ${tab.url}`.toLowerCase().includes(trimmedQuery))
+        .map((tab) => ({
+          id: `scope-browser:${tab.id}`,
+          label: tab.title || tab.url || (locale === "en-US" ? "Untitled tab" : "未命名标签页"),
+          preview: tab.url || tab.draftUrl,
+          hint: locale === "en-US" ? "Browser" : "浏览器",
+          group: "导航" as const,
+          run: () => {
+            if (owner) {
+              const saved = readBrowserWorkbench(owner);
+              if (saved) writeBrowserWorkbench(owner, { ...saved, activeId: tab.id });
+              void desktop()?.embeddedBrowser?.activate({ id: tab.id, conversationId: owner });
+            }
+            if (tab.url && /^https?:\/\//i.test(tab.url)) openWebInBrowser(tab.url, { targetId: tab.id });
+            else {
+              state.setRightStackTab("browser");
+              if (!state.rightPanelOpen) state.toggleRightPanel();
+            }
+          },
+        }));
+    }
+    return availableSkills
+      .filter((skill) => !trimmedQuery || `${skill.name} ${skill.description ?? ""}`.toLowerCase().includes(trimmedQuery))
+      .map((skill) => ({
+        id: `scope-skill:${skill.name}`,
+        label: `$${skill.name}`,
+        preview: skill.description || skill.path || "",
+        hint: locale === "en-US" ? "Skill" : "技能",
+        group: "命令" as const,
+        run: () => {
+          const state = useAppStore.getState();
+          const prefix = state.draft.trim() ? `${state.draft.trimEnd()} ` : "";
+          state.setDraft(`${prefix}$${skill.name} `);
+        },
+      }));
+  })();
+
   const filtered = !commandPaletteOpen
     ? []
-    : trimmedQuery
-      ? actions.filter((a) => a.group === "最近会话" && globalSearchEnabled
-        || `${a.label} ${a.hint ?? ""} ${a.keywords ?? ""}`.toLowerCase().includes(trimmedQuery))
-      : actions;
+    : paletteScope === "files" || paletteScope === "text" || paletteScope === "browser" || paletteScope === "skills"
+      ? scopedExtraActions
+      : paletteScope === "chats"
+        ? actions.filter((a) => a.group === "最近会话" && (!trimmedQuery || globalSearchEnabled || `${a.label} ${a.preview ?? ""}`.toLowerCase().includes(trimmedQuery)))
+        : paletteScope === "actions"
+          ? actions.filter((a) => a.group !== "最近会话" && (!trimmedQuery || `${a.label} ${a.hint ?? ""} ${a.keywords ?? ""}`.toLowerCase().includes(trimmedQuery)))
+          : trimmedQuery
+            ? actions.filter((a) => a.group === "最近会话" && globalSearchEnabled
+              || `${a.label} ${a.hint ?? ""} ${a.keywords ?? ""}`.toLowerCase().includes(trimmedQuery))
+            : actions;
   const clampedActiveIdx = filtered.length > 0 ? Math.min(activeIdx, filtered.length - 1) : 0;
   const activeOptionId = filtered[clampedActiveIdx] ? `command-palette-option-${filtered[clampedActiveIdx].id}` : undefined;
 
@@ -758,9 +961,34 @@ const CommandPaletteActions = ({
     }
   };
 
-  const MODAL_GLOBAL_ACTIONS = ["commandPalette", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings"] as const;
+  const MODAL_GLOBAL_ACTIONS = ["commandPalette", "spotlightSearch", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings"] as const;
+  const cyclePaletteScope = (direction: 1 | -1) => {
+    setPaletteScope((current) => {
+      const idx = UNIFIED_SEARCH_SCOPES.indexOf(current);
+      return UNIFIED_SEARCH_SCOPES[(idx + direction + UNIFIED_SEARCH_SCOPES.length) % UNIFIED_SEARCH_SCOPES.length];
+    });
+    setActiveIdx(0);
+  };
   const handleSurfaceKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
+    if (e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      cyclePaletteScope(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.key === "F6") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (paletteScope === "text" && document.activeElement !== maskInputRef.current && maskInputRef.current) {
+        maskInputRef.current.focus();
+      } else if (document.activeElement === inputRef.current) {
+        scopeTabsRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
+      return;
+    }
     if (MODAL_GLOBAL_ACTIONS.some((action) => matchesShortcut(e.nativeEvent, shortcuts[action]))) return;
     const numbered = numberedShortcut(e.nativeEvent, primaryNumberShortcutTarget);
     if (numbered) {
@@ -787,9 +1015,23 @@ const CommandPaletteActions = ({
     return moved;
   };
 
+  const scopeLabel = (tab: UnifiedSearchScope): string => {
+    const labels: Record<UnifiedSearchScope, [string, string]> = {
+      all: ["全部", "All"],
+      chats: ["聊天", "Chats"],
+      actions: ["命令", "Actions"],
+      files: ["文件", "Files"],
+      text: ["文本", "Text"],
+      browser: ["浏览器标签页", "Browser tabs"],
+      skills: ["技能", "Skills"],
+    };
+    return locale === "en-US" ? labels[tab][1] : labels[tab][0];
+  };
+
   return (
     <CommandMenuSurface label={tr("命令面板")} close={closePaletteIfIdle} onKeyDown={handleSurfaceKeyDown} onAfterClose={completePaneFocus}>
         <input
+          ref={inputRef}
           className="command-palette-input"
           role="combobox"
           aria-expanded="true"
@@ -822,6 +1064,69 @@ const CommandPaletteActions = ({
           }}
           placeholder={tr("搜索命令或会话…")}
         />
+        <div
+          ref={scopeTabsRef}
+          className="command-palette-scopes"
+          role="tablist"
+          aria-label={locale === "en-US" ? "Command menu scopes" : "命令菜单搜索作用域"}
+        >
+          {UNIFIED_SEARCH_SCOPES.map((tab) => {
+            const active = paletteScope === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className="command-palette-scope-tab"
+                data-active={active ? "true" : undefined}
+                onClick={() => {
+                  setPaletteScope(tab);
+                  setActiveIdx(0);
+                  inputRef.current?.focus();
+                }}
+              >
+                {scopeLabel(tab)}
+              </button>
+            );
+          })}
+        </div>
+        {(paletteScope === "files" || paletteScope === "text") && (
+          <div className="command-palette-scope-options">
+            {paletteScope === "text" && (
+              <input
+                ref={maskInputRef}
+                type="text"
+                className="command-palette-mask-input"
+                aria-label={locale === "en-US" ? "File types mask" : "文件类型掩码"}
+                placeholder={locale === "en-US" ? "File types: *.ts, *.tsx" : "文件掩码：*.ts, *.tsx"}
+                value={fileMask}
+                onChange={(event) => setFileMask(event.target.value)}
+              />
+            )}
+            {paletteScope === "text" && maskHistory.slice(0, 4).map((mask) => (
+              <button
+                key={mask}
+                type="button"
+                className="command-palette-mask-chip"
+                onClick={() => setFileMask(mask)}
+              >
+                {mask}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="command-palette-folder-chip"
+              onClick={() => {
+                if (isDesktop()) {
+                  void pickDirectory().then((picked) => { if (picked) setSearchFolder(picked); });
+                }
+              }}
+            >
+              {effectiveSearchRoot ? effectiveSearchRoot.split(/[/\\]/).filter(Boolean).pop() || effectiveSearchRoot : (locale === "en-US" ? "Choose folder" : "选择目录")}
+            </button>
+          </div>
+        )}
         <div
           ref={listRef}
           id="command-palette-listbox"
@@ -896,13 +1201,15 @@ const CommandPaletteActions = ({
               </Fragment>
             ))
           )}
-          {bodySearch.loading && <div role="status" className="command-palette-state">{tr("正在搜索…")}</div>}
-          {bodySearch.error && <div role="alert" style={{ padding: "8px 16px", color: "var(--text-secondary)" }}>{bodySearch.error}</div>}
+          {(bodySearch.loading || scopeSearchLoading) && <div role="status" className="command-palette-state">{tr("正在搜索…")}</div>}
+          {(bodySearch.error || scopeSearchError) && <div role="alert" style={{ padding: "8px 16px", color: "var(--text-secondary)" }}>{scopeSearchError || bodySearch.error}</div>}
         </div>
         <div
           aria-hidden="true"
           className="command-palette-footer"
         >
+          <span><kbd className="mc-kbd">Tab</kbd> {locale === "en-US" ? "Switch scope" : "切换作用域"}</span>
+          <span><kbd className="mc-kbd">F6</kbd> {locale === "en-US" ? "Options" : "搜索选项"}</span>
           <span><kbd className="mc-kbd">↑↓</kbd> {tr("导航")}</span>
           <span><kbd className="mc-kbd">↵</kbd> {tr("选择")}</span>
           <span><kbd className="mc-kbd">Esc</kbd> {tr("关闭")}</span>
