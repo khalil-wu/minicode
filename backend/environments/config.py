@@ -14,6 +14,16 @@ from urllib.parse import urlsplit
 from .errors import ExecutorProtocolError
 
 
+RESERVED_WEBSOCKET_HEADERS: frozenset[str] = frozenset({
+    "connection",
+    "content-length",
+    "host",
+    "transfer-encoding",
+    "upgrade",
+})
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
 @dataclass(frozen=True)
 class EnvironmentSpec:
     id: str
@@ -26,6 +36,7 @@ class EnvironmentSpec:
     connect_timeout_sec: float = 10
     initialize_timeout_sec: float = 10
     required_skills: tuple[str, ...] = ()
+    http_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -42,24 +53,70 @@ def validate_environment_id(environment_id: str) -> None:
         raise ExecutorProtocolError("environment id must contain 1–64 ASCII letters, numbers, '-' or '_'")
 
 
-def validate_websocket_url(url: str, token: str | None) -> str:
+def validate_websocket_headers(
+    url: str,
+    http_headers: Mapping[str, str] | None = None,
+    auth_bearer_token: str | None = None,
+) -> dict[str, str]:
+    """Validate trusted WebSocket upgrade headers (`codex-rs/exec-server/src/environment/connect_options.rs`)."""
+    merged: dict[str, str] = {}
+    seen_lower: dict[str, str] = {}
+    items: list[tuple[str, str]] = []
+    if http_headers is not None:
+        if not isinstance(http_headers, Mapping):
+            raise ExecutorProtocolError("environment http_headers must be a string table")
+        for raw_name, raw_value in http_headers.items():
+            if not isinstance(raw_name, str) or not isinstance(raw_value, str):
+                raise ExecutorProtocolError("environment http_headers keys and values must be strings")
+            items.append((raw_name, raw_value))
+    if auth_bearer_token is not None:
+        if any(character in auth_bearer_token for character in "\r\n"):
+            raise ExecutorProtocolError("invalid exec-server Authorization header")
+        items.append(("Authorization", f"Bearer {auth_bearer_token}"))
+
+    if items:
+        parsed = urlsplit(url.strip())
+        if parsed.scheme != "wss":
+            host = parsed.hostname or ""
+            loopback = host.lower() == "localhost"
+            if not loopback:
+                try:
+                    loopback = ipaddress.ip_address(host).is_loopback
+                except ValueError:
+                    loopback = False
+            if not loopback:
+                raise ExecutorProtocolError(
+                    "exec-server WebSocket headers require wss:// or a loopback destination"
+                )
+
+    for raw_name, raw_value in items:
+        if not _HEADER_NAME_RE.fullmatch(raw_name):
+            raise ExecutorProtocolError(f"invalid exec-server WebSocket header name `{raw_name}`")
+        lower_name = raw_name.lower()
+        if lower_name in RESERVED_WEBSOCKET_HEADERS or lower_name.startswith("sec-websocket-"):
+            raise ExecutorProtocolError(
+                f"exec-server WebSocket header `{lower_name}` is controlled by the connection"
+            )
+        if any(ord(ch) < 0x20 and ch != "\t" or ord(ch) == 0x7F for ch in raw_value):
+            raise ExecutorProtocolError(f"invalid value for exec-server WebSocket header `{lower_name}`")
+        if lower_name in seen_lower:
+            raise ExecutorProtocolError(f"duplicate exec-server WebSocket header `{lower_name}`")
+        seen_lower[lower_name] = raw_name
+        merged[raw_name] = raw_value
+    return merged
+
+
+def validate_websocket_url(
+    url: str,
+    token: str | None,
+    *,
+    http_headers: Mapping[str, str] | None = None,
+) -> str:
     url = url.strip()
     parsed = urlsplit(url)
     if parsed.scheme not in {"ws", "wss"} or not parsed.hostname or parsed.fragment:
         raise ExecutorProtocolError("environment url must be a valid ws:// or wss:// URL")
-    # Source only transmits trusted headers over TLS or an actual loopback URL.
-    if token is not None and parsed.scheme != "wss":
-        host = parsed.hostname
-        loopback = host.lower() == "localhost"
-        if not loopback:
-            try:
-                loopback = ipaddress.ip_address(host).is_loopback
-            except ValueError:
-                loopback = False
-        if not loopback:
-            raise ExecutorProtocolError("exec-server WebSocket headers require wss:// or a loopback destination")
-    if token is not None and any(character in token for character in "\r\n"):
-        raise ExecutorProtocolError("invalid exec-server Authorization header")
+    validate_websocket_headers(url, http_headers, token)
     return url
 
 
@@ -76,8 +133,10 @@ def _duration(value: object) -> float:
 
 
 def parse_environment_spec(data: Mapping[str, object], config_dir: Path) -> EnvironmentSpec:
-    _unknown_fields(data, {"id", "url", "auth_bearer_token", "program", "args", "env", "cwd",
+    _unknown_fields(data, {"id", "url", "auth_bearer_token", "http_headers", "program", "args", "env", "cwd",
                            "skills", "connect_timeout_sec", "initialize_timeout_sec"}, "environment")
+    if "id" not in data:
+        raise ExecutorProtocolError("environment id is required")
     environment_id = data["id"]
     if not isinstance(environment_id, str):
         raise ExecutorProtocolError("environment id must be a string")
@@ -87,8 +146,10 @@ def parse_environment_spec(data: Mapping[str, object], config_dir: Path) -> Envi
         raise ExecutorProtocolError(f"environment `{environment_id}` must set exactly one of url or program")
     if program is None and any(key in data for key in ("args", "env", "cwd")):
         raise ExecutorProtocolError(f"environment `{environment_id}` args, env, and cwd require program")
-    if url is None and any(key in data for key in ("auth_bearer_token", "connect_timeout_sec")):
-        raise ExecutorProtocolError(f"environment `{environment_id}` auth_bearer_token and connect_timeout_sec require url")
+    if url is None and any(key in data for key in ("auth_bearer_token", "http_headers", "connect_timeout_sec")):
+        raise ExecutorProtocolError(
+            f"environment `{environment_id}` auth_bearer_token, http_headers, and connect_timeout_sec require url"
+        )
     skills = data.get("skills", {})
     if not isinstance(skills, dict):
         raise ExecutorProtocolError("environment skills must be a table")
@@ -104,10 +165,18 @@ def parse_environment_spec(data: Mapping[str, object], config_dir: Path) -> Envi
     token = data.get("auth_bearer_token")
     if token is not None and not isinstance(token, str):
         raise ExecutorProtocolError("environment auth_bearer_token must be a string")
+    raw_http_headers = data.get("http_headers")
+    http_headers: dict[str, str] = {}
+    if raw_http_headers is not None:
+        if not isinstance(raw_http_headers, Mapping) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in raw_http_headers.items()
+        ):
+            raise ExecutorProtocolError("environment http_headers must be a string table")
+        http_headers = dict(raw_http_headers)
     if url is not None:
         if not isinstance(url, str):
             raise ExecutorProtocolError("environment url must be a string")
-        url = validate_websocket_url(url, token)
+        url = validate_websocket_url(url, token, http_headers=http_headers)
     if program is not None:
         if not isinstance(program, str) or not program.strip():
             raise ExecutorProtocolError("environment program cannot be empty")
@@ -121,7 +190,8 @@ def parse_environment_spec(data: Mapping[str, object], config_dir: Path) -> Envi
             cwd = config_dir / cwd
     return EnvironmentSpec(environment_id, url, token, program, tuple(args), dict(env), cwd,
                            _duration(data.get("connect_timeout_sec", 10)),
-                           _duration(data.get("initialize_timeout_sec", 10)), tuple(required))
+                           _duration(data.get("initialize_timeout_sec", 10)), tuple(required),
+                           http_headers=http_headers)
 
 
 def load_environment_snapshot(config_dir: Path, *, environ: Mapping[str, str] | None = None) -> EnvironmentSnapshot:
@@ -137,7 +207,10 @@ def load_environment_snapshot(config_dir: Path, *, environ: Mapping[str, str] | 
             spec = EnvironmentSpec("remote", url=value)
             return EnvironmentSnapshot((spec,), False, "remote")
         return EnvironmentSnapshot((), True, "local")
-    data = tomllib.loads(contents.decode("utf-8"))
+    try:
+        data = tomllib.loads(contents.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ExecutorProtocolError(f"invalid environments.toml: {error}") from error
     _unknown_fields(data, {"default", "include_local", "environments"}, "environments.toml")
     include_local = data.get("include_local", True)
     if not isinstance(include_local, bool):

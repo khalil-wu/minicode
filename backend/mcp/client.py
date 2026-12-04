@@ -2969,12 +2969,9 @@ class MCPClient:
             request_owner=request_owner,
         )
 
-    async def send_event_stream_request(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Issue an MCP `events/stream` request for real event stream subscriptions."""
-        await self._wait_for_http_recovery()
-        if not self._connected:
-            raise ConnectionError(f"MCP server '{self.server_name}' is not connected")
-        return await self._request("events/stream", dict(params))
+    async def send_event_stream_request(self, params: dict[str, Any]) -> Any:
+        """Issue an MCP `events/stream` request via `send_custom_request`."""
+        return await self.send_custom_request("events/stream", dict(params))
 
     async def subscribe_resource(self, uri: str) -> bool:
         await self._wait_for_http_recovery()

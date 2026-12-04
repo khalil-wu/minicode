@@ -26,7 +26,10 @@ from backend.agent.final_tool_request import (
     executable_tool_for_call as _tool_for_call,
 )
 from backend.tools.contracts import EvidenceRecord
-from backend.tools.base import execution_exception_result as _execution_exception_result
+from backend.tools.base import (
+    FatalToolError,
+    execution_exception_result as _execution_exception_result,
+)
 from backend.agent.message import AgentEvent
 from backend.agent.runtime_spans import runtime_span_from_tool_context
 from backend.agent.tool_execution_guardrails import (
@@ -1346,6 +1349,8 @@ async def _run_authorized_tool(
                 # observers. Propagate cancellation to the actual managed task
                 # and retain this wrapper until its concrete cleanup settles.
                 result = await managed.task
+            except FatalToolError:
+                raise
             except Exception as exc:
                 result = _execution_exception_result(
                     exc, label="Managed tool execution"

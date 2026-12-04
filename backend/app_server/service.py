@@ -9843,8 +9843,29 @@ class AppServerService(AppServerExtendedHandlersMixin):
         content = await to_thread_cancel_safe(skill_path.read_text, encoding="utf-8")
         return {"path": str(skill_path), "content": content, "contents": content}
 
-    async def handle_app_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def _resolve_apps_snapshot(
+        self,
+        params: Mapping[str, Any],
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], Any, Path]:
         cwd = Path(params.get("cwd") or self.default_workspace)
+        raw_tid = str(params.get("threadId") or "").strip()
+        if raw_tid:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, raw_tid)
+            if record is not None:
+                rec_cwd = str(getattr(record, "execution_cwd", "") or getattr(record, "workspace_root", "") or "").strip()
+                if rec_cwd:
+                    cwd = Path(rec_cwd)
+        if force_refresh and self.mcp_manager is not None:
+            refresh = getattr(self.mcp_manager, "refresh_server_tools", None) or getattr(self.mcp_manager, "refresh_tools", None)
+            if callable(refresh):
+                try:
+                    res = refresh("codex_apps") if "server" in str(inspect.signature(refresh)) else refresh()
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception:
+                    logger.debug("Best-effort codex_apps tool refresh skipped", exc_info=True)
         stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
         snap = await to_thread_cancel_safe(
             list_apps_runtime_snapshot,
@@ -9852,19 +9873,196 @@ class AppServerService(AppServerExtendedHandlersMixin):
             mcp_manager=self.mcp_manager,
             workspace_root=cwd,
         )
-        return {"data": snap["apps"], "nextCursor": None, **snap}
+        return snap, stack, cwd
 
-    async def handle_app_installed(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        data = await self.handle_app_list(params, session)
-        return {"apps": [app for app in data["apps"] if app.get("enabled")], "installedIds": data["installed_ids"]}
+    @staticmethod
+    def _serialize_app_info(item: Mapping[str, Any]) -> dict[str, Any]:
+        """Serialize one connector row into Codex v2 camelCase `AppInfo` (`v2/apps.rs:118-143`)."""
+        category = item.get("category")
+        branding = (
+            {
+                "category": str(category),
+                "developer": None,
+                "website": None,
+                "privacyPolicy": None,
+                "termsOfService": None,
+                "isDiscoverableApp": False,
+            }
+            if isinstance(category, str) and category.strip()
+            else None
+        )
+        plugin_names = [
+            str(n) for n in (item.get("plugin_names") or item.get("pluginDisplayNames") or []) if str(n).strip()
+        ]
+        is_enabled = bool(item.get("enabled", True))
+        is_accessible = bool(item.get("callable", False))
+        return {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("name") or item.get("runtime_name") or item.get("id") or ""),
+            "description": item.get("description") if isinstance(item.get("description"), str) else None,
+            "logoUrl": item.get("logoUrl") if isinstance(item.get("logoUrl"), str) else None,
+            "logoUrlDark": item.get("logoUrlDark") if isinstance(item.get("logoUrlDark"), str) else None,
+            "iconAssets": copy.deepcopy(dict(item["iconAssets"])) if isinstance(item.get("iconAssets"), Mapping) else None,
+            "iconDarkAssets": copy.deepcopy(dict(item["iconDarkAssets"])) if isinstance(item.get("iconDarkAssets"), Mapping) else None,
+            "distributionChannel": item.get("distributionChannel") if isinstance(item.get("distributionChannel"), str) else None,
+            "branding": branding,
+            "appMetadata": copy.deepcopy(dict(item["appMetadata"])) if isinstance(item.get("appMetadata"), Mapping) else None,
+            "labels": copy.deepcopy(dict(item["labels"])) if isinstance(item.get("labels"), Mapping) else None,
+            "installUrl": item.get("installUrl") if isinstance(item.get("installUrl"), str) else None,
+            "isAccessible": is_accessible,
+            "isEnabled": is_enabled,
+            "pluginDisplayNames": plugin_names,
+        }
 
-    async def handle_app_read(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        app_id = str(params.get("id") or params.get("appId") or "").strip()
-        data = await self.handle_app_list(params, session)
-        match = next((app for app in data["apps"] if app["id"] == app_id), None)
-        if match is None:
-            raise JsonRpcError(INVALID_PARAMS, f"App connector not found: {app_id}")
-        return {"app": match}
+    def _serialize_connector_metadata(
+        self,
+        item: Mapping[str, Any],
+        *,
+        include_tools: bool,
+        config_stack: Any,
+    ) -> dict[str, Any]:
+        """Serialize one connector row into Codex v2 `ConnectorMetadata` (`v2/apps.rs:207-218`)."""
+        cid = str(item.get("id") or "")
+        plugin_names = [
+            str(n) for n in (item.get("plugin_names") or item.get("pluginDisplayNames") or []) if str(n).strip()
+        ]
+        tool_summaries: list[dict[str, Any]] | None = None
+        if include_tools:
+            from backend.plugins.app_connectors import (
+                AppToolPolicyEvaluator,
+                CODEX_APPS_MCP_SERVER_NAME,
+                connector_tool_is_synthetic,
+            )
+
+            evaluator = AppToolPolicyEvaluator(config_stack)
+            all_tools: list[Any] = []
+            if self.mcp_manager is not None and callable(getattr(self.mcp_manager, "get_all_tools", None)):
+                all_tools = list((self.mcp_manager.get_all_tools() or {}).get(CODEX_APPS_MCP_SERVER_NAME) or ())
+            summaries: list[dict[str, Any]] = []
+            for tool in all_tools:
+                meta = tool.get("meta") if isinstance(tool, Mapping) else getattr(tool, "meta", None)
+                if not isinstance(meta, Mapping) or connector_tool_is_synthetic(meta):
+                    continue
+                if str(meta.get("connector_id") or "").strip() != cid:
+                    continue
+                t_name = str(tool.get("name") if isinstance(tool, Mapping) else getattr(tool, "name", "") or "")
+                ann = (tool.get("annotations") if isinstance(tool, Mapping) else getattr(tool, "annotations", None)) or {}
+                t_title = ann.get("title") if isinstance(ann, Mapping) and isinstance(ann.get("title"), str) else None
+                t_desc = str(tool.get("description") if isinstance(tool, Mapping) else getattr(tool, "description", "") or "")
+                d_hint = ann.get("destructiveHint") if isinstance(ann, Mapping) and isinstance(ann.get("destructiveHint"), bool) else None
+                o_hint = ann.get("openWorldHint") if isinstance(ann, Mapping) and isinstance(ann.get("openWorldHint"), bool) else None
+                r_hint = ann.get("readOnlyHint") if isinstance(ann, Mapping) and isinstance(ann.get("readOnlyHint"), bool) else False
+                pol = evaluator.policy(
+                    connector_id=cid,
+                    tool_name=t_name,
+                    destructive_hint=d_hint,
+                    open_world_hint=o_hint,
+                    tool_title=t_title,
+                )
+                summaries.append({
+                    "name": t_name,
+                    "title": t_title,
+                    "description": t_desc,
+                    "isEnabled": bool(pol.enabled),
+                    "disabledReason": None if pol.enabled else "disabled_by_policy",
+                    "isReadOnly": bool(r_hint),
+                })
+            tool_summaries = summaries
+        return {
+            "id": cid,
+            "name": str(item.get("name") or item.get("runtime_name") or cid),
+            "description": item.get("description") if isinstance(item.get("description"), str) else None,
+            "iconUrl": item.get("iconUrl") if isinstance(item.get("iconUrl"), str) else None,
+            "iconUrlDark": item.get("iconUrlDark") if isinstance(item.get("iconUrlDark"), str) else None,
+            "distributionChannel": item.get("distributionChannel") if isinstance(item.get("distributionChannel"), str) else None,
+            "installUrl": item.get("installUrl") if isinstance(item.get("installUrl"), str) else None,
+            "pluginDisplayNames": plugin_names,
+            "toolSummaries": tool_summaries,
+        }
+
+    async def handle_app_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """List available apps/connectors with pagination (`v2/apps.rs::AppsListResponse`)."""
+        from .extended_handlers import _paginate_slice, _parse_offset_cursor
+
+        raw_force = params.get("forceRefetch", False)
+        if not isinstance(raw_force, bool):
+            raise JsonRpcError(INVALID_PARAMS, "forceRefetch must be a boolean")
+        start = _parse_offset_cursor(params.get("cursor"))
+        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
+        snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
+        serialized = [self._serialize_app_info(item) for item in snap.get("apps", ())]
+        page, next_cursor = _paginate_slice(serialized, start=start, limit=limit)
+        return {
+            "data": page,
+            "nextCursor": next_cursor,
+        }
+
+    async def handle_app_installed(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Return installed connector runtime snapshot including disabled apps (`v2/apps.rs::AppsInstalledResponse`)."""
+        raw_force = params.get("forceRefresh", False)
+        if not isinstance(raw_force, bool):
+            raise JsonRpcError(INVALID_PARAMS, "forceRefresh must be a boolean")
+        snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
+        installed_apps = [
+            {
+                "id": str(item.get("id") or ""),
+                "runtimeName": (
+                    str(item["runtime_name"])
+                    if isinstance(item.get("runtime_name"), str) and item["runtime_name"].strip()
+                    else (
+                        str(item["name"])
+                        if isinstance(item.get("name"), str) and item["name"].strip()
+                        else None
+                    )
+                ),
+                "enabled": bool(item.get("enabled", True)),
+                "callable": bool(item.get("callable", False)),
+            }
+            for item in snap.get("apps", ())
+        ]
+        return {"apps": installed_apps}
+
+    async def handle_app_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Read batch connector metadata by `appIds[]` (`v2/apps.rs::AppsReadResponse`)."""
+        raw_include_tools = params.get("includeTools", False)
+        if not isinstance(raw_include_tools, bool):
+            raise JsonRpcError(INVALID_PARAMS, "includeTools must be a boolean")
+
+        has_batch = "appIds" in params and params["appIds"] is not None
+        if has_batch:
+            raw_ids = params["appIds"]
+            if not isinstance(raw_ids, list) or any(not isinstance(item, str) or not item.strip() for item in raw_ids):
+                raise JsonRpcError(INVALID_PARAMS, "appIds must be an array of non-empty strings")
+            if len(raw_ids) > 100:
+                raise JsonRpcError(INVALID_PARAMS, "appIds accepts at most 100 app ids")
+            requested_ids = list(dict.fromkeys(item.strip() for item in raw_ids))
+        else:
+            single_id = str(params.get("id") or params.get("appId") or "").strip()
+            if not single_id:
+                raise JsonRpcError(INVALID_PARAMS, "appIds is required")
+            requested_ids = [single_id]
+
+        snap, stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=False)
+        by_id = {str(item.get("id") or ""): item for item in snap.get("apps", ())}
+        found: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for aid in requested_ids:
+            row = by_id.get(aid)
+            if row is None:
+                missing.append(aid)
+            else:
+                found.append(
+                    self._serialize_connector_metadata(
+                        row,
+                        include_tools=raw_include_tools,
+                        config_stack=stack,
+                    )
+                )
+        if not has_batch:
+            if not found:
+                raise JsonRpcError(INVALID_PARAMS, f"App connector not found: {requested_ids[0]}")
+            return {"apps": found, "missingAppIds": [], "app": found[0]}
+        return {"apps": found, "missingAppIds": missing}
 
     @staticmethod
     def _serialize_skill_scope(source_level: str) -> str:

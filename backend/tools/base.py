@@ -239,6 +239,8 @@ def execution_exception_result(
     exc: BaseException, *, label: str = "Tool execution"
 ) -> ToolResult:
     """Return the actual failure through the shared model/UI result contract."""
+    if isinstance(exc, FatalToolError):
+        raise exc
     message = str(exc).strip()
     detail = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
     return ToolResult(

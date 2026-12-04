@@ -95,6 +95,24 @@ class SleepTool(BaseTool):
         owner = context.run_context if context is not None else None
         queue = owner.turn_input_queue if owner is not None else None
         provider, clock_source, nonfatal, thread_id = _resolve_clock_context(context)
+        if clock_source == "external" and (
+            provider is None or not callable(getattr(provider, "sleep", None))
+        ):
+            if nonfatal:
+                logger.error(
+                    "external clock source requested for sleep but no time provider is bound (thread_id=%s)",
+                    thread_id,
+                )
+                return ToolResult(
+                    content=CURRENT_TIME_UNAVAILABLE_MESSAGE,
+                    is_error=True,
+                    result_kind="status",
+                    runtime_metadata={
+                        "current_time_unavailable": True,
+                        "content_kind": "current_time.unavailable",
+                    },
+                )
+            raise FatalToolError("failed to read current time: external clock source requested but no time provider is bound")
         use_provider_sleep = (
             provider is not None
             and callable(getattr(provider, "sleep", None))

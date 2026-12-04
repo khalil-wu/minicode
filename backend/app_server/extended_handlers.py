@@ -2013,47 +2013,64 @@ class AppServerExtendedHandlersMixin:
         }
 
     async def handle_environment_status(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return readiness status for 'local' or registered execution environments."""
+        """Return observed readiness status from the shared EnvironmentManager (`environment_processor.rs`)."""
         eid = _non_empty_str(params.get("environmentId"), "environmentId")
-        if eid == "local":
-            return {"status": "ready", "error": None}
-        entry = self._environments.get(eid)
-        if entry is None:
-            return {"status": "notFound", "error": f"Environment not found: {eid}"}
-        return {"status": str(entry.get("status") or "configured"), "error": entry.get("error")}
-
-    async def handle_environment_info(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return shell and cwd info for 'local' or a registered execution environment."""
-        import os
-
-        eid = _non_empty_str(params.get("environmentId"), "environmentId")
-        if eid == "local":
-            shell_path = os.environ.get("SHELL") or os.environ.get("COMSPEC") or "/bin/sh"
-            return {
-                "shell": {"path": shell_path, "name": Path(shell_path).name},
-                "cwd": str(self.default_workspace),
-            }
-        entry = self._environments.get(eid)
-        if entry is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Environment not found: {eid}")
+        mgr = self.environment_manager()
+        raw_status = await mgr.status(eid)
+        status = str(raw_status.get("status") or "unknown")
+        if status not in {"ready", "pending", "disconnected", "unknown"}:
+            status = "unknown"
+        err = raw_status.get("error")
         return {
-            "shell": {"path": "/bin/sh", "name": "sh"},
-            "cwd": entry.get("execServerUrl"),
+            "status": status,
+            "error": str(err) if err is not None else None,
         }
 
-    async def handle_environment_add(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Validate and register an execution environment descriptor without exposing auth secrets."""
-        from urllib.parse import urlsplit
+    async def handle_environment_info(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Return real shell, PathUri cwd, and capabilities from the shared EnvironmentManager."""
+        from backend.environments import ExecutorError
 
         eid = _non_empty_str(params.get("environmentId"), "environmentId")
-        if eid == "local":
-            raise JsonRpcError(INVALID_PARAMS, "Cannot overwrite built-in local environment")
+        mgr = self.environment_manager()
+        environment = mgr.get_environment(eid)
+        if environment is None:
+            raise JsonRpcError(INVALID_REQUEST, f"unknown environment id `{eid}`")
+        try:
+            info = await environment.info()
+        except (ExecutorError, OSError, TimeoutError, RuntimeError) as exc:
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"failed to get info for environment `{eid}`: {exc}",
+            ) from exc
+        raw_shell = info.get("shell") if isinstance(info, Mapping) else None
+        if isinstance(raw_shell, Mapping):
+            shell_path = str(raw_shell.get("path") or "")
+            shell_name = str(raw_shell.get("name") or (Path(shell_path).name if shell_path else ""))
+        else:
+            shell_path = ""
+            shell_name = ""
+        raw_cwd = str(info.get("cwd") or "") if isinstance(info, Mapping) else ""
+        if raw_cwd and not raw_cwd.startswith("file://"):
+            try:
+                raw_cwd = Path(raw_cwd).expanduser().resolve().as_uri()
+            except Exception:
+                pass
+        response: dict[str, Any] = {
+            "shell": {"name": shell_name, "path": shell_path},
+            "cwd": raw_cwd,
+        }
+        if isinstance(info, Mapping) and isinstance(info.get("capabilities"), Mapping):
+            response["capabilities"] = copy.deepcopy(dict(info["capabilities"]))
+        return response
+
+    async def handle_environment_add(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Validate and upsert a remote execution environment into the shared EnvironmentManager."""
+        from backend.environments import ExecutorError
+
+        eid = _non_empty_str(params.get("environmentId"), "environmentId")
         raw_url = _non_empty_str(params.get("execServerUrl"), "execServerUrl")
         if any(ord(ch) < 32 or ch.isspace() for ch in raw_url):
-            raise JsonRpcError(INVALID_PARAMS, "execServerUrl contains invalid control or whitespace characters")
-        parsed = urlsplit(raw_url)
-        if parsed.scheme.lower() not in {"http", "https", "ws", "wss"} or not parsed.netloc:
-            raise JsonRpcError(INVALID_PARAMS, "execServerUrl must be a valid http(s) or ws(s) URL")
+            raise JsonRpcError(INVALID_REQUEST, "execServerUrl contains invalid control or whitespace characters")
 
         connect_timeout_ms = params.get("connectTimeoutMs")
         if connect_timeout_ms is not None and (
@@ -2061,15 +2078,55 @@ class AppServerExtendedHandlersMixin:
         ):
             raise JsonRpcError(INVALID_PARAMS, "connectTimeoutMs must be a positive integer")
 
-        self._environments[eid] = {
-            "environmentId": eid,
-            "execServerUrl": raw_url,
-            "connectTimeoutMs": connect_timeout_ms,
-            "hasAuth": bool(params.get("authBearerToken")),
-            "status": "configured",
-            "error": None,
+        auth_token = params.get("authBearerToken")
+        if auth_token is not None and not isinstance(auth_token, str):
+            raise JsonRpcError(INVALID_PARAMS, "authBearerToken must be a string")
+
+        ws_request_id = params.get("websocketRequestId")
+        if ws_request_id is not None and not isinstance(ws_request_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "websocketRequestId must be a string")
+
+        http_headers: dict[str, str] = {}
+        raw_headers = params.get("httpHeaders")
+        if raw_headers is not None:
+            if not isinstance(raw_headers, Mapping) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in raw_headers.items()
+            ):
+                raise JsonRpcError(INVALID_PARAMS, "httpHeaders must be a string map")
+            http_headers.update(raw_headers)
+        if isinstance(ws_request_id, str) and ws_request_id:
+            http_headers["X-Request-ID"] = ws_request_id
+
+        skills_spec: dict[str, Any] = {}
+        raw_skills = params.get("skills")
+        if raw_skills is not None:
+            if not isinstance(raw_skills, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "skills must be an object")
+            raw_required = raw_skills.get("required")
+            if raw_required is not None:
+                if not isinstance(raw_required, list) or any(not isinstance(s, str) for s in raw_required):
+                    raise JsonRpcError(INVALID_PARAMS, "skills.required must be an array of strings")
+                skills_spec["required"] = list(raw_required)
+
+        spec_payload: dict[str, Any] = {
+            "id": eid,
+            "url": raw_url,
         }
-        return {"environmentId": eid, "required": None}
+        if auth_token is not None:
+            spec_payload["auth_bearer_token"] = auth_token
+        if http_headers:
+            spec_payload["http_headers"] = http_headers
+        if connect_timeout_ms is not None:
+            spec_payload["connect_timeout_sec"] = connect_timeout_ms / 1000.0
+        if skills_spec:
+            spec_payload["skills"] = skills_spec
+
+        mgr = self.environment_manager()
+        try:
+            mgr.upsert(spec_payload)
+        except (ExecutorError, ValueError) as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        return {}
 
     async def handle_windows_sandbox_readiness(
         self, _params: dict[str, Any], _session: JsonRpcSession

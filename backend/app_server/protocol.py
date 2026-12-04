@@ -418,6 +418,9 @@ class JsonRpcTransport(Protocol):
         """Release underlying transport handles."""
 
 
+MAX_STDIO_LINE_BYTES = MAX_DECOMPRESSED_MESSAGE_SIZE
+
+
 class StdioJsonRpcTransport:
     """Thread-fed NDJSON stdio transport compatible with Linux, macOS, and Windows."""
 
@@ -425,38 +428,86 @@ class StdioJsonRpcTransport:
         self,
         stdin: BinaryIO | None = None,
         stdout: BinaryIO | None = None,
+        *,
+        max_queue_size: int = 4096,
+        max_line_bytes: int = MAX_STDIO_LINE_BYTES,
     ) -> None:
         self._stdin = stdin or sys.stdin.buffer
         self._stdout = stdout or sys.stdout.buffer
+        self._max_queue_size = max(1, int(max_queue_size))
+        self._max_line_bytes = max(1024, int(max_line_bytes))
         self._write_lock = threading.Lock()
         self._queue: asyncio.Queue[str | None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._reader_thread: threading.Thread | None = None
         self._closed = False
+        self._pending_put_lock = threading.Lock()
+        self._pending_put_future: Any | None = None
+
+    def _put_blocking(self, item: str | None) -> bool:
+        """Deliver one item to the asyncio queue with blocking backpressure (no silent drops)."""
+        loop = self._loop
+        queue = self._queue
+        if loop is None or queue is None or loop.is_closed():
+            return False
+        try:
+            fut = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        except RuntimeError:
+            return False
+        with self._pending_put_lock:
+            self._pending_put_future = fut
+        try:
+            fut.result()
+            return True
+        except Exception:
+            return False
+        finally:
+            with self._pending_put_lock:
+                if self._pending_put_future is fut:
+                    self._pending_put_future = None
+
+    def _read_bounded_line(self) -> tuple[bytes, bool]:
+        """Read one line up to `max_line_bytes`; returns `(raw_bytes, oversized)`."""
+        raw = self._stdin.readline(self._max_line_bytes + 1)
+        if not raw:
+            return b"", False
+        if len(raw) <= self._max_line_bytes or raw.endswith(b"\n"):
+            return raw, len(raw) > self._max_line_bytes
+        # Drain remainder of oversized line so framing stays synchronized on next message.
+        while True:
+            chunk = self._stdin.readline(65536)
+            if not chunk or chunk.endswith(b"\n"):
+                break
+        return raw, True
 
     def _ensure_started(self) -> None:
         if self._reader_thread is not None:
             return
         self._loop = asyncio.get_running_loop()
-        self._queue = asyncio.Queue(maxsize=4096)
+        self._queue = asyncio.Queue(maxsize=self._max_queue_size)
 
         def _read_loop() -> None:
-            assert self._loop is not None and self._queue is not None
             try:
                 while not self._closed:
-                    raw = self._stdin.readline()
+                    raw, oversized = self._read_bounded_line()
                     if not raw:
                         break
+                    if oversized:
+                        logger.warning(
+                            "Stdio app-server line exceeded %d bytes; dropping oversized frame",
+                            self._max_line_bytes,
+                        )
+                        continue
                     text = raw.decode("utf-8", errors="replace").strip()
                     if not text:
                         continue
-                    if not self._loop.is_closed():
-                        self._loop.call_soon_threadsafe(self._queue.put_nowait, text)
+                    if not self._put_blocking(text):
+                        break
             except Exception as exc:
                 logger.debug("Stdio app-server reader terminated: %s", exc)
             finally:
-                if self._loop is not None and not self._loop.is_closed():
-                    self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
+                # Guarantee EOF sentinel delivery (backpressured, never silently dropped).
+                self._put_blocking(None)
 
         self._reader_thread = threading.Thread(
             target=_read_loop,
@@ -480,6 +531,10 @@ class StdioJsonRpcTransport:
 
     async def close(self) -> None:
         self._closed = True
+        with self._pending_put_lock:
+            fut = self._pending_put_future
+        if fut is not None and not fut.done():
+            fut.cancel()
 
 
 class FastAPIWebSocketTransport:
