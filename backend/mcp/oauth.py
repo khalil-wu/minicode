@@ -295,8 +295,11 @@ class SDKTokenStorage:
 
     async def _set(self, suffix: str, value: str) -> None:
         def publish():
-            keyring, _, _ = load_credential_backend()
-            keyring.set_password(self._service, f"{self._server}:{suffix}", value)
+            keyring, credential_errors, _ = load_credential_backend()
+            try:
+                keyring.set_password(self._service, f"{self._server}:{suffix}", value)
+            except credential_errors as exc:
+                raise MCPTokenStoreError("MCP credential store cannot save SDK credentials") from exc
 
         await self._finish_write(publish)
 

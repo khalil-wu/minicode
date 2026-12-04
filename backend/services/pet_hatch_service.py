@@ -1,6 +1,7 @@
 """The local Hatch Pet bundle and MiniCode-owned pet publication."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -15,7 +16,20 @@ from backend.config import PROJECT_ROOT, SETTINGS_FILE, _update_settings_json, g
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 from backend.runtime_env import sanitized_subprocess_env
 
-BUNDLED_HATCH_DIR = PROJECT_ROOT / "bundled-skills" / "hatch-pet"
+
+def _resolve_bundled_hatch_dir() -> Path:
+    for candidate in (
+        PROJECT_ROOT / "bundled-skills" / "hatch-pet",
+        Path(__file__).resolve().parent.parent / "bundled_skills" / "hatch-pet",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return PROJECT_ROOT / "bundled-skills" / "hatch-pet"
+
+
+BUNDLED_HATCH_DIR = _resolve_bundled_hatch_dir()
+_HATCH_COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "tests")
+_VALIDATE_ATLAS_TIMEOUT_SECONDS = 60
 
 
 def hatch_runtime() -> dict:
@@ -34,7 +48,13 @@ async def prepare_hatch_pet(skill_manager, *, provider: str | None = None) -> di
         raise ValueError(image.get("reason") or "An image channel must be configured before creating a pet.")
     target = Path(hatch_runtime()["skill_directory"])
     if not target.exists():
-        await to_thread_cancel_safe(shutil.copytree, BUNDLED_HATCH_DIR, target)
+        source_dir = BUNDLED_HATCH_DIR if BUNDLED_HATCH_DIR.is_dir() else _resolve_bundled_hatch_dir()
+        await to_thread_cancel_safe(
+            shutil.copytree,
+            source_dir,
+            target,
+            ignore=_HATCH_COPY_IGNORE,
+        )
     skill_path = (target / "SKILL.md").resolve()
     hook = await run_config_change_hook(source="user_settings", file_path=str(SETTINGS_FILE))
     raise_if_config_change_blocked(hook, source="user_settings", file_path=str(SETTINGS_FILE))
@@ -61,20 +81,36 @@ def publish_hatched_pet(files: dict[str, bytes]) -> dict:
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", pet_id):
         raise ValueError("Pet id must use lowercase letters, digits and hyphens.")
     atlas_bytes = files["final/spritesheet-extended.webp"]
+    atlas_sha256 = hashlib.sha256(atlas_bytes).hexdigest()
     chroma_key = request.get("chroma_key")
+    source_dir = BUNDLED_HATCH_DIR if BUNDLED_HATCH_DIR.is_dir() else _resolve_bundled_hatch_dir()
     with TemporaryDirectory(prefix="minicode-pet-validate-") as temporary:
         atlas = Path(temporary) / "spritesheet.webp"
         atlas.write_bytes(atlas_bytes)
-        cmd = [sys.executable, str(BUNDLED_HATCH_DIR / "scripts" / "validate_atlas.py"), str(atlas), "--require-v2"]
+        cmd = [sys.executable, str(source_dir / "scripts" / "validate_atlas.py"), str(atlas), "--require-v2"]
         if isinstance(chroma_key, dict) and chroma_key.get("hex"):
             cmd.extend(["--chroma-key", str(chroma_key["hex"])])
-        validated = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=sanitized_subprocess_env())
+        try:
+            validated = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=sanitized_subprocess_env(),
+                timeout=_VALIDATE_ATLAS_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(
+                f"Pet atlas validation timed out after {_VALIDATE_ATLAS_TIMEOUT_SECONDS}s."
+            ) from exc
     if validated.returncode:
         raise ValueError(validated.stdout or validated.stderr)
     review = json.loads(files["qa/review.json"])
     if review["errors"]:
         raise ValueError("Pet frame review still contains errors: " + "; ".join(review["errors"]))
     if isinstance(chroma_key, dict) and chroma_key.get("hex"):
+        if "qa/chroma-despill-extended.json" not in files:
+            raise ValueError("Pet chroma cleanup report is missing.")
         chroma = json.loads(files["qa/chroma-despill-extended.json"])
         if not chroma["ok"]:
             raise ValueError("Pet chroma cleanup has not passed.")
@@ -85,9 +121,31 @@ def publish_hatched_pet(files: dict[str, bytes]) -> dict:
             or any(direction["verdict"] not in {"pass", "warning"} for direction in directions):
         raise ValueError("All 16 pet look directions require a passing or reviewed-warning visual verdict.")
     blind = json.loads(files["qa/direction-blind-validation.json"])
-    if not blind["ok"]:
-        resolution = json.loads(files["qa/blind-review-resolution.json"])
-        if resolution["severity"] != "minor" or resolution["decision"] != "accept":
+    if "qa/direction-blind-answer-key.json" in files:
+        answer_key = json.loads(files["qa/direction-blind-answer-key.json"])
+        expected_sha = str(answer_key.get("atlas_sha256") or "").strip().lower()
+        if expected_sha and expected_sha != atlas_sha256:
+            raise ValueError("Pet blind direction answer key does not match the final spritesheet atlas SHA-256.")
+    blind_sha = str(blind.get("atlas_sha256") or "").strip().lower()
+    if blind_sha and blind_sha != atlas_sha256:
+        raise ValueError("Pet blind direction validation does not match the final spritesheet atlas SHA-256.")
+    has_hard_blind_failure = bool(blind.get("errors")) or bool(blind.get("unconfirmed")) or any(
+        isinstance(pair, dict)
+        and pair.get("gate", "hard") == "hard"
+        and (
+            (isinstance(pair.get("A"), dict) and pair["A"].get("pass") is False)
+            or (isinstance(pair.get("B"), dict) and pair["B"].get("pass") is False)
+        )
+        for pair in (blind.get("pairs") or [])
+    )
+    if has_hard_blind_failure:
+        raise ValueError("Pet blind direction review failed hard cardinal checks and cannot be overridden.")
+    if not blind.get("ok"):
+        raw_resolution = files.get("qa/blind-review-resolution.json")
+        if raw_resolution is None:
+            raise ValueError("Pet blind direction review has not passed.")
+        resolution = json.loads(raw_resolution)
+        if resolution.get("severity") != "minor" or resolution.get("decision") != "accept":
             raise ValueError("Pet blind direction review has not passed.")
     destination = get_minicode_config_home_dir() / "pets" / pet_id
     destination.mkdir(parents=True, exist_ok=False)

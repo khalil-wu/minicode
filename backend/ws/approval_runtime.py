@@ -660,6 +660,10 @@ class SessionApprovalRuntimeMixin:
                 if result.get("remember_for_session"):
                     if is_diff_review:
                         self._mark_diff_review_session_approved(payload)
+                        await self._approve_pending_diff_reviews_for_session(
+                            conversation_id=str(payload.get("conversation_id") or "").strip(),
+                            exclude_request_id=tool_call_id,
+                        )
                     elif tool_name and cacheable:
                         self._mark_session_approved(tool_name, args, payload=payload)
             return result
@@ -789,6 +793,50 @@ class SessionApprovalRuntimeMixin:
                 conversation_id=target_conversation_id,
             )
         return request_ids
+
+    async def _approve_pending_diff_reviews_for_session(
+        self,
+        *,
+        conversation_id: str,
+        exclude_request_id: str = "",
+    ) -> list[str]:
+        """Release queued concurrent diff_review requests when the user allows all edits for the session."""
+        target_conv = str(conversation_id or "").strip()
+        pending_payloads = self.turn_wait_state.pending_approval_payloads
+        approved_ids: list[str] = []
+        for request_id, pending_payload in list(pending_payloads.items()):
+            if request_id == exclude_request_id:
+                continue
+            if target_conv and str(pending_payload.get("conversation_id") or "").strip() != target_conv:
+                continue
+            req = pending_payload.get("request")
+            if not isinstance(req, dict):
+                continue
+            if (
+                str(req.get("subtype") or "").strip() != "diff_review"
+                or req.get("strict_auto_review")
+                or "mcp_approval" in req
+                or "available_decisions" in req
+            ):
+                continue
+            if not self._is_diff_review_session_approved(pending_payload):
+                continue
+            if self._resolve_pending_approval(
+                request_id,
+                {
+                    "action": "approve",
+                    "session_approved": True,
+                    "request_digest": self._pending_request_digest(pending_payload),
+                },
+            ):
+                approved_ids.append(request_id)
+        if approved_ids:
+            await self.emit_approval_cancelled_once(
+                approved_ids,
+                reason="session_approved",
+                conversation_id=target_conv,
+            )
+        return approved_ids
 
     async def reemit_pending_state(
         self,

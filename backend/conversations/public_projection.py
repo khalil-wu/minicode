@@ -1095,6 +1095,18 @@ def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = Fal
                 blocks.append(block)
         if blocks:
             projected["blocks"] = blocks
+    raw_mem_citation = source.get("memory_citation")
+    if not isinstance(raw_mem_citation, Mapping) and isinstance(projected.get("blocks"), list):
+        for blk in reversed(projected["blocks"]):
+            if isinstance(blk, Mapping) and isinstance(blk.get("providerRaw"), Mapping):
+                candidate = blk["providerRaw"].get("memory_citation")
+                if isinstance(candidate, Mapping):
+                    raw_mem_citation = candidate
+                    break
+    if isinstance(raw_mem_citation, Mapping):
+        safe_mem = provider_raw_for_projection({"memory_citation": dict(raw_mem_citation)}).get("memory_citation")
+        if safe_mem:
+            projected["memory_citation"] = safe_mem
     tool_page = source.get("tool_page")
     if isinstance(tool_page, Mapping):
         page = {key: _nonnegative_int(tool_page.get(key)) for key in ("before", "remaining", "total")}

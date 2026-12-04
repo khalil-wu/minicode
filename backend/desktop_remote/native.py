@@ -110,6 +110,62 @@ def _is_forbidden_remote_attachment_path(
     return False
 
 
+_FOLDER_FILE_COUNT_LIMIT = 1000
+
+
+def _count_folder_files(
+    folder_path: str,
+    *,
+    daemon_dir: Path | None = None,
+    state_root: Path | None = None,
+) -> int | None:
+    """Count regular files under a remote folder (1:1 mirror of desktop/folder-file-count.js)."""
+    if not isinstance(folder_path, str) or not folder_path.strip():
+        raise HTTPException(422, "folder path is required")
+    target = Path(folder_path).expanduser().resolve(strict=True)
+    if not target.is_dir():
+        raise HTTPException(409, "remote attachment folder path is not a directory")
+    if target.parent == target or _is_forbidden_remote_attachment_path(
+        target, daemon_dir=daemon_dir, state_root=state_root
+    ):
+        raise HTTPException(403, "remote attachment folder path is a protected or sensitive host path")
+
+    directories_remaining = _FOLDER_FILE_COUNT_LIMIT
+
+    def walk(directory: Path, files_remaining: int) -> int | None:
+        nonlocal directories_remaining
+        try:
+            entries = list(os.scandir(directory))
+        except (PermissionError, OSError):
+            return 0
+        count = 0
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    count += 1
+                    if count == files_remaining:
+                        return count
+                    continue
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if directories_remaining == 0:
+                return None
+            directories_remaining -= 1
+            child_count = walk(Path(entry.path), files_remaining - count)
+            if child_count is None:
+                return None
+            count += child_count
+            if count == files_remaining:
+                break
+        return count
+
+    return walk(target, _FOLDER_FILE_COUNT_LIMIT)
+
+
 def _directory_entries(path: str | None, directories_only: bool) -> dict:
     directory = path.strip() if path and path.strip() else str(Path.home())
     target = Path(directory)
@@ -171,6 +227,21 @@ class RemoteNative:
             return await asyncio.to_thread(_trust, args[0])
         if channel == "attachments:importRemoteFile":
             return await self._import_attachment(request, args[0])
+        if channel == "attachments:countFolderFiles":
+            folder_path = args[0] if args else ""
+            try:
+                return await asyncio.to_thread(
+                    _count_folder_files,
+                    folder_path,
+                    daemon_dir=self.daemon_dir,
+                    state_root=self.state_root,
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(400, str(exc)) from exc
         if channel.startswith("pty:"):
             if channel == "pty:spawn":
                 if not args[1]:

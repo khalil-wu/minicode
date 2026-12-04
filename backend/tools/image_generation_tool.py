@@ -149,7 +149,7 @@ class GenerateImageTool(BaseTool):
                     "input_images": {
                         "type": "array",
                         "items": {"type": "string", "minLength": 1},
-                        "maxItems": 5,
+                        "maxItems": 16,
                         "description": "Reference PNG, JPEG or WebP paths in the accepted execution environment. All images are attached to one edit request in this order.",
                     },
                     "num_last_images_to_include": {

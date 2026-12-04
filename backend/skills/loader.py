@@ -265,6 +265,7 @@ class SkillLoader:
         dirs.append(("managed", _get_managed_minicode_dir() / "skills"))
         dirs.extend(self._plugin_search_dirs(stack))
         dirs.append(("user", get_minicode_config_home_dir() / "skills"))
+        dirs.append(("user", get_minicode_config_home_dir() / "skills" / ".bundled"))
         dirs.append(("user", Path.home() / ".agents" / "skills"))
         dirs.extend(("user", path) for path in self._extra_roots)
         dirs.extend(("workspace", path / ".minicode" / "skills") for path in workspace_ancestors)

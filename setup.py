@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sysconfig
 
 from setuptools import Distribution, setup
@@ -36,6 +37,16 @@ class NativeBuild(build_py):
             'PUBLIC_ASSET_ROOT = Path(__file__).resolve().parent / "public"\n',
             encoding="utf-8",
         )
+        bundled_skills_src = Path(__file__).parent / "bundled-skills"
+        if bundled_skills_src.is_dir():
+            bundled_skills_dst = Path(self.build_lib) / "backend" / "bundled_skills"
+            if bundled_skills_dst.exists():
+                shutil.rmtree(bundled_skills_dst)
+            shutil.copytree(
+                bundled_skills_src,
+                bundled_skills_dst,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "tests"),
+            )
 
 
 class NativeDistribution(Distribution):
