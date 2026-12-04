@@ -1168,33 +1168,49 @@ async def handle_conversation_merge(session: "WebSocketSession", data: dict[str,
         "conversation_not_found": "Merge stopped: a session no longer exists.",
     }
     level = "success" if status in {"merged", "already_up_to_date"} and not attachment_merge_error else "warning"
+    projection_errors: list[str] = []
     if status == "merged" and updated_target is not None:
         from backend.services.conversation_payload_service import build_conversation_switched_payload
 
         for live_session in _all_live_sessions(session):
+            if not getattr(live_session, "is_connected", True):
+                continue
             if live_session.active_conversation_id != updated_target.id:
                 continue
-            is_hydrating = live_session.load_active_conversation_snapshot(
-                updated_target.id,
-                updated_target.context_snapshot,
-                snapshot_revision=updated_target.revision,
-                notify=True,
-                defer_start=True,
-            )
-            await live_session.send_payload(
-                await asyncio.to_thread(build_conversation_switched_payload,
+            live_session_id = str(getattr(live_session, "session_id", "") or "unknown")
+            try:
+                is_hydrating = live_session.load_active_conversation_snapshot(
+                    updated_target.id,
+                    updated_target.context_snapshot,
+                    snapshot_revision=updated_target.revision,
+                    notify=True,
+                    defer_start=True,
+                )
+                payload = await asyncio.to_thread(
+                    build_conversation_switched_payload,
                     updated_target,
                     is_hydrating=is_hydrating,
                     runtime_snapshot=live_session.runtime_snapshot(),
                     artifact_store=live_session.artifact_store,
-                ),
-                log_context="conversation.switched",
-            )
-            if is_hydrating:
-                live_session.start_active_conversation_hydration(updated_target.id)
-    projection_errors: list[str] = []
+                )
+                sent = await await_with_deadline(
+                    live_session.send_payload(payload, log_context="conversation.switched"),
+                    timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                    label=f"conversation.switched merge refresh for session {live_session_id}",
+                )
+                if sent is False:
+                    projection_errors.append(f"{live_session_id}:conversation.switched")
+                elif is_hydrating:
+                    live_session.start_active_conversation_hydration(updated_target.id)
+            except Exception:
+                logger.exception(
+                    "Failed to refresh merged conversation %s for session %s",
+                    updated_target.id,
+                    live_session_id,
+                )
+                projection_errors.append(f"{live_session_id}:conversation.switched")
     if status in {"merged", "already_up_to_date"}:
-        projection_errors = await _broadcast_conversation_lists(session)
+        projection_errors.extend(await _broadcast_conversation_lists(session))
     merge_message = messages.get(status, f"Merge stopped: {status}")
     if attachment_merge_error:
         merge_message = (
@@ -1445,6 +1461,7 @@ def _clear_context_builder(session: "WebSocketSession", *, reason: str) -> None:
 
 
 def _clear_active_conversation_runtime(session: "WebSocketSession") -> None:
+    previous_active_id = str(session.active_conversation_id or "").strip()
     _clear_context_builder(session, reason="active conversation reset")
     try:
         session.session_lifecycle.clear_workspace_runtime()
@@ -1454,6 +1471,8 @@ def _clear_active_conversation_runtime(session: "WebSocketSession") -> None:
             "Failed to clear workspace runtime during active conversation reset"
         ) from exc
     session.active_conversation_id = None
+    if session.ws_manager is not None and previous_active_id:
+        session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
 
 
 async def _activate_conversation_or_blank(
@@ -2193,9 +2212,39 @@ async def _handle_conversation_delete_after_run_fence(
             )
             return True
     if request.client_resource_cleanup:
+        target_roots = {
+            str(candidate).strip()
+            for candidate in (
+                getattr(target, "execution_cwd", ""),
+                getattr(target, "worktree_path", ""),
+                getattr(target, "workspace_root", ""),
+            )
+            if str(candidate or "").strip()
+        }
+
+        def _owner_cleanup_priority(owner: "WebSocketSession") -> tuple[int, int] | None:
+            if not getattr(owner, "is_connected", True):
+                return None
+            is_viewing_target = owner.active_conversation_id == target.id
+            owner_root = ""
+            lifecycle_obj = getattr(owner, "session_lifecycle", None)
+            if lifecycle_obj is not None and callable(getattr(lifecycle_obj, "current_workspace_root", None)):
+                raw_root = lifecycle_obj.current_workspace_root()
+                owner_root = str(raw_root) if raw_root is not None else ""
+            matches_workspace = bool(owner_root and owner_root in target_roots)
+            if not (owner is session or is_viewing_target or matches_workspace):
+                return None
+            # Check sessions actively viewing the target (and the initiating session) first
+            # so any window with unsaved editors rejects before teardown touches host resources.
+            return (0 if is_viewing_target else 1, 0 if owner is session else 1)
+
+        scoped_owners: list[tuple[tuple[int, int], "WebSocketSession"]] = []
         for owner in owner_sessions:
-            if not owner.is_connected:
-                continue
+            priority = _owner_cleanup_priority(owner)
+            if priority is not None:
+                scoped_owners.append((priority, owner))
+        scoped_owners.sort(key=lambda pair: pair[0])
+        for _priority, owner in scoped_owners:
             response = await _request_conversation_resource_cleanup(owner, target)
             if response.get("action") != "approve":
                 await session.emit_command_result(
@@ -3583,30 +3632,74 @@ async def _handle_conversation_truncate_claimed(
         )
         return True
 
+    cancelled_queued_items: list[dict[str, Any]] = []
+    seen_queued_keys: set[tuple[str, str, str]] = set()
     for owner_session in _all_resource_sessions(session):
         queued_snapshot = list(owner_session.run_manager.queued_user_message_snapshot(request.conversation_id))
         owner_session.run_manager.clear_user_message_queue(request.conversation_id)
         for queued_item in queued_snapshot:
-            await owner_session.send_event(
-                AgentEvent.user_message_queue_updated(
-                    status="cancelled",
-                    conversation_id=request.conversation_id,
-                    message_id=str(queued_item.get("message_id") or ""),
-                    user_message_id=str(queued_item.get("user_message_id") or ""),
-                    reason="conversation_truncated",
-                )
+            dedupe_key = (
+                str(queued_item.get("message_id") or "").strip(),
+                str(queued_item.get("user_message_id") or "").strip(),
+                str(queued_item.get("client_command_id") or "").strip(),
             )
+            if dedupe_key in seen_queued_keys:
+                continue
+            seen_queued_keys.add(dedupe_key)
+            cancelled_queued_items.append(queued_item)
         guardian = owner_session.__dict__.get("_conversation_guardian_hosts", {}).pop(request.conversation_id, None)
         if guardian is not None:
             with suppress(Exception):
                 await guardian.aclose()
 
     if session.ws_manager is not None:
+        from backend.ws.passive_context import reset_passive_context_key
+
+        reset_targets: list[Any] = []
+        store_id = session.conversation_repo.store_instance_id()
+        thread_runtime = session.ws_manager.execution_contexts.thread_runtime_for(store_id, request.conversation_id)
+        if thread_runtime is not None:
+            reset_targets.append(thread_runtime)
         exec_ctx = session.ws_manager.execution_contexts.context_for(request.conversation_id)
         if exec_ctx is not None and getattr(exec_ctx, "thread_runtime", None) is not None:
-            exec_ctx.thread_runtime.last_injected_passive_context_key = ""
+            if exec_ctx.thread_runtime not in reset_targets:
+                reset_targets.append(exec_ctx.thread_runtime)
+        for runtime_obj in reset_targets:
+            reset_passive_context_key(runtime_obj)
 
+    # Purge stale pre-truncation replay entries BEFORE emitting post-truncation
+    # queue cancellation and conversation.switched events so reconnects replay them.
     await _purge_conversation_replay_state(session, request.conversation_id)
+
+    if cancelled_queued_items:
+        execution_owner = (
+            session.ws_manager.execution_session_for_conversation(request.conversation_id)
+            if session.ws_manager is not None
+            else None
+        )
+        for index, queued_item in enumerate(cancelled_queued_items):
+            user_msg_id = str(queued_item.get("user_message_id") or "").strip()
+            msg_id = str(
+                queued_item.get("message_id")
+                or user_msg_id
+                or queued_item.get("client_command_id")
+                or f"truncated:{index}"
+            ).strip()
+            event = AgentEvent.user_message_queue_updated(
+                status="cancelled",
+                conversation_id=request.conversation_id,
+                message_id=msg_id,
+                user_message_id=user_msg_id,
+                reason="conversation_truncated",
+            )
+            if execution_owner is not None and getattr(execution_owner, "is_connected", True):
+                await execution_owner.send_event(event)
+            else:
+                for live_session in _all_live_sessions(session):
+                    if not getattr(live_session, "is_connected", True):
+                        continue
+                    with suppress(Exception):
+                        await live_session.send_event(event)
 
     for owner_session in _all_live_sessions(session):
         if request.conversation_id != owner_session.active_conversation_id:
@@ -5556,7 +5649,17 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                 except Exception as exc:
                     logger.exception("Failed to activate fork branch %s", branch.id)
                     fork_data["activation_warning"] = str(exc)
-                    session.active_conversation_id = previous_active_id or source_conversation_id
+                    restored_active_id = previous_active_id or source_conversation_id
+                    session.active_conversation_id = restored_active_id
+                    if session.ws_manager is not None:
+                        session.ws_manager.unobserve_conversation_stream(session, branch.id)
+                        if restored_active_id and restored_active_id != branch.id:
+                            with suppress(Exception):
+                                await session.ws_manager.observe_conversation_stream(
+                                    session,
+                                    restored_active_id,
+                                    send_snapshot=False,
+                                )
                     try:
                         if previous_active is not None:
                             restored = await session.switch_workspace_for_conversation(

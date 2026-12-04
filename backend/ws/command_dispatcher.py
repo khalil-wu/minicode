@@ -1693,6 +1693,10 @@ class SessionCommandDispatcher:
         owner = manager.execution_session_for_conversation(conversation_id) if manager is not None else None
         if owner is None or owner is self._session:
             return False
+        if command.type == "control_response":
+            req_key = self._session._normalize_control_response(command.data)[0]
+            if req_key:
+                owner.__dict__.setdefault("_multi_window_control_requests", set()).add(req_key)
         command.data["conversation_id"] = conversation_id
         workspace = self._session.session_lifecycle.workspace_root_for_conversation(
             self._session.conversation_repo.get_conversation_summary(conversation_id))

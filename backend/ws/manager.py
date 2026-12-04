@@ -201,7 +201,11 @@ class WebSocketManager:
 
     def register_conversation_execution_owner(self, conversation_id: str, session: WebSocketSession) -> None:
         self.load_conversation_execution(conversation_id, session)
-        if session.is_connected and self._sessions.get(session.session_id) is session:
+        if (
+            session.is_connected
+            and self._sessions.get(session.session_id) is session
+            and session.active_conversation_id == conversation_id
+        ):
             self._conversation_observers.setdefault(session, set()).add(conversation_id)
         self.note_execution_activity(conversation_id)
         self.schedule_observer_runtime_updates(session)
@@ -397,6 +401,8 @@ class WebSocketManager:
                     logger.warning("Failed to close Guardian host for %s during %s", conversation_id, reason, exc_info=True)
         context = self.execution_contexts.context_for(conversation_id)
         if context is None:
+            for subscriptions in self._conversation_observers.values():
+                subscriptions.discard(conversation_id)
             return True
         request = self.execution_contexts.begin_unload(context)
         if request is None:
@@ -548,6 +554,9 @@ class WebSocketManager:
                     continue
                 projection = public_thread_payload(pending)
                 if projection is not None:
+                    req_id = str(pending.get("request_id") or "").strip()
+                    if req_id:
+                        owner.__dict__.setdefault("_multi_window_control_requests", set()).add(req_id)
                     await session.event_outbox.send_payload(projection, connection_generation=session.connection_generation,
                         log_context="thread.observe.request", wait_for_delivery=False)
 
@@ -604,6 +613,10 @@ class WebSocketManager:
         for observer, subscriptions in tuple(self._conversation_observers.items()):
             if observer is source or conversation_id not in subscriptions or self._sessions.get(observer.session_id) is not observer:
                 continue
+            if event_type == "control_request":
+                req_id = str(payload.get("request_id") or "").strip()
+                if req_id:
+                    source.__dict__.setdefault("_multi_window_control_requests", set()).add(req_id)
             # Bypass send_event: observers do not acquire a run slot, execute
             # hooks, register waiters or mutate the original tool snapshot.
             await observer.event_outbox.send_payload(projection, connection_generation=observer.connection_generation,
@@ -633,6 +646,9 @@ class WebSocketManager:
                             continue
                         projection = public_thread_payload(pending)
                         if projection is not None:
+                            req_id = str(pending.get("request_id") or "").strip()
+                            if req_id:
+                                source.__dict__.setdefault("_multi_window_control_requests", set()).add(req_id)
                             await observer.event_outbox.send_payload(
                                 projection,
                                 connection_generation=observer.connection_generation,

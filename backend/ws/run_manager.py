@@ -732,7 +732,14 @@ class SessionRunManager:
         queue = self._turn_input_queues.get(conversation_id)
         unconsumed = [item.original_command for item in queue.snapshot()] if queue is not None else []
         durable_pending = self._durable_turn_inputs.get(conversation_id, [])
+        discarded: list[Any] = []
         if discard_unconsumed:
+            discarded = list(durable_pending)
+            discarded.extend(
+                command
+                for command in unconsumed
+                if not any(command is pending for pending in durable_pending)
+            )
             if conversation_id in self._durable_turn_inputs and not getattr(self, "_durable_queue_closed", False):
                 turn_inputs = dict(self._durable_turn_inputs)
                 turn_inputs.pop(conversation_id, None)
@@ -755,6 +762,59 @@ class SessionRunManager:
         self._turn_input_queues.pop(conversation_id, None)
         if queue is not None:
             queue.seal_and_drain_commands()
+        if discarded:
+            self._schedule_discarded_turn_input_notices(conversation_id, discarded, reason="user_regenerated")
+
+    def _schedule_discarded_turn_input_notices(
+        self,
+        conversation_id: str,
+        commands: list[Any],
+        *,
+        reason: str,
+    ) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _notify() -> None:
+            for index, cmd in enumerate(commands):
+                cmd_data = cmd.data if isinstance(getattr(cmd, "data", None), dict) else {}
+                client_cmd_id = str(
+                    getattr(cmd, "client_command_id", "") or cmd_data.get("client_command_id") or ""
+                ).strip()
+                user_msg_id = str(cmd_data.get("user_message_id") or "").strip()
+                msg_id = str(
+                    cmd_data.get("assistant_message_id")
+                    or user_msg_id
+                    or client_cmd_id
+                    or f"discarded:{index}"
+                ).strip()
+                try:
+                    await self._session.send_event(
+                        AgentEvent.user_message_queue_updated(
+                            status="cancelled",
+                            conversation_id=conversation_id,
+                            message_id=msg_id,
+                            user_message_id=user_msg_id,
+                            reason=reason,
+                        )
+                    )
+                except Exception:
+                    logger.debug("Failed to notify cancelled steer queue event for %s", conversation_id, exc_info=True)
+                dispatcher = getattr(self._session, "command_dispatcher", None)
+                emit_cancelled = getattr(dispatcher, "emit_cancelled_user_message", None)
+                if client_cmd_id and callable(emit_cancelled):
+                    try:
+                        await emit_cancelled(cmd)
+                    except Exception:
+                        logger.debug("Failed to emit cancelled steer command receipt for %s", conversation_id, exc_info=True)
+
+        task = loop.create_task(_notify())
+        cleanup_tasks = getattr(self._session, "cleanup_tasks", None)
+        if isinstance(cleanup_tasks, set):
+            cleanup_tasks.add(task)
+            task.add_done_callback(cleanup_tasks.discard)
 
     def promote_queued_user_message(self, conversation_id: str, message_id: str) -> list[Any] | None:
         """Move one queued prompt to the front and return the new queue order."""

@@ -345,6 +345,8 @@ class EventOutbox:
             if sync_cursor_to_current:
                 payload["last_seq"] = self._replay_cursor
                 payload["current_seq"] = self._replay_cursor
+                if "requested_last_seq" in payload:
+                    payload["requested_last_seq"] = self._replay_cursor
             enveloped = self._envelope(payload) if envelope else dict(payload)
             if envelope and self._is_replayable(enveloped):
                 replay_payload, rewrite_events = self._stage(enveloped)

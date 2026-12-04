@@ -1521,11 +1521,23 @@ class SandboxRunner:
             )
 
         if capability.backend == "seatbelt":
-            for raw_root in (
-                *(self._policy.writable_roots or ()),
-                *((self._policy.workspace_root,) if self._policy.workspace_root is not None else ()),
-            ):
-                symlink_component = _seatbelt_nested_symlink_component(Path(raw_root))
+            raw_seatbelt_paths: list[Path] = [
+                *(Path(p) for p in (self._policy.writable_roots or ())),
+                *(Path(p) for p in (self._policy.workspace_roots or ())),
+            ]
+            if self._policy.workspace_root is not None:
+                raw_seatbelt_paths.append(Path(self._policy.workspace_root))
+            if cwd is not None and str(cwd).strip():
+                raw_seatbelt_paths.append(Path(cwd))
+            perm_profile = getattr(self._policy, "permission_profile", None)
+            fs_profile = getattr(perm_profile, "file_system", None)
+            for entry in getattr(fs_profile, "entries", ()) or ():
+                if getattr(entry, "access", None) is FileSystemAccessMode.WRITE:
+                    entry_path = getattr(getattr(entry, "path", None), "path", None)
+                    if entry_path is not None:
+                        raw_seatbelt_paths.append(Path(entry_path))
+            for raw_root in raw_seatbelt_paths:
+                symlink_component = _seatbelt_nested_symlink_component(raw_root)
                 if symlink_component is not None:
                     raise SandboxUnavailableError(
                         f"Cannot enforce macOS Seatbelt sandbox for {raw_root} because it crosses nested symlink {symlink_component}"

@@ -589,6 +589,29 @@ class SessionApprovalRuntimeMixin:
 
         return request_id, payload
 
+    @staticmethod
+    def _is_session_cacheable_diff_review(request: dict[str, Any]) -> bool:
+        """Identify file diff-review control requests eligible for session-wide approval.
+
+        Production file-change diff approvals arrive with ``subtype == "can_use_tool"``
+        and a non-empty ``diff`` payload (``tool_batch_execution.py:1892-1900`` /
+        ``approval_runtime.py:1196``). Keep ``subtype == "diff_review"`` accepted for
+        backward compatibility while excluding strict auto-review, MCP approvals,
+        explicit decision menus, and ``exit_plan_mode``.
+        """
+        subtype = str(request.get("subtype") or "").strip()
+        tool_name = str(request.get("tool_name") or "").strip()
+        is_diff_payload = subtype == "diff_review" or (
+            subtype == "can_use_tool" and bool(request.get("diff"))
+        )
+        return (
+            is_diff_payload
+            and tool_name != "exit_plan_mode"
+            and not request.get("strict_auto_review")
+            and "mcp_approval" not in request
+            and "available_decisions" not in request
+        )
+
     async def approval_handler(self, tool_call_id: str) -> dict[str, Any]:
         # Check session cache first
         notification_claim = self.turn_wait_state.approval_notification_claim(tool_call_id)
@@ -601,12 +624,7 @@ class SessionApprovalRuntimeMixin:
             # Native MCP approvals are remembered by the thread's issuing
             # execution owner, not this generic request/argument cache.
             subtype = str(request.get("subtype") or "").strip()
-            is_diff_review = (
-                subtype == "diff_review"
-                and not request.get("strict_auto_review")
-                and "mcp_approval" not in request
-                and "available_decisions" not in request
-            )
+            is_diff_review = self._is_session_cacheable_diff_review(request)
             cacheable = (
                 args is not None
                 and subtype == "can_use_tool"
@@ -666,18 +684,22 @@ class SessionApprovalRuntimeMixin:
                         )
                     elif tool_name and cacheable:
                         self._mark_session_approved(tool_name, args, payload=payload)
-            # Codex multi-window parity (WSSTREAM-01): notify all observing windows that this
-            # control_request has been resolved so no window retains a zombie prompt card.
+            # Codex multi-window parity (WSSTREAM-01): notify all windows whenever this
+            # control_request was observed or resolved across windows, even if the observer
+            # already switched away or disconnected immediately after resolving.
             resolved_conversation_id = str(payload.get("conversation_id") or "").strip()
             manager = getattr(self, "ws_manager", None)
-            if (
-                resolved_conversation_id
+            multi_window_set = self.__dict__.get("_multi_window_control_requests")
+            was_multi_window = isinstance(multi_window_set, set) and tool_call_id in multi_window_set
+            has_live_observer = (
+                bool(resolved_conversation_id)
                 and manager is not None
                 and any(
                     obs is not self and resolved_conversation_id in subs
                     for obs, subs in tuple(getattr(manager, "_conversation_observers", {}).items())
                 )
-            ):
+            )
+            if resolved_conversation_id and (was_multi_window or has_live_observer):
                 await self.emit_approval_cancelled_once(
                     [tool_call_id],
                     reason="resolved",
@@ -714,6 +736,9 @@ class SessionApprovalRuntimeMixin:
             self.turn_wait_state.pending_approval_payloads.pop(tool_call_id, None)
             self.turn_wait_state.pending_approval_responses.pop(tool_call_id, None)
             self.approval_diff_cache.pop(tool_call_id, None)
+            multi_window_set = self.__dict__.get("_multi_window_control_requests")
+            if isinstance(multi_window_set, set):
+                multi_window_set.discard(tool_call_id)
 
     def _cancel_pending_approvals(
         self,
@@ -830,12 +855,7 @@ class SessionApprovalRuntimeMixin:
             req = pending_payload.get("request")
             if not isinstance(req, dict):
                 continue
-            if (
-                str(req.get("subtype") or "").strip() != "diff_review"
-                or req.get("strict_auto_review")
-                or "mcp_approval" in req
-                or "available_decisions" in req
-            ):
+            if not self._is_session_cacheable_diff_review(req):
                 continue
             if not self._is_diff_review_session_approved(pending_payload):
                 continue
@@ -875,16 +895,7 @@ class SessionApprovalRuntimeMixin:
                     observed,
                     send_snapshot=send_observed_snapshot,
                 )
-        for payload in list(self.turn_wait_state.pending_approval_payloads.values()):
-            if target_conversation_id:
-                payload_conversation_id = str(payload.get("conversation_id") or "").strip()
-                if payload_conversation_id != target_conversation_id:
-                    continue
-            try:
-                await self.send_payload(payload, log_context="reemit:approval")
-            except Exception as exc:
-                logger.debug("reemit approval failed: %s", exc)
-
+        emitted_approval_ids: set[str] = set()
         stream_states = getattr(self, "_conversation_streams", {})
         for stream_conversation_id, task in list(self.run_manager.run_tasks.items()):
             if not stream_conversation_id or task is None or task.done():
@@ -901,46 +912,68 @@ class SessionApprovalRuntimeMixin:
                 # The stream slot is owned by the current turn. An older replayed
                 # done for this conversation cannot decide whether that turn is
                 # still running; only the slot's own terminal fence can.
-                if not stream_state or stream_state.get("terminal_fenced"):
+                if stream_state and not stream_state.get("terminal_fenced"):
+                    tool_calls = stream_state.get("tool_calls")
+                    all_tool_states = list(tool_calls.values()) if isinstance(tool_calls, dict) else []
+                    pending_tool_calls = [
+                        item
+                        for item in all_tool_states
+                        if str(item.get("status") or "running").lower()
+                        not in {
+                            "success",
+                            "completed",
+                            "failed",
+                            "error",
+                            "blocked",
+                            "cancelled",
+                            "timeout",
+                            "timed_out",
+                            "partial",
+                        }
+                    ]
+                    snapshot = self._clone_json_dict({
+                        "message_id": stream_state.get("message_id") or None,
+                        "tool_calls_pending": pending_tool_calls,
+                        "tool_states": all_tool_states,
+                        "content_blocks": get_stream_content_blocks(stream_state),
+                        "turn_id": str(stream_state.get("turn_id") or ""),
+                        "phase": str(stream_state.get("phase") or ""),
+                        "stream_status": str(stream_state.get("status") or "running"),
+                        "event_seq": int(stream_state.get("event_seq") or 0),
+                        "started_at": stream_state.get("started_at"),
+                        "last_event_type": str(stream_state.get("last_event_type") or ""),
+                    })
+                    # Freeze and enqueue all pages under conversation_stream_lock so newer live
+                    # deltas cannot interleave ahead of this snapshot in the FIFO outbox.
+                    for page in stream_resume_pages(stream_conversation_id, snapshot):
+                        await self.send_payload(
+                            page.to_ws_message(),
+                            log_context="reemit:stream_resume",
+                            wait_for_delivery=False,
+                        )
+                # Emit pending control_requests for this conversation inside the same
+                # stream boundary right after stream_resume (matching observe_conversation_stream).
+                for request_id, payload in list(self.turn_wait_state.pending_approval_payloads.items()):
+                    payload_conversation_id = str(payload.get("conversation_id") or "").strip()
+                    if payload_conversation_id != stream_conversation_id:
+                        continue
+                    emitted_approval_ids.add(request_id)
+                    try:
+                        await self.send_payload(payload, log_context="reemit:approval", wait_for_delivery=False)
+                    except Exception as exc:
+                        logger.debug("reemit approval failed: %s", exc)
+
+        for request_id, payload in list(self.turn_wait_state.pending_approval_payloads.items()):
+            if request_id in emitted_approval_ids:
+                continue
+            if target_conversation_id:
+                payload_conversation_id = str(payload.get("conversation_id") or "").strip()
+                if payload_conversation_id != target_conversation_id:
                     continue
-                tool_calls = stream_state.get("tool_calls")
-                all_tool_states = list(tool_calls.values()) if isinstance(tool_calls, dict) else []
-                pending_tool_calls = [
-                    item
-                    for item in all_tool_states
-                    if str(item.get("status") or "running").lower()
-                    not in {
-                        "success",
-                        "completed",
-                        "failed",
-                        "error",
-                        "blocked",
-                        "cancelled",
-                        "timeout",
-                        "timed_out",
-                        "partial",
-                    }
-                ]
-                snapshot = self._clone_json_dict({
-                    "message_id": stream_state.get("message_id") or None,
-                    "tool_calls_pending": pending_tool_calls,
-                    "tool_states": all_tool_states,
-                    "content_blocks": get_stream_content_blocks(stream_state),
-                    "turn_id": str(stream_state.get("turn_id") or ""),
-                    "phase": str(stream_state.get("phase") or ""),
-                    "stream_status": str(stream_state.get("status") or "running"),
-                    "event_seq": int(stream_state.get("event_seq") or 0),
-                    "started_at": stream_state.get("started_at"),
-                    "last_event_type": str(stream_state.get("last_event_type") or ""),
-                })
-                # Freeze and enqueue all pages under conversation_stream_lock so newer live
-                # deltas cannot interleave ahead of this snapshot in the FIFO outbox.
-                for page in stream_resume_pages(stream_conversation_id, snapshot):
-                    await self.send_payload(
-                        page.to_ws_message(),
-                        log_context="reemit:stream_resume",
-                        wait_for_delivery=False,
-                    )
+            try:
+                await self.send_payload(payload, log_context="reemit:approval")
+            except Exception as exc:
+                logger.debug("reemit approval failed: %s", exc)
         # Legacy fallback removed: only per-conversation stream state is authoritative
 
     def _clone_json_dict(self, payload: dict[str, Any]) -> dict[str, Any]:

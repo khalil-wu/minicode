@@ -503,11 +503,25 @@ class ConversationRuntime:
         snapshot.pop("context_sampling_usage", None)
         existing_ui_state = snapshot.get("ui_agent_state")
         if isinstance(existing_ui_state, dict):
-            preserved_subagents = (
-                deepcopy(existing_ui_state.get("subagents"))
-                if isinstance(existing_ui_state.get("subagents"), list)
-                else []
-            )
+            kept_message_ids = {
+                str(msg.get("id") or "").strip()
+                for msg in trimmed_transcript
+                if isinstance(msg, dict) and str(msg.get("id") or "").strip()
+            }
+            raw_subagents = existing_ui_state.get("subagents")
+            preserved_subagents = []
+            if isinstance(raw_subagents, list):
+                for entry in raw_subagents:
+                    if not isinstance(entry, dict):
+                        continue
+                    parent_ref = str(
+                        entry.get("parent_message_id")
+                        or entry.get("message_id")
+                        or entry.get("turn_message_id")
+                        or ""
+                    ).strip()
+                    if parent_ref and parent_ref in kept_message_ids:
+                        preserved_subagents.append(deepcopy(entry))
             snapshot["ui_agent_state"] = {
                 "plan": None,
                 "todos": [],

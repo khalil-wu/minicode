@@ -644,8 +644,11 @@ class WebSocketSession(
             getattr(active, "archived", False)
             or getattr(active, "conversation_type", "main") != "main"
         ):
+            previous_active_id = self.active_conversation_id
             active = None
             self.active_conversation_id = None
+            if self.ws_manager is not None and previous_active_id:
+                self.ws_manager.unobserve_conversation_stream(self, previous_active_id)
         workspace_root = self.session_lifecycle.current_workspace_root() if active is not None else None
         if (active is not None and active.execution_cwd.startswith("file:")
                 and not self.session_lifecycle.workspace_activation_failed(active.id)):
@@ -1501,7 +1504,7 @@ class WebSocketSession(
                 # command must complete instead of replaying after reconnect.
                 await asyncio.shield(cleanup_task)
                 if not run_metadata.get("_turn_admitted"):
-                    if run_context.cancel_reason == "user_interrupted":
+                    if run_context.cancel_reason in {"user_interrupted", "user_regenerated"}:
                         if run_context.user_cancel_persistence is not None:
                             await await_task_despite_cancellation(run_context.user_cancel_persistence)
                         await self.command_dispatcher.emit_cancelled_user_message(submitted_command)
@@ -1857,8 +1860,11 @@ class WebSocketSession(
                     active.get("archived", False)
                     or active.get("conversation_type", "main") != "main"
                 ):
+                    previous_active_id = owner
                     active = None
                     self.active_conversation_id = owner = None
+                    if self.ws_manager is not None and previous_active_id:
+                        self.ws_manager.unobserve_conversation_stream(self, previous_active_id)
                 if active is not None and not active.get("attached_to_thread_id") and not any(item["id"] == owner for item in directory["conversations"]):
                     from backend.conversations.models import ConversationSummary
 
