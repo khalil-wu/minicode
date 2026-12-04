@@ -63,6 +63,7 @@ const notificationSounds = require("./notification-sounds");
 const { createPetManager } = require("./pet-manager");
 const { createPetActionBridge } = require("./pet-action-bridge");
 const { createDictationHotkeys } = require("./dictation-hotkeys");
+const { createArtifactSessionHost } = require("./artifact-session-host");
 const { createDictationSetupWindow } = require("./dictation-setup-window");
 const { createAppshots, createWindowsAppshotBridge, createRegionScreenshotController } = require("./appshots");
 const { createCuaPipWindowController } = require("./cua-pip-window");
@@ -1863,6 +1864,33 @@ security.init({
   logger: appendDesktopLog,
 });
 
+const artifactSessionHost = createArtifactSessionHost({
+  logger: appendDesktopLog,
+});
+artifactSessionHost.onEvent((event) => {
+  for (const win of windowManager.getMainWindows()) {
+    if (win && !win.isDestroyed?.() && typeof win.webContents?.send === "function") {
+      try { win.webContents.send("minicode:artifactSession:event", event); } catch { /* ignore */ }
+    }
+  }
+  if (event?.event === "session.patched" && event.sessionId && windowManager.getPresentationSlideshowState?.(event.sessionId)) {
+    try {
+      const latest = artifactSessionHost.getSession(event.sessionId);
+      if (latest?.artifactType === "presentation") {
+        windowManager.syncPresentationSlideshow(event.sessionId, { slides: latest.state?.slides });
+      }
+    } catch { /* ignore */ }
+  }
+});
+
+function resolveArtifactTemplatePickerScriptPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, "app.asar.unpacked", "artifact-template-picker-mcp.mjs");
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, "artifact-template-picker-mcp.mjs");
+}
+
 backendSidecar.init({
   writeStdout,
   writeStderr,
@@ -1885,6 +1913,10 @@ backendSidecar.init({
     desktopDir: app.getPath("desktop"),
     documentsDir: app.getPath("documents"),
     downloadsDir: app.getPath("downloads"),
+    getExtraEnv: () => ({
+      ...artifactSessionHost.getBackendEnv(),
+      MINICODE_ARTIFACT_TEMPLATE_PICKER_SCRIPT: resolveArtifactTemplatePickerScriptPath(),
+    }),
     restartInitialDelayMs: BACKEND_RESTART_INITIAL_DELAY_MS,
     restartMaxDelayMs: BACKEND_RESTART_MAX_DELAY_MS,
     restartJitterRatio: 0.15,
@@ -2155,6 +2187,11 @@ embeddedBrowserBridge.init({
 ipcHandlers.init({
   appshots,
   miniQuickChat,
+  artifactSessionHost,
+  openPresentationSlideshowWindow: windowManager.openPresentationSlideshowWindow,
+  syncPresentationSlideshow: windowManager.syncPresentationSlideshow,
+  closePresentationSlideshow: windowManager.closePresentationSlideshow,
+  getPresentationSlideshowState: windowManager.getPresentationSlideshowState,
   getAuxiliaryWindowForSender: windowManager.getAuxiliaryWindowForSender,
   getPreferenceWindows: () => [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()],
   realtimeVoiceManager,
@@ -2289,6 +2326,13 @@ async function attemptAppStartup(source = "startup") {
     if (typeof emitStartupProgress === "function") emitStartupProgress("bridge", 0.2, "Starting desktop bridge");
     process.env.MINICODE_EMBEDDED_BROWSER_ENDPOINT = await embeddedBrowserBridge.start();
     process.env.MINICODE_EMBEDDED_BROWSER_TOKEN = EMBEDDED_BROWSER_TOKEN;
+    if (typeof artifactSessionHost !== "undefined" && typeof artifactSessionHost?.start === "function") {
+      try {
+        await artifactSessionHost.start();
+      } catch (err) {
+        appendDesktopLog(`[artifact-session-host] startup deferred: ${err?.message || err}`);
+      }
+    }
     if (typeof emitStartupProgress === "function") emitStartupProgress("backend", 0.5, "Connecting backend runtime");
     let backendReadyPromise = null;
     if (MANAGE_BACKEND) {
@@ -2509,6 +2553,9 @@ async function drainDesktopResources() {
     petInitialization = null;
     if (remoteDesktop) await remoteDesktop.close();
     if (typeof threadCatalogStore !== "undefined" && threadCatalogStore) await threadCatalogStore.close();
+    if (typeof artifactSessionHost !== "undefined" && typeof artifactSessionHost?.dispose === "function") {
+      await artifactSessionHost.dispose();
+    }
     await backendSidecar.stopBackendSidecar();
     if (backendSidecar.getBackendProcess()) throw new Error("The backend is still running; rollback data cannot be prepared.");
     const bridgeStop = embeddedBrowserBridge.stop();

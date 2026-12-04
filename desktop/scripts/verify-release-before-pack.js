@@ -41,6 +41,7 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     for (const candidate of [
       path.resolve(baseDir, spec),
       path.resolve(baseDir, `${spec}.js`),
+      path.resolve(baseDir, `${spec}.mjs`),
       path.resolve(baseDir, `${spec}.cjs`),
       path.resolve(baseDir, `${spec}.json`),
       path.resolve(baseDir, spec, "index.js"),

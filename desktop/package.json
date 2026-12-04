@@ -58,6 +58,7 @@
       "chat-search-worker.js",
       "thread-catalog-worker.js",
       "thread-catalog-store.js",
+      "artifact-template-picker-mcp.mjs",
       "sounds/codex-notification.wav",
       "sounds/codex-classic.wav"
     ],
@@ -176,6 +177,8 @@
       "orphan-reaper.js",
       "managed-network-policy.js",
       "native-browser-proxy.js",
+      "artifact-session-host.js",
+      "artifact-template-picker-mcp.mjs",
       "platform-resilience.js",
       "notification-sounds.js",
       "system-settings.js",

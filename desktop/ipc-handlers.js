@@ -2737,6 +2737,90 @@ function registerIpcHandlers() {
     if (typeof action !== "string") throw new TypeError("Native menu command must be an action id.");
     return executeApplicationMenuAction(getWin(event), action);
   }));
+
+  // -----------------------------------------------------------------------
+  // Artifact Session CRDT Host & Presentation Slideshow (W11SET-03)
+  // -----------------------------------------------------------------------
+  const requireArtifactHost = () => {
+    if (!ctx.artifactSessionHost) {
+      throw new Error("Artifact session host is unavailable.");
+    }
+    return ctx.artifactSessionHost;
+  };
+  ipcMain.handle("minicode:artifactSession:ensureHost", withMainSender("minicode:artifactSession:ensureHost", async () => {
+    const host = requireArtifactHost();
+    await host.start();
+    // Never expose adminToken or mcpToken to renderer — only viewerToken + socketPath + generation.
+    return host.getViewerBootstrap();
+  }));
+  ipcMain.handle("minicode:artifactSession:create", withMainSender("minicode:artifactSession:create", async (_event, payload = {}) => {
+    const host = requireArtifactHost();
+    await host.start();
+    return host.createSession(payload);
+  }));
+  ipcMain.handle("minicode:artifactSession:get", withMainSender("minicode:artifactSession:get", (_event, sessionId) => {
+    return requireArtifactHost().getSession(sessionId);
+  }));
+  ipcMain.handle("minicode:artifactSession:list", withMainSender("minicode:artifactSession:list", () => {
+    return requireArtifactHost().listSessions();
+  }));
+  ipcMain.handle("minicode:artifactSession:applyOps", withMainSender("minicode:artifactSession:applyOps", (_event, payload = {}) => {
+    const host = requireArtifactHost();
+    const res = host.applyOps({ ...payload, actorId: payload?.actorId || "viewer:renderer" });
+    if (res?.snapshot?.artifactType === "presentation" && typeof ctx.getPresentationSlideshowState === "function" && ctx.getPresentationSlideshowState(res.sessionId)) {
+      try {
+        ctx.syncPresentationSlideshow?.(res.sessionId, { slides: res.snapshot.state?.slides });
+      } catch { /* ignore slideshow sync errors */ }
+    }
+    return res;
+  }));
+  ipcMain.handle("minicode:artifactSession:export", withMainSender("minicode:artifactSession:export", (_event, payload = {}) => {
+    return requireArtifactHost().exportSession(payload);
+  }));
+  ipcMain.handle("minicode:artifactSession:markSaved", withMainSender("minicode:artifactSession:markSaved", (_event, sessionId) => {
+    return requireArtifactHost().markSaved({ sessionId });
+  }));
+  ipcMain.handle("minicode:artifactSession:retrySync", withMainSender("minicode:artifactSession:retrySync", (_event, sessionId) => {
+    return requireArtifactHost().retrySync({ sessionId });
+  }));
+  ipcMain.handle("minicode:artifactSession:close", withMainSender("minicode:artifactSession:close", (_event, sessionId) => {
+    ctx.closePresentationSlideshow?.(sessionId);
+    return requireArtifactHost().destroySession({ sessionId });
+  }));
+  ipcMain.handle("minicode:artifactSession:openSlideshow", withMainSender("minicode:artifactSession:openSlideshow", (event, payload = {}) => {
+    if (typeof ctx.openPresentationSlideshowWindow !== "function") {
+      throw new Error("Presentation slideshow window action is unavailable.");
+    }
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
+    let slides = Array.isArray(payload?.slides) ? payload.slides : null;
+    let title = typeof payload?.title === "string" ? payload.title : "";
+    if ((!slides || !title) && sessionId && ctx.artifactSessionHost) {
+      try {
+        const session = ctx.artifactSessionHost.getSession(sessionId);
+        if (!slides && Array.isArray(session?.state?.slides)) slides = session.state.slides;
+        if (!title && session?.title) title = session.title;
+      } catch { /* allow direct payload slides */ }
+    }
+    return ctx.openPresentationSlideshowWindow({
+      ...payload,
+      sessionId,
+      title: title || "Presentation",
+      slides: slides || [],
+      ownerWindow: getWin(event),
+    });
+  }));
+  ipcMain.handle("minicode:artifactSession:syncSlideshow", withMainSender("minicode:artifactSession:syncSlideshow", (_event, payload = {}) => {
+    if (typeof ctx.syncPresentationSlideshow !== "function") {
+      throw new Error("Presentation slideshow sync action is unavailable.");
+    }
+    return ctx.syncPresentationSlideshow(payload?.sessionId, payload);
+  }));
+  ipcMain.handle("minicode:artifactSession:closeSlideshow", withMainSender("minicode:artifactSession:closeSlideshow", (_event, sessionId) => {
+    if (typeof ctx.closePresentationSlideshow !== "function") {
+      return { closed: false, sessionId: String(sessionId || "") };
+    }
+    return ctx.closePresentationSlideshow(sessionId);
+  }));
 }
 
 // ---------------------------------------------------------------------------

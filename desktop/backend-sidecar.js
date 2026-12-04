@@ -138,16 +138,19 @@ function startBackendSidecar() {
     desktopDir = "",
     documentsDir = "",
     downloadsDir = "",
+    getExtraEnv = null,
   } = config;
   const pathKey = Object.keys(process.env).find((name) => name.toLowerCase() === "path") || "PATH";
   const pythonDirectory = path.isAbsolute(pythonCommand) ? path.dirname(pythonCommand) : "";
   const githubDirectory = path.isAbsolute(githubCliCommand) ? path.dirname(githubCliCommand) : "";
   const childPath = [...new Set([pythonDirectory, githubDirectory, ...(process.env[pathKey] || "").split(path.delimiter)])].filter(Boolean).join(path.delimiter);
+  const dynamicExtraEnv = typeof getExtraEnv === "function" ? (getExtraEnv() || {}) : {};
 
   const child = spawnProcess(pythonCommand, ["-m", "backend"], {
     cwd: getAppRoot(),
     env: {
       ...process.env,
+      ...dynamicExtraEnv,
       [pathKey]: childPath,
       PYTHONUNBUFFERED: "1",
       PYTHONUTF8: "1",

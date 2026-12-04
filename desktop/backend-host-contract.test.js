@@ -73,3 +73,315 @@ test("a mismatched external backend reaches the existing startup recovery and re
   assert.deepEqual(calls.slice(4), ["bridge", "ready", "peer-proof", "appshots", "window", "popout", "tray", "close-error"]);
   assert.equal(trayPreferenceSyncs, 1);
 });
+
+test("W11SET-03: artifact-session-host enforces 0o600 socket, 3-token role isolation, stale generation rejection, spreadsheet/presentation CRDT + OpenXML exports, and write-limit pause", async (t) => {
+  const os = require("node:os");
+  const net = require("node:net");
+  const { execFileSync } = require("node:child_process");
+  const {
+    createArtifactSessionHost,
+    sendArtifactSessionRpc,
+    SUPPORTED_CHART_TYPES,
+  } = require("./artifact-session-host");
+
+  const host = createArtifactSessionHost({ maxOps: 15 });
+  t.after(() => host.dispose());
+  const conn = await host.start();
+  assert.equal(conn.running, true);
+  assert.ok(conn.socketPath && conn.socketPath.length < 104, `Unix socket path must stay < 104 bytes: ${conn.socketPath}`);
+  if (process.platform !== "win32") {
+    const mode = fs.statSync(conn.socketPath).mode & 0o777;
+    assert.equal(mode, 0o600, "artifact session socket must be chmod 0o600");
+  }
+
+  // 1) Three-token role isolation & generation guard
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: "wrong-token", generation: conn.generation, method: "host.ping" }),
+    (err) => err.code === "ERR_UNAUTHORIZED",
+  );
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: conn.tokens.viewer, generation: conn.generation, method: "session.create", params: { artifactType: "spreadsheet" } }),
+    (err) => err.code === "ERR_FORBIDDEN",
+  );
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: conn.tokens.mcp, generation: conn.generation, method: "host.rotateGeneration" }),
+    (err) => err.code === "ERR_FORBIDDEN",
+  );
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: conn.tokens.admin, generation: "gen-0-stale", method: "host.ping" }),
+    (err) => err.code === "ERR_STALE_RUNTIME_GENERATION",
+  );
+
+  // 2) Spreadsheet CRDT: formulas, 10 chart types, objects, concurrent LWW, dirty/saved, real .xlsx ZIP export
+  const wb = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.admin,
+    generation: conn.generation,
+    method: "session.create",
+    params: { sessionId: "wb-1", artifactType: "spreadsheet", title: "Q4 Model" },
+  });
+  assert.equal(wb.dirty, false);
+  assert.equal(SUPPORTED_CHART_TYPES.length, 10);
+
+  const patched = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.mcp,
+    generation: conn.generation,
+    method: "session.applyOps",
+    params: {
+      sessionId: "wb-1",
+      actorId: "mcp:agent",
+      ops: [
+        { type: "cell.set", cell: "A1", value: 10 },
+        { type: "cell.set", cell: "A2", value: 25 },
+        { type: "cell.set", cell: "A3", formula: "=SUM(A1:A2)" },
+        { type: "cell.set", cell: "B1", formula: "=A3*2+5" },
+        { type: "cell.style", cell: "B1", style: { bold: true, numberFormat: "$#,##0" } },
+        { type: "chart.upsert", chart: { id: "c1", type: "waterfall", title: "Variance", dataRange: "A1:B1" } },
+        { type: "object.upsert", object: { id: "cb1", kind: "checkbox", label: "Approved", checked: true } },
+      ],
+    },
+  });
+  assert.equal(patched.dirty, true);
+  assert.equal(patched.snapshot.state.sheets[0].cells.A3.computed, 35);
+  assert.equal(patched.snapshot.state.sheets[0].cells.B1.computed, 75);
+  assert.equal(patched.snapshot.state.sheets[0].charts[0].type, "waterfall");
+  assert.equal(patched.snapshot.state.sheets[0].objects[0].kind, "checkbox");
+
+  // Cycle detection & unsupported chart type rejection
+  const cycleRes = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.applyOps",
+    params: {
+      sessionId: "wb-1",
+      ops: [
+        { type: "cell.set", cell: "C1", formula: "=C2+1" },
+        { type: "cell.set", cell: "C2", formula: "=C1+1" },
+      ],
+    },
+  });
+  assert.equal(cycleRes.snapshot.state.sheets[0].cells.C1.computed, "#CYCLE!");
+  await assert.rejects(
+    sendArtifactSessionRpc({
+      socketPath: conn.socketPath,
+      token: conn.tokens.viewer,
+      generation: conn.generation,
+      method: "session.applyOps",
+      params: { sessionId: "wb-1", ops: [{ type: "chart.upsert", chart: { type: "invalid_3d_donut" } }] },
+    }),
+    (err) => err.code === "ERR_INVALID_OP",
+  );
+
+  // Real .xlsx ZIP verification via Python zipfile
+  const xlsx = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.export",
+    params: { sessionId: "wb-1", format: "xlsx" },
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w11set03-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const xlsxPath = path.join(tmpDir, "model.xlsx");
+  fs.writeFileSync(xlsxPath, Buffer.from(xlsx.dataBase64, "base64"));
+  const pythonBin = process.env.MINICODE_TEST_PYTHON || "python3";
+  const xlsxNames = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    'import json,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n assert z.testzip() is None\n print(json.dumps(z.namelist()))',
+    xlsxPath,
+  ], { encoding: "utf8" }));
+  assert.ok(xlsxNames.includes("xl/workbook.xml"));
+  assert.ok(xlsxNames.includes("xl/worksheets/sheet1.xml"));
+
+  // Mark saved resets dirty, and exceeding maxOps pauses editing cleanly
+  const savedMeta = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.markSaved",
+    params: { sessionId: "wb-1" },
+  });
+  assert.equal(savedMeta.dirty, false);
+  await assert.rejects(
+    sendArtifactSessionRpc({
+      socketPath: conn.socketPath,
+      token: conn.tokens.mcp,
+      generation: conn.generation,
+      method: "session.applyOps",
+      params: {
+        sessionId: "wb-1",
+        ops: Array.from({ length: 10 }, (_, idx) => ({ type: "cell.set", cell: `D${idx + 1}`, value: idx })),
+      },
+    }),
+    (err) => err.code === "ERR_WRITE_LIMIT_EXCEEDED",
+  );
+
+  // 3) Presentation CRDT + real socket event subscription + real .pptx ZIP export
+  await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.admin,
+    generation: conn.generation,
+    method: "session.create",
+    params: { sessionId: "deck-1", artifactType: "presentation", title: "Launch Deck" },
+  });
+  const streamedEvents = [];
+  const subSock = net.createConnection(conn.socketPath);
+  t.after(() => subSock.destroy());
+  await new Promise((resolve, reject) => {
+    let buf = "";
+    subSock.once("error", reject);
+    subSock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      for (const line of buf.split("\n")) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id === "sub-1") resolve();
+        if (msg.type === "event") streamedEvents.push(msg);
+      }
+      buf = buf.endsWith("\n") ? "" : buf.slice(buf.lastIndexOf("\n") + 1);
+    });
+    subSock.once("connect", () => {
+      subSock.write(`${JSON.stringify({ id: "sub-1", token: conn.tokens.viewer, generation: conn.generation, method: "session.subscribe", params: { sessionId: "deck-1" } })}\n`);
+    });
+  });
+
+  await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.mcp,
+    generation: conn.generation,
+    method: "session.applyOps",
+    params: {
+      sessionId: "deck-1",
+      ops: [
+        { type: "slide.add", slideId: "slide-2", speakerNotes: "Discuss metrics" },
+        {
+          type: "element.upsert",
+          slideId: "slide-2",
+          element: {
+            id: "hero-img",
+            kind: "image",
+            text: "Hero Banner",
+            crop: { top: 0.1, right: 0.05, bottom: 0.1, left: 0.05, topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 },
+            border: { style: "dashed", color: "#2563eb", width: 2 },
+          },
+        },
+        { type: "slide.setSpeakerNotes", slideId: "slide-2", speakerNotes: "Emphasize Q4 ARR growth" },
+      ],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(streamedEvents.some((e) => e.event === "session.patched" && e.sessionId === "deck-1"));
+
+  const pptx = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.export",
+    params: { sessionId: "deck-1", format: "pptx" },
+  });
+  const pptxPath = path.join(tmpDir, "deck.pptx");
+  fs.writeFileSync(pptxPath, Buffer.from(pptx.dataBase64, "base64"));
+  const pptxNames = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    'import json,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n assert z.testzip() is None\n print(json.dumps(z.namelist()))',
+    pptxPath,
+  ], { encoding: "utf8" }));
+  assert.ok(pptxNames.includes("ppt/presentation.xml"));
+  assert.ok(pptxNames.includes("ppt/notesSlides/notesSlide2.xml"));
+
+  // Dispose removes Unix socket deterministically
+  const oldSocket = conn.socketPath;
+  await host.dispose();
+  if (process.platform !== "win32") {
+    assert.equal(fs.existsSync(oldSocket), false, "dispose must unlink artifact session Unix socket");
+  }
+});
+
+test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/chooses enabled artifact-template-* skills and blocks traversal", async (t) => {
+  const os = require("node:os");
+  const { spawn } = require("node:child_process");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-tpl-mcp-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const skillsDir = path.join(root, "skills");
+  fs.mkdirSync(path.join(skillsDir, "artifact-template-quarterly-deck"), { recursive: true });
+  fs.writeFileSync(
+    path.join(skillsDir, "artifact-template-quarterly-deck", "SKILL.md"),
+    "---\nname: Quarterly Deck\ndescription: Executive quarterly review slides\nartifactType: presentation\n---\nUse 16:9 clean slides.\n",
+  );
+  fs.writeFileSync(path.join(skillsDir, "artifact-template-quarterly-deck", "deck.pptx"), "PK\x05\x06");
+
+  fs.mkdirSync(path.join(skillsDir, "artifact-template-budget-sheet"), { recursive: true });
+  fs.writeFileSync(
+    path.join(skillsDir, "artifact-template-budget-sheet", "SKILL.md"),
+    "---\nname: Budget Sheet\ndescription: Annual budget workbook\nartifactType: spreadsheet\n---\nInclude forecast formulas.\n",
+  );
+
+  // Disabled template and non-template skill must be ignored
+  fs.mkdirSync(path.join(skillsDir, "artifact-template-disabled"), { recursive: true });
+  fs.writeFileSync(path.join(skillsDir, "artifact-template-disabled", ".disabled"), "");
+  fs.mkdirSync(path.join(skillsDir, "ordinary-skill"), { recursive: true });
+
+  // Symlink escape outside root must be rejected
+  const outsideDir = path.join(root, "outside-secret");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "SKILL.md"), "---\nname: Escape\ndescription: Evil\n---\n");
+  fs.symlinkSync(outsideDir, path.join(skillsDir, "artifact-template-symlink-escape"));
+
+  const child = spawn(process.execPath, [path.join(__dirname, "artifact-template-picker-mcp.mjs"), "--root", skillsDir], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(() => { try { child.kill(); } catch {} });
+
+  const responses = new Map();
+  let buf = "";
+  child.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    const lines = buf.split("\n");
+    buf = lines.pop() || "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id != null) {
+        const resolver = responses.get(msg.id);
+        if (resolver) {
+          responses.delete(msg.id);
+          resolver(msg);
+        }
+      }
+    }
+  });
+
+  const rpc = (id, method, params = {}) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`MCP RPC ${method} timed out`)), 5000);
+    timer.unref?.();
+    responses.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+
+  const initRes = await rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1.0" } });
+  assert.equal(initRes.result.serverInfo.name, "minicode_artifact_template_picker");
+
+  const listTools = await rpc(2, "tools/list");
+  assert.deepEqual(listTools.result.tools.map((tool) => tool.name), ["list_artifact_templates", "choose_artifact_template"]);
+
+  const presList = await rpc(3, "tools/call", { name: "list_artifact_templates", arguments: { artifactType: "presentation" } });
+  assert.equal(presList.result.structuredContent.templates.length, 1);
+  assert.equal(presList.result.structuredContent.templates[0].id, "artifact-template-quarterly-deck");
+
+  const allList = await rpc(4, "tools/call", { name: "list_artifact_templates", arguments: {} });
+  const ids = allList.result.structuredContent.templates.map((item) => item.id);
+  assert.deepEqual(ids.sort(), ["artifact-template-budget-sheet", "artifact-template-quarterly-deck"]);
+  assert.equal(ids.includes("artifact-template-symlink-escape"), false, "symlink escaping root must be filtered out");
+
+  const chosen = await rpc(5, "tools/call", { name: "choose_artifact_template", arguments: { templateId: "artifact-template-quarterly-deck" } });
+  assert.equal(chosen.result.isError, undefined);
+  assert.equal(chosen.result.structuredContent.selected.artifactType, "presentation");
+  assert.ok(chosen.result.structuredContent.selected.templateFile.endsWith("deck.pptx"));
+
+  const traversal = await rpc(6, "tools/call", { name: "choose_artifact_template", arguments: { templateId: "../outside-secret" } });
+  assert.equal(traversal.result.isError, true);
+  child.kill();
+});

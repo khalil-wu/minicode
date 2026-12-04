@@ -878,7 +878,31 @@ const runtimeConfig = {
         ipcRenderer.on("minicode:embeddedBrowser:event", handler);
         return () => ipcRenderer.removeListener("minicode:embeddedBrowser:event", handler);
       },
-    }
+    },
+    artifactSession: {
+      ensureHost: () => ipcRenderer.invoke("minicode:artifactSession:ensureHost"),
+      create: (payload) => ipcRenderer.invoke("minicode:artifactSession:create", payload),
+      get: (sessionId) => ipcRenderer.invoke("minicode:artifactSession:get", sessionId),
+      list: () => ipcRenderer.invoke("minicode:artifactSession:list"),
+      applyOps: (payload) => ipcRenderer.invoke("minicode:artifactSession:applyOps", payload),
+      export: (payload) => ipcRenderer.invoke("minicode:artifactSession:export", payload),
+      markSaved: (sessionId) => ipcRenderer.invoke("minicode:artifactSession:markSaved", sessionId),
+      retrySync: (sessionId) => ipcRenderer.invoke("minicode:artifactSession:retrySync", sessionId),
+      close: (sessionId) => ipcRenderer.invoke("minicode:artifactSession:close", sessionId),
+      openSlideshow: (payload) => ipcRenderer.invoke("minicode:artifactSession:openSlideshow", payload),
+      syncSlideshow: (payload) => ipcRenderer.invoke("minicode:artifactSession:syncSlideshow", payload),
+      closeSlideshow: (sessionId) => ipcRenderer.invoke("minicode:artifactSession:closeSlideshow", sessionId),
+      onEvent: (callback) => {
+        const handler = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:artifactSession:event", handler);
+        return () => ipcRenderer.removeListener("minicode:artifactSession:event", handler);
+      },
+      onSlideshowState: (callback) => {
+        const handler = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:artifactSession:slideshowState", handler);
+        return () => ipcRenderer.removeListener("minicode:artifactSession:slideshowState", handler);
+      },
+    },
   },
 };
 
