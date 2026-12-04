@@ -840,13 +840,20 @@ def clear_checkpoints(
                 if file_tag and expected_tag and file_tag != expected_tag:
                     continue
                 try:
-                    with cp.open(encoding="utf-8") as handle:
-                        data = json.load(handle)
+                    raw_text = cp.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Cannot verify checkpoint ownership before clear: {cp.name}"
+                    ) from exc
+                try:
+                    data = json.loads(raw_text)
                     if not isinstance(data, dict):
                         raise ValueError("checkpoint payload is not an object")
                     if str(data.get("conversation_id") or "") != conversation_id:
                         continue
-                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                except (ValueError, json.JSONDecodeError) as exc:
+                    if _raw_text_explicitly_other_conversation(raw_text, conversation_id):
+                        continue
                     # A scoped clear cannot claim success while an unreadable
                     # file remains in the same session directory: it may be
                     # the exact stale checkpoint that would be resumed later.
@@ -886,8 +893,16 @@ def clear_checkpoints_for_conversation(
                 if file_tag and expected_tag and file_tag != expected_tag:
                     continue
                 try:
-                    payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
+                    raw_text = checkpoint_path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Cannot verify checkpoint ownership before clear: {checkpoint_path.name}"
+                    ) from exc
+                try:
+                    payload = json.loads(raw_text)
+                except json.JSONDecodeError as exc:
+                    if _raw_text_explicitly_other_conversation(raw_text, owner):
+                        continue
                     # A conversation-scoped delete cannot claim completion
                     # while an unreadable record remains in the shared session
                     # directory.  It may still be the recovery boundary for

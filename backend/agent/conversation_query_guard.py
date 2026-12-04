@@ -290,14 +290,7 @@ class ConversationQueryGuardRegistry:
 
         async def wait_for_cleanup() -> None:
             while pending := {task for task in tasks if not task.done()}:
-                try:
-                    await asyncio.wait(pending)
-                except asyncio.CancelledError:
-                    if self._admission_closed:
-                        return
-                    # Host waiter cancelled while still accepting work; break
-                    # cleanly instead of spinning in a cancellation-immune loop.
-                    return
+                await asyncio.wait(pending)
 
         waiter = asyncio.create_task(
             wait_for_cleanup(), name=f"query-claim-cleanup:{claim.conversation_id}"
