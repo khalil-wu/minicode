@@ -58,6 +58,8 @@ let views = new Map();
 const activeViewIds = new Map();
 const pendingNavigations = new Map();
 const configuredSessions = new WeakSet();
+const sessionNativeProxyAttach = new WeakMap();
+const NATIVE_PROXY_READY_TIMEOUT_MS = 1500;
 const cookieTrackedSessions = new WeakSet();
 let extensionsRestoredSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
@@ -2106,8 +2108,30 @@ function collectApprovedBrowserOrigins() {
 }
 
 function syncNativeBrowserTargets() {
-  if (!nativeBrowserProxy || typeof nativeBrowserProxy.setApprovedOrigins !== "function") return;
-  void Promise.resolve(nativeBrowserProxy.setApprovedOrigins(collectApprovedBrowserOrigins())).catch(() => {});
+  if (!nativeBrowserProxy || typeof nativeBrowserProxy.setApprovedOrigins !== "function") {
+    return Promise.resolve(false);
+  }
+  return Promise.resolve(nativeBrowserProxy.setApprovedOrigins(collectApprovedBrowserOrigins())).catch(() => false);
+}
+
+async function awaitNativeBrowserProxyReady(session, targetsPromise = null, timeoutMs = NATIVE_PROXY_READY_TIMEOUT_MS) {
+  const waiters = [];
+  const attachPromise = session ? sessionNativeProxyAttach.get(session) : null;
+  if (attachPromise) waiters.push(attachPromise);
+  if (targetsPromise) waiters.push(targetsPromise);
+  if (waiters.length === 0) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      Promise.allSettled(waiters),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.max(20, Number(timeoutMs) || NATIVE_PROXY_READY_TIMEOUT_MS));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function ownedPreviewTarget(value, conversationId) {
@@ -2479,9 +2503,11 @@ function configureGuestSession(session) {
   markManagedNetworkSession(session);
   try { session.setWebsiteReportingEnabled?.(false); } catch {}
   if (nativeBrowserProxy && typeof nativeBrowserProxy.attachSession === "function") {
-    void Promise.resolve(nativeBrowserProxy.attachSession(session)).catch(error => {
+    const attachPromise = Promise.resolve(nativeBrowserProxy.attachSession(session)).catch(error => {
       appendDesktopLog(`[desktop] embedded browser native proxy attach failed: ${error?.message || error}`);
+      return null;
     });
+    sessionNativeProxyAttach.set(session, attachPromise);
   }
   attachCookieChangeTracker(session);
   void restoreManagedExtensions(session).catch(() => {});
@@ -3807,7 +3833,9 @@ async function create(payload = {}, control = {}) {
     if (navigation.privateNetworkApproved) {
       entry.approvedPrivateOrigins.add(normalizeOrigin(requestedUrl));
     }
-    syncNativeBrowserTargets();
+    const targetsSyncPromise = syncNativeBrowserTargets();
+    await awaitNativeBrowserProxyReady(entry.view.webContents.session, targetsSyncPromise);
+    assertCurrent();
     if (control.manualNavigation === true) entry.manualNavigation = true;
     claimAgentControl(entry, control);
     control.signal?.throwIfAborted();

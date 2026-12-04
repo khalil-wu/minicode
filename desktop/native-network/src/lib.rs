@@ -86,7 +86,25 @@ impl PolicyInput {
 
     fn with_ephemeral_ports(&self) -> Self {
         let mut cloned = self.clone();
-        let mut controller = cloned.controller.clone().unwrap_or_default();
+        let mut controller = match cloned.controller.clone() {
+            Some(existing) => existing,
+            None => NetworkProxyConfig {
+                // Mirror NetworkProxySpec::compose_environment_policy when no controller
+                // config was supplied: keep proxy enabled and preserve environment defaults
+                // rather than falling back to NetworkProxyConfig::default() (enabled: false).
+                enabled: true,
+                dangerously_allow_all_unix_sockets: if cloned.environment_policy.is_some() {
+                    Some(true)
+                } else {
+                    None
+                },
+                allow_local_binding: cloned
+                    .environment_policy
+                    .as_ref()
+                    .map(|policy| policy.allow_local_binding.unwrap_or(false)),
+                ..NetworkProxyConfig::default()
+            },
+        };
         controller.proxy_url = "http://127.0.0.1:0".to_string();
         controller.socks_url = "socks5://127.0.0.1:0".to_string();
         cloned.controller = Some(controller);
@@ -506,8 +524,14 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
                             audit_tasks: Arc::clone(&audit_tasks),
                         },
                     );
+                    let root_id = NEXT_SHARED_ROOT_ID.fetch_add(1, Ordering::Relaxed);
                     let sinks_for_observer = Arc::clone(&audit_sinks);
                     let audit: NetworkPolicyAuditObserver = Arc::new(move |event| {
+                        // NetworkPolicyAuditEvent does not carry an execution_id. Only attribute
+                        // an event to a specific executionId when a single active execution owns
+                        // this shared root; when multiple executions run concurrently, emit one
+                        // unattributed shared-root audit notification instead of fabricating fake
+                        // executionId decisions across unrelated executions.
                         let recipients: Vec<(String, String, Arc<Peer>, Arc<Mutex<Vec<tokio::task::JoinHandle<Result<()>>>>>)> = {
                             sinks_for_observer
                                 .lock()
@@ -521,9 +545,19 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
                                 ))
                                 .collect()
                         };
-                        for (execution_id, environment_id, peer, tasks) in recipients {
+                        if recipients.len() == 1 {
+                            let (execution_id, environment_id, peer, tasks) = recipients.into_iter().next().expect("single recipient");
                             let notification = json!({"method":"network/policyDecision","params":{
                                 "executionId":execution_id,"environmentId":environment_id,
+                                "timestamp":event.timestamp,"scope":event.scope,"decision":event.decision,
+                                "source":event.source,"reason":event.reason,"protocol":event.protocol.as_policy_protocol(),
+                                "host":event.host,"port":event.port,"method":event.method,"client":event.client,
+                                "policyOverride":event.policy_override}});
+                            let task = tokio::spawn(async move { peer.send(notification).await });
+                            tasks.lock().expect("network audit task lock").push(task);
+                        } else if let Some((_, _, peer, tasks)) = recipients.into_iter().next() {
+                            let notification = json!({"method":"network/policyDecision","params":{
+                                "executionId":"","environmentId":"","sharedRootId":root_id,"unattributed":true,
                                 "timestamp":event.timestamp,"scope":event.scope,"decision":event.decision,
                                 "source":event.source,"reason":event.reason,"protocol":event.protocol.as_policy_protocol(),
                                 "host":event.host,"port":event.port,"method":event.method,"client":event.client,
@@ -546,7 +580,6 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
                         }
                         Err(err) => return Err(err),
                     };
-                    let root_id = NEXT_SHARED_ROOT_ID.fetch_add(1, Ordering::Relaxed);
                     roots.insert(root_id, SharedLocalRoot {
                         carrier: carrier.clone(),
                         platform_os: prepare.policy.platform_os.clone(),

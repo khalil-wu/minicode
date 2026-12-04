@@ -937,6 +937,54 @@ test("W8DT1-06 & WORKER-01: chat-search-worker uses SQLite FTS5 multi-token sear
   assert.equal(res.total, 1);
   assert.equal(res.results[0].threadId, "fts-1");
   assert.ok(chunks.length >= 1, "onChunk must emit progressive result batches");
+
+  // W10DW6-05 (a): Verify FTS5 query plan uses VIRTUAL TABLE INDEX without OR LIKE full-table scan
+  const { buildCandidateQueryPlan, tokenizeQuery } = require("./chat-search-worker");
+  const plan = buildCandidateQueryPlan(db, {
+    hostIds: ["local"],
+    includeArchived: false,
+    tokens: tokenizeQuery("oauth backoff"),
+    maxScanRows: 1000,
+  });
+  assert.equal(plan.usedFts, true);
+  assert.equal(/\bLIKE\b/i.test(plan.sql), false, "FTS5 plan must not OR full-table LIKE scans");
+  const explainRows = db.prepare(`EXPLAIN QUERY PLAN ${plan.sql}`).all(...plan.params);
+  const explainText = explainRows.map(r => String(r.detail || "")).join("\n");
+  assert.match(explainText, /VIRTUAL TABLE INDEX/, "SQLite must execute FTS5 virtual table index");
+  assert.equal(/SCAN (?:c|local_thread_catalog)\b/.test(explainText), false, `must not full-table scan local_thread_catalog:\n${explainText}`);
+
+  // W10DW6-05 (b): Resident Worker parentPort streams { type: "chunk" } when streamChunks: true
+  const { Worker } = require("node:worker_threads");
+  const chatWorker = new Worker(path.join(__dirname, "chat-search-worker.js"), { workerData: { resident: true } });
+  t.after(async () => { await chatWorker.terminate(); });
+  const workerChunks = [];
+  const workerResult = await new Promise((resolve, reject) => {
+    const onMsg = (msg) => {
+      if (msg?.requestId !== "req-stream-1") return;
+      if (msg.type === "chunk") {
+        workerChunks.push(...msg.items);
+        return;
+      }
+      chatWorker.off("message", onMsg);
+      if (msg.ok) resolve(msg.result);
+      else reject(new Error(msg.error || "worker failed"));
+    };
+    chatWorker.on("message", onMsg);
+    chatWorker.postMessage({
+      type: "search",
+      requestId: "req-stream-1",
+      payload: {
+        dbPath: store.dbPath,
+        query: "oauth",
+        hostIds: ["local"],
+        chunkSize: 1,
+        streamChunks: true,
+      },
+    });
+  });
+  assert.equal(workerResult.total, 1);
+  assert.equal(workerChunks.length, 1, "resident worker must stream chunk messages when streamChunks=true");
+  assert.equal(workerChunks[0].threadId, "fts-1");
 });
 
 test("W8DT1-13 & W8DT1-14: platform-resilience handles Rosetta, DMG move, Windows EFS errno=6000 stream fallback, relaunch open-url queue, app://- Range serving, and fatal process error sync logging", async (t) => {
@@ -1034,6 +1082,84 @@ test("W8DT1-13 & W8DT1-14: platform-resilience handles Rosetta, DMG move, Window
 
   const badHost = await handler({ url: "app://evil/index.html", headers: new Headers() });
   assert.equal(badHost.status, 404);
+
+  // W10DW6-01: realpath blocks symlinks inside distDir pointing outside rootDir; HEAD returns empty body with headers; single registerSchemesAsPrivileged
+  const outsideSecret = path.join(dir, "outside-secret.txt");
+  fs.writeFileSync(outsideSecret, "TOP_SECRET", "utf8");
+  fs.symlinkSync(outsideSecret, path.join(distDir, "escape-link.txt"));
+  const symlinkEscape = await handler({ url: "app://-/escape-link.txt", headers: new Headers() });
+  assert.equal(symlinkEscape.status, 403, "realpath check must reject symlink escaping distDir");
+
+  const head200 = await handler({ method: "HEAD", url: "app://-/clip.txt", headers: new Headers() });
+  assert.equal(head200.status, 200);
+  assert.equal(head200.headers.get("content-length"), "16");
+  assert.equal(head200.headers.get("accept-ranges"), "bytes");
+  assert.equal(await head200.text(), "");
+
+  const head206 = await handler({ method: "HEAD", url: "app://-/clip.txt", headers: new Headers({ range: "bytes=0-3" }) });
+  assert.equal(head206.status, 206);
+  assert.equal(head206.headers.get("content-range"), "bytes 0-3/16");
+  assert.equal(head206.headers.get("content-length"), "4");
+  assert.equal(await head206.text(), "");
+
+  const { registerSandboxSchemes, MCP_APP_SCHEME, VISUALIZATION_SCHEME } = require("./sandbox-services");
+  const privilegedCalls = [];
+  registerSandboxSchemes(
+    { registerSchemesAsPrivileged: (schemes) => privilegedCalls.push(schemes) },
+    [pr.APP_PRIVILEGED_SCHEME],
+  );
+  assert.equal(privilegedCalls.length, 1, "registerSchemesAsPrivileged must be called exactly once");
+  assert.deepEqual(privilegedCalls[0].map(s => s.scheme), [MCP_APP_SCHEME, VISUALIZATION_SCHEME, "app"]);
+  const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.equal(mainSrc.includes("platformResilience.registerAppProtocolScheme("), false, "main.js must not call registerSchemesAsPrivileged a second time");
+  assert.match(mainSrc, /registerSandboxSchemes\(protocol,\s*\[platformResilience\.APP_PRIVILEGED_SCHEME\]\)/);
+
+  // W10DW6-02: maybeMoveToApplicationsWithRelaunchEvents serializes BOTH files and rawUrl BEFORE calling moveToApplicationsFolder, and clears on cancel
+  const pendingEntries = [
+    { id: "e1", target: { kind: "file", path: sampleFile }, rawUrl: null },
+    { id: "e2", target: { kind: "settings", section: "appearance" }, rawUrl: "minicode://settings/appearance" },
+  ];
+  let envSeenDuringMove = null;
+  const moveEnv = {};
+  const movedResult = pr.maybeMoveToApplicationsWithRelaunchEvents({
+    platform: "darwin",
+    isPackaged: true,
+    pendingEntries,
+    env: moveEnv,
+    app: {
+      getPath: () => "/Volumes/MiniCode/MiniCode.app/Contents/MacOS/MiniCode",
+      isInApplicationsFolder: () => false,
+      releaseSingleInstanceLock() {},
+      requestSingleInstanceLock() {},
+      moveToApplicationsFolder() {
+        envSeenDuringMove = moveEnv[pr.RELAUNCH_OPEN_EVENTS_ENV] || null;
+        return true;
+      },
+    },
+  });
+  assert.equal(movedResult.status, "moved");
+  assert.ok(envSeenDuringMove, "MINICODE_DESKTOP_RELAUNCH_OPEN_EVENTS must be set BEFORE moveToApplicationsFolder executes");
+  assert.deepEqual(JSON.parse(envSeenDuringMove), {
+    filePaths: [sampleFile],
+    urls: ["minicode://settings/appearance"],
+  });
+
+  const cancelEnv = {};
+  const cancelMoveRes = pr.maybeMoveToApplicationsWithRelaunchEvents({
+    platform: "darwin",
+    isPackaged: true,
+    pendingEntries,
+    env: cancelEnv,
+    app: {
+      getPath: () => "/Volumes/MiniCode/MiniCode.app/Contents/MacOS/MiniCode",
+      isInApplicationsFolder: () => false,
+      releaseSingleInstanceLock() {},
+      requestSingleInstanceLock() {},
+      moveToApplicationsFolder: () => false,
+    },
+  });
+  assert.equal(cancelMoveRes.status, "canceled");
+  assert.equal(Object.hasOwn(cancelEnv, pr.RELAUNCH_OPEN_EVENTS_ENV), false, "canceled move must clear relaunch env var");
 
   // 6) Fatal process error handler logs + sync flushes + triggers recovery on uncaughtException
   const logs = [];

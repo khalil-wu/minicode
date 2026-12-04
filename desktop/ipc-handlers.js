@@ -303,9 +303,15 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
     instance.unref?.();
     instance.on("message", (msg) => {
       if (!msg || typeof msg !== "object" || !msg.requestId) return;
-      consecutiveTimeouts = 0;
       const entry = pending.get(msg.requestId);
       if (!entry) return;
+      if (msg.type === "chunk") {
+        if (typeof entry.onChunk === "function" && Array.isArray(msg.items)) {
+          try { entry.onChunk(msg.items); } catch { /* ignore chunk listener errors */ }
+        }
+        return;
+      }
+      consecutiveTimeouts = 0;
       pending.delete(msg.requestId);
       clearTimeout(entry.timer);
       if (activeByOwner.get(entry.ownerKey) === msg.requestId) {
@@ -327,7 +333,7 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
     return instance;
   };
 
-  const query = (payload, { ownerKey = "default", timeoutMs = 5_000 } = {}) => {
+  const query = (payload, { ownerKey = "default", timeoutMs = 5_000, onChunk = null } = {}) => {
     const instance = ensureWorker();
     const prevId = activeByOwner.get(ownerKey);
     if (prevId && pending.has(prevId)) {
@@ -365,7 +371,7 @@ function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {
           reject(timeoutErr);
         }, timeoutMs);
         timer?.unref?.();
-        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "" });
+        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "", onChunk });
         updateRefState();
         instance.postMessage({ type: "search", requestId, payload });
       } catch (err) {
@@ -1020,6 +1026,10 @@ function registerIpcHandlers() {
     if (typeof store.ready === "function") {
       await store.ready().catch(() => {});
     }
+    const streamChunks = Boolean(payload?.streamChunks);
+    const searchId = typeof payload?.searchId === "string" && payload.searchId.trim()
+      ? payload.searchId.trim().slice(0, 128)
+      : null;
     const searchArgs = {
       dbPath,
       query: String(payload?.query || ""),
@@ -1028,10 +1038,22 @@ function registerIpcHandlers() {
       limit: payload?.limit,
       offset: payload?.offset,
       maxScanRows: payload?.maxScanRows,
+      ...(streamChunks ? { streamChunks: true, chunkSize: payload?.chunkSize } : {}),
     };
     return chatSearchWorker.query(searchArgs, {
       ownerKey: getWindowInstanceId(event) || "default",
       timeoutMs: 5_000,
+      onChunk: streamChunks
+        ? (items) => {
+            if (!event.sender?.isDestroyed?.()) {
+              event.sender.send("minicode:chatSearch:chunk", {
+                searchId,
+                query: searchArgs.query,
+                items,
+              });
+            }
+          }
+        : null,
     });
   }));
   ipcMain.handle("minicode:window:appearance:set", withMainSender("minicode:window:appearance:set", (event, options) => windowAppearance.set(getWin(event), options)));

@@ -898,4 +898,8 @@ test("TERMINAL-08: pty-manager honors explicit shellProfile override and preserv
   assert.equal(restarted.shell_profile, "bash");
   assert.equal(spawnedCalls[1].executable, "/bin/bash");
   assert.deepEqual(resolvedOverrides, ["bash", "bash"]);
+
+  // W10DW6-06: session.shell_profile records the actually resolved target.id (never a bogus unvalidated string)
+  const s2 = isolated.spawnSession(__dirname, "conv_shell_profile", "win_shell_profile", { shellProfile: "default" });
+  assert.equal(s2.shell_profile, "zsh", "shell_profile must record resolved target.id rather than raw alias");
 });

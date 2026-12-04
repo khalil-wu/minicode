@@ -98,8 +98,8 @@ function getRosettaTranslated() {
   }
   return cachedRosettaTranslated;
 }
-registerSandboxSchemes(protocol);
-platformResilience.registerAppProtocolScheme(protocol);
+// Electron requires registerSchemesAsPrivileged to be called at most once before app ready.
+registerSandboxSchemes(protocol, [platformResilience.APP_PRIVILEGED_SCHEME]);
 const petActionBridge = createPetActionBridge(windowManager.getWindowByInstanceId);
 const dictationHotkeys = createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows: windowManager.getMainWindows,
   getFocusedMainWindow: windowManager.getFocusedMainWindow, getFocusedWebContents: () => webContents.getFocusedWebContents(),
@@ -458,6 +458,11 @@ const handleFatalProcessError = platformResilience.createFatalProcessErrorHandle
       await createStartupFailureWindow(
         serializeError(error, "MiniCode Desktop encountered an unexpected main-process error."),
       );
+      for (const win of windowManager.getMainWindows()) {
+        if (win && !win.isDestroyed?.()) {
+          try { win.destroy(); } catch {}
+        }
+      }
     }
   },
 });
@@ -791,13 +796,17 @@ function extractLaunchFileTarget(argv = []) {
   return null;
 }
 
-function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow()) {
+function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow(), { rawUrl = null } = {}) {
   const normalizedTarget = normalizeDeepLinkTarget(target);
   if (!normalizedTarget) return false;
 
+  const preservedRawUrl = typeof rawUrl === "string" && rawUrl.trim()
+    ? rawUrl.trim()
+    : (typeof target === "string" && target.trim() ? target.trim() : null);
   const entry = {
     id: crypto.randomUUID(),
     target: normalizedTarget,
+    rawUrl: preservedRawUrl,
     windowInstanceId: win ? windowManager.getWindowRecord(win)?.windowInstanceId ?? null : null,
   };
   let isQueueHead = true;
@@ -2123,7 +2132,7 @@ app.on("second-instance", (_event, argv) => {
 app.on("open-url", (event, url) => {
   event.preventDefault();
   const normalized = platformResilience.normalizeExternalOpenUrl(url, normalizeDeepLinkTarget);
-  if (normalized) dispatchDeepLink(normalized);
+  if (normalized) dispatchDeepLink(normalized, undefined, { rawUrl: url });
 });
 
 app.on("open-file", (event, filePath) => {
@@ -2461,15 +2470,12 @@ app.whenReady().then(async () => {
     appendDesktopLog("[platform] Running under Rosetta 2 translation on Apple Silicon; native arm64 build is recommended.");
   }
   if (app.isPackaged && process.platform === "darwin") {
-    const moveResult = platformResilience.maybeMoveToApplications({ app, logger: appendDesktopLog });
+    const moveResult = platformResilience.maybeMoveToApplicationsWithRelaunchEvents({
+      app,
+      pendingEntries: unassignedPendingDeepLinks,
+      logger: appendDesktopLog,
+    });
     if (moveResult.status === "moved") {
-      const pendingFiles = [];
-      const pendingUrls = [];
-      for (const entry of unassignedPendingDeepLinks) {
-        if (entry?.target?.kind === "file" && entry.target.path) pendingFiles.push(entry.target.path);
-        else if (entry?.target?.rawUrl) pendingUrls.push(entry.target.rawUrl);
-      }
-      platformResilience.serializeRelaunchOpenEvents({ filePaths: pendingFiles, urls: pendingUrls });
       return;
     }
   }

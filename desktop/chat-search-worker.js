@@ -63,9 +63,21 @@ function buildFtsPrefixExpression(token) {
   return `"${cleaned}"*`;
 }
 
-function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens, maxScanRows = DEFAULT_CATALOG_SCAN_ROWS }) {
+function buildCandidateQueryPlan(db, { hostIds, includeArchived, tokens, maxScanRows = DEFAULT_CATALOG_SCAN_ROWS }) {
   const scanLimit = Math.max(100, Math.min(Math.floor(Number(maxScanRows) || DEFAULT_CATALOG_SCAN_ROWS), MAX_CONFIGURABLE_SCAN_ROWS));
   const useFts = tokens.length > 0 && hasFtsTables(db);
+  const ftsTokenExprs = [];
+  const likeOnlyTokens = [];
+  if (useFts) {
+    for (const tok of tokens) {
+      const expr = buildFtsPrefixExpression(tok);
+      if (expr) ftsTokenExprs.push(expr);
+      else likeOnlyTokens.push(tok);
+    }
+  } else {
+    likeOnlyTokens.push(...tokens);
+  }
+
   const where = [];
   const params = [];
   if (!includeArchived) where.push("c.archived = 0");
@@ -74,43 +86,55 @@ function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, token
     params.push(...hostIds.map(String));
   }
 
-  // W8DT1-06 & W10DW4-05: For every query token, combine FTS5 indexed MATCH (when available)
-  // with host-scoped correlated EXISTS against thread_turn_summaries on composite (host_id, thread_id).
-  if (tokens.length > 0) {
-    for (const tok of tokens) {
-      const pat = `%${escapeLikeToken(tok)}%`;
-      const ftsExpr = useFts ? buildFtsPrefixExpression(tok) : null;
-      if (ftsExpr) {
-        where.push(
-          `(`
-          + `EXISTS (SELECT 1 FROM local_thread_catalog_fts cf WHERE cf.host_id = c.host_id AND cf.thread_id = c.thread_id AND local_thread_catalog_fts MATCH ?) `
-          + `OR EXISTS (SELECT 1 FROM thread_turn_summaries_fts sf WHERE sf.host_id = c.host_id AND sf.thread_id = c.thread_id AND thread_turn_summaries_fts MATCH ?) `
-          + `OR LOWER(COALESCE(c.title, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.preview, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.branch, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.workspace_root, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.thread_id, '')) LIKE ? ESCAPE '\\' `
-          + `OR EXISTS (SELECT 1 FROM thread_turn_summaries s WHERE s.host_id = c.host_id AND s.thread_id = c.thread_id AND LOWER(s.summary_text) LIKE ? ESCAPE '\\')`
-          + `)`,
-        );
-        params.push(ftsExpr, ftsExpr, pat, pat, pat, pat, pat, pat);
-      } else {
-        where.push(
-          `(`
-          + `LOWER(COALESCE(c.title, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.preview, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.branch, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.workspace_root, '')) LIKE ? ESCAPE '\\' `
-          + `OR LOWER(COALESCE(c.thread_id, '')) LIKE ? ESCAPE '\\' `
-          + `OR EXISTS (SELECT 1 FROM thread_turn_summaries s WHERE s.host_id = c.host_id AND s.thread_id = c.thread_id AND LOWER(s.summary_text) LIKE ? ESCAPE '\\')`
-          + `)`,
-        );
-        params.push(pat, pat, pat, pat, pat, pat);
-      }
-    }
+  // Only pure punctuation/non-indexable tokens (or legacy DBs without FTS5) use LIKE filters.
+  for (const tok of likeOnlyTokens) {
+    const pat = `%${escapeLikeToken(tok)}%`;
+    where.push(
+      `(`
+      + `LOWER(COALESCE(c.title, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.preview, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.branch, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.workspace_root, '')) LIKE ? ESCAPE '\\' `
+      + `OR LOWER(COALESCE(c.thread_id, '')) LIKE ? ESCAPE '\\' `
+      + `OR EXISTS (SELECT 1 FROM thread_turn_summaries s WHERE s.host_id = c.host_id AND s.thread_id = c.thread_id AND LOWER(s.summary_text) LIKE ? ESCAPE '\\')`
+      + `)`,
+    );
+    params.push(pat, pat, pat, pat, pat, pat);
   }
 
-  const rows = db.prepare(`
+  if (ftsTokenExprs.length > 0) {
+    // W10DW6-05: Narrow candidate (host_id, thread_id) exclusively via FTS5 inverted index
+    // (UNION across catalog & summaries per token, INTERSECT across tokens), then PK-join
+    // local_thread_catalog without OR'ing 6 full-table LIKE scans that would defeat the index.
+    const ftsParams = [];
+    const perTokenBranches = ftsTokenExprs.map((expr) => {
+      ftsParams.push(expr, expr);
+      return (
+        `SELECT host_id, thread_id FROM (`
+        + `SELECT host_id, thread_id FROM local_thread_catalog_fts WHERE local_thread_catalog_fts MATCH ? `
+        + `UNION `
+        + `SELECT host_id, thread_id FROM thread_turn_summaries_fts WHERE thread_turn_summaries_fts MATCH ?`
+        + `)`
+      );
+    });
+    const sql = `
+      WITH fts_matched(host_id, thread_id) AS (
+        ${perTokenBranches.join("\n        INTERSECT\n        ")}
+      )
+      SELECT c.host_id, c.thread_id, c.title, c.preview, c.workspace_root, c.project_id, c.branch,
+             c.updated_at, c.created_at, c.archived, c.pinned, c.unread,
+             h.host_kind, h.display_name AS host_name
+      FROM fts_matched m
+      INNER JOIN local_thread_catalog c ON c.host_id = m.host_id AND c.thread_id = m.thread_id
+      LEFT JOIN local_thread_catalog_hosts h ON h.host_id = c.host_id
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY c.updated_at DESC
+      LIMIT ${scanLimit}
+    `;
+    return { sql, params: [...ftsParams, ...params], usedFts: true };
+  }
+
+  const sql = `
     SELECT c.host_id, c.thread_id, c.title, c.preview, c.workspace_root, c.project_id, c.branch,
            c.updated_at, c.created_at, c.archived, c.pinned, c.unread,
            h.host_kind, h.display_name AS host_name
@@ -119,7 +143,13 @@ function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, token
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     ORDER BY c.updated_at DESC
     LIMIT ${scanLimit}
-  `).all(...params);
+  `;
+  return { sql, params, usedFts: false };
+}
+
+function queryCandidateThreadsAndSummaries(db, { hostIds, includeArchived, tokens, maxScanRows = DEFAULT_CATALOG_SCAN_ROWS }) {
+  const plan = buildCandidateQueryPlan(db, { hostIds, includeArchived, tokens, maxScanRows });
+  const rows = db.prepare(plan.sql).all(...plan.params);
 
   const summariesByKey = new Map();
   if (rows.length > 0 && tokens.length > 0) {
@@ -401,9 +431,17 @@ if (parentPort) {
           return;
         }
         try {
+          const streamChunks = Boolean(payload?.streamChunks);
           const result = await runChatSearchAsync({
             ...payload,
             isCancelled: () => cancelledRequests.has(requestId),
+            onChunk: streamChunks
+              ? (items) => {
+                  if (!cancelledRequests.has(requestId) && Array.isArray(items) && items.length > 0) {
+                    parentPort.postMessage({ type: "chunk", requestId, items });
+                  }
+                }
+              : null,
           });
           parentPort.postMessage({ requestId, ok: true, cancelled: Boolean(result.cancelled), result });
         } catch (error) {
@@ -418,4 +456,4 @@ if (parentPort) {
   }
 }
 
-module.exports = { runChatSearch, runChatSearchAsync, cleanProjectedText, tokenizeQuery, hasFtsTables, buildFtsPrefixExpression };
+module.exports = { runChatSearch, runChatSearchAsync, cleanProjectedText, tokenizeQuery, hasFtsTables, buildFtsPrefixExpression, buildCandidateQueryPlan };

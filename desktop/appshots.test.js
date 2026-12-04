@@ -468,7 +468,11 @@ test("NAT-10: createWindowsAppshotBridge captures Windows window metadata + PNG 
   });
   const initState = await service.initialize();
   assert.equal(initState.supported, true);
-  assert.equal(initState.isActive, true);
+  assert.equal(initState.isActive, false, "W10DW6-06: Windows Appshots must not hardcode isActive=true without a configured hotkey");
+  const activated = await service.setHotkey("DoubleShift");
+  assert.equal(activated.isActive, true);
+  const deactivated = await service.setHotkey(null);
+  assert.equal(deactivated.isActive, false);
   const front = await service.frontmostWindow();
   assert.equal(front.appName, "Visual Studio Code");
   assert.equal(front.windowNumber, 42);

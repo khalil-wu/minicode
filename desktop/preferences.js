@@ -327,12 +327,13 @@ function resolveTerminalShell(profileOverride = null) {
   if (effectiveProfile) {
     const lower = effectiveProfile.toLowerCase();
     if (process.platform !== "win32") {
-      if (lower !== "system" && lower !== "default") {
-        const unixMatch = resolveUnixShellExecutable(lower);
-        if (unixMatch) return unixMatch;
+      if (lower === "system" || lower === "default") {
+        const fallbackExec = process.env.SHELL || "/bin/bash";
+        return { id: "system", label: fallbackExec, executable: fallbackExec, args: [] };
       }
-      const fallbackExec = process.env.SHELL || "/bin/bash";
-      return { id: "system", label: fallbackExec, executable: fallbackExec, args: [] };
+      const unixMatch = resolveUnixShellExecutable(lower);
+      if (unixMatch) return unixMatch;
+      throw new Error(`The requested terminal shell profile '${effectiveProfile}' is not installed.`);
     }
     const winMap = {
       powershell: () => {
@@ -367,14 +368,19 @@ function resolveTerminalShell(profileOverride = null) {
         const executable = process.env.SHELL ? terminalExecutableOnPath(process.env.SHELL) : commandPrompt();
         return executable ? { id: "system", label: terminalShellLabel(executable), executable, args: [] } : null;
       },
+      default: () => {
+        const executable = sourcePowerShell() ?? commandPrompt();
+        return executable ? { id: "system", label: terminalShellLabel(executable), executable, args: [] } : null;
+      },
     };
     const resolver = winMap[lower];
-    if (resolver) {
-      const resolved = resolver();
-      if (resolved) return resolved;
-      if (lower !== "system") {
-        throw new Error(`The requested terminal shell profile '${effectiveProfile}' is not installed.`);
-      }
+    if (!resolver) {
+      throw new Error(`The requested terminal shell profile '${effectiveProfile}' is not installed.`);
+    }
+    const resolved = resolver();
+    if (resolved) return resolved;
+    if (lower !== "system" && lower !== "default") {
+      throw new Error(`The requested terminal shell profile '${effectiveProfile}' is not installed.`);
     }
   }
 

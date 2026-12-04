@@ -595,6 +595,8 @@ test("SKL-06 & TERMINAL-08: reasoning-effort-options uses canonical none (not of
     const shProfile = darwinFixture.prefs.resolveTerminalShell("sh");
     assert.equal(shProfile.id, "sh");
     assert.equal(path.basename(shProfile.executable), "sh");
+    // W10DW6-06: Unix must reject unknown/uninstalled explicit shell profiles instead of silently falling back to $SHELL
+    assert.throws(() => darwinFixture.prefs.resolveTerminalShell("nonexistent-shell-profile"), /is not installed/);
   } finally {
     fs.rmSync(darwinFixture.directory, { recursive: true, force: true });
   }

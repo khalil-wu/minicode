@@ -458,6 +458,12 @@ const runtimeConfig = {
     },
     chatSearch: {
       query: payload => ipcRenderer.invoke("minicode:chatSearch:query", payload),
+      onChunk: (callback) => {
+        if (typeof callback !== "function") return () => {};
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:chatSearch:chunk", listener);
+        return () => ipcRenderer.removeListener?.("minicode:chatSearch:chunk", listener);
+      },
     },
     preferences: {
       getStartupStatus: () => ipcRenderer.invoke("minicode:preferences:getStartupStatus"),

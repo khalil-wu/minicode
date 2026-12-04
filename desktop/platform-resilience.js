@@ -237,21 +237,55 @@ function consumeRelaunchOpenEvents(env = process.env) {
   }
 }
 
+function collectPendingRelaunchOpenEvents(entries) {
+  const filePaths = [];
+  const urls = [];
+  if (!Array.isArray(entries)) return { filePaths, urls };
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.target?.kind === "file" && typeof entry.target.path === "string" && entry.target.path.trim()) {
+      filePaths.push(entry.target.path.trim());
+    } else if (typeof entry.rawUrl === "string" && entry.rawUrl.trim()) {
+      urls.push(entry.rawUrl.trim());
+    } else if (typeof entry.target?.rawUrl === "string" && entry.target.rawUrl.trim()) {
+      urls.push(entry.target.rawUrl.trim());
+    }
+  }
+  return { filePaths, urls };
+}
+
+function maybeMoveToApplicationsWithRelaunchEvents({
+  app,
+  pendingEntries = [],
+  logger = () => {},
+  platform = process.platform,
+  isPackaged = Boolean(app?.isPackaged),
+  env = process.env,
+} = {}) {
+  const pending = collectPendingRelaunchOpenEvents(pendingEntries);
+  const wroteEnv = serializeRelaunchOpenEvents(pending, env);
+  const result = maybeMoveToApplications({ app, logger, platform, isPackaged, env });
+  if (result.status !== "moved" && wroteEnv) {
+    serializeRelaunchOpenEvents({ filePaths: [], urls: [] }, env);
+  }
+  return result;
+}
+
+const APP_PRIVILEGED_SCHEME = Object.freeze({
+  scheme: APP_PROTOCOL_SCHEME,
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    corsEnabled: true,
+    stream: true,
+    codeCache: true,
+  },
+});
+
 function registerAppProtocolScheme(protocol) {
   if (!protocol || typeof protocol.registerSchemesAsPrivileged !== "function") return false;
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: APP_PROTOCOL_SCHEME,
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: true,
-        corsEnabled: true,
-        stream: true,
-        codeCache: true,
-      },
-    },
-  ]);
+  protocol.registerSchemesAsPrivileged([APP_PRIVILEGED_SCHEME]);
   return true;
 }
 
@@ -346,17 +380,47 @@ function createAppProtocolHandler({ distDir, logger = () => {} } = {}) {
       return new Response(null, { status: 404, statusText: "Not Found" });
     }
 
+    // W10DW6-01: Resolve symlinks via realpath so a symlink inside distDir cannot escape rootDir.
+    let canonicalTarget;
+    try {
+      const canonicalRoot = await fs.promises.realpath(rootDir);
+      canonicalTarget = await fs.promises.realpath(targetPath);
+      const canonicalRel = path.relative(canonicalRoot, canonicalTarget);
+      if (canonicalRel.startsWith("..") || path.isAbsolute(canonicalRel)) {
+        return new Response(null, { status: 403, statusText: "Forbidden" });
+      }
+    } catch {
+      return new Response(null, { status: 404, statusText: "Not Found" });
+    }
+
+    const method = String(request?.method || "GET").toUpperCase();
+    const isHead = method === "HEAD";
     const headers = new Headers({
-      "Content-Type": mimeTypeForPath(targetPath),
+      "Content-Type": mimeTypeForPath(canonicalTarget),
       "Accept-Ranges": "bytes",
     });
+    const openSafeWebStream = (streamOptions) => {
+      const stream = fs.createReadStream(canonicalTarget, streamOptions);
+      stream.on("error", (streamErr) => {
+        logger(`[app-protocol] stream read error for ${canonicalTarget}: ${streamErr?.message || streamErr}`);
+      });
+      return Readable.toWeb(stream);
+    };
     const rangeHeader = typeof request.headers?.get === "function" ? request.headers.get("range") : null;
     if (!rangeHeader) {
       headers.set("Content-Length", String(stat.size));
-      return new Response(Readable.toWeb(fs.createReadStream(targetPath)), {
-        status: 200,
-        headers,
-      });
+      if (isHead) {
+        return new Response(null, { status: 200, headers });
+      }
+      try {
+        return new Response(openSafeWebStream(), {
+          status: 200,
+          headers,
+        });
+      } catch (error) {
+        logger(`[app-protocol] failed to stream ${canonicalTarget}: ${error?.message || error}`);
+        return new Response(null, { status: 500, statusText: "Internal Server Error" });
+      }
     }
     const range = parseByteRange(rangeHeader, stat.size);
     if (!range) {
@@ -369,13 +433,16 @@ function createAppProtocolHandler({ distDir, logger = () => {} } = {}) {
     const contentLength = range.end - range.start + 1;
     headers.set("Content-Length", String(contentLength));
     headers.set("Content-Range", `bytes ${range.start}-${range.end}/${stat.size}`);
+    if (isHead) {
+      return new Response(null, { status: 206, statusText: "Partial Content", headers });
+    }
     try {
       return new Response(
-        Readable.toWeb(fs.createReadStream(targetPath, { start: range.start, end: range.end })),
+        openSafeWebStream({ start: range.start, end: range.end }),
         { status: 206, statusText: "Partial Content", headers },
       );
     } catch (error) {
-      logger(`[app-protocol] failed to stream ${targetPath}: ${error?.message || error}`);
+      logger(`[app-protocol] failed to stream ${canonicalTarget}: ${error?.message || error}`);
       return new Response(null, { status: 500, statusText: "Internal Server Error" });
     }
   };
@@ -432,11 +499,14 @@ module.exports = {
   APP_PROTOCOL_SCHEME,
   APP_PROTOCOL_HOST,
   APP_PROTOCOL_ORIGIN,
+  APP_PRIVILEGED_SCHEME,
   RELAUNCH_OPEN_EVENTS_ENV,
   EFS_ENCRYPTION_FAILED_ERRNO,
   isRunningUnderRosetta,
   isRunningFromDmgOrTranslocatedPath,
   maybeMoveToApplications,
+  collectPendingRelaunchOpenEvents,
+  maybeMoveToApplicationsWithRelaunchEvents,
   copyDirectoryAllowDecryptedDestinationOnEncryptionFailure,
   normalizeExternalOpenUrl,
   serializeRelaunchOpenEvents,

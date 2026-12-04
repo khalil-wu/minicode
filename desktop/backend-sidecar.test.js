@@ -427,3 +427,28 @@ test("waitForBackendReady uses progressive fast backoff instead of a fixed 400ms
     global.fetch = originalFetch;
   }
 });
+
+test("W10DW6-01: backend-sidecar merges app://- into MINICODE_CORS_ORIGINS without losing existing origins", () => {
+  assert.equal(backendSidecar.mergeCorsOrigins(""), "app://-");
+  assert.equal(backendSidecar.mergeCorsOrigins("https://a.example, https://b.example "), "https://a.example,https://b.example,app://-");
+  assert.equal(backendSidecar.mergeCorsOrigins("app://-,https://a.example"), "app://-,https://a.example");
+
+  const prevCors = process.env.MINICODE_CORS_ORIGINS;
+  process.env.MINICODE_CORS_ORIGINS = "https://custom.local";
+  let spawnedEnv = null;
+  const child = createChild(4550);
+  try {
+    initialize({
+      spawnProcess: (_cmd, _args, options) => {
+        spawnedEnv = options.env;
+        return child;
+      },
+    });
+    backendSidecar.startBackendSidecar();
+    assert.equal(spawnedEnv.MINICODE_CORS_ORIGINS, "https://custom.local,app://-");
+  } finally {
+    if (prevCors === undefined) delete process.env.MINICODE_CORS_ORIGINS;
+    else process.env.MINICODE_CORS_ORIGINS = prevCors;
+    releaseChild(child);
+  }
+});

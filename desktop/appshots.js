@@ -242,11 +242,11 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
         if (platform === "win32" && windowsCaptureBridge) {
           initializedOnce = true;
           const status = typeof windowsCaptureBridge.initialize === "function"
-            ? await windowsCaptureBridge.initialize()
+            ? await windowsCaptureBridge.initialize({ configuredHotkey: saved.configuredHotkey })
             : { supported: true, isActive: Boolean(saved.configuredHotkey) };
           publish({
             supported: status?.supported !== false,
-            isActive: Boolean(status?.isActive),
+            isActive: Boolean(saved.configuredHotkey && status?.isActive !== false),
             error: status?.error || "",
           });
           return snapshot;
@@ -265,6 +265,11 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
     async setHotkey(hotkey) {
       if (hotkey !== null && !HOTKEYS.includes(hotkey)) throw new Error("Unsupported Appshot shortcut.");
       const previous = saved.configuredHotkey;
+      if (platform === "win32" && windowsCaptureBridge) {
+        persist({ ...saved, configuredHotkey: hotkey });
+        publish({ supported: true, isActive: Boolean(hotkey), error: "" });
+        return snapshot;
+      }
       try {
         if (!worker && platform === "darwin" && !disposed) await recoverWorker();
         const native = await request("configure", { hotkey });
@@ -805,8 +810,8 @@ function createWindowsAppshotBridge({
   };
   return {
     capabilities: ["windows_appshots_v1"],
-    async initialize() {
-      return { supported: true, isActive: true, error: "" };
+    async initialize({ configuredHotkey = null } = {}) {
+      return { supported: true, isActive: Boolean(configuredHotkey), error: "" };
     },
     async frontmostWindow() {
       const source = await selectSource(null);

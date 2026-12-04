@@ -78,14 +78,18 @@ function createNativeBrowserProxy({
   spawnProcess = spawn,
   logger = () => {},
   requestTimeoutMs = 10_000,
+  maxCrashRecoveries = 3,
 } = {}) {
   let child = null;
   let stdoutBuffer = "";
   let nextId = 1;
   let startedProxy = null;
   let startPromise = null;
+  let recoveryPromise = null;
+  let releasing = false;
+  let consecutiveCrashRecoveries = 0;
   let missingLogged = false;
-  let attachedSessions = new Set();
+  const attachedSessions = new Set();
   const pending = new Map();
   let lastTargetsJson = "[]";
   let desiredOrigins = [];
@@ -99,6 +103,41 @@ function createNativeBrowserProxy({
     }
   }
 
+  function liveAttachedSessions() {
+    const live = [];
+    for (const session of Array.from(attachedSessions)) {
+      if (!session || typeof session.setProxy !== "function" || session.isDestroyed?.()) {
+        attachedSessions.delete(session);
+        continue;
+      }
+      live.push(session);
+    }
+    return live;
+  }
+
+  async function applyProxyToSessions(proxyUrl) {
+    const sessions = liveAttachedSessions();
+    await Promise.allSettled(sessions.map((session) => (
+      Promise.resolve(session.setProxy({
+        proxyRules: proxyUrl,
+        proxyBypassRules: "<-loopback>",
+      })).catch((error) => {
+        logger(`[desktop] native browser proxy failed to bind session: ${error?.message || error}`);
+      })
+    )));
+  }
+
+  async function fallbackSessionsToSystemProxy(reason) {
+    const sessions = liveAttachedSessions();
+    if (sessions.length === 0) return;
+    logger(`[desktop] native browser proxy falling back ${sessions.length} session(s) to system proxy: ${reason}`);
+    await Promise.allSettled(sessions.map((session) => (
+      Promise.resolve(session.setProxy({ mode: "system" })).catch((error) => {
+        logger(`[desktop] native browser proxy system fallback failed: ${error?.message || error}`);
+      })
+    )));
+  }
+
   function resetProcess(reason) {
     const err = reason instanceof Error ? reason : new Error(String(reason || "Native browser proxy exited"));
     failAllPending(err);
@@ -107,6 +146,33 @@ function createNativeBrowserProxy({
     startedProxy = null;
     startPromise = null;
     lastTargetsJson = "[]";
+  }
+
+  function handleUnexpectedExit(reason) {
+    resetProcess(reason);
+    if (releasing) return;
+    if (liveAttachedSessions().length === 0) return;
+    if (recoveryPromise) return;
+    recoveryPromise = (async () => {
+      try {
+        if (consecutiveCrashRecoveries < maxCrashRecoveries) {
+          consecutiveCrashRecoveries += 1;
+          logger(`[desktop] native browser proxy crashed (${reason}); attempting restart ${consecutiveCrashRecoveries}/${maxCrashRecoveries}`);
+          const restarted = await start();
+          if (restarted?.proxyUrl) {
+            await applyProxyToSessions(restarted.proxyUrl);
+            return true;
+          }
+        }
+        await fallbackSessionsToSystemProxy(`recovery exhausted after ${reason}`);
+        return false;
+      } catch (error) {
+        await fallbackSessionsToSystemProxy(error?.message || String(error));
+        return false;
+      } finally {
+        recoveryPromise = null;
+      }
+    })();
   }
 
   function handleStdoutChunk(chunk) {
@@ -176,6 +242,7 @@ function createNativeBrowserProxy({
         windowsHide: true,
       });
       child = proc;
+      let startupComplete = false;
       proc.stdout?.on("data", handleStdoutChunk);
       proc.stderr?.on("data", (chunk) => {
         const text = String(chunk || "").trim();
@@ -183,11 +250,16 @@ function createNativeBrowserProxy({
       });
       proc.once("error", (error) => {
         logger(`[desktop] native browser proxy error: ${error?.message || error}`);
-        if (child === proc) resetProcess(error);
+        if (child === proc) {
+          if (startupComplete) handleUnexpectedExit(error?.message || String(error));
+          else resetProcess(error);
+        }
       });
       proc.once("exit", (code, signal) => {
         if (child === proc) {
-          resetProcess(new Error(`Native browser proxy exited (code=${code}, signal=${signal})`));
+          const reason = `Native browser proxy exited (code=${code}, signal=${signal})`;
+          if (startupComplete) handleUnexpectedExit(reason);
+          else resetProcess(new Error(reason));
         }
       });
       try {
@@ -209,6 +281,7 @@ function createNativeBrowserProxy({
           await rpc("network/setBrowserTargets", { executionId, targets: initialTargets });
           lastTargetsJson = JSON.stringify(initialTargets);
         }
+        startupComplete = true;
         return startedProxy;
       } catch (error) {
         logger(`[desktop] native browser proxy startup failed: ${error?.message || error}`);
@@ -227,6 +300,7 @@ function createNativeBrowserProxy({
   async function attachSession(session) {
     if (!session || typeof session.setProxy !== "function") return null;
     attachedSessions.add(session);
+    consecutiveCrashRecoveries = 0;
     const info = await start();
     if (!info?.proxyUrl) return null;
     // Use "<-loopback>" so Chromium routes loopback destinations through the native proxy,
@@ -238,9 +312,23 @@ function createNativeBrowserProxy({
     return info;
   }
 
+  async function detachSession(session) {
+    if (!session) return false;
+    const removed = attachedSessions.delete(session);
+    if (removed && typeof session.setProxy === "function" && !session.isDestroyed?.()) {
+      try {
+        await session.setProxy({ mode: "system" });
+      } catch {}
+    }
+    return removed;
+  }
+
   function setApprovedOrigins(origins) {
     desiredOrigins = Array.from(origins instanceof Set || Array.isArray(origins) ? origins : []);
     syncQueue = syncQueue.then(async () => {
+      if (recoveryPromise) {
+        try { await recoveryPromise; } catch {}
+      }
       if (!startedProxy || !child || child.exitCode !== null) return false;
       const targets = originsToBrowserTargets(desiredOrigins);
       const serialized = JSON.stringify(targets);
@@ -258,8 +346,10 @@ function createNativeBrowserProxy({
   }
 
   async function release() {
+    releasing = true;
     const proc = child;
     const hadProxy = Boolean(startedProxy);
+    const sessionsToRestore = liveAttachedSessions();
     attachedSessions.clear();
     desiredOrigins = [];
     if (proc && hadProxy && proc.exitCode === null) {
@@ -272,6 +362,10 @@ function createNativeBrowserProxy({
       try { if (proc.exitCode === null) proc.kill?.(); } catch {}
     }
     resetProcess(new Error("Native browser proxy released"));
+    await Promise.allSettled(sessionsToRestore.map((session) => (
+      Promise.resolve(session.setProxy({ mode: "system" })).catch(() => {})
+    )));
+    releasing = false;
     return true;
   }
 
@@ -283,15 +377,19 @@ function createNativeBrowserProxy({
       proxyUrl: startedProxy?.proxyUrl || null,
       executionId,
       targetCount,
+      attachedSessionCount: liveAttachedSessions().length,
+      crashRecoveryAttempts: consecutiveCrashRecoveries,
     };
   }
 
   return {
     start,
     attachSession,
+    detachSession,
     setApprovedOrigins,
     release,
     getState,
+    waitForRecovery: () => recoveryPromise || Promise.resolve(false),
   };
 }
 

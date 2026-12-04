@@ -124,13 +124,15 @@ final class AccessibilityTree {
 
     func read(_ element: AXUIElement, depth: Int = 0) throws -> [String: Any]? {
         if checkCancelled() { throw CancellationError() }
-        if depth == 0 {
-            configureAxTimeout(element, seconds: 1.5)
-        }
-        if depth > maxDepth || nextIndex >= maxNodes || exceededDeadline() {
+        let remaining = deadlineUptime - ProcessInfo.processInfo.systemUptime
+        if depth > maxDepth || nextIndex >= maxNodes || remaining <= 0 {
+            if remaining <= 0 { timedOut = true }
             truncated = true
             return nil
         }
+        // AXUIElementSetMessagingTimeout is per-element (not inherited by children), so bound
+        // every visited node's IPC timeout by the remaining overall wall-clock budget.
+        configureAxTimeout(element, seconds: Float(min(1.5, max(0.05, remaining))))
         let hash = CFHash(element)
         if visited[hash]?.contains(where: { CFEqual($0, element) }) == true { return nil }
         visited[hash, default: []].append(element)

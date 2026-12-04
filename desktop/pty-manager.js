@@ -502,7 +502,7 @@ function spawnSession(cwd, conversationId, windowInstanceId, options = null) {
     window,
     cwd: resolvedCwd,
     shell: shellStr,
-    shellProfile: requestedShellProfile || target.id || null,
+    shellProfile: target.id || null,
     scrollbackChunks: [],
     scrollbackChars: 0,
     pendingChunks: [],
