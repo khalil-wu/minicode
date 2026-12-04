@@ -11,17 +11,28 @@ let state: DesktopPetState;
 let changed: (next: DesktopPetState) => void;
 let api: {
   getState: ReturnType<typeof vi.fn>; refresh: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn>;
+  setOpenAvatarOverlayShortcut: ReturnType<typeof vi.fn>; updateCustomPet: ReturnType<typeof vi.fn>;
   toggleMini: ReturnType<typeof vi.fn>; openFolder: ReturnType<typeof vi.fn>; getSprite: ReturnType<typeof vi.fn>; onStateChanged: ReturnType<typeof vi.fn>;
 };
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   state = { pets: [{ id: "codex", displayName: "Codex", description: "The original Codex companion.", assetRef: "codex", spriteVersionNumber: 2, updatedAt: 0 },
     { id: "dewey", displayName: "Dewey", description: "A calm companion", assetRef: "dewey", spriteVersionNumber: 2, updatedAt: 0 }],
-    selectedPetId: "codex", size: 112, miniOpen: false, petVisible: true, petDirectory: "C:/private-minicode/pets", reducedMotion: false, mutedConversationIds: [],
+    selectedPetId: "codex", size: 112, miniOpen: false, petVisible: true, petVisibility: "always-visible",
+    openAvatarOverlayShortcut: null, openAvatarOverlayShortcutActive: false, openAvatarOverlayShortcutError: "",
+    petDirectory: "C:/private-minicode/pets", reducedMotion: false, mutedConversationIds: [],
     activity: { running: false, waiting: false, failed: false, review: false, tasks: [] }, issues: [] };
   api = {
     getState: vi.fn(async () => state), refresh: vi.fn(async () => state),
     update: vi.fn(async patch => { state = { ...state, ...patch }; return state; }),
+    setOpenAvatarOverlayShortcut: vi.fn(async (shortcut: string | null) => {
+      state = { ...state, openAvatarOverlayShortcut: shortcut, openAvatarOverlayShortcutActive: Boolean(shortcut), openAvatarOverlayShortcutError: "" };
+      return state;
+    }),
+    updateCustomPet: vi.fn(async ({ id }: { id: string }) => {
+      state = { ...state, pets: state.pets.map((p) => (p.id === id ? { ...p, spriteVersionNumber: 2, upgradeDirectoryPath: undefined } : p)) };
+      return { upgraded: true, id, state };
+    }),
     toggleMini: vi.fn(async () => { state = { ...state, miniOpen: !state.miniOpen }; return state; }),
     openFolder: vi.fn(async () => {}), getSprite: vi.fn(async () => "data:image/webp;base64,fixture"),
     onStateChanged: vi.fn(callback => { changed = callback; return vi.fn(); }),
@@ -305,4 +316,85 @@ it("SKL-07: plays waving animation on wake and tracks pointer gaze across Row 9-
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("SETTINGS-04: toggles Mini visibility mode, records/clears openAvatarOverlay shortcut, and upgrades custom v1 pets", async () => {
+  state = {
+    ...state,
+    pets: [
+      ...state.pets,
+      { id: "custom:pixel-cat", displayName: "Pixel Cat", description: "Legacy v1 custom pet", spriteVersionNumber: 1, updatedAt: 1, upgradeDirectoryPath: "C:/pets/pixel-cat" },
+    ],
+  };
+  render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  expect(await screen.findByTestId("pet-visibility-control")).toBeTruthy();
+
+  // 1. Visibility mode: always-visible -> on-demand
+  fireEvent.click(screen.getByRole("radio", { name: "按需唤出" }));
+  await waitFor(() => expect(api.update).toHaveBeenCalledWith({ petVisibility: "on-demand" }));
+
+  // 2. Inline openAvatarOverlay shortcut recorder + active badge + clear
+  const recordBtn = screen.getByTestId("pet-overlay-shortcut-record");
+  fireEvent.click(recordBtn);
+  fireEvent.keyDown(recordBtn, { code: "KeyM", key: "m", ctrlKey: true, shiftKey: true });
+  await waitFor(() => expect(api.setOpenAvatarOverlayShortcut).toHaveBeenCalledWith(expect.stringMatching(/Shift\+M$/)));
+  expect(await screen.findByText(/已生效/)).toBeTruthy();
+  fireEvent.click(screen.getByTestId("pet-overlay-shortcut-clear"));
+  await waitFor(() => expect(api.setOpenAvatarOverlayShortcut).toHaveBeenCalledWith(null));
+
+  // 3. Custom pet v1 upgrade button invokes updateCustomPet and updates feedback
+  const upgradeBtn = screen.getByTestId("pet-upgrade-custom:pixel-cat");
+  fireEvent.click(upgradeBtn);
+  await waitFor(() => expect(api.updateCustomPet).toHaveBeenCalledWith({ id: "custom:pixel-cat" }));
+  expect(await screen.findByTestId("pet-upgrade-notice")).toBeTruthy();
+});
+
+it("W10FW9A-01: does not fake success when updateCustomPet returns requiresSpritesheetRegeneration and guides v2 spritesheet upload", async () => {
+  state = {
+    ...state,
+    pets: [
+      ...state.pets,
+      { id: "custom:legacy-cat", displayName: "Legacy Cat", description: "v1 pet", spriteVersionNumber: 1, updatedAt: 1, upgradeDirectoryPath: "/pets/legacy-cat" },
+    ],
+  };
+  api.updateCustomPet
+    .mockResolvedValueOnce({
+      upgraded: false,
+      requiresSpritesheetRegeneration: true,
+      id: "custom:legacy-cat",
+      upgradeDirectoryPath: "/pets/legacy-cat",
+      currentVersion: 1,
+      targetVersion: 2,
+      expectedDimensions: { width: 1536, height: 2288 },
+      actualDimensions: { width: 1536, height: 1872 },
+    })
+    .mockResolvedValueOnce({
+      upgraded: true,
+      id: "custom:legacy-cat",
+      state: { ...state, pets: state.pets.map((p) => (p.id === "custom:legacy-cat" ? { ...p, spriteVersionNumber: 2 } : p)) },
+    });
+
+  render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  const upgradeBtn = await screen.findByTestId("pet-upgrade-custom:legacy-cat");
+  fireEvent.click(upgradeBtn);
+
+  const guide = await screen.findByTestId("pet-upgrade-regeneration-guide");
+  expect(guide).toBeTruthy();
+  const notice = screen.getByTestId("pet-upgrade-notice");
+  expect(notice.textContent).toContain("1536×1872");
+  expect(notice.textContent).toContain("1536×2288");
+  expect(notice.textContent).not.toContain("已将 Legacy Cat 升级至 v2");
+
+  // Uploading a PNG spritesheet converts to dataUrl and retries updateCustomPet
+  const fileInput = screen.getByTestId("pet-upgrade-spritesheet-input") as HTMLInputElement;
+  const fakePng = new File([new Uint8Array([137, 80, 78, 71])], "v2.png", { type: "image/png" });
+  fireEvent.change(fileInput, { target: { files: [fakePng] } });
+  await waitFor(() =>
+    expect(api.updateCustomPet).toHaveBeenCalledWith(expect.objectContaining({
+      id: "custom:legacy-cat",
+      spritesheetDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
+    })),
+  );
+  await waitFor(() => expect(screen.queryByTestId("pet-upgrade-regeneration-guide")).toBeNull());
+  expect(screen.getByTestId("pet-upgrade-notice").textContent).toContain("已将 Legacy Cat 升级至 v2");
 });

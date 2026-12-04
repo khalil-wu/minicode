@@ -26,6 +26,7 @@ import {
 import { getCodeBlockStyle, useMarkdownCodeBlockWordWrap, codeBlockLanguageLabel } from "./code-block-presentation";
 import { promptFileReference, type PromptPathReference } from "./prompt-file-reference";
 import { CodeBlockContent } from "./CodeBlockContent";
+import { CreatedThreadCard } from "./CreatedThreadCard";
 import { MarkdownAudio } from "./MarkdownAudio";
 import CodeThemeHighlighter from "./CodeThemeHighlighter";
 import { useMeasuredMarkdownBlock } from "./useMeasuredMarkdownBlock";
@@ -256,6 +257,28 @@ const normalizeMarkdownDetails = () => (tree: MarkdownNode, file: { toString(): 
           },
         };
         child.children = [{ type: "text", value: annotationIndex }];
+      } else if (
+        (child.type === "leafDirective" || child.type === "textDirective")
+        && child.name === "created-thread"
+      ) {
+        const threadId = String(child.attributes?.threadId ?? child.attributes?.thread_id ?? child.attributes?.id ?? "").trim();
+        const clientThreadId = String(child.attributes?.clientThreadId ?? child.attributes?.client_thread_id ?? "").trim();
+        const title = String(child.attributes?.title ?? "").trim();
+        const workspace = String(child.attributes?.workspace ?? child.attributes?.cwd ?? "").trim();
+        const hostId = String(child.attributes?.hostId ?? child.attributes?.host_id ?? "").trim();
+        if (threadId || clientThreadId) {
+          child.data = {
+            hName: child.type === "leafDirective" ? "div" : "span",
+            hProperties: {
+              "data-created-thread-id": threadId,
+              "data-created-thread-client-id": clientThreadId,
+              "data-created-thread-title": title,
+              "data-created-thread-workspace": workspace,
+              "data-created-thread-host": hostId,
+            },
+          };
+          child.children = [];
+        }
       } else if (child.type?.endsWith("Directive")) {
         const value = source.slice(child.position?.start.offset ?? 0, child.position?.end.offset ?? 0);
         return child.type === "textDirective" ? { type: "text", value, position: child.position }
@@ -3606,20 +3629,70 @@ const markdownComponents: MarkdownComponents = {
     const resourceScope = useContext(MarkdownResourceContext);
     return <MarkdownMedia {...props} {...resourceScope} />;
   },
-  div: ({ node: _node, "data-minicode-visualization": id, ...props }: MarkdownElementProps<React.HTMLAttributes<HTMLDivElement>> & { "data-minicode-visualization"?: string }) =>
-    id ? <OrdinaryVisualizationElement id={id} /> : <div {...props} />,
+  div: ({
+    node: _node,
+    "data-minicode-visualization": id,
+    "data-created-thread-id": createdThreadId,
+    "data-created-thread-client-id": createdThreadClientId,
+    "data-created-thread-title": createdThreadTitle,
+    "data-created-thread-workspace": createdThreadWorkspace,
+    "data-created-thread-host": createdThreadHost,
+    ...props
+  }: MarkdownElementProps<React.HTMLAttributes<HTMLDivElement>> & {
+    "data-minicode-visualization"?: string;
+    "data-created-thread-id"?: string;
+    "data-created-thread-client-id"?: string;
+    "data-created-thread-title"?: string;
+    "data-created-thread-workspace"?: string;
+    "data-created-thread-host"?: string;
+  }) => {
+    if (id) return <OrdinaryVisualizationElement id={id} />;
+    if (createdThreadId || createdThreadClientId) {
+      return (
+        <CreatedThreadCard
+          threadId={createdThreadId}
+          clientThreadId={createdThreadClientId}
+          title={createdThreadTitle}
+          workspace={createdThreadWorkspace}
+          hostId={createdThreadHost}
+        />
+      );
+    }
+    return <div {...props} />;
+  },
   span: ({
     node: _node,
     "data-minicode-visualization": id,
     "data-codex-annotation-id": annotationId,
     "data-codex-annotation-index": annotationIndex,
+    "data-created-thread-id": createdThreadId,
+    "data-created-thread-client-id": createdThreadClientId,
+    "data-created-thread-title": createdThreadTitle,
+    "data-created-thread-workspace": createdThreadWorkspace,
+    "data-created-thread-host": createdThreadHost,
     ...props
   }: MarkdownElementProps<React.HTMLAttributes<HTMLSpanElement>> & {
     "data-minicode-visualization"?: string;
     "data-codex-annotation-id"?: string;
     "data-codex-annotation-index"?: string;
+    "data-created-thread-id"?: string;
+    "data-created-thread-client-id"?: string;
+    "data-created-thread-title"?: string;
+    "data-created-thread-workspace"?: string;
+    "data-created-thread-host"?: string;
   }) => {
     if (id) return <OrdinaryVisualizationElement id={id} />;
+    if (createdThreadId || createdThreadClientId) {
+      return (
+        <CreatedThreadCard
+          threadId={createdThreadId}
+          clientThreadId={createdThreadClientId}
+          title={createdThreadTitle}
+          workspace={createdThreadWorkspace}
+          hostId={createdThreadHost}
+        />
+      );
+    }
     if (annotationIndex !== undefined) {
       return (
         <button

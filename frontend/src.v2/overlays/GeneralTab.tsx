@@ -18,6 +18,7 @@ import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.js
 import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
+import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 
 const SEND_SHORTCUT_CHOICES = [
   { id: "enter", label: "按 Enter 键", title: "按 Enter 发送，Shift + Enter 换行" },
@@ -810,6 +811,21 @@ const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {
           {isEn ? "Restart & Record Startup" : "重启并录制启动 Trace"}
         </button>
       </div>
+    </SettingsRow>
+    <SettingsRow
+      title={isEn ? "Send Feedback & Diagnostics" : "发送反馈与本地诊断归档"}
+      description={isEn
+        ? "Generate a redacted local diagnostics ZIP archive and report an issue."
+        : "收集本地脱敏日志与诊断归档 ZIP，复制报告 ID 或前往 GitHub Issue 反馈。"}
+    >
+      <button
+        type="button"
+        className="settings-action-button"
+        data-testid="general-send-feedback-btn"
+        onClick={() => openFeedbackDiagnosticsModal()}
+      >
+        {isEn ? "Send Feedback…" : "发送反馈…"}
+      </button>
     </SettingsRow>
   </SettingsGroup>;
 };

@@ -5,7 +5,7 @@ import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
-import { showPrompt } from "../overlays/DialogService";
+import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { getAppLocale } from "../i18n";
 import { closeAutomations, openAutomationById, openAutomations } from "../lib/automations-navigation";
@@ -327,37 +327,17 @@ export const useDesktopEvents = () => {
         useAppStore.setState({ skillsMarketplaceTab: "plugins" });
       },
       "send-feedback": (event: Event) => {
-        const isEn = getAppLocale() === "en-US";
-        const detail = (event as CustomEvent<{ params?: Record<string, string> }>).detail;
-        const defaultValue = detail?.params?.category ? `[${detail.params.category}] ` : "";
-        void showPrompt({
-          title: isEn ? "Send feedback" : "发送反馈",
-          message: isEn
-            ? "Describe your issue or suggestion. Feedback will be copied with basic session metadata."
-            : "请描述您遇到的问题或改进建议，提交后将自动复制含基础诊断信息的反馈文本。",
-          defaultValue,
-          placeholder: isEn ? "What happened?" : "请填写反馈内容…",
-          confirmLabel: isEn ? "Copy & submit" : "复制并提交",
-          cancelLabel: isEn ? "Cancel" : "取消",
-        }).then(async (value) => {
-          const text = value?.trim();
-          if (!text) return;
-          const state = useAppStore.getState();
-          const summary = [
-            "# MiniCode Feedback",
-            `- thread_id: ${state.conversationId || "none"}`,
-            `- mode: ${state.appMode}`,
-            `- model: ${state.currentModel || "default"}`,
-            "",
-            text,
-          ].join("\n");
-          try {
-            await navigator.clipboard?.writeText(summary);
-          } catch {
-            // Clipboard may be restricted in non-focused environments.
-          }
-          pushToast(isEn ? "Feedback captured and copied to clipboard" : "反馈已记录并复制到剪贴板", "success");
-        });
+        const detail = (event as CustomEvent<{ params?: Record<string, string>; category?: string; summary?: string } | undefined>).detail;
+        const rawCategory = (detail?.params?.category || detail?.category || "").trim().toLowerCase();
+        const category: FeedbackCategory = rawCategory === "performance" || rawCategory === "perf"
+          ? "performance"
+          : rawCategory === "ui" || rawCategory === "layout"
+            ? "ui"
+            : rawCategory === "other" || rawCategory === "suggestion"
+              ? "other"
+              : "bug";
+        const summary = (detail?.params?.summary || detail?.summary || "").trim() || undefined;
+        openFeedbackDiagnosticsModal({ category, summary });
       },
     };
 

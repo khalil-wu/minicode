@@ -28,6 +28,7 @@ import {
 import { CommandToolRenderer } from "./renderers/CommandRenderer";
 import { WebSearchResultsView } from "./renderers/WebSearchRenderer";
 import { isUserQuestionRecord, ToolResultText, UserQuestionResult } from "./renderers/ToolTextRenderer";
+import { CodexAppToolCard, isCodexAppToolRecord } from "./renderers/CodexAppToolCard";
 import { getRecordOutputText, isAgentWaitRecord, isHiddenAgentWaitRecord, isBrowserRecord, isHttpUrl, isWebFetchRecord, readableRecordLabel, recordInputTarget, recordPresentationStatus } from "../cells/activityCellHelpers";
 import { formatCellDuration } from "../cells/cellStatus";
 import { InlineDiff } from "../diff/InlineDiff";
@@ -272,6 +273,10 @@ export const ToolCallCard = memo(({
   };
 
   if (isHiddenAgentWaitRecord(record)) return null;
+
+  if (isCodexAppToolRecord(record)) {
+    return <CodexAppToolCard record={record} compact={compact || viewMode === "summary"} />;
+  }
 
   if (viewMode === "summary") {
     return (

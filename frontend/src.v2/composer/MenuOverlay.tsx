@@ -500,6 +500,10 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         && target !== document.documentElement
         && !listRef.current?.contains(target)
         && !(
+          !target.closest(".user-cell-editor-shell")
+          && Boolean(target.closest("[data-composer-input], .composer-textarea, .composer-rich-text"))
+        )
+        && !(
           listRef.current?.parentElement
           && listRef.current.parentElement !== document.body
           && listRef.current.parentElement !== document.documentElement

@@ -95,37 +95,47 @@ function currentRoute(allowed: boolean): AppshotRoute {
   };
 }
 
-export async function attachFrontmostAppshot(api: AppshotsApi, t: Translate, suppliedTarget?: AppshotTarget): Promise<boolean> {
+export type AppshotCaptureOutcome = "attached" | "cancelled" | "error";
+
+export async function attachFrontmostAppshotWithOutcome(
+  api: AppshotsApi,
+  t: Translate,
+  suppliedTarget?: AppshotTarget,
+): Promise<AppshotCaptureOutcome> {
   const owner = captureComposerOwner();
   const config = await readAgentConfigSettings(owner.workspaceRoot);
-  if (config.requirements.allow_appshots === false) { console.info("Appshot capture skipped: administrator requirements disallow Appshots."); return false; }
+  if (config.requirements.allow_appshots === false) { console.info("Appshot capture skipped: administrator requirements disallow Appshots."); return "cancelled"; }
   const target = suppliedTarget ?? await api.frontmostWindow();
-  if (!target) { console.info("Appshot capture skipped: no frontmost application window."); return false; }
+  if (!target) { console.info("Appshot capture skipped: no frontmost application window."); return "cancelled"; }
   const state = await api.get();
   if (!state.hasAcceptedIntro) {
     const enabled = await showConfirm({ title: t("启用应用快照"),
       titleIcon: <img src={`${import.meta.env.BASE_URL}appshots/appshot-logo.png`} width="32" height="32" alt="" />,
       message: t("应用快照让你将当前窗口附加到消息中，其中包含窗口中的所有文本，包括滚动到屏幕外的内容。"),
       confirmLabel: t("启用"), cancelLabel: t("取消") });
-    if (!enabled) return false;
+    if (!enabled) return "cancelled";
     await api.acceptIntro();
   }
   const id = `appshot-${crypto.randomUUID()}`;
   if (!reserveComposerAppshot(id, target, owner, () => { void api.cancelCapture(id).catch(reason => console.error("Appshot cancellation failed", reason)); })) {
-    console.info("Appshot capture skipped: its composer owner is no longer available."); return false;
+    console.info("Appshot capture skipped: its composer owner is no longer available."); return "cancelled";
   }
   window.dispatchEvent(new Event("composer:focus"));
   try {
     const context = await api.capture({ id, target, workspaceRoot: owner.workspaceRoot });
-    return await completeComposerAppshot(id, context, owner);
+    return (await completeComposerAppshot(id, context, owner)) ? "attached" : "cancelled";
   } catch (reason) {
-    if (reason instanceof Error && reason.name === "AbortError") { failComposerAppshot(id, t("应用快照已取消。")); return false; }
+    if (reason instanceof Error && reason.name === "AbortError") { failComposerAppshot(id, t("应用快照已取消。")); return "cancelled"; }
     const message = captureError(reason);
     failComposerAppshot(id, message);
     console.error("Failed to attach appshot", reason);
     pushToast(message, "error");
-    return false;
+    return "error";
   }
+}
+
+export async function attachFrontmostAppshot(api: AppshotsApi, t: Translate, suppliedTarget?: AppshotTarget): Promise<boolean> {
+  return (await attachFrontmostAppshotWithOutcome(api, t, suppliedTarget)) === "attached";
 }
 
 export function AppshotsBridge() {

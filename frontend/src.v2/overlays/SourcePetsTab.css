@@ -22,6 +22,19 @@
 .settings-pet-card-artwork { display: grid; place-items: center; align-self: stretch; height: 96px; margin-bottom: 12px; }
 .settings-pet-card-name { font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .settings-pet-card-description { margin-top: 4px; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(1.25 / .875); }
+.settings-pet-card-shell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.settings-pet-card-shell > .settings-pet-card { flex: 1; width: 100%; }
+.settings-pet-card-upgrade { align-self: center; min-height: 28px; padding-inline: 12px; font-size: var(--text-xs); }
+.settings-pets-behavior-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; margin-bottom: 16px; }
+.settings-pets-behavior-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.settings-pets-shortcut-row { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.settings-pets-behavior-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
+.settings-pets-behavior-copy > strong { font-size: var(--text-sm); font-weight: var(--fw-medium); color: var(--text-primary); }
+.settings-pets-behavior-copy > span { font-size: var(--text-xs); color: var(--text-secondary); }
+.settings-pets-shortcut-status { font-style: normal; font-weight: var(--fw-medium); }
+.settings-pets-shortcut-status[data-active="true"] { color: var(--text-success, var(--accent-primary)); }
+.settings-pets-visibility-toggle, .settings-pets-shortcut-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.settings-pets-visibility-toggle > button[data-active="true"] { border-color: var(--border-strong); background: var(--surface-soft); font-weight: var(--fw-medium); }
 .settings-pets-group .settings-action-button { border-color: transparent; font-weight: var(--fw-regular); }
 .settings-pets-actions .settings-icon-button { border-color: transparent; background: transparent; }
 .settings-pets-folder { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 16px; }

@@ -491,4 +491,49 @@ describe("useKeyboardShortcuts modal routing", () => {
     expect(event.defaultPrevented).toBe(false);
     view.unmount();
   });
+
+  it("W10FW9A-05: routes Mod+L to editor:goto-line / file-viewer:goto-line in code mode while preserving browserAddress in browser focus", () => {
+    useAppStore.setState({
+      appMode: "code",
+      commandPaletteOpen: false,
+      settingsOpen: false,
+      modelsOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS },
+    });
+    const editorGotoSpy = vi.fn();
+    const viewerGotoSpy = vi.fn();
+    window.addEventListener("editor:goto-line", editorGotoSpy);
+    window.addEventListener("file-viewer:goto-line", viewerGotoSpy);
+
+    const view = render(<ShortcutHarness />);
+    const editorHost = document.createElement("div");
+    editorHost.className = "monaco-editor";
+    const editorInput = document.createElement("textarea");
+    editorHost.appendChild(editorInput);
+    document.body.appendChild(editorHost);
+
+    const viewerHost = document.createElement("div");
+    viewerHost.className = "mc-file-viewer";
+    viewerHost.tabIndex = 0;
+    document.body.appendChild(viewerHost);
+
+    const isMac = navigator.platform.startsWith("Mac");
+    const modEvent = isMac ? { key: "l", code: "KeyL", metaKey: true } : { key: "l", code: "KeyL", ctrlKey: true };
+    try {
+      editorInput.focus();
+      fireEvent.keyDown(editorInput, modEvent);
+      expect(editorGotoSpy).toHaveBeenCalledTimes(1);
+      expect(viewerGotoSpy).toHaveBeenCalledTimes(0);
+
+      viewerHost.focus();
+      fireEvent.keyDown(viewerHost, modEvent);
+      expect(viewerGotoSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("editor:goto-line", editorGotoSpy);
+      window.removeEventListener("file-viewer:goto-line", viewerGotoSpy);
+      editorHost.remove();
+      viewerHost.remove();
+      view.unmount();
+    }
+  });
 });

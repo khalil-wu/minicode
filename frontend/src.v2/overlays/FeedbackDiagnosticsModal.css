@@ -1,0 +1,195 @@
+.mc-feedback-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--dialog-overlay);
+}
+
+.mc-feedback-dialog {
+  width: min(560px, 100%);
+  max-height: min(86vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-strong-overlay);
+  font-family: var(--font-ui);
+}
+
+.mc-feedback-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mc-feedback-header h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--fw-semibold);
+}
+
+.mc-feedback-subtitle {
+  margin: 4px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.mc-feedback-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-sm);
+}
+
+.mc-feedback-field > span {
+  font-weight: var(--fw-medium);
+}
+
+.mc-feedback-categories {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mc-feedback-pill {
+  padding: 5px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.mc-feedback-pill[data-active="true"] {
+  border-color: var(--border-strong);
+  background: var(--surface-soft);
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
+}
+
+.mc-feedback-textarea {
+  width: 100%;
+  min-height: 92px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.mc-feedback-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.mc-feedback-banner[data-tone="error"] {
+  border-color: var(--color-border-danger, var(--border-strong));
+  color: var(--color-text-danger, var(--text-primary));
+}
+
+.mc-feedback-banner[data-tone="success"] {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.mc-feedback-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-base);
+  overflow: hidden;
+}
+
+.mc-feedback-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  transition: width var(--transition-fast);
+}
+
+.mc-feedback-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mc-feedback-kv code {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+.mc-feedback-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mc-feedback-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-right: auto;
+}
+
+.mc-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.mc-feedback-btn[data-primary="true"] {
+  border-color: transparent;
+  background: var(--text-primary);
+  color: var(--surface-base);
+}
+
+.mc-feedback-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-feedback-progress-fill {
+    transition: none;
+  }
+}

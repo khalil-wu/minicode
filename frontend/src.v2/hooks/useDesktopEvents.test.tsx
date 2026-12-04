@@ -1532,4 +1532,23 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("desktop:dot-notification", onDot);
     }
   });
+
+  it("W10FW9A-02: handles send-feedback exclusively via FeedbackDiagnosticsModal with mapped category (no duplicate legacy prompt)", async () => {
+    const { closeFeedbackDiagnosticsModal, getFeedbackDiagnosticsState } = await import("../lib/feedback-diagnostics-navigation");
+    closeFeedbackDiagnosticsModal();
+    const view = render(<Harness />);
+    try {
+      act(() => {
+        window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: { category: "performance", summary: "slow scroll" } } }));
+      });
+      expect(getFeedbackDiagnosticsState()).toMatchObject({
+        open: true,
+        initialCategory: "performance",
+        initialSummary: "slow scroll",
+      });
+    } finally {
+      closeFeedbackDiagnosticsModal();
+      view.unmount();
+    }
+  });
 });
