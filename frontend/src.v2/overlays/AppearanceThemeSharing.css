@@ -57,7 +57,8 @@
   font: inherit;
 }
 .appearance-theme-import-input::placeholder { color: var(--text-muted); }
-.appearance-theme-import-input:focus { border-color: var(--border-focus); }
+.appearance-theme-import-input:focus,
+.appearance-theme-import-input:focus-visible { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 30%, transparent); }
 .appearance-theme-import-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .appearance-theme-import-actions button {
   padding: 8px 16px;
@@ -66,6 +67,7 @@
   font: inherit;
   cursor: pointer;
 }
+.appearance-theme-import-actions button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .appearance-theme-import-cancel { background: transparent; color: var(--text-primary); }
 .appearance-theme-import-cancel:hover:not(:disabled) { background: var(--surface-hover); }
 .appearance-theme-import-cancel:disabled { opacity: .4; cursor: default; }
@@ -86,19 +88,18 @@
   justify-content: center;
   line-height: 1;
   contain: layout paint style;
+  animation: appearance-theme-import-spin var(--duration-spin, 1s) linear infinite;
   animation-play-state: var(--decorative-animation-play-state, running);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .appearance-theme-import-spinner {
-    animation: spin var(--duration-spin, 1s) linear infinite;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .appearance-theme-import-spinner {
     animation: none;
   }
 }
-@keyframes spin {
+html[data-reduced-motion="true"] .appearance-theme-import-spinner {
+  animation: none;
+}
+@keyframes appearance-theme-import-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }

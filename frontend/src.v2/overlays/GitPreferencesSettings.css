@@ -39,3 +39,10 @@
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
+.settings-git-groups .settings-inline-error {
+  margin: 0;
+  color: var(--color-text-danger, var(--state-danger));
+  font-size: var(--text-xs);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}

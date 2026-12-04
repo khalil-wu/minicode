@@ -17,9 +17,13 @@
 .remote-file-entry > span { flex: 1; min-width: 0; }
 .remote-directory-contents [role="option"]:hover:not(:disabled), .remote-directory-contents [role="option"][data-active], .remote-file-entry:hover:not(:disabled), .remote-file-entry[aria-pressed="true"] { background: var(--surface-hover); }
 .remote-directory-dialog footer { justify-content: flex-end; }
+.remote-directory-dialog .mc-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--mc-control-radius, 8px); background: transparent; color: var(--text-secondary); cursor: pointer; }
+.remote-directory-dialog .mc-icon-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.remote-directory-dialog .mc-icon-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .remote-directory-dialog .mc-dialog-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 12px; border: 0; border-radius: var(--mc-control-radius); background: transparent; color: var(--text-primary); font: inherit; cursor: pointer; }
 .remote-directory-dialog .mc-dialog-btn:hover:not(:disabled) { background: var(--surface-hover); }
 .remote-directory-dialog .mc-dialog-btn[data-primary] { background: var(--accent-primary); color: var(--text-on-accent); }
 .remote-directory-dialog button:disabled { opacity: .5; cursor: default; }
 .remote-directory-spinner { animation: spin var(--duration-spin) linear infinite; }
 @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .remote-directory-spinner { animation: none; } }
+html[data-reduced-motion="true"] .remote-directory-spinner { animation: none; }

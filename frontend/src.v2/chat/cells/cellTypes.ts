@@ -239,6 +239,7 @@ export interface AssistantMarkdownCellState {
   /** True when the model emitted `::SKIP_COMPLETION::`. */
   isSkippedCompletion?: boolean;
   createdAt: number;
+  completedAt?: number;
 }
 
 export interface AssistantReplyAttachment {

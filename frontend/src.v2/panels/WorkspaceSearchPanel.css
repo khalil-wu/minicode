@@ -59,7 +59,7 @@
 .workspace-search-match code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--editor-font-family); }
 .workspace-search-highlight { background:color-mix(in oklch, var(--accent-primary) 26%, transparent); color:var(--text-primary); border-radius:2px; padding:0 1px; }
 .workspace-search-issues { padding:8px 10px; color:var(--text-muted); overflow-wrap:anywhere; }
-.workspace-replacement-backdrop { position:fixed; inset:0; z-index:var(--z-modal,1000); display:grid; place-items:center; background:var(--backdrop-overlay); }
+.workspace-replacement-backdrop { position:fixed; inset:0; z-index:var(--z-dialog); display:grid; place-items:center; background:var(--backdrop-overlay); }
 .workspace-replacement-dialog { width:min(1100px,calc(100vw - 48px)); height:min(720px,calc(100vh - 48px)); display:flex; flex-direction:column; border:1px solid var(--mc-code-border-strong, var(--border-subtle)); border-radius:var(--mc-code-radius-overlay, 8px); background:var(--mc-code-widget-bg, var(--surface-base)); box-shadow:var(--shadow-lg); }
 .workspace-replacement-dialog > header, .workspace-replacement-dialog > footer { display:flex; align-items:center; gap:8px; padding:10px 14px; }
 .workspace-replacement-dialog > header { border-bottom:1px solid var(--mc-code-border, var(--border-subtle)); justify-content:space-between; }

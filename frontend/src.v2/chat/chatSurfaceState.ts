@@ -887,6 +887,7 @@ function buildTurn(
         ...(projection.structuredOutput ? { structuredOutput: projection.structuredOutput } : {}),
         ...(projection.isSkippedCompletion ? { isSkippedCompletion: true } : {}),
         createdAt: assistantMessage.timestamp,
+        ...(typeof assistantMessage.completedAt === "number" ? { completedAt: assistantMessage.completedAt } : {}),
       }
     : null;
   const activeCell = liveTail(blocks, assistantMessage, heartbeatFlags);

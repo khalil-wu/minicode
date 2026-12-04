@@ -174,6 +174,9 @@ button.mc-conversation-source-detail-heading { cursor: pointer; border-radius: c
 .mc-conversation-source-mcp:focus-within > .mc-conversation-source-raw-trigger,
 .mc-conversation-source-mcp-single:hover .mc-conversation-source-raw-trigger,
 .mc-conversation-source-mcp-single:focus-within .mc-conversation-source-raw-trigger { opacity: 1; }
+@media (hover: none), (pointer: coarse) {
+  .mc-conversation-source-raw-trigger { opacity: 1; }
+}
 .mc-conversation-source-raw-trigger:hover { background: var(--codex-background-secondary-soft-alpha); }
 .mc-conversation-source-code-copy { width: 36px; height: 36px; border-radius: calc(.375rem * var(--corner-radius-scale)); }
 .mc-conversation-source-code-copy:hover { background: var(--codex-background-secondary-soft-alpha); }
@@ -200,5 +203,8 @@ button.mc-conversation-source-detail-heading { cursor: pointer; border-radius: c
   .mc-conversation-source-code-content { padding-inline: 20px; }
   .mc-conversation-source-code[data-variant="preview"] .mc-conversation-source-code-title { padding: 4px 8px; }
   .mc-conversation-source-code[data-variant="preview"] .mc-conversation-source-code-content { padding: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-conversation-source-call-disclosure > .mc-process-disclosure { transition: none; }
 }
 html[data-reduced-motion="true"] .mc-conversation-source-call-disclosure > .mc-process-disclosure { transition: none; }

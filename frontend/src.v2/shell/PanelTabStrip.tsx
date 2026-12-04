@@ -9,7 +9,8 @@ const enter = { duration: 0.2, ease };
 const exit = { duration: 0.1, ease };
 const instant = { duration: 0 };
 const MIN_TAB_WIDTH = 124;
-const singleTabMaxWidth = (available: number | null) => Math.min(320, available ?? 280);
+const singleTabMaxWidth = (available: number | null) =>
+  available === null ? 280 : Math.max(MIN_TAB_WIDTH, Math.min(320, available));
 const MotionEnvironment = createContext({ reducedMotion: false, dragging: false });
 
 export type PanelTabItem = { key: string; active: boolean; className?: string; render: (disabled: boolean) => ReactNode };

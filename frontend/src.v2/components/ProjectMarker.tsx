@@ -24,6 +24,7 @@ export function ProjectMarkerIcon({ appearance, size = 18 }: { appearance?: Proj
 
 export function ProjectMarker({ name, appearance, onChange }: { name: string; appearance?: ProjectAppearance | null; onChange: (appearance: ProjectAppearance | null) => void }) {
   const { t } = useI18n();
+  const theme = useAppStore(state => state.resolvedTheme);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"icons" | "emoji">("icons");
   const [query, setQuery] = useState("");
@@ -58,7 +59,7 @@ export function ProjectMarker({ name, appearance, onChange }: { name: string; ap
     }}>
       <div className="mc-project-marker-tabs"><button type="button" aria-pressed={tab === "icons"} onClick={() => setTab("icons")}>{t("图标")}</button><button type="button" aria-pressed={tab === "emoji"} onClick={() => setTab("emoji")}>{t("表情符号")}</button></div>
       <input aria-label={t("搜索标记")} placeholder={t("搜索标记")} value={query} onChange={event => setQuery(event.target.value)} />
-      <div className="mc-project-marker-colors">{Object.keys(PROJECT_COLORS).map(color => <button type="button" key={color} aria-label={color} aria-pressed={current.color === color} style={{ background: PROJECT_COLORS[color as keyof typeof PROJECT_COLORS][0] }} onClick={() => onChange({ ...current, color: color as ProjectAppearance["color"] })} />)}</div>
+      <div className="mc-project-marker-colors">{Object.keys(PROJECT_COLORS).map(color => <button type="button" key={color} aria-label={color} aria-pressed={current.color === color} style={{ background: PROJECT_COLORS[color as keyof typeof PROJECT_COLORS][theme === "dark" ? 1 : 0] }} onClick={() => onChange({ ...current, color: color as ProjectAppearance["color"] })} />)}</div>
       <div className="mc-project-marker-grid">{tab === "icons" ? Object.entries(PROJECT_ICONS).filter(([name]) => name.includes(query.toLowerCase())).map(([name, Icon]) => <button type="button" key={name} aria-label={name} aria-pressed={current.marker.kind === "icon" && current.marker.icon === name} onClick={() => select({ kind: "icon", icon: name as keyof typeof PROJECT_ICONS })}><Icon size={20} /></button>)
         : emojis.filter(item => `${item.emoji} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase())).map(item => <button type="button" key={item.emoji} aria-label={item.keywords} aria-pressed={current.marker.kind === "emoji" && current.marker.emoji === item.emoji} onClick={() => select({ kind: "emoji", emoji: item.emoji })}>{item.emoji}</button>)}</div>
       {appearance && <button type="button" className="mc-project-marker-clear" onClick={() => { onChange(null); setOpen(false); }}>{t("移除标记")}</button>}

@@ -1964,3 +1964,171 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
 @container mc-workbench-statusbar (max-width: 500px) {
   .mc-workbench-statusbar [data-status-priority="2"] { display: none; }
 }
+
+/* ── W10ICO-10: Codex 26.1123 TaskRowHoverCard ───────────────────────────── */
+.mc-task-hover-card {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: min(320px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.mc-task-hover-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mc-task-hover-card-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mc-task-hover-card-title-btn {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  width: 100%;
+  margin: 0 0 0 -6px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--fw-medium);
+  line-height: 20px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.mc-task-hover-card-title-btn:hover {
+  background: var(--surface-hover);
+}
+
+.mc-task-hover-card-title-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 0;
+  background: var(--surface-hover);
+}
+
+.mc-task-hover-card-title-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 24px;
+  margin: 0 0 0 -6px;
+  padding: 0 6px;
+  border: 1px solid var(--border-focus);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--fw-medium);
+  line-height: 22px;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 24%, transparent);
+}
+
+.mc-task-hover-card-meta-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.mc-task-hover-card-time {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mc-task-hover-card-unread {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.mc-task-hover-card-status {
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+
+.mc-task-hover-card-status[data-tone="warning"] { color: var(--state-warning); }
+.mc-task-hover-card-status[data-tone="danger"] { color: var(--state-danger); }
+.mc-task-hover-card-status[data-tone="accent"] { color: var(--accent-primary); }
+
+.mc-task-hover-card-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.mc-task-hover-card-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-tertiary);
+}
+
+.mc-task-hover-card-meta-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-task-hover-card-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-sidebar-right-tab-close {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .mc-sidebar-right-tab-close {
+  transition: none;
+}

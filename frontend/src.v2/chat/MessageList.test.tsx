@@ -2199,4 +2199,35 @@ describe("MessageList cell UI", () => {
       switchingView.unmount();
     }
   });
+
+  it("AUDIT261204-W8VIS-04: renders symmetric zh-CN and tight en-US hero heading spacing without punctuation gap", async () => {
+    const { LanguageProvider } = await import("../i18n");
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    useAppStore.setState({
+      conversationId: null,
+      messages: [],
+      workingDirectory: "/work/MiniCode",
+      recentWorkspaces: [{ path: "/work/MiniCode", name: "MiniCode", lastOpened: 1, projectType: "project", named: true }],
+    });
+
+    const zhView = render(<LanguageProvider locale="zh-CN"><MessageList /></LanguageProvider>);
+    try {
+      const heading = zhView.container.querySelector("h1.workbench-empty-title");
+      expect(heading?.textContent).toBe("你想让我们在 MiniCode 中构建什么？");
+    } finally {
+      zhView.unmount();
+    }
+
+    const enView = render(<LanguageProvider locale="en-US"><MessageList /></LanguageProvider>);
+    try {
+      const heading = enView.container.querySelector("h1.workbench-empty-title");
+      expect(heading?.textContent).toBe("What should we build in MiniCode?");
+    } finally {
+      enView.unmount();
+    }
+
+    const agentLoopCss = readFileSync(resolve(__dirname, "../agent-loop/styles/agent-loop.css"), "utf8");
+    expect(agentLoopCss).toMatch(/\.workbench-empty-project\s*\{[^}]*display:\s*inline-block;[^}]*overflow-wrap:\s*break-word;[^}]*text-decoration-color:\s*var\(--text-tertiary\);/s);
+  });
 });

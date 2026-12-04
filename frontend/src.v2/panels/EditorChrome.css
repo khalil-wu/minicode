@@ -52,12 +52,14 @@ html[data-theme="light"] .mc-bottom-drawer[data-app-mode="code"] {
 .editor-tab[data-preview] [role="tab"] { font-style: italic; }
 .mc-editor-symbol-button { display: grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-primary); cursor: pointer; }
 .mc-editor-symbol-button:hover { background: var(--codex-background-secondary-ghost-hover); color: var(--text-primary); }
-.mc-symbol-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1000); display: flex; justify-content: center; align-items: flex-start; padding-top: calc(var(--header-height, 46px) + 4px); background: transparent; }
+.mc-symbol-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; justify-content: center; align-items: flex-start; padding-top: calc(var(--header-height, 46px) + 4px); background: transparent; }
 .mc-symbol-picker { width: min(600px, calc(100vw - 24px)); background: var(--mc-code-widget-bg, var(--surface-raised)); color: var(--text-primary); border: 1px solid var(--mc-code-border-strong, var(--border-subtle)); border-radius: var(--mc-code-radius-overlay, 8px); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28); overflow: hidden; }
 .mc-symbol-search { display: flex; align-items: center; gap: 8px; height: 34px; padding: 4px 10px; border-bottom: 1px solid var(--mc-code-border, var(--border-subtle)); box-sizing: border-box; }
+.mc-symbol-search:focus-within { border-bottom-color: var(--border-focus); box-shadow: inset 0 -1px 0 var(--border-focus); }
 .mc-symbol-search input { flex: 1; min-width: 0; height: 26px; padding: 0 4px; background: transparent; border: 0; outline: none; color: inherit; font: inherit; font-size: 13px; }
 .mc-symbol-search button { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .mc-symbol-search button:hover { background: var(--mc-code-list-hover, var(--surface-hover)); color: var(--text-primary); }
+.mc-symbol-search button:focus-visible, .mc-symbol-results > button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
 .mc-symbol-results { max-height: min(400px, 58vh); overflow: auto; padding: 4px; }
 .mc-symbol-results > button { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 2px 8px; border: 0; border-radius: var(--mc-code-radius-control, 4px); background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; font-size: 13px; line-height: 20px; }
 .mc-symbol-results > button[aria-selected="true"], .mc-symbol-results > button:hover { background: var(--mc-code-list-active, var(--surface-hover)); }

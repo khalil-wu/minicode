@@ -71,3 +71,13 @@
   color: var(--text-primary);
   background: var(--mc-code-list-hover, var(--surface-hover));
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-editor-actions button {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .mc-editor-actions button {
+  transition: none;
+}

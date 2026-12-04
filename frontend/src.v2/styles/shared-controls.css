@@ -112,10 +112,19 @@
   html:not([data-reduced-motion="false"]) .settings-spin {
     animation: none !important;
   }
+  html:not([data-reduced-motion="false"]) .settings-toggle,
+  html:not([data-reduced-motion="false"]) .settings-toggle > span {
+    transition: none;
+  }
 }
 
 html[data-reduced-motion="true"] .settings-spin {
   animation: none !important;
+}
+
+html[data-reduced-motion="true"] .settings-toggle,
+html[data-reduced-motion="true"] .settings-toggle > span {
+  transition: none;
 }
 
 .settings-unsaved {
@@ -124,4 +133,42 @@ html[data-reduced-motion="true"] .settings-spin {
   color: var(--text-muted);
   font-size: var(--mc-font-caption);
   font-weight: var(--fw-regular);
+}
+
+.settings-inline-error {
+  margin: 6px 0 0;
+  color: var(--color-text-danger, var(--state-danger));
+  font-size: var(--text-xs);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.settings-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--codex-link-primary-text, var(--accent-primary));
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.settings-text-button:hover:not(:disabled) {
+  color: var(--codex-link-primary-text-hover, var(--accent-primary));
+  text-decoration: underline;
+}
+
+.settings-text-button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.settings-text-button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }

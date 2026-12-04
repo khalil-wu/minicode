@@ -1086,9 +1086,9 @@ textarea.form-control {
   background-color: transparent;
   cursor: var(--cursor-interaction, default);
   transition:
-    background-color var(--duration-fast),
-    border-color var(--duration-fast),
-    box-shadow var(--duration-fast);
+    background-color var(--duration-fast, 150ms),
+    border-color var(--duration-fast, 150ms),
+    box-shadow var(--duration-fast, 150ms);
 }
 
 .form-check:not(.form-switch) .form-check-input[type="checkbox"] {
@@ -1200,7 +1200,7 @@ textarea.form-control {
   border-radius: var(--radius-full);
   background: var(--muted);
   box-shadow: none;
-  transition: background-color var(--duration-base) var(--ease-out);
+  transition: background-color var(--duration-base, 200ms) var(--ease-out, cubic-bezier(0, 0, 0.2, 1));
 }
 
 .form-switch .form-check-input::before {
@@ -1215,7 +1215,7 @@ textarea.form-control {
   box-shadow: var(--shadow-sm);
   content: "";
   transform: translate(2px, -50%);
-  transition: transform var(--duration-base) var(--ease-out);
+  transition: transform var(--duration-base, 200ms) var(--ease-out, cubic-bezier(0, 0, 0.2, 1));
   border-color: #fff;
   background: #fff;
 }

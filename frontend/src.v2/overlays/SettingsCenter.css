@@ -153,6 +153,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 
 .settings-workspace .settings-search:focus-within {
   border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 26%, transparent);
 }
 
 .settings-search input {
@@ -2526,4 +2527,16 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-active-host-switch-local:hover {
   color: var(--text-primary);
   border-color: var(--border-default);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .settings-workspace .settings-search,
+  html:not([data-reduced-motion="false"]) .settings-browser-history-day-toggle svg {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .settings-workspace .settings-search,
+html[data-reduced-motion="true"] .settings-browser-history-day-toggle svg {
+  transition: none;
 }

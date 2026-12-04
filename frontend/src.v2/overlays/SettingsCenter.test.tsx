@@ -4566,4 +4566,21 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       });
     }
   });
+
+  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns 32px surface search pill, 42rem/24px settings rhythm, and text-scale-safe hex pill width", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
+    const appearanceColorsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceColors.css"), "utf8");
+
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search\s*\{[^}]*height:\s*32px;[^}]*border:\s*1px solid var\(--codex-border-default,\s*var\(--border-subtle\)\);[^}]*background:\s*var\(--codex-surface-elevated-secondary,\s*var\(--surface-base\)\);/s);
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search:focus-within\s*\{[^}]*border-color:\s*var\(--border-focus\);[^}]*box-shadow:/s);
+    expect(settingsCss).toMatch(/\.settings-center-content\s*\{[^}]*width:\s*min\(42rem,\s*100%\);/s);
+    expect(settingsCss).toMatch(/\.settings-page-heading\s+:is\(h1,\s*h2\)\s*\{[^}]*font-size:\s*calc\(24px \* var\(--app-text-scale\)\);/s);
+    expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');
+
+    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*\{[^}]*min-width:\s*calc\(112px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*auto;/s);
+    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*>\s*input\s*\{[^}]*min-width:\s*calc\(64px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*7\.5ch;[^}]*font-size:\s*calc\(12px \* var\(--app-text-scale,\s*1\)\);/s);
+    expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
+  });
 });

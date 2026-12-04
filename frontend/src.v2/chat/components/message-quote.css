@@ -70,3 +70,11 @@
 
 .message-quote-content code { font-family: var(--font-mono); font-size: 0.95em; }
 .message-quote-link { text-decoration: none; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .message-quote { animation: none; }
+  html:not([data-reduced-motion="false"]) .message-quote-remove { transition: none; }
+}
+
+html[data-reduced-motion="true"] .message-quote { animation: none; }
+html[data-reduced-motion="true"] .message-quote-remove { transition: none; }

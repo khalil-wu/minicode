@@ -1059,6 +1059,26 @@ button.user-cell-attachment-chip:hover {
   pointer-events: auto;
 }
 
+.assistant-cell-sent-at {
+  margin-inline-start: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .assistant-cell-action-buttons {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .assistant-cell-action-buttons {
+  transition: none;
+}
+
 /* ════════════════════════════════════════════════════════
    Activity cell (tool/event row). Flat MiniCode-style: the running/failed look
    is conveyed by the status dot + opacity, not a background bar.

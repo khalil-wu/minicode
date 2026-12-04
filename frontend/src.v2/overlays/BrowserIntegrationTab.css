@@ -79,9 +79,9 @@
 .settings-browser-personal-field-error { margin: 0; color: var(--state-danger); font-size: var(--mc-font-caption); }
 .settings-browser-password-details-list { display: grid; gap: 14px; }
 .settings-browser-password-detail-label { font-size: var(--mc-font-secondary); color: var(--text-secondary); }
-.settings-browser-password-detail-value { padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); color: var(--text-primary); word-break: break-all; }
+.settings-browser-password-detail-value { padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-soft); color: var(--text-primary); word-break: break-all; }
 .settings-browser-password-detail-value[data-empty="true"] { color: var(--text-muted); }
-.settings-browser-password-note-card { display: grid; gap: 6px; padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); }
+.settings-browser-password-note-card { display: grid; gap: 6px; padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-soft); }
 .settings-browser-password-note-value { color: var(--text-primary); white-space: pre-line; word-break: break-word; line-height: 1.45; }
 .settings-browser-password-note-value[data-empty="true"] { color: var(--text-muted); }
 .settings-browser-password-note-value[data-clamped="true"] { max-height: 4.4em; overflow: hidden; }
@@ -122,7 +122,12 @@
 .settings-browser-permission-form fieldset { display: grid; gap: 14px; margin: 0; padding: 0; min-width: 0; border: 0; }
 .settings-browser-permission-form label, .settings-browser-permission-field { display: grid; min-width: 0; gap: 6px; }
 .settings-browser-permission-form label > span:first-child, .settings-browser-permission-field > span { font-weight: var(--fw-medium); }
-.settings-browser-permission-form input { box-sizing: border-box; min-width: 0; width: 100%; height: 36px; padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-input); color: var(--text-primary); font: inherit; }
+.settings-browser-permission-form input { box-sizing: border-box; min-width: 0; width: 100%; height: 36px; padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-input); color: var(--text-primary); font: inherit; outline: none; }
+.settings-browser-permission-form input:focus,
+.settings-browser-permission-form input:focus-visible { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 30%, transparent); }
+.settings-browser-permission-form input[aria-invalid="true"] { border-color: var(--state-danger); }
+.settings-browser-permission-form input[aria-invalid="true"]:focus,
+.settings-browser-permission-form input[aria-invalid="true"]:focus-visible { border-color: var(--state-danger); box-shadow: 0 0 0 2px color-mix(in oklab, var(--state-danger) 28%, transparent); }
 .settings-browser-permission-select-form { width: 100%; font-weight: var(--fw-regular); }
 .settings-browser-permission-select-form .mc-select-trigger { height: 36px; }
 .settings-browser-invalid-origin { color: var(--state-danger); font-size: var(--mc-font-caption); }

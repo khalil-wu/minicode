@@ -178,4 +178,44 @@ describe("shared panel tab presentation", () => {
     expect(outgoing.isConnected).toBe(false);
     expect(locked()).toBe(false);
   });
+
+  it("AUDIT261204-W8VIS-08: keeps multi-tab floor >=124px with overflow, stretches single tab up to 320px, and collapses inactive close slot", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const overflowSeen: boolean[] = [];
+    const view = render(
+      <PanelTabStrip
+        scope="vis-08"
+        tabs={items(["子智能体"])}
+        label="Panels"
+        dragging={false}
+        reducedMotion
+        actions={(overflow) => {
+          overflowSeen.push(overflow);
+          return <button type="button">Add</button>;
+        }}
+      />,
+    );
+    await waitFor(() => expect(slot("子智能体").style.width).toBe("320px"));
+
+    view.rerender(
+      <PanelTabStrip
+        scope="vis-08"
+        tabs={items(["变更", "打开文件", "上下文", "子智能体"])}
+        label="Panels"
+        dragging={false}
+        reducedMotion
+        actions={(overflow) => {
+          overflowSeen.push(overflow);
+          return <button type="button">Add</button>;
+        }}
+      />,
+    );
+    await waitFor(() => expect(slot("上下文").style.width).toBe("124px"));
+    expect(overflowSeen.at(-1)).toBe(true);
+
+    const shellCss = readFileSync(resolve(__dirname, "./shell.css"), "utf8");
+    expect(shellCss).toContain('.mc-sidebar-right-tab-frame[data-active="false"]:not(:hover):not(:focus-within)');
+    expect(shellCss).toContain('html[data-reduced-motion="true"] .mc-sidebar-right-tab-close');
+  });
 });

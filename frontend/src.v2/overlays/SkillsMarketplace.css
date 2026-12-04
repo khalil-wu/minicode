@@ -204,8 +204,8 @@
 }
 
 .skills-search:focus-within {
-  border-color: var(--border-subtle);
-  box-shadow: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent);
 }
 
 .skills-search > svg {

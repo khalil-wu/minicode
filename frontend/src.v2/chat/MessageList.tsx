@@ -1575,6 +1575,10 @@ const EmptyState = () => {
     const conversation = state.conversations.find((item) => item.id === state.conversationId);
     return conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : state.workingDirectory;
   });
+  const heroTemplate = locale === "en-US"
+    ? "What should we build in {project}?"
+    : "你想让我们在 {project} 中构建什么？";
+  const [heroBefore, heroAfter = ""] = heroTemplate.split("{project}");
   return (
   <div className="workbench-empty-state">
     <section className="workbench-empty-hero">
@@ -1584,9 +1588,7 @@ const EmptyState = () => {
         </div>
         <h1 className="workbench-empty-title">
           {workingDirectory
-            ? locale === "en-US"
-              ? <>What should we build in <ProjectScopePicker variant="hero" />?</>
-              : <>你想让我们在 <ProjectScopePicker variant="hero" /> 中构建什么？</>
+            ? <>{heroBefore}<ProjectScopePicker variant="hero" />{heroAfter}</>
             : tr("我们要构建什么？")}
         </h1>
       </div>

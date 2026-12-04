@@ -704,6 +704,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     return recentWorkspaces.map(workspace => ({ id: workspaceGroupIdentity(workspace.path),
       name: workspace.named ? workspace.name : groups.get(workspaceGroupIdentity(workspace.path))!.label }));
   }, [recentWorkspaces]);
+  const projectNameById = useMemo(
+    () => new Map(projectOptions.map((item) => [item.id, item.name])),
+    [projectOptions],
+  );
+  const projectAppearanceById = useMemo(
+    () => new Map(recentWorkspaces.map((workspace) => [workspaceGroupIdentity(workspace.path), workspace.appearance ?? null])),
+    [recentWorkspaces],
+  );
   const recentConversations = useMemo(() => {
     const recent = filtered.filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id)).sort(compareConversationsBySortMode);
     return (sidebarSortMode === "manual" ? orderSidebarItems(recent, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recent)
@@ -1018,6 +1026,24 @@ export const ConversationsTab = memo(function ConversationsTab({
       );
     }
   }, [tr]);
+  const renameConversationInline = useCallback(async (id: string, title: string) => {
+    try {
+      const result = await wsOutbox.sendClientCommandAwaitResult({
+        type: "conversation.rename",
+        conversation_id: id,
+        title,
+      }, "conversation.rename");
+      if (!wsOutbox.commandResultSucceeded(result)) {
+        pushToast(result.message || "Unable to rename the conversation.", "error", 6000);
+      }
+    } catch (error) {
+      pushToast(
+        error instanceof Error ? error.message : "Unable to rename the conversation.",
+        "error",
+        6000,
+      );
+    }
+  }, []);
   const commitRename = useCallback(() => {
     const current = renameStateRef.current;
     const title = current.renameValue;
@@ -1182,6 +1208,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       onSwitch={handleSwitch}
       onSetMenuFor={setMenuFor}
       onStartRename={startRename}
+      onInlineRename={renameConversationInline}
       onRenameFromMenu={renameConversationFromMenu}
       onCommitRename={commitRename}
       onCancelRename={cancelRename}
@@ -1197,6 +1224,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       onNewSection={createSectionForThread}
       pullRequest={pullRequestStatuses[conversation.id]?.pr}
       currentProject={projectMemberships.get(conversation.id) ?? ""}
+      projectName={projectNameById.get(projectMemberships.get(conversation.id) ?? "")}
+      projectAppearance={projectAppearanceById.get(projectMemberships.get(conversation.id) ?? "") ?? null}
       treeDepth={conversation.treeDepth}
     />
   ), [
@@ -1215,8 +1244,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     renaming,
     renamingRow,
     renameConversationFromMenu,
+    renameConversationInline,
     startRename,
-    setPinned, setReadState, setProject, projectOptions, projectMemberships, sections, sectionByThread, pullRequestStatuses,
+    setPinned, setReadState, setProject, projectOptions, projectMemberships, projectNameById, projectAppearanceById, sections, sectionByThread, pullRequestStatuses,
     moveToSection, createSectionForThread, dotUnreadConversationIds,
   ]);
 

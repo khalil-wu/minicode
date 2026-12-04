@@ -95,3 +95,5 @@
 .source-environment-action-summary > div > svg { color: var(--text-secondary); flex-shrink: 0; }
 .source-environment-action-summary > div > code { margin-left: auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 .source-environment-action-summary > pre { padding: 0 16px 16px 44px; overflow-wrap: anywhere; font-size: var(--text-xs); }
+@media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .source-environment-project-loading > svg { animation: none; } }
+html[data-reduced-motion="true"] .source-environment-project-loading > svg { animation: none; }

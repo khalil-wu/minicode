@@ -32,10 +32,12 @@ html[data-theme="dark"] .user-cell-attachment-image:not(.user-cell-attachment-im
   cursor: default;
 }
 
-.user-attachment-loading { display: inline-flex; width: fit-content; height: fit-content; align-items: center; justify-content: center; line-height: 1; contain: layout paint style; }
+.user-attachment-loading { display: inline-flex; width: fit-content; height: fit-content; align-items: center; justify-content: center; line-height: 1; contain: layout paint style; animation: user-attachment-spin var(--duration-spin, 1s) linear infinite; }
 
-@media (prefers-reduced-motion: no-preference) {
-  .user-attachment-loading { animation: user-attachment-spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .user-attachment-loading { animation: none; }
 }
+
+html[data-reduced-motion="true"] .user-attachment-loading { animation: none; }
 
 @keyframes user-attachment-spin { to { transform: rotate(360deg); } }

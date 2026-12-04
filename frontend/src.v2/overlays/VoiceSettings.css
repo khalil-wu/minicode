@@ -49,7 +49,32 @@
 
 .voice-history-row[data-selected="true"] .voice-history-transcript { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .voice-history-show-all { padding: 8px 16px; }
-.voice-history-show-all button { padding: 0; font-size: var(--text-sm); }
+.voice-history-show-all button,
+.voice-history-show-all .settings-text-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--codex-link-primary-text, var(--accent-primary));
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 18px;
+  cursor: pointer;
+}
+.voice-history-show-all .settings-text-button:hover:not(:disabled) {
+  color: var(--codex-link-primary-text-hover, var(--accent-primary));
+  text-decoration: underline;
+}
+.voice-history-show-all .settings-text-button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.voice-history-show-all .settings-text-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .settings-center-main[data-settings-panel="voice"] :is(.voice-realtime-card, .voice-dictionary-entry, .voice-history-row, .voice-history-show-all, .voice-settings-observation) { padding-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-settings-error { margin-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-dictionary-entry:not(:last-child)::after,
