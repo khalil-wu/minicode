@@ -25,21 +25,70 @@ document.addEventListener("click", event => {
 
 // This runs in the sandboxed isolated preload world. No IPC function or saved
 // credential data is exposed to the page. Programmatic DOM input is excluded.
+let lastPasswordSubmittedKey = "";
+let lastPasswordSubmittedAt = 0;
+
+function collectAndEmitPasswordSubmission(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return false;
+  if (!["http:", "https:"].includes(location.protocol)) return false;
+  const inputs = [...container.querySelectorAll("input")];
+  const passwords = inputs.filter(input => input.type === "password" && !input.disabled && editedPasswords.has(input) && input.value);
+  const password = passwords.find(input => input.autocomplete === "new-password") ?? passwords[0];
+  if (!password) return false;
+  const username = inputs.find(input => input.autocomplete === "username" && !input.disabled)
+    ?? inputs.slice(0, inputs.indexOf(password)).findLast(input => !input.disabled && ["email", "text"].includes(input.type));
+  const oldPassword = password.autocomplete === "new-password"
+    ? inputs.find(input => input.type === "password" && input.autocomplete === "current-password")?.value
+    : undefined;
+  const usernameVal = username?.value ?? "";
+  const dedupKey = `${location.origin}\0${usernameVal}\0${password.value}`;
+  const now = Date.now();
+  if (dedupKey === lastPasswordSubmittedKey && now - lastPasswordSubmittedAt < 2500) return false;
+  lastPasswordSubmittedKey = dedupKey;
+  lastPasswordSubmittedAt = now;
+  ipcRenderer.send("minicode:browserPassword:submitted", {
+    origin: location.origin,
+    documentUrl: location.href,
+    username: usernameVal,
+    password: password.value,
+    ...(oldPassword ? { oldPassword } : {}),
+  });
+  return true;
+}
+
 document.addEventListener("input", event => {
   if (event.isTrusted && event.target instanceof HTMLInputElement && event.target.type === "password") editedPasswords.add(event.target);
 }, true);
 
 document.addEventListener("submit", event => {
   if (!event.isTrusted || !(event.target instanceof HTMLFormElement) || !["http:", "https:"].includes(location.protocol)) return;
-  const inputs = [...event.target.querySelectorAll("input")];
-  const passwords = inputs.filter(input => input.type === "password" && !input.disabled && editedPasswords.has(input) && input.value);
-  const password = passwords.find(input => input.autocomplete === "new-password") ?? passwords[0];
-  if (!password) return;
-  const username = inputs.find(input => input.autocomplete === "username" && !input.disabled)
-    ?? inputs.slice(0, inputs.indexOf(password)).findLast(input => !input.disabled && ["email", "text"].includes(input.type));
-  const oldPassword = password.autocomplete === "new-password" ? inputs.find(input => input.type === "password" && input.autocomplete === "current-password")?.value : undefined;
-  ipcRenderer.send("minicode:browserPassword:submitted", { origin: location.origin, documentUrl: location.href, username: username?.value ?? "", password: password.value,
-    ...(oldPassword ? { oldPassword } : {}) });
+  collectAndEmitPasswordSubmission(event.target);
+}, true);
+
+// SPA / fetch-based login capture: when a user submits a trusted edited password
+// via Enter key or clicking a submit button without firing a native <form> submit.
+document.addEventListener("keydown", event => {
+  if (!event.isTrusted || event.key !== "Enter") return;
+  if (!(event.target instanceof HTMLInputElement) || event.target.type !== "password" || !editedPasswords.has(event.target)) return;
+  const container = event.target.form || (typeof document.querySelectorAll === "function" ? document : null);
+  if (!container) return;
+  if (typeof setTimeout === "function") {
+    setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+  }
+}, true);
+
+document.addEventListener("click", event => {
+  if (!event.isTrusted || event.button !== 0 || typeof document.querySelectorAll !== "function") return;
+  const target = event.target;
+  if (!target || typeof target !== "object") return;
+  const buttonLike = typeof target.closest === "function"
+    ? target.closest("button, input[type='submit'], [role='button']")
+    : null;
+  if (!buttonLike) return;
+  const container = buttonLike.form || document;
+  if (typeof setTimeout === "function") {
+    setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+  }
 }, true);
 
 // ---------------------------------------------------------------------------
@@ -362,6 +411,50 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
         requestId: command.requestId || null,
         selection: captureTextSelection(),
       });
+      return;
+    }
+    if (command.type === "highlight-anchor") {
+      if (!ensureOverlay() || !highlightBox || !highlightBadge) return;
+      let rect = null;
+      let labelText = command.label || "";
+      if (typeof command.selector === "string" && command.selector.trim()) {
+        try {
+          const el = document.querySelector(command.selector.trim());
+          if (el) {
+            const box = el.getBoundingClientRect();
+            rect = { x: box.left, y: box.top, width: box.width, height: box.height };
+            if (!labelText) labelText = el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "");
+          }
+        } catch {}
+      }
+      if (!rect && command.rect && typeof command.rect === "object") {
+        rect = {
+          x: Number(command.rect.x) || 0,
+          y: Number(command.rect.y) || 0,
+          width: Math.max(0, Number(command.rect.width) || 0),
+          height: Math.max(0, Number(command.rect.height) || 0),
+        };
+      }
+      if (!rect) return;
+      highlightBox.dataset.mode = command.mode === "design" ? "design" : "comment";
+      highlightBox.style.display = "block";
+      highlightBox.style.left = `${rect.x}px`;
+      highlightBox.style.top = `${rect.y}px`;
+      highlightBox.style.width = `${rect.width}px`;
+      highlightBox.style.height = `${rect.height}px`;
+      if (labelText) {
+        highlightBadge.style.display = "block";
+        highlightBadge.textContent = labelText;
+        highlightBadge.style.left = `${Math.max(4, rect.x)}px`;
+        highlightBadge.style.top = `${Math.max(4, rect.y - 22)}px`;
+      } else {
+        highlightBadge.style.display = "none";
+      }
+      return;
+    }
+    if (command.type === "clear-highlight") {
+      if (highlightBox) highlightBox.style.display = "none";
+      if (highlightBadge) highlightBadge.style.display = "none";
       return;
     }
     if (command.type === "start-design-scrub" && typeof command.selector === "string" && typeof command.property === "string") {

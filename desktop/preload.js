@@ -478,12 +478,35 @@ const runtimeConfig = {
       listSitePermissions: () => ipcRenderer.invoke("minicode:embeddedBrowser:listSitePermissions"),
       removeSitePermissions: request => ipcRenderer.invoke("minicode:embeddedBrowser:removeSitePermissions", request),
       pageCommand: payload => ipcRenderer.invoke("minicode:embeddedBrowser:pageCommand", payload),
+      commentOverlay: payload => ipcRenderer.invoke("minicode:embeddedBrowser:commentOverlay", payload),
+      designOverlay: payload => ipcRenderer.invoke("minicode:embeddedBrowser:designOverlay", payload),
+      recover: payload => ipcRenderer.invoke("minicode:embeddedBrowser:recover", payload),
       downloads: () => ipcRenderer.invoke("minicode:embeddedBrowser:downloads"),
       downloadAction: payload => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", payload),
+      openDownloadFolder: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "openFolder" }),
+      revealDownload: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "reveal" }),
+      copyDownloadUrl: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "copyUrl" }),
+      copyDownloadPath: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "copyPath" }),
+      cancelDownload: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "cancel" }),
+      pauseDownload: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "pause" }),
+      resumeDownload: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "resume" }),
+      removeDownload: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { id, action: "remove" }),
+      clearDownloads: () => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { action: "clear" }),
+      acknowledgeDownloads: id => ipcRenderer.invoke("minicode:embeddedBrowser:downloadAction", { ...(id ? { id } : {}), action: "acknowledge" }),
       onDownloadsChanged: callback => {
         const listener = (_event, records) => callback(records);
         ipcRenderer.on("minicode:embeddedBrowser:downloadsChanged", listener);
         return () => ipcRenderer.removeListener("minicode:embeddedBrowser:downloadsChanged", listener);
+      },
+      onDownloadPeek: callback => {
+        const listener = (_event, record) => callback(record);
+        ipcRenderer.on("minicode:embeddedBrowser:downloadPeek", listener);
+        return () => ipcRenderer.removeListener("minicode:embeddedBrowser:downloadPeek", listener);
+      },
+      onAttachImage: callback => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:embeddedBrowser:attachImage", listener);
+        return () => ipcRenderer.removeListener("minicode:embeddedBrowser:attachImage", listener);
       },
       capture: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:capture", payload),
       getBrowsingDataSummary: timeRange => ipcRenderer.invoke("minicode:embeddedBrowser:getBrowsingDataSummary", timeRange),

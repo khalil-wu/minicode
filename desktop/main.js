@@ -1857,6 +1857,7 @@ app.on("before-quit", (event) => {
   dictationSetup.dispose();
   try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
   try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
+  try { utils.flushDesktopLogSync(); } catch { /* ignore shutdown flush errors */ }
   backendSidecar.requestBackendStop();
   const windows = [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()];
   if (windows.length > 0) {
@@ -1867,6 +1868,7 @@ app.on("before-quit", (event) => {
   if (quitCleanupStarted) return;
   quitCleanupStarted = true;
   void drainDesktopResources().then(() => {
+    try { utils.flushDesktopLogSync(); } catch { /* ignore shutdown flush errors */ }
     quitCleanupComplete = true;
     app.quit();
   }).catch(async (error) => {

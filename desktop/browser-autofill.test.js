@@ -167,8 +167,8 @@ test("cancel closes the menu target and Chinese errors retain no password value"
 test("page context menu offers localized Inspect on non-editable and editable pages and releases autofill targets", async () => {
   const h = menuFixture();
   const nonEditable = await h.open(h.frame, { isEditable: false, selectionText: "", x: 124.6, y: 88.2 });
-  assert.deepEqual(nonEditable.map(item => item.label), ["Inspect"]);
-  nonEditable[0].click();
+  assert.deepEqual(nonEditable.map(item => item.label), ["Back", "Forward", "Reload", undefined, "Inspect"]);
+  nonEditable.at(-1).click();
   assert.deepEqual(h.inspected, [{ x: 125, y: 88 }]);
   assert.equal(h.resolved(), 0);
 
@@ -185,13 +185,137 @@ test("page context menu offers localized Inspect on non-editable and editable pa
 
   const zh = menuFixture(undefined, { chinese: true });
   const zhMenu = await zh.open(zh.frame, { isEditable: false, selectionText: "", x: 15, y: 25 });
-  assert.deepEqual(zhMenu.map(item => item.label), ["检查"]);
+  assert.deepEqual(zhMenu.map(item => item.label), ["后退", "前进", "重新加载", undefined, "检查"]);
   zh.destroyContents();
-  zhMenu[0].click();
+  zhMenu.at(-1).click();
   assert.deepEqual(zh.inspected, []);
   const afterDestroyCount = zh.templates.length;
   await zh.open(zh.frame, { isEditable: false, x: 1, y: 2 });
   assert.equal(zh.templates.length, afterDestroyCount);
+});
+
+test("DTX-07 & W11DESK-08: browser context menu exposes full link, image (attach/copy/save), navigation, and editFlags actions", async () => {
+  const { EventEmitter } = require("node:events");
+  const { attachGuestAutofill } = require("./browser-autofill");
+  const templates = [];
+  const copiedText = [];
+  const openedExternal = [];
+  const openedTabs = [];
+  const openedWindows = [];
+  const attachedImages = [];
+  const copiedImageAt = [];
+  const downloadedUrls = [];
+  let reloaded = 0, wentBack = 0, wentForward = 0;
+
+  const contents = Object.assign(new EventEmitter(), {
+    id: 501,
+    isDestroyed: () => false,
+    navigationHistory: {
+      canGoBack: () => true,
+      canGoForward: () => false,
+      goBack: () => { wentBack++; },
+      goForward: () => { wentForward++; },
+    },
+    reload: () => { reloaded++; },
+    copyImageAt: (x, y) => { copiedImageAt.push({ x, y }); },
+    downloadURL: (url) => { downloadedUrls.push(url); },
+    inspectElement: () => {},
+  });
+  const entry = {
+    view: { webContents: contents },
+    window: { isDestroyed: () => false },
+    navigationVersion: 1,
+    documentVersion: 1,
+  };
+  attachGuestAutofill(entry, () => null, {
+    Menu: {
+      buildFromTemplate(template) {
+        templates.push(template);
+        return { popup({ callback }) { callback?.(); } };
+      },
+    },
+    dialog: {},
+    clipboard: { writeText: (value) => copiedText.push(value) },
+    shell: { openExternal: (url) => openedExternal.push(url) },
+    text: (en) => en,
+    onOpenInNewTab: (_entry, url) => openedTabs.push(url),
+    onOpenInNewWindow: (_entry, url) => openedWindows.push(url),
+    onOpenExternal: (_entry, url) => openedExternal.push(url),
+    onAttachImage: (_entry, info) => attachedImages.push(info),
+  });
+
+  // 1) Link context menu (4 items + Inspect)
+  contents.emit("context-menu", {}, { linkURL: "https://docs.example/guide", isEditable: false, selectionText: "", x: 10, y: 20 });
+  const linkMenu = templates.at(-1);
+  const linkLabels = linkMenu.map(i => i.label).filter(Boolean);
+  assert.deepEqual(linkLabels, [
+    "Open link in new tab",
+    "Open link in new window",
+    "Open link in external browser",
+    "Copy link address",
+    "Inspect",
+  ]);
+  linkMenu[0].click();
+  linkMenu[1].click();
+  linkMenu[2].click();
+  linkMenu[3].click();
+  assert.deepEqual(openedTabs, ["https://docs.example/guide"]);
+  assert.deepEqual(openedWindows, ["https://docs.example/guide"]);
+  assert.deepEqual(openedExternal, ["https://docs.example/guide"]);
+  assert.deepEqual(copiedText, ["https://docs.example/guide"]);
+
+  // 2) Image context menu (Attach image to chat, Copy image, Copy image address, Save image as)
+  contents.emit("context-menu", {}, {
+    mediaType: "image",
+    srcURL: "https://cdn.example/pic.png",
+    altText: "diagram",
+    hasImageContents: true,
+    isEditable: false,
+    selectionText: "",
+    x: 33,
+    y: 44,
+  });
+  const imageMenu = templates.at(-1);
+  assert.deepEqual(imageMenu.map(i => i.label).filter(Boolean), [
+    "Attach image to chat",
+    "Copy image",
+    "Copy image address",
+    "Save image as…",
+    "Inspect",
+  ]);
+  imageMenu[0].click();
+  imageMenu[1].click();
+  imageMenu[2].click();
+  imageMenu[3].click();
+  assert.deepEqual(attachedImages, [{ url: "https://cdn.example/pic.png", x: 33, y: 44, alt: "diagram" }]);
+  assert.deepEqual(copiedImageAt, [{ x: 33, y: 44 }]);
+  assert.equal(copiedText.at(-1), "https://cdn.example/pic.png");
+  assert.deepEqual(downloadedUrls, ["https://cdn.example/pic.png"]);
+
+  // 3) Editable editFlags strictly respected
+  contents.emit("context-menu", {}, {
+    isEditable: true,
+    editFlags: { canCut: false, canCopy: false, canPaste: true, canSelectAll: false },
+    x: 5,
+    y: 5,
+  });
+  const editMenu = templates.at(-1);
+  const byRole = Object.fromEntries(editMenu.filter(i => i.role).map(i => [i.role, i.enabled]));
+  assert.deepEqual(byRole, { cut: false, copy: false, paste: true, selectAll: false });
+
+  // 4) Page navigation items reflect history state and fire real navigation
+  contents.emit("context-menu", {}, { isEditable: false, selectionText: "", x: 5, y: 5 });
+  const navMenu = templates.at(-1);
+  assert.equal(navMenu[0].label, "Back");
+  assert.equal(navMenu[0].enabled, true);
+  assert.equal(navMenu[1].label, "Forward");
+  assert.equal(navMenu[1].enabled, false);
+  assert.equal(navMenu[2].label, "Reload");
+  navMenu[0].click();
+  navMenu[2].click();
+  assert.equal(wentBack, 1);
+  assert.equal(wentForward, 0);
+  assert.equal(reloaded, 1);
 });
 
 test("contact autofill submenus use recognizable non-empty labels for single-field partial contacts from real storage", async t => {

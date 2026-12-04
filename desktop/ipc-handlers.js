@@ -949,7 +949,9 @@ function registerIpcHandlers() {
     return snapshot;
   }));
   ipcMain.handle("minicode:browser:history", withMainSender("minicode:browser:history", (_event, query) => ctx.browserHistory.search(query)));
-  ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => ctx.browserHistory.remove(ids)));
+  ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => (
+    typeof ctx.browserHistory.removeAsync === "function" ? ctx.browserHistory.removeAsync(ids) : ctx.browserHistory.remove(ids)
+  )));
   ipcMain.handle("minicode:browser:bookmarks", withMainSender("minicode:browser:bookmarks", (_event, query) => ctx.browserBookmarks?.list?.(query) ?? []));
   ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => ctx.browserBookmarks?.add?.(item) ?? null));
   ipcMain.handle("minicode:browser:removeBookmarks", withMainSender("minicode:browser:removeBookmarks", (_event, ids) => ctx.browserBookmarks?.remove?.(ids) ?? false));
@@ -1461,6 +1463,9 @@ function registerIpcHandlers() {
     return embeddedBrowser?.runNavigationAction(browserPayload(_event, payload), { manualNavigation: true }) ?? false;
   }));
   ipcMain.handle("minicode:embeddedBrowser:pageCommand", withMainSender("minicode:embeddedBrowser:pageCommand", (event, payload) => embeddedBrowser.runPageCommand(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:commentOverlay", withMainSender("minicode:embeddedBrowser:commentOverlay", (event, payload) => embeddedBrowser.commentOverlay(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:designOverlay", withMainSender("minicode:embeddedBrowser:designOverlay", (event, payload) => embeddedBrowser.designOverlay(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:recover", withMainSender("minicode:embeddedBrowser:recover", (event, payload) => embeddedBrowser.recover(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:downloads", withMainSender("minicode:embeddedBrowser:downloads", () => embeddedBrowser.listDownloads()));
   ipcMain.handle("minicode:embeddedBrowser:downloadAction", withMainSender("minicode:embeddedBrowser:downloadAction", (_event, payload) => embeddedBrowser.runDownloadAction(payload)));
   ipcMain.handle("minicode:embeddedBrowser:inspect", withMainSender("minicode:embeddedBrowser:inspect", async (_event, payload) => {

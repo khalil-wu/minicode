@@ -1715,3 +1715,402 @@ test("W11DESK-06: embedded browser main-frame will-navigate and will-redirect in
   assert.equal(errorEvents.length, 0);
   manager.disposeAll();
 });
+
+test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser parity", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-dw3a-browser-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const hostSends = [];
+  const guestSends = [];
+  const clipboardImages = [];
+  const clipboardTexts = [];
+  const openedPaths = [];
+  const revealedPaths = [];
+  let dialogCalls = 0;
+  let willDownloadHandler = null;
+  let createdContents = null;
+  let reloadCount = 0;
+
+  const mockSession = {
+    cookies: { get: async () => [], on() {} },
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    setDevicePermissionHandler() {},
+    on(name, cb) { if (name === "will-download") willDownloadHandler = cb; },
+    webRequest: { onHeadersReceived() {}, onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} },
+    async fetch(url) {
+      return {
+        ok: true,
+        headers: { get: () => "image/png" },
+        async arrayBuffer() { return Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer; },
+      };
+    },
+  };
+
+  // Simulated DOM store for design-inspect/apply/reset
+  const domNodes = new Map([
+    [".hero", { tagName: "DIV", className: "hero", style: { color: "rgb(0,0,0)" }, attrs: {} }],
+    [".cta", { tagName: "BUTTON", className: "cta", style: { padding: "8px" }, attrs: {} }],
+  ]);
+
+  class MockWebContentsView {
+    constructor() {
+      this.bounds = { x: 0, y: 0, width: 800, height: 600 };
+      const wc = Object.assign(new EventEmitter(), {
+        id: Math.floor(Math.random() * 100000) + 10,
+        session: mockSession,
+        url: "about:blank",
+        zoomFactor: 1,
+        destroyed: false,
+        mainFrame: { url: "https://app.example/dashboard", frameToken: "main-tok" },
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle: () => "App Dashboard",
+        isLoading: () => false,
+        isDestroyed() { return this.destroyed; },
+        getZoomFactor() { return this.zoomFactor; },
+        setZoomFactor(z) { this.zoomFactor = z; },
+        getBackgroundThrottling: () => false,
+        setBackgroundThrottling() {},
+        reload() { reloadCount++; },
+        close() { this.destroyed = true; },
+        send(channel, payload) { guestSends.push({ channel, payload }); },
+        async loadURL(url) { this.url = url; this.mainFrame.url = url; },
+        async capturePage() {
+          return {
+            isEmpty: () => false,
+            getSize: () => ({ width: 400, height: 300 }),
+            crop: (rect) => ({
+              isEmpty: () => false,
+              getSize: () => ({ width: rect.width, height: rect.height }),
+              toPNG: () => Buffer.from("cropped-png"),
+            }),
+            toPNG: () => Buffer.from("full-png"),
+          };
+        },
+        async executeJavaScript(expr) {
+          // Run in a tiny DOM shim supporting design-inspect/apply/reset
+          const fakeDoc = {
+            querySelector(sel) {
+              const rec = domNodes.get(sel);
+              if (!rec) return null;
+              return {
+                tagName: rec.tagName,
+                className: rec.className,
+                style: rec.style,
+                getAttribute: (k) => (k in rec.attrs ? rec.attrs[k] : null),
+                setAttribute: (k, v) => { rec.attrs[k] = String(v); },
+                removeAttribute: (k) => { delete rec.attrs[k]; },
+                getBoundingClientRect: () => ({ x: 10, y: 20, width: 200, height: 100 }),
+              };
+            },
+            querySelectorAll() {
+              return Array.from(domNodes.values()).filter(r => "data-mc-design-orig-style" in r.attrs).map(rec => ({
+                getAttribute: (k) => (k in rec.attrs ? rec.attrs[k] : null),
+                setAttribute: (k, v) => { rec.attrs[k] = String(v); },
+                removeAttribute: (k) => { delete rec.attrs[k]; },
+              }));
+            },
+          };
+          const fakeWin = {
+            getComputedStyle: () => ({
+              color: "rgb(0,0,0)",
+              marginTop: "4px", marginRight: "8px", marginBottom: "12px", marginLeft: "16px",
+              borderTopWidth: "1px", borderRightWidth: "1px", borderBottomWidth: "1px", borderLeftWidth: "1px",
+              paddingTop: "10px", paddingRight: "20px", paddingBottom: "10px", paddingLeft: "20px",
+            }),
+          };
+          return vm.runInNewContext(expr, { document: fakeDoc, window: fakeWin });
+        },
+      });
+      this.webContents = wc;
+      createdContents = wc;
+    }
+    getBounds() { return this.bounds; }
+    setBounds(b) { this.bounds = { ...b }; }
+    setVisible() {}
+  }
+
+  const fakeWin = {
+    isDestroyed: () => false,
+    webContents: {
+      id: 9001,
+      getZoomFactor: () => 1,
+      send(channel, payload) { hostSends.push({ channel, payload }); },
+    },
+    getContentBounds: () => ({ width: 1200, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+
+  let existsSyncCount = 0;
+  const wrappedFs = {
+    ...fs,
+    existsSync(p) {
+      existsSyncCount++;
+      return fs.existsSync(p);
+    },
+  };
+
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox,
+    exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename),
+    __filename: managerFilename,
+    process,
+    console,
+    URL,
+    Buffer,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "node:fs") return wrappedFs;
+      if (name === "electron") {
+        return {
+          WebContentsView: MockWebContentsView,
+          app: { getPath: () => root, getLocale: () => "en-US" },
+          dialog: { showMessageBox: async () => { dialogCalls++; return { response: 1 }; } },
+          Menu: { buildFromTemplate: () => ({ popup() {} }), getApplicationMenu: () => null },
+          clipboard: {
+            writeImage: (img) => clipboardImages.push(img),
+            writeText: (txt) => clipboardTexts.push(txt),
+          },
+          shell: {
+            openPath: async (p) => { openedPaths.push(p); return ""; },
+            showItemInFolder: (p) => revealedPaths.push(p),
+            openExternal: async () => {},
+          },
+          session: { fromPartition: () => mockSession },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+
+  let passwordAutofillEnabled = false;
+  const savedPasswords = [];
+  manager.init({
+    browserSettingsPath: path.join(root, "browser-settings.json"),
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+    browserPersonalData: {
+      listPasswords: () => ({ available: true, passwordAutofillEnabled, items: savedPasswords }),
+      getPassword: ({ id }) => savedPasswords.find(p => p.id === id),
+      savePassword: (rec) => savedPasswords.push({ id: "pw1", ...rec }),
+    },
+  });
+
+  const target = { id: "tab_dw3a", conversation_id: "conv-dw3a", window_instance_id: "win-dw3a" };
+  await manager.create({ ...target, url: "https://app.example/dashboard" });
+  manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  manager.setBounds({ ...target, x: 0, y: 0, width: 800, height: 600 });
+
+  // 1) W11DESK-05: 7 structured error categories, ignore -3, unresponsive/responsive, render-process-gone filtering clean-exit, recover
+  const categories = [
+    [-105, "ERR_NAME_NOT_RESOLVED", "dns"],
+    [-106, "ERR_INTERNET_DISCONNECTED", "offline"],
+    [-102, "ERR_CONNECTION_REFUSED", "refused"],
+    [-118, "ERR_CONNECTION_TIMED_OUT", "timeout"],
+    [-202, "ERR_CERT_AUTHORITY_INVALID", "certificate"],
+    [-107, "ERR_SSL_PROTOCOL_ERROR", "ssl"],
+    [-999, "ERR_UNEXPECTED", "generic"],
+  ];
+  for (const [code, desc, expectedCat] of categories) {
+    const info = manager.classifyLoadError(code, desc, "https://broken.example/path");
+    assert.equal(info.category, expectedCat);
+    assert.equal(info.host, "broken.example");
+    assert.ok(Array.isArray(info.suggestions) && info.suggestions.length > 0);
+  }
+  const beforeAbortCount = hostSends.length;
+  createdContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", "https://app.example/dashboard", true);
+  assert.equal(hostSends.length, beforeAbortCount, "ERR_ABORTED (-3) must be ignored");
+
+  createdContents.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", "https://missing.example/", true);
+  const failEvent = hostSends.at(-1).payload;
+  assert.equal(failEvent.type, "error");
+  assert.equal(failEvent.loadError.category, "dns");
+  assert.equal(failEvent.loadError.errorCode, -105);
+
+  createdContents.emit("unresponsive");
+  assert.equal(hostSends.at(-1).payload.type, "unresponsive");
+  assert.equal(hostSends.at(-1).payload.unresponsive, true);
+  createdContents.emit("responsive");
+  assert.equal(hostSends.at(-1).payload.type, "responsive");
+
+  const beforeCleanExit = hostSends.length;
+  createdContents.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
+  assert.equal(hostSends.length, beforeCleanExit, "clean-exit must not emit crash");
+  createdContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
+  assert.equal(hostSends.at(-1).payload.type, "render-process-gone");
+  assert.equal(hostSends.at(-1).payload.crashed.reason, "oom");
+
+  const recovered = await manager.recover(target);
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.target.crashed, undefined);
+  assert.equal(recovered.target.loadError, undefined);
+  assert.ok(reloadCount >= 1);
+
+  // 2) DTX-07: passwordAutofillEnabled === false silently skips save dialog; same-origin iframe allowed when enabled
+  const subFrame = {
+    url: "https://app.example/embed-login",
+    top: createdContents.mainFrame,
+    parent: createdContents.mainFrame,
+    detached: false,
+    isDestroyed: () => false,
+  };
+  const disabledResult = await manager.handlePasswordSubmission(
+    { sender: createdContents, senderFrame: subFrame },
+    { origin: "https://app.example", documentUrl: subFrame.url, username: "alice", password: "secret" },
+  );
+  assert.equal(disabledResult, false);
+  assert.equal(dialogCalls, 0);
+
+  passwordAutofillEnabled = true;
+  const enabledResult = await manager.handlePasswordSubmission(
+    { sender: createdContents, senderFrame: subFrame },
+    { origin: "https://app.example", documentUrl: subFrame.url, username: "alice", password: "secret" },
+  );
+  assert.equal(enabledResult, true);
+  assert.equal(dialogCalls, 1);
+  assert.equal(savedPasswords.length, 1);
+
+  // 3) W11DESK-08: copy-screenshot + zoom-changed with zoomPercent
+  const copyRes = await manager.runPageCommand({ ...target, action: "copy-screenshot", rect: { x: 10, y: 10, width: 80, height: 60 }, viewport: { width: 400, height: 300 } });
+  assert.equal(copyRes.copied, true);
+  assert.equal(clipboardImages.length, 1);
+  assert.equal(hostSends.at(-1).payload.type, "screenshot-copied");
+
+  const zoomRes = await manager.runPageCommand({ ...target, action: "zoom", zoomFactor: 1.5 });
+  assert.equal(zoomRes.zoomFactor, 1.5);
+  assert.equal(zoomRes.zoomPercent, 150);
+  assert.equal(hostSends.at(-1).payload.type, "zoom-changed");
+  assert.equal(hostSends.at(-1).payload.zoomPercent, 150);
+
+  // 4) W11DESK-04 + PERF-13: enriched download session, zero sync existsSync during progress tick, actions & downloadPeek
+  const fakeItem = Object.assign(new EventEmitter(), {
+    savePath: path.join(root, "report.pdf"),
+    received: 0,
+    total: 10_000,
+    paused: false,
+    getURL: () => "https://app.example/files/report.pdf",
+    getFilename: () => "report.pdf",
+    getMimeType: () => "application/pdf",
+    getTotalBytes() { return this.total; },
+    getReceivedBytes() { return this.received; },
+    getSavePath() { return this.savePath; },
+    setSavePath(p) { this.savePath = p; },
+    isPaused() { return this.paused; },
+    canResume: () => true,
+    pause() { this.paused = true; },
+    resume() { this.paused = false; },
+    cancel() {},
+  });
+  willDownloadHandler({ preventDefault() {} }, fakeItem, createdContents);
+  const activeDownloads = manager.listDownloads();
+  assert.equal(activeDownloads.length, 1);
+  assert.equal(activeDownloads[0].mimeType, "application/pdf");
+  assert.equal(activeDownloads[0].savePath, fakeItem.savePath);
+
+  // Progress update must not call fs.existsSync synchronously
+  existsSyncCount = 0;
+  fakeItem.received = 5_000;
+  fakeItem.emit("updated", {}, "progressing");
+  assert.equal(existsSyncCount, 0, "download progress tick must NOT invoke synchronous fs.existsSync");
+
+  // Complete download -> downloadPeek emitted + unacknowledged = true
+  fs.writeFileSync(fakeItem.savePath, "pdf-bytes");
+  fakeItem.received = 10_000;
+  fakeItem.emit("done", {}, "completed");
+  const peekMsg = hostSends.find(m => m.channel === "minicode:embeddedBrowser:downloadPeek");
+  assert.ok(peekMsg, "terminal download must emit downloadPeek");
+  assert.equal(peekMsg.payload.state, "completed");
+  assert.equal(peekMsg.payload.unacknowledged, true);
+
+  const dlId = peekMsg.payload.id;
+  await manager.runDownloadAction({ id: dlId, action: "copyUrl" });
+  assert.equal(clipboardTexts.at(-1), "https://app.example/files/report.pdf");
+  await manager.runDownloadAction({ id: dlId, action: "copyPath" });
+  assert.equal(clipboardTexts.at(-1), fakeItem.savePath);
+  await manager.runDownloadAction({ id: dlId, action: "reveal" });
+  assert.equal(revealedPaths.at(-1), fakeItem.savePath);
+  await manager.runDownloadAction({ id: dlId, action: "openFolder" });
+  assert.equal(openedPaths.at(-1), path.dirname(fakeItem.savePath));
+  await manager.runDownloadAction({ id: dlId, action: "acknowledge" });
+  assert.equal(manager.listDownloads()[0].unacknowledged, false);
+  await manager.runDownloadAction({ action: "clear" });
+  assert.equal(manager.listDownloads().length, 0);
+
+  // 5) W11DESK-02: commentOverlay multi-anchor, hover highlight, clean preview, save & direct submit
+  const session1 = await manager.commentOverlay({
+    ...target,
+    action: "open",
+    primaryAnchor: { selector: ".hero", rect: { x: 10, y: 20, width: 100, height: 50 }, text: "Hero" },
+    viewport: { width: 400, height: 300 },
+  });
+  assert.ok(session1.previewDataUrl.startsWith("data:image/png;base64,"));
+  assert.ok(guestSends.some(m => m.payload?.type === "prepare-comment-screenshot"));
+  assert.ok(guestSends.some(m => m.payload?.type === "clear-comment-screenshot"));
+
+  const withSecond = await manager.commentOverlay({
+    ...target,
+    action: "add-anchor",
+    sessionId: session1.sessionId,
+    anchor: { selector: ".cta", rect: { x: 20, y: 80, width: 80, height: 30 }, text: "Buy" },
+  });
+  assert.equal(withSecond.anchors.length, 2);
+
+  await manager.commentOverlay({ ...target, action: "hover-anchor", anchor: { selector: ".cta" } });
+  assert.equal(guestSends.at(-1).payload.type, "highlight-anchor");
+  assert.equal(guestSends.at(-1).payload.selector, ".cta");
+
+  const savedRes = await manager.commentOverlay({ ...target, action: "save", sessionId: session1.sessionId, text: "Increase contrast" });
+  assert.equal(savedRes.saved, true);
+  assert.equal(savedRes.comments.length, 1);
+  assert.equal(hostSends.at(-1).payload.type, "comment-overlay-saved");
+
+  const session2 = await manager.commentOverlay({
+    ...target,
+    action: "open",
+    primaryAnchor: { selector: ".cta", text: "Buy" },
+    capturePreview: false,
+  });
+  const directRes = await manager.commentOverlay({
+    ...target,
+    action: "submit-direct",
+    sessionId: session2.sessionId,
+    text: "Make button bigger",
+  });
+  assert.equal(directRes.submittedDirectly, true);
+  assert.equal(hostSends.at(-1).payload.type, "comment-overlay-direct-submit");
+
+  // 6) W11DESK-03: designOverlay multi-element changeset persistence, 4-side boxModel, single delete vs clear
+  await manager.designOverlay({ ...target, action: "set-enabled", enabled: true });
+  const insp = await manager.designOverlay({ ...target, action: "select", selector: ".hero" });
+  assert.equal(insp.inspected.boxModel.margin.top, 4);
+  assert.equal(insp.inspected.boxModel.padding.right, 20);
+  assert.equal(insp.inspected.boxModel.border.left, 1);
+
+  await manager.designOverlay({ ...target, action: "upsert", selector: ".hero", styles: { marginTop: "24px", color: "#fff" } });
+  await manager.designOverlay({ ...target, action: "select", selector: ".cta" });
+  const afterSecond = await manager.designOverlay({ ...target, action: "upsert", selector: ".cta", styles: { paddingLeft: "32px" } });
+  assert.equal(afterSecond.designOverlay.count, 2, "switching elements must preserve previous selector changeset");
+  assert.match(afterSecond.designOverlay.cssSummary, /\.hero \{[\s\S]*margin-top: 24px;/);
+  assert.match(afterSecond.designOverlay.cssSummary, /\.cta \{[\s\S]*padding-left: 32px;/);
+
+  const afterSingleDelete = await manager.designOverlay({ ...target, action: "delete", selector: ".hero" });
+  assert.equal(afterSingleDelete.designOverlay.count, 1);
+  assert.equal(afterSingleDelete.designOverlay.changesets[0].selector, ".cta");
+
+  const afterClear = await manager.designOverlay({ ...target, action: "clear" });
+  assert.equal(afterClear.designOverlay.count, 0);
+});

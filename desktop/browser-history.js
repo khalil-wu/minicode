@@ -5,7 +5,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
-const PERSIST_DEBOUNCE_MS = 150;
+const PERSIST_DEBOUNCE_MS = 500;
+const MAX_HISTORY_VISITS = 5000;
 
 let historyFile = "";
 let visits = [];
@@ -43,13 +44,22 @@ function serializeVisits(list) {
   return `${JSON.stringify(list)}\n`;
 }
 
+function trimVisitsToCap() {
+  if (visits.length <= MAX_HISTORY_VISITS) return;
+  const dropped = visits.splice(MAX_HISTORY_VISITS);
+  for (const item of dropped) {
+    if (item && item.id) visitById.delete(item.id);
+  }
+}
+
 function commitSyncSnapshot(nextVisits, nextRevision) {
   clearPersistTimer();
-  const payload = serializeVisits(nextVisits);
+  const bounded = nextVisits.length > MAX_HISTORY_VISITS ? nextVisits.slice(0, MAX_HISTORY_VISITS) : nextVisits;
+  const payload = serializeVisits(bounded);
   if (historyFile) {
     atomicWriteTextSync(historyFile, payload);
   }
-  visits = nextVisits;
+  visits = bounded;
   rebuildIndex();
   writeRevision = nextRevision;
   if (historyFile) {
@@ -57,6 +67,45 @@ function commitSyncSnapshot(nextVisits, nextRevision) {
     currentState.lastSyncedPayload = payload;
   }
   dirty = false;
+}
+
+async function commitAsyncSnapshot(nextVisits, nextRevision) {
+  clearPersistTimer();
+  const bounded = nextVisits.length > MAX_HISTORY_VISITS ? nextVisits.slice(0, MAX_HISTORY_VISITS) : nextVisits;
+  const payload = serializeVisits(bounded);
+  const targetFile = historyFile;
+  const opGen = generation;
+  const opState = currentState;
+  if (!targetFile) {
+    visits = bounded;
+    rebuildIndex();
+    writeRevision = nextRevision;
+    dirty = false;
+    return true;
+  }
+  const writeOp = async () => {
+    const dir = path.dirname(targetFile);
+    const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${nextRevision}.tmp`);
+    try {
+      await fs.promises.writeFile(tempFile, payload, "utf8");
+      await fs.promises.rename(tempFile, targetFile);
+      if (opGen === generation) {
+        visits = bounded;
+        rebuildIndex();
+        writeRevision = Math.max(writeRevision, nextRevision);
+        opState.committedRevision = Math.max(opState.committedRevision, nextRevision);
+        opState.lastSyncedPayload = payload;
+        dirty = false;
+      }
+      return true;
+    } catch (error) {
+      await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+      throw error;
+    }
+  };
+  const opPromise = writeChain.then(writeOp, writeOp);
+  writeChain = opPromise.catch(() => {});
+  return opPromise;
 }
 
 function flushSync() {
@@ -158,7 +207,9 @@ function init(file, { logger } = {}) {
     validate: Array.isArray,
     logger,
   });
-  visits = value.filter((entry) => entry && typeof entry === "object" && typeof entry.url === "string" && entry.url.trim());
+  visits = value
+    .filter((entry) => entry && typeof entry === "object" && typeof entry.url === "string" && entry.url.trim())
+    .slice(0, MAX_HISTORY_VISITS);
   rebuildIndex();
 }
 
@@ -167,6 +218,7 @@ function recordVisit(url, title, source) {
   const visit = { id: crypto.randomUUID(), url, title, visitTime: Date.now(), source };
   visits.unshift(visit);
   visitById.set(visit.id, visit);
+  trimVisitsToCap();
   schedulePersist();
   return visit.id;
 }
@@ -209,6 +261,13 @@ function remove(ids) {
   return true;
 }
 
+async function removeAsync(ids) {
+  const selectedDays = new Set(visits.filter((visit) => ids.includes(visit.id))
+    .map((visit) => `${visit.url}\0${new Date(visit.visitTime).toDateString()}`));
+  const nextVisits = visits.filter((visit) => !selectedDays.has(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`));
+  return commitAsyncSnapshot(nextVisits, writeRevision + 1);
+}
+
 function clear(options = {}) {
   const since = options && typeof options === "object" ? Number(options.since) : NaN;
   const nextVisits = Number.isFinite(since) && since > 0
@@ -216,6 +275,14 @@ function clear(options = {}) {
     : [];
   commitSyncSnapshot(nextVisits, writeRevision + 1);
   return true;
+}
+
+async function clearAsync(options = {}) {
+  const since = options && typeof options === "object" ? Number(options.since) : NaN;
+  const nextVisits = Number.isFinite(since) && since > 0
+    ? visits.filter((visit) => Number(visit.visitTime) < since)
+    : [];
+  return commitAsyncSnapshot(nextVisits, writeRevision + 1);
 }
 
 function importVisits(entries, { originBrowser = "" } = {}) {
@@ -235,11 +302,26 @@ function importVisits(entries, { originBrowser = "" } = {}) {
     });
   }
   if (imported.length) {
-    visits = [...imported, ...visits].sort((left, right) => right.visitTime - left.visitTime);
+    visits = [...imported, ...visits]
+      .sort((left, right) => right.visitTime - left.visitTime)
+      .slice(0, MAX_HISTORY_VISITS);
     rebuildIndex();
     schedulePersist();
   }
   return { imported: imported.length, skippedExisting: entries.length - imported.length };
 }
 
-module.exports = { init, recordVisit, updateTitle, search, remove, clear, importVisits, flush, flushSync };
+module.exports = {
+  MAX_HISTORY_VISITS,
+  init,
+  recordVisit,
+  updateTitle,
+  search,
+  remove,
+  removeAsync,
+  clear,
+  clearAsync,
+  importVisits,
+  flush,
+  flushSync,
+};
