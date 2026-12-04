@@ -159,6 +159,7 @@ export function StatusNoticeCell({
     <div
       className="status-notice-cell"
       data-tone={cell.tone}
+      data-notice-kind={cell.noticeKind}
       data-processing={cell.processing || undefined}
       role={cell.tone === "danger" ? "alert" : cell.processing ? "status" : undefined}
     >

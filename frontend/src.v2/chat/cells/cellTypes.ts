@@ -53,6 +53,7 @@ export interface StatusNoticeCellState {
   tone: "info" | "warning" | "success" | "danger";
   title: string;
   message?: string;
+  noticeKind?: "model_changed" | "personality_changed";
   createdAt: number;
   processing?: boolean;
 }
@@ -153,6 +154,7 @@ export interface ExecCellState {
   stderrPreview: string[];
   stdoutFull?: string;
   stderrFull?: string;
+  terminalInteractions?: Array<{ stdin: string; processId?: string; timestamp?: number }>;
   diagnostic?: string;
   durationMs?: number;
   cleanupReceipt?: ToolCallRecord["cleanupReceipt"];
@@ -196,6 +198,13 @@ export interface ErrorCellState {
   createdAt: number;
 }
 
+export interface TurnDiagnosticsSummary {
+  autoReviews: Array<{ id: string; status: string; riskLevel?: string; rationale?: string }>;
+  hooks: Array<{ title: string; summary?: string; status: string }>;
+  memoryCitations: Array<{ id: string; title: string; detail?: string }>;
+  skills: Array<{ name: string; sourceLevel?: string; triggerMode?: string }>;
+}
+
 export interface AssistantMarkdownCellState {
   kind: "assistant_markdown";
   id: string;
@@ -223,6 +232,8 @@ export interface AssistantMarkdownCellState {
   /** Terminal image-generation failure metadata owned by this assistant message. */
   failureMessage?: string;
   failureRecoverable?: boolean;
+  /** Turn-level diagnostics surfaced via the More actions menu on completed replies. */
+  turnDiagnostics?: TurnDiagnosticsSummary;
   createdAt: number;
 }
 
@@ -254,6 +265,8 @@ export interface ThinkingCellState {
   collapsible?: boolean;
   isStreaming?: boolean;
   createdAt: number;
+  completedAt?: number;
+  durationMs?: number;
   segment?: number;
   segmentClosed?: boolean;
 }

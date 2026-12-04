@@ -30,6 +30,7 @@ import type {
   ContextCompactionCellState,
   StreamingAssistantTailCellState,
   ThinkingCellState,
+  TurnDiagnosticsSummary,
   UserMessageCellState,
   CollaborationCellState,
   TurnWorkItem,
@@ -149,6 +150,52 @@ const execCell = (record: ToolCallRecord, item?: TurnActivityItem): ExecCellStat
     : rawStdout.replace(/^Exit code:\s*-?\d+(?:\s*\(failed\))?\s*/i, "").trimStart();
   const stderr = record.stderrPreview || "";
   const exitCode = exitCodeFor(record);
+  const terminalInteractions: Array<{ stdin: string; processId?: string; timestamp?: number }> = [];
+  const rawStdin = typeof record.args?.stdin === "string"
+    ? record.args.stdin
+    : typeof record.args?.chars === "string"
+      ? record.args.chars
+      : "";
+  if (rawStdin) {
+    terminalInteractions.push({
+      stdin: rawStdin,
+      processId: typeof record.args?.process_id === "string"
+        ? record.args.process_id
+        : typeof record.args?.session_id === "string"
+          ? record.args.session_id
+          : undefined,
+      timestamp: record.startedAt,
+    });
+  }
+  const extraInteractions = (record.args as Record<string, unknown> | undefined)?.terminal_interactions;
+  if (Array.isArray(extraInteractions)) {
+    for (const entry of extraInteractions) {
+      if (entry && typeof entry === "object" && typeof (entry as { stdin?: unknown }).stdin === "string") {
+        const obj = entry as { stdin: string; process_id?: string; timestamp?: number };
+        if (obj.stdin) {
+          terminalInteractions.push({
+            stdin: obj.stdin,
+            processId: typeof obj.process_id === "string" ? obj.process_id : undefined,
+            timestamp: typeof obj.timestamp === "number" ? obj.timestamp : undefined,
+          });
+        }
+      }
+    }
+  }
+  for (const review of item?.automaticApprovalReviews ?? []) {
+    const action = review.action;
+    if (action?.type === "write_stdin" && action.stdin) {
+      const exists = terminalInteractions.some(
+        (existing) => existing.stdin === action.stdin && existing.processId === action.process_id,
+      );
+      if (!exists) {
+        terminalInteractions.push({
+          stdin: action.stdin,
+          processId: action.process_id,
+        });
+      }
+    }
+  }
   return {
     kind: "exec",
     id: record.id,
@@ -179,6 +226,7 @@ const execCell = (record: ToolCallRecord, item?: TurnActivityItem): ExecCellStat
     stderrPreview: outputLines(stderr),
     stdoutFull: stdout,
     stderrFull: stderr,
+    ...(terminalInteractions.length > 0 ? { terminalInteractions } : {}),
     diagnostic: nativeBeforeExecutionTerminal && record.status !== "success"
       ? record.developerDetail || record.errorInfo?.developer_detail
         || (record.errorKind !== "approval_rejected" && record.errorKind !== "approval_aborted" ? getRecordOutputText(record) : undefined)
@@ -396,6 +444,10 @@ const projectProcessItem = (
       collapsible: item.collapsible,
       isStreaming: item.status === "running",
       createdAt: item.startedAt ?? message.timestamp,
+      completedAt: item.finishedAt,
+      durationMs: item.finishedAt != null && item.startedAt != null && item.finishedAt >= item.startedAt
+        ? item.finishedAt - item.startedAt
+        : undefined,
       segment: item.segment,
       segmentClosed: item.segmentClosed,
     }] };
@@ -841,6 +893,95 @@ function buildTurn(
     workspaceRoot,
     toolImages,
   );
+  if (finalAnswerCell) {
+    const seenReviewIds = new Set<string>();
+    const autoReviews: TurnDiagnosticsSummary["autoReviews"] = [];
+    const hooks: TurnDiagnosticsSummary["hooks"] = [];
+    const memoryCitations: TurnDiagnosticsSummary["memoryCitations"] = [];
+    const seenMemoryIds = new Set<string>();
+    const skills: TurnDiagnosticsSummary["skills"] = [];
+    const seenSkills = new Set<string>();
+
+    const recordReview = (review: { id?: string; status?: string; risk_level?: string; rationale?: string }) => {
+      const id = String(review.id || "").trim() || `review-${autoReviews.length}`;
+      if (seenReviewIds.has(id)) return;
+      seenReviewIds.add(id);
+      autoReviews.push({
+        id,
+        status: String(review.status || "reviewed"),
+        riskLevel: review.risk_level ? String(review.risk_level) : undefined,
+        rationale: review.rationale ? String(review.rationale) : undefined,
+      });
+    };
+
+    for (const cell of committedCells) {
+      if (cell.kind === "guardian_review") {
+        recordReview(cell.review);
+      } else if (cell.kind === "activity") {
+        for (const review of cell.automaticApprovalReviews ?? []) recordReview(review);
+        if (cell.activityKind === "hook" || cell.hook) {
+          hooks.push({
+            title: cell.hook?.title || cell.title || "Hook",
+            summary: cell.hook?.summary || cell.subtitle,
+            status: cell.status,
+          });
+        }
+        if (cell.activityKind === "skill" || cell.skill) {
+          const skillName = cell.skill?.name || cell.title || "Skill";
+          if (!seenSkills.has(skillName)) {
+            seenSkills.add(skillName);
+            skills.push({
+              name: skillName,
+              sourceLevel: cell.skill?.sourceLevel,
+              triggerMode: cell.skill?.triggerMode,
+            });
+          }
+        }
+      } else if (cell.kind === "exec") {
+        for (const review of cell.automaticApprovalReviews ?? []) recordReview(review);
+      }
+    }
+
+    for (const record of records) {
+      const lowerName = String(record.name || "").toLowerCase();
+      if (lowerName.includes("memory") || lowerName === "recall_memory" || lowerName === "read_memory" || lowerName === "memory_search") {
+        const memId = record.id || `mem-tool-${memoryCitations.length}`;
+        if (!seenMemoryIds.has(memId)) {
+          seenMemoryIds.add(memId);
+          memoryCitations.push({
+            id: memId,
+            title: record.displaySummary || record.inputSummary || record.name,
+            detail: record.summary || record.outputPreview?.slice(0, 160),
+          });
+        }
+      }
+    }
+    for (const citation of citations ?? []) {
+      const isMemoryCitation = String(citation.source || "").toLowerCase().includes("memory")
+        || String(citation.url || "").toLowerCase().startsWith("memory://")
+        || String(citation.title || "").toLowerCase().includes("memory");
+      if (isMemoryCitation) {
+        const memId = String(citation.url || citation.title || `mem-cit-${memoryCitations.length}`);
+        if (!seenMemoryIds.has(memId)) {
+          seenMemoryIds.add(memId);
+          memoryCitations.push({
+            id: memId,
+            title: citation.title || citation.url || "Memory",
+            detail: citation.source || undefined,
+          });
+        }
+      }
+    }
+
+    if (autoReviews.length > 0 || hooks.length > 0 || memoryCitations.length > 0 || skills.length > 0) {
+      finalAnswerCell.turnDiagnostics = {
+        autoReviews,
+        hooks,
+        memoryCitations,
+        skills,
+      };
+    }
+  }
   if (terminalFailure && (assistantMessage.terminalStatus === "failed" || assistantMessage.terminalStatus === "partial")) {
     // Public failed provider progress is emitted only after retries finish,
     // immediately before this terminal result. Its localized message can differ
@@ -1194,12 +1335,18 @@ const statusNotice = (message: ChatMessage): StatusNoticeCellState | ContextComp
   if (compaction?.type === "process") return { kind: "context_compaction", id: compaction.id,
     status: compaction.status === "running" ? "running" : compaction.status === "interrupted" ? "interrupted" : "completed",
     source: compaction.source, createdAt: compaction.startedAt ?? compaction.timestamp, completedAt: compaction.finishedAt };
+  const noticeKind: StatusNoticeCellState["noticeKind"] = message.id.startsWith("model-changed-")
+    ? "model_changed"
+    : message.id.startsWith("personality-changed-")
+      ? "personality_changed"
+      : undefined;
   return {
   kind: "status_notice",
   id: `notice-${message.id}`,
   tone: message.failureMessage ? "danger" : "info",
   title: message.systemNoticeTitle || (message.failureMessage ? "运行失败" : "系统通知"),
   message: message.content || message.failureMessage || undefined,
+  ...(noticeKind ? { noticeKind } : {}),
   processing: message.systemNoticeProcessing,
   createdAt: message.timestamp,
   };

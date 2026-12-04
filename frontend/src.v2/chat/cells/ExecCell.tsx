@@ -163,9 +163,21 @@ export function ExecCell({
           <div className="exec-cell-output-body">
             <div className="exec-cell-output-scroll">
               <pre className="exec-cell-output-pre">
+                {cell.terminalInteractions && cell.terminalInteractions.length > 0 && (
+                  <span className="exec-cell-terminal-interactions" data-testid="exec-terminal-interactions">
+                    {cell.terminalInteractions.map((interaction, idx) => (
+                      <span
+                        key={`${interaction.processId ?? "stdin"}-${idx}`}
+                        style={{ display: "block", color: "var(--accent-primary)", opacity: 0.9 }}
+                      >
+                        {`> ${interaction.stdin}`}
+                      </span>
+                    ))}
+                  </span>
+                )}
                 {stdout && <span className="exec-cell-output-stdout">{stdout}</span>}
                 {stderr && <span className="exec-cell-output-stderr">{stderr}</span>}
-                {!cell.guardianDeclined && !hasOutput && !running && !(nativeCommand && cell.executionStartedAt == null)
+                {!cell.guardianDeclined && !hasOutput && !(cell.terminalInteractions?.length) && !running && !(nativeCommand && cell.executionStartedAt == null)
                   && <span className="exec-cell-no-output">{t(cell.status === "pending_approval" || cell.status === "pending" ? "命令尚未执行" : "无输出")}</span>}
               </pre>
             </div>

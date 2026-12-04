@@ -1,4 +1,5 @@
 import { useAppStore } from "../stores";
+import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { setProjectedServiceTier } from "../composer/serviceTierState";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
@@ -1388,11 +1389,35 @@ export const handleSessionEvent = (
       }
       if (s.activeConversationDraftId) return true;
       if (ev.conversation_id !== undefined && (ev.conversation_id || null) !== (s.conversationId || null)) return true;
+      const previousModel = String(s.currentModel || "").trim();
       const model = stringValue(ev.current_model) || stringValue(ev.model);
       if ("service_tier" in ev) {
         setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
       }
       useAppStore.setState(modelSelectionPatch(ev));
+      if (
+        !isReplayedEvent(e)
+        && s.conversationId
+        && !s.pendingConversationSwitchId
+        && previousModel
+        && model
+        && previousModel !== model
+        && s.messages.length > 0
+      ) {
+        const noticeId = uniqueMessageId("model-changed");
+        const targetConversationId = s.conversationId;
+        useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
+          ...messages,
+          {
+            id: noticeId,
+            role: "system",
+            content: `${previousModel} → ${model}`,
+            systemNoticeTitle: `模型已切换为 ${model}`,
+            artifacts: [],
+            timestamp: Date.now(),
+          },
+        ]));
+      }
             setAvailableModelsForCurrentProvider(ev.available_models, model, maybeString(ev.provider), maybeString(ev.models_source));
       const workingDirectory = maybeString(ev.working_directory);
       if (workingDirectory && !activeConversationWorkspace()) {

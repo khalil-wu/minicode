@@ -2,7 +2,7 @@ import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { GuardianReviewGlyph, GuardianToolReviews } from "./GuardianReviewCell";
 import { GuardianPatchCell } from "./GuardianPatchCell";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from "react";
-import { Blocks, Check, Circle, ImageView } from "../../lib/icons";
+import { Blocks, Check, Circle, Globe, ImageView } from "../../lib/icons";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
 import type { ActivityCellState } from "./cellTypes";
 import type { ArtifactPreview } from "../../stores/types";
@@ -26,6 +26,7 @@ import {
   type PlanUpdateStep,
   isWebFetchActivity,
   isWebFetchRecord,
+  extractWebSearchSources,
   recordPresentationStatus,
   isBrowserRecord,
   isCodeModeRecord,
@@ -376,9 +377,14 @@ const GenericActivityCell = memo(function GenericActivityCell({
           0,
         ) || undefined,
   );
+  const webSearchSources = useMemo(
+    () => (isWebAction ? extractWebSearchSources(records) : []),
+    [isWebAction, records],
+  );
   const canToggleEvidence = !isImageView && (
     Boolean(cell.automaticApprovalReviews?.length) || hasInlineEvidence || hasArtifactEvidence
     || hasGenericEvidence || hasErrorEvidence || hasSkillEvidence || hasHookEvidence
+    || webSearchSources.length > 0
     || fetchBodyRecords.length > 0 || browserDetails.length > 0
     || fullOutputRecords.length > 0
     || Boolean(hasRecords && !isFileChange && settledDuration)
@@ -544,6 +550,42 @@ const GenericActivityCell = memo(function GenericActivityCell({
               </div>
             );
           })}
+
+          {webSearchSources.length > 0 && (
+            <div
+              className="activity-cell-web-sources"
+              data-testid="web-search-source-chips"
+              style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}
+            >
+              {webSearchSources.map((source) => (
+                <button
+                  key={source.url}
+                  type="button"
+                  className="assistant-cell-source-chip"
+                  title={source.url}
+                  onClick={() => openWebTarget(source.url, { conversationId: ownerConversationId })}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    padding: "2px 8px",
+                    borderRadius: "var(--radius-full, 999px)",
+                    border: "1px solid var(--border-subtle)",
+                    background: "var(--surface-soft)",
+                    color: "var(--text-secondary)",
+                    fontSize: "var(--text-xs)",
+                    cursor: "pointer",
+                    maxWidth: 240,
+                  }}
+                >
+                  <Globe size={12} aria-hidden="true" />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {source.title !== source.host ? `${source.title} · ${source.host}` : source.host}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {hasArtifactEvidence && imageArtifacts.map((artifact) => (
             <ToolArtifactImage

@@ -1,5 +1,5 @@
 import { useI18n } from "../../i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Image as ImageIcon, LoaderCircle, Maximize2, Quote, RotateCw } from "../../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Image as ImageIcon, LoaderCircle, Maximize2, MoreHorizontal, Quote, RotateCw, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
@@ -69,11 +69,14 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   knownFilePaths?: string[];
   afterContent?: React.ReactNode;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [copiedSource, setCopiedSource] = useState<{ text: string } | null>(null);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [forking, setForking] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [moreActionsAnchor, setMoreActionsAnchor] = useState<HTMLButtonElement | null>(null);
+  const [activeDiagnosticPanel, setActiveDiagnosticPanel] = useState<"autoReview" | "hooks" | "memory" | "skills" | null>(null);
   const copyingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const isChatMode = useAppStore((s) => s.appMode === "chat");
@@ -498,8 +501,152 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
             </button>
             </>
           )}
+          {cell.turnDiagnostics && (
+            cell.turnDiagnostics.autoReviews.length > 0
+            || cell.turnDiagnostics.hooks.length > 0
+            || cell.turnDiagnostics.memoryCitations.length > 0
+            || cell.turnDiagnostics.skills.length > 0
+          ) && (
+            <button
+              type="button"
+              className="cell-action-btn"
+              data-testid="assistant-more-actions-btn"
+              aria-label={pick("更多操作", "More actions")}
+              title={pick("更多操作", "More actions")}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(moreActionsAnchor)}
+              onClick={(event) => {
+                event.stopPropagation();
+                setMoreActionsAnchor((current) => current ? null : event.currentTarget);
+              }}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          )}
         </div>}
       </div>
+      )}
+      {moreActionsAnchor && cell.turnDiagnostics && (
+        <ContextMenu
+          anchor={moreActionsAnchor}
+          position={{
+            x: moreActionsAnchor.getBoundingClientRect().left,
+            y: moreActionsAnchor.getBoundingClientRect().bottom + 4,
+          }}
+          align="start"
+          ariaLabel={pick("更多操作", "More actions")}
+          onClose={() => setMoreActionsAnchor(null)}
+          items={[
+            ...(cell.turnDiagnostics.autoReviews.length > 0 ? [{
+              label: pick(
+                `自动审阅统计 (${cell.turnDiagnostics.autoReviews.length})`,
+                `Auto-review stats (${cell.turnDiagnostics.autoReviews.length})`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "autoReview" ? null : "autoReview"),
+            }] : []),
+            ...(cell.turnDiagnostics.hooks.length > 0 ? [{
+              label: pick(
+                `Hook 统计 (${cell.turnDiagnostics.hooks.length})`,
+                `Hook stats (${cell.turnDiagnostics.hooks.length})`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "hooks" ? null : "hooks"),
+            }] : []),
+            ...(cell.turnDiagnostics.memoryCitations.length > 0 ? [{
+              label: pick(
+                `${cell.turnDiagnostics.memoryCitations.length} 条记忆引用`,
+                `${cell.turnDiagnostics.memoryCitations.length} memory citations`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "memory" ? null : "memory"),
+            }] : []),
+            ...(cell.turnDiagnostics.skills.length > 0 ? [{
+              label: pick(
+                `已用技能 (${cell.turnDiagnostics.skills.length})`,
+                `Skills (${cell.turnDiagnostics.skills.length})`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "skills" ? null : "skills"),
+            }] : []),
+          ]}
+        />
+      )}
+      {activeDiagnosticPanel && cell.turnDiagnostics && (
+        <div
+          className="assistant-turn-diagnostics-panel"
+          data-testid={`turn-diagnostics-${activeDiagnosticPanel}`}
+          role="region"
+          aria-label={pick("轮次诊断详情", "Turn diagnostics")}
+          style={{
+            marginTop: 8,
+            padding: "8px 10px",
+            borderRadius: "var(--radius-sm, 6px)",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-soft)",
+            fontSize: "var(--text-xs)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+            <strong style={{ color: "var(--text-primary)" }}>
+              {activeDiagnosticPanel === "autoReview"
+                ? pick("自动审阅统计", "Auto-review stats")
+                : activeDiagnosticPanel === "hooks"
+                  ? pick("Hook 统计", "Hook stats")
+                  : activeDiagnosticPanel === "memory"
+                    ? pick("记忆引用", "Memory citations")
+                    : pick("已用技能", "Skills")}
+            </strong>
+            <button
+              type="button"
+              className="cell-action-btn"
+              aria-label={pick("关闭", "Close")}
+              onClick={() => setActiveDiagnosticPanel(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+          {activeDiagnosticPanel === "autoReview" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.autoReviews.map((review) => (
+                <li key={review.id}>
+                  <span>{review.status}</span>
+                  {review.riskLevel ? <span>{` · ${review.riskLevel}`}</span> : null}
+                  {review.rationale ? <span>{` — ${review.rationale}`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {activeDiagnosticPanel === "hooks" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.hooks.map((hook, idx) => (
+                <li key={`${hook.title}-${idx}`}>
+                  <span>{hook.title}</span>
+                  <span>{` (${hook.status})`}</span>
+                  {hook.summary ? <span>{` — ${hook.summary}`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {activeDiagnosticPanel === "memory" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.memoryCitations.map((citation) => (
+                <li key={citation.id}>
+                  <span>{citation.title}</span>
+                  {citation.detail ? <span>{` — ${citation.detail}`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {activeDiagnosticPanel === "skills" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.skills.map((skill, idx) => (
+                <li key={`${skill.name}-${idx}`}>
+                  <span>{skill.name}</span>
+                  {skill.sourceLevel ? <span>{` · ${skill.sourceLevel}`}</span> : null}
+                  {skill.triggerMode ? <span>{` (${skill.triggerMode})`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </div>
   );

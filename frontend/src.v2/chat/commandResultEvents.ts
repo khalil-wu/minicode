@@ -1,4 +1,5 @@
 import { useAppStore } from "../stores";
+import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { clearGitReviewSelection } from "./diff/git-review-selection";
 import { clearReviewExpansion } from "./diff/review-expansion-state";
 import type { CommandResultEvent, ServerEvent } from "../protocol/events";
@@ -318,6 +319,31 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
       ? ev.data.conversation_id
       : useAppStore.getState().conversationId;
     setProjectedServiceTier(tierOwner, (ev.data as { service_tier?: unknown }).service_tier);
+  }
+  if (
+    !isReplayedEvent(ev)
+    && ev.command === "personality"
+    && wsOutbox.commandResultSucceeded(ev)
+    && (ev.data as { notice_kind?: unknown } | undefined)?.notice_kind === "personality_changed"
+  ) {
+    const targetConversationId = typeof ev.data?.conversation_id === "string" && ev.data.conversation_id
+      ? ev.data.conversation_id
+      : useAppStore.getState().conversationId;
+    const personality = String((ev.data as { personality?: unknown } | undefined)?.personality || "default").trim() || "default";
+    if (targetConversationId) {
+      const noticeId = uniqueMessageId("personality-changed");
+      useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
+        ...messages,
+        {
+          id: noticeId,
+          role: "system",
+          content: ev.message || `Switched to ${personality} personality.`,
+          systemNoticeTitle: `已切换为 ${personality} 风格`,
+          artifacts: [],
+          timestamp: Date.now(),
+        },
+      ]));
+    }
   }
   if (ev.command === "clear" && wsOutbox.commandResultSucceeded(ev) && typeof ev.data?.conversation_id === "string") {
     clearDiffCommentScope(ev.data.conversation_id);
