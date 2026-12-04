@@ -4419,6 +4419,7 @@ class AgentRuntime:
                 schedule_otlp_traces_export(
                     extracted_spans,
                     attributes={"conversation_id": str(conversation_id), "turn_id": str(turn_id)},
+                    base_epoch_ns=getattr(summary, "started_epoch_ns", None),
                 )
             except Exception:
                 pass

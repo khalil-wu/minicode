@@ -304,6 +304,59 @@ class ConfigRequirements:
             },
         }
 
+    def to_codex_requirements_payload(self) -> dict[str, Any] | None:
+        """Return Codex AppServer flat camelCase `ConfigRequirements` (or `None` when unconfigured)."""
+        if not self.raw:
+            return None
+
+        allowed_approvals = self.raw.get("allowed_approval_policies")
+        allowed_sandboxes = self.raw.get("allowed_sandbox_modes")
+        allowed_web_search = self.raw.get("allowed_web_search_modes")
+        feature_reqs = dict(self.feature_requirements)
+        enforce_residency = self.raw.get("enforce_residency")
+
+        network_payload: dict[str, Any] | None = None
+        raw_network = self.network_constraints
+        if raw_network:
+            network_key_map = (
+                ("enabled", "enabled"),
+                ("http_port", "httpPort"),
+                ("socks_port", "socksPort"),
+                ("allow_upstream_proxy", "allowUpstreamProxy"),
+                ("dangerously_allow_non_loopback_proxy", "dangerouslyAllowNonLoopbackProxy"),
+                ("dangerously_allow_all_unix_sockets", "dangerouslyAllowAllUnixSockets"),
+                ("dangerously_allow_non_loopback_admin", "dangerouslyAllowNonLoopbackAdmin"),
+                ("allowed_domains", "allowedDomains"),
+                ("denied_domains", "deniedDomains"),
+                ("allow_unix_sockets", "allowUnixSockets"),
+                ("allow_local_binding", "allowLocalBinding"),
+                ("domains", "domains"),
+                ("unix_sockets", "unixSockets"),
+            )
+            network_payload = {}
+            for snake_key, camel_key in network_key_map:
+                if snake_key in raw_network:
+                    network_payload[camel_key] = copy.deepcopy(raw_network[snake_key])
+            if not network_payload:
+                network_payload = None
+
+        return {
+            "allowedApprovalPolicies": (
+                copy.deepcopy(allowed_approvals) if isinstance(allowed_approvals, list) else None
+            ),
+            "allowedSandboxModes": (
+                copy.deepcopy(allowed_sandboxes) if isinstance(allowed_sandboxes, list) else None
+            ),
+            "allowedWebSearchModes": (
+                copy.deepcopy(allowed_web_search) if isinstance(allowed_web_search, list) else None
+            ),
+            "featureRequirements": (
+                {str(k): bool(v) for k, v in feature_reqs.items()} if feature_reqs else None
+            ),
+            "enforceResidency": enforce_residency if isinstance(enforce_residency, str) else None,
+            "network": network_payload,
+        }
+
 
 def permission_mode_requirements(mode: str) -> tuple[str, str]:
     normalized = str(mode or "").strip().lower().replace("-", "_")

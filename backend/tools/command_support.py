@@ -379,23 +379,33 @@ def apply_optional_credential_masking(
     *,
     broker: Any = None,
     proxy_url: str = "",
+    start_proxy: bool = True,
 ) -> dict[str, str]:
-    """Mask configured credentials in child env when credential masking is enabled."""
+    """Mask configured credentials in child env and attach live loopback proxy when enabled."""
     if not getattr(config, "enable_network_credential_masking", False):
         return env
     from backend.network.credential_broker import (
         CredentialBroker,
         build_rules_from_config,
+        ensure_credential_masking_proxy,
         prepare_masked_process_env,
     )
 
     active_broker = broker
     if active_broker is None:
-        rules = build_rules_from_config(config, env)
+        rules = build_rules_from_config(config, env, inherit_os_env=True)
         if not rules:
             return env
         active_broker = CredentialBroker(rules)
-    return prepare_masked_process_env(env, broker=active_broker, proxy_url=proxy_url)
+    resolved_proxy_url = proxy_url
+    if not resolved_proxy_url and start_proxy:
+        resolved_proxy_url = ensure_credential_masking_proxy(active_broker)
+    return prepare_masked_process_env(
+        env,
+        broker=active_broker,
+        proxy_url=resolved_proxy_url,
+        mask_inherited=True,
+    )
 
 
 def current_terminal_policy(context: Any) -> SandboxPolicy:
@@ -404,8 +414,9 @@ def current_terminal_policy(context: Any) -> SandboxPolicy:
         from backend.permissions.grants import current_granted_permissions
 
         scope = context.permission.environment_scope.with_additional_permissions(current_granted_permissions(context))
+        env_overrides = apply_optional_credential_masking({}, context.turn_environment.config)
         return EnvironmentCommandPolicy(scope, context.turn_environment,
-            context.turn_environment.config.shell_environment_policy, {}, None, context.permission.allow_unsandboxed_commands)
+            context.turn_environment.config.shell_environment_policy, env_overrides, None, context.permission.allow_unsandboxed_commands)
     from backend.sandbox.policy import sandbox_policy_for_permission_context
 
     run_context = context.run_context

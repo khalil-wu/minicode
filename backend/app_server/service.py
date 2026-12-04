@@ -3695,10 +3695,79 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ]
         }
 
+    @staticmethod
+    def _config_layer_source_payload(source: Any) -> dict[str, Any]:
+        kind = str(getattr(source, "kind", "") or "user")
+        if kind == "mdm":
+            return {
+                "type": "mdm",
+                "domain": getattr(source, "domain", "") or "",
+                "key": getattr(source, "key", "") or "",
+            }
+        if kind == "system":
+            return {"type": "system", "file": getattr(source, "file", "") or ""}
+        if kind == "user":
+            payload: dict[str, Any] = {"type": "user", "file": getattr(source, "file", "") or ""}
+            if getattr(source, "profile", ""):
+                payload["profile"] = source.profile
+            return payload
+        if kind == "project":
+            folder = getattr(source, "project_config_folder", "") or ""
+            return {
+                "type": "project",
+                "dotCodexFolder": folder,
+                "file": str(Path(folder) / "config.toml") if folder else "",
+            }
+        if kind == "session_flags":
+            return {"type": "sessionFlags"}
+        if kind == "legacy_managed_config_file":
+            return {"type": "legacyManagedConfigTomlFromFile", "file": getattr(source, "file", "") or ""}
+        if kind == "legacy_managed_config_mdm":
+            return {"type": "legacyManagedConfigTomlFromMdm"}
+        return {
+            "type": kind,
+            "file": getattr(source, "file", "") or None,
+            "name": getattr(source, "name", "") or None,
+            "id": getattr(source, "source_id", "") or None,
+        }
+
+    @staticmethod
+    def _config_layer_file_path(source: Any) -> str | None:
+        kind = str(getattr(source, "kind", "") or "")
+        if kind == "project":
+            folder = getattr(source, "project_config_folder", "") or ""
+            return str((Path(folder) / "config.toml").resolve()) if folder else None
+        raw_file = getattr(source, "file", "") or ""
+        return str(Path(raw_file).expanduser().resolve()) if raw_file else None
+
     async def handle_config_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        cwd = Path(params.get("cwd") or self.default_workspace)
+        raw_cwd = params.get("cwd")
+        cwd = Path(raw_cwd.strip()).expanduser().resolve() if isinstance(raw_cwd, str) and raw_cwd.strip() else self.default_workspace
+        include_layers = bool(params.get("includeLayers", False))
         stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
-        return {"config": dict(stack.effective_config())}
+        origins_map: dict[str, dict[str, Any]] = {}
+        for key_path, meta in sorted(stack.origins().items()):
+            origins_map[key_path] = {
+                "name": self._config_layer_source_payload(meta.source),
+                "version": meta.version,
+            }
+        layers_payload: list[dict[str, Any]] | None = None
+        if include_layers:
+            layers_payload = [
+                {
+                    "name": self._config_layer_source_payload(layer.source),
+                    "version": layer.version,
+                    "config": dict(layer.config),
+                    "disabledReason": layer.disabled_reason,
+                    "filePath": self._config_layer_file_path(layer.source),
+                }
+                for layer in stack.get_layers(include_disabled=True)
+            ]
+        return {
+            "config": dict(stack.effective_config()),
+            "origins": origins_map,
+            "layers": layers_payload,
+        }
 
     async def _apply_config_writes(
         self,
@@ -3709,71 +3778,180 @@ class AppServerService(AppServerExtendedHandlersMixin):
         reload_user_config: bool = True,
         cwd: Path | None = None,
     ) -> dict[str, Any]:
+        import tomlkit
         from backend import config as backend_config
         from backend.application_network import reload_application_config
+        from backend.atomic_io import atomic_write_text, file_mutation_locks
+        from backend.config_layers import ConfigLayer, ConfigLayerSource, _PROJECT_LOCAL_CONFIG_DENYLIST
         from backend.config_requirements import RequirementViolation
         from backend.feature_flags import normalize_feature_name
         from backend.hooks.runtime import ConfigChangeHookBlocked, raise_if_config_change_blocked, run_config_change_hook
 
+        def _write_error(code: int, message: str, error_code: str, extra: dict[str, Any] | None = None) -> JsonRpcError:
+            payload: dict[str, Any] = {"configWriteErrorCode": error_code}
+            if extra:
+                payload.update(extra)
+            return JsonRpcError(code, message, data=payload)
+
         if not isinstance(edits, list) or not edits:
-            raise JsonRpcError(INVALID_PARAMS, "At least one config edit is required")
+            raise _write_error(INVALID_PARAMS, "At least one config edit is required", "config_validation_error")
 
         effective_cwd = (cwd or self.default_workspace).resolve()
+        stack_before = await to_thread_cancel_safe(load_config_layer_stack, cwd=effective_cwd)
         user_settings = backend_config.SETTINGS_FILE.resolve()
-        project_settings = (effective_cwd / ".minicode" / "settings.json").resolve()
+        user_config_toml = (user_settings.parent / "config.toml").resolve()
+        project_config_toml = (effective_cwd / ".minicode" / "config.toml").resolve()
+        project_settings_json = (effective_cwd / ".minicode" / "settings.json").resolve()
+
+        writable_paths: dict[Path, tuple[str, ConfigLayerSource]] = {
+            user_settings: ("json", ConfigLayerSource("user", file=str(user_settings))),
+            user_config_toml: ("toml", ConfigLayerSource("user", file=str(user_config_toml))),
+            project_config_toml: (
+                "toml",
+                ConfigLayerSource("project", project_config_folder=str(project_config_toml.parent)),
+            ),
+            project_settings_json: ("json", ConfigLayerSource("project", file=str(project_settings_json))),
+        }
+        readonly_paths: set[Path] = set()
+        for layer in stack_before.get_layers(include_disabled=True):
+            layer_fp = self._config_layer_file_path(layer.source)
+            if not layer_fp:
+                continue
+            resolved_fp = Path(layer_fp).resolve()
+            if layer.source.kind in {"system", "mdm", "enterprise_managed", "policy", "legacy_managed_config_file"}:
+                readonly_paths.add(resolved_fp)
+            elif layer.source.kind == "project":
+                if layer.is_disabled:
+                    readonly_paths.add(resolved_fp)
+                else:
+                    writable_paths[resolved_fp] = ("toml", layer.source)
+            elif layer.source.kind == "user":
+                fmt = "toml" if resolved_fp.suffix.lower() == ".toml" else "json"
+                writable_paths[resolved_fp] = (fmt, layer.source)
+
         if file_path is None or (isinstance(file_path, str) and not file_path.strip()):
             target_path = user_settings
         else:
             if not isinstance(file_path, str):
-                raise JsonRpcError(INVALID_PARAMS, "filePath must be a string")
+                raise _write_error(INVALID_PARAMS, "filePath must be a string", "config_validation_error")
             candidate = Path(file_path.strip()).expanduser().resolve()
-            if candidate not in {user_settings, project_settings}:
-                raise JsonRpcError(INVALID_PARAMS, f"Unsupported config filePath: {file_path}")
+            if candidate in readonly_paths:
+                raise _write_error(
+                    INVALID_REQUEST,
+                    f"Config layer is read-only: {file_path}",
+                    "config_layer_readonly",
+                    {"filePath": str(candidate)},
+                )
+            if candidate not in writable_paths:
+                raise _write_error(
+                    INVALID_PARAMS,
+                    f"Unsupported config filePath: {file_path}",
+                    "config_path_not_found",
+                    {"filePath": str(candidate)},
+                )
             target_path = candidate
 
+        target_format, target_source = writable_paths[target_path]
+
         parsed_edits: list[tuple[list[str], Any, str]] = []
-        requirements = backend_config.get_config_requirements()
+        requirements = stack_before.requirements
         for raw_edit in edits:
             if not isinstance(raw_edit, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "Each config edit must be an object")
+                raise _write_error(INVALID_PARAMS, "Each config edit must be an object", "config_validation_error")
             raw_key_path = raw_edit.get("keyPath")
             if not isinstance(raw_key_path, str) or not raw_key_path.strip():
-                raise JsonRpcError(INVALID_PARAMS, "keyPath must be a non-empty string")
+                raise _write_error(INVALID_PARAMS, "keyPath must be a non-empty string", "config_validation_error")
             segments = raw_key_path.strip().split(".")
             if any(not seg or seg in _FORBIDDEN_CONFIG_KEY_SEGMENTS for seg in segments):
-                raise JsonRpcError(INVALID_PARAMS, f"Invalid config keyPath: {raw_key_path}")
+                raise _write_error(INVALID_PARAMS, f"Invalid config keyPath: {raw_key_path}", "config_validation_error")
             strategy = str(raw_edit.get("mergeStrategy") or "upsert").strip().lower()
             if strategy not in {"upsert", "replace"}:
-                raise JsonRpcError(INVALID_PARAMS, f"Unsupported mergeStrategy: {strategy}")
+                raise _write_error(INVALID_PARAMS, f"Unsupported mergeStrategy: {strategy}", "config_validation_error")
             value = raw_edit.get("value")
-            if segments[0] == "features":
-                try:
+
+            if target_source.kind == "project" and segments[0] in _PROJECT_LOCAL_CONFIG_DENYLIST:
+                raise _write_error(
+                    INVALID_REQUEST,
+                    f"Project config cannot modify restricted key: {segments[0]}",
+                    "config_validation_error",
+                    {"keyPath": raw_key_path},
+                )
+
+            # Enforce managed requirements across features, approval/sandbox/web_search, mcp_servers, network.
+            try:
+                if segments[0] == "features":
                     if len(segments) == 2 and isinstance(value, bool):
                         requirements.ensure_feature_value(normalize_feature_name(segments[1]), value)
                     elif len(segments) == 1 and isinstance(value, Mapping):
                         for feat_key, feat_val in value.items():
                             if isinstance(feat_val, bool):
                                 requirements.ensure_feature_value(normalize_feature_name(str(feat_key)), feat_val)
-                except RequirementViolation as exc:
-                    raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+                elif segments == ["approval_policy"] and value is not None:
+                    requirements.ensure_approval_policy(value)
+                elif segments == ["sandbox_mode"] and value is not None:
+                    allowed_sandbox = requirements.value_for("allowed_sandbox_modes")
+                    if isinstance(allowed_sandbox, list) and value not in allowed_sandbox:
+                        raise RequirementViolation(
+                            "sandbox_mode", value, allowed_sandbox, requirements.source_for("allowed_sandbox_modes")
+                        )
+                elif segments == ["web_search"] and value is not None:
+                    allowed_search = requirements.value_for("allowed_web_search_modes")
+                    if isinstance(allowed_search, list) and value not in allowed_search:
+                        raise RequirementViolation(
+                            "web_search", value, allowed_search, requirements.source_for("allowed_web_search_modes")
+                        )
+                elif (
+                    segments == ["sandbox_workspace_write", "network_access"]
+                    or (segments == ["sandbox_workspace_write"] and isinstance(value, Mapping) and "network_access" in value)
+                    or (segments[0] == "network")
+                ):
+                    net_reqs = requirements.network_constraints
+                    if net_reqs.get("enabled") is False:
+                        requested_enable = (
+                            value is True
+                            if segments == ["sandbox_workspace_write", "network_access"]
+                            else (value.get("network_access") is True if segments == ["sandbox_workspace_write"] else (value.get("enabled") is True if isinstance(value, Mapping) else value is True))
+                        )
+                        if requested_enable:
+                            raise RequirementViolation(
+                                ".".join(segments), True, False, requirements.source_for("network")
+                            )
+                elif segments[0] == "mcp_servers":
+                    req_mcp = requirements.value_for("mcp_servers")
+                    if isinstance(req_mcp, Mapping):
+                        target_servers = (
+                            [segments[1]]
+                            if len(segments) >= 2
+                            else (list(value.keys()) if isinstance(value, Mapping) else [])
+                        )
+                        for srv_name in target_servers:
+                            if srv_name not in req_mcp:
+                                raise RequirementViolation(
+                                    f"mcp_servers.{srv_name}",
+                                    srv_name,
+                                    sorted(req_mcp.keys()),
+                                    requirements.source_for("mcp_servers"),
+                                )
+            except RequirementViolation as exc:
+                raise _write_error(INVALID_REQUEST, str(exc), "config_requirements_violation") from exc
+            except ValueError as exc:
+                raise _write_error(INVALID_PARAMS, str(exc), "config_validation_error") from exc
+
             parsed_edits.append((segments, value, strategy))
 
-        current_version = await to_thread_cancel_safe(_file_sha256, target_path)
+        normalized_expected_version: str | None = None
         if expected_version is not None:
             if not isinstance(expected_version, str):
-                raise JsonRpcError(INVALID_PARAMS, "expectedVersion must be a string")
-            if expected_version.strip() and expected_version.strip() != current_version:
-                raise JsonRpcError(
-                    INVALID_PARAMS,
-                    "Config version mismatch",
-                    data={"expectedVersion": expected_version.strip(), "actualVersion": current_version},
-                )
+                raise _write_error(INVALID_PARAMS, "expectedVersion must be a string", "config_validation_error")
+            if expected_version.strip():
+                normalized_expected_version = expected_version.strip()
 
-        hook_result = await run_config_change_hook(source="app_server_config", file_path=str(target_path))
+        hook_source = "project_settings" if target_source.kind == "project" else "app_server_config"
+        hook_result = await run_config_change_hook(source=hook_source, file_path=str(target_path))
         try:
-            raise_if_config_change_blocked(hook_result, source="app_server_config", file_path=str(target_path))
+            raise_if_config_change_blocked(hook_result, source=hook_source, file_path=str(target_path))
         except ConfigChangeHookBlocked as exc:
-            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+            raise _write_error(INVALID_REQUEST, str(exc), "config_validation_error") from exc
 
         def _deep_merge(target: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
             merged = dict(target)
@@ -3784,7 +3962,35 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     merged[k] = copy.deepcopy(v)
             return merged
 
-        def _mutate(settings_data: dict[str, Any]) -> None:
+        def _strip_none_for_toml(val: Any) -> Any:
+            if isinstance(val, Mapping):
+                return {str(k): _strip_none_for_toml(v) for k, v in val.items() if v is not None}
+            if isinstance(val, list):
+                return [_strip_none_for_toml(item) for item in val if item is not None]
+            return copy.deepcopy(val)
+
+        def _check_version_under_lock(raw_data: Mapping[str, Any]) -> None:
+            if normalized_expected_version is None:
+                return
+            current_sha = _file_sha256(target_path)
+            try:
+                layer_ver = ConfigLayer(target_source, raw_data).version
+            except Exception:
+                layer_ver = ""
+            if normalized_expected_version not in {current_sha, layer_ver}:
+                raise _write_error(
+                    INVALID_PARAMS,
+                    "Config version mismatch",
+                    "config_version_conflict",
+                    {
+                        "expectedVersion": normalized_expected_version,
+                        "actualVersion": current_sha,
+                        "actualLayerVersion": layer_ver,
+                    },
+                )
+
+        def _mutate_json(settings_data: dict[str, Any]) -> None:
+            _check_version_under_lock(settings_data)
             for segments, value, strategy in parsed_edits:
                 cursor: dict[str, Any] = settings_data
                 for seg in segments[:-1]:
@@ -3801,17 +4007,88 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 else:
                     cursor[leaf] = copy.deepcopy(value)
 
-        await to_thread_cancel_safe(backend_config._update_settings_json, _mutate, settings_file=target_path)
+        def _write_toml_atomic() -> None:
+            with file_mutation_locks([target_path]):
+                raw_text = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
+                doc = tomlkit.parse(raw_text)
+                raw_unwrapped = doc.unwrap()
+                _check_version_under_lock(raw_unwrapped)
+                for segments, value, strategy in parsed_edits:
+                    cursor: Any = doc
+                    for seg in segments[:-1]:
+                        nxt = cursor.get(seg)
+                        if not isinstance(nxt, Mapping):
+                            nxt = tomlkit.table()
+                            cursor[seg] = nxt
+                        cursor = nxt
+                    leaf = segments[-1]
+                    if value is None:
+                        if leaf in cursor:
+                            del cursor[leaf]
+                    elif strategy == "upsert" and isinstance(value, Mapping) and isinstance(cursor.get(leaf), Mapping):
+                        existing = cursor[leaf].unwrap() if hasattr(cursor[leaf], "unwrap") else dict(cursor[leaf])
+                        merged = _deep_merge(existing, _strip_none_for_toml(value))
+                        cursor[leaf] = tomlkit.item(merged)
+                    else:
+                        cursor[leaf] = tomlkit.item(_strip_none_for_toml(value))
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(target_path, tomlkit.dumps(doc))
+
+        if target_format == "toml":
+            await to_thread_cancel_safe(_write_toml_atomic)
+        else:
+            await to_thread_cancel_safe(backend_config._update_settings_json, _mutate_json, settings_file=target_path)
+
         if reload_user_config:
             try:
                 await to_thread_cancel_safe(reload_application_config, lambda: load_config(cwd=effective_cwd))
             except SettingsError as exc:
-                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+                raise _write_error(INVALID_PARAMS, str(exc), "config_validation_error") from exc
+
         new_version = await to_thread_cancel_safe(_file_sha256, target_path)
+        after_stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=effective_cwd)
+        after_effective = after_stack.effective_config()
+        after_origins = after_stack.origins()
+        active_layers = after_stack.get_layers()
+        precedence_by_source = {layer.source: idx for idx, layer in enumerate(active_layers)}
+        written_precedence = precedence_by_source.get(target_source)
+        if written_precedence is None:
+            for idx, layer in enumerate(active_layers):
+                if self._config_layer_file_path(layer.source) == str(target_path):
+                    written_precedence = idx
+                    break
+        if written_precedence is None:
+            written_precedence = target_source.precedence
+
+        overridden_metadata: dict[str, Any] | None = None
+        for segments, requested_val, _strategy in parsed_edits:
+            key_path = ".".join(segments)
+            origin_meta = after_origins.get(key_path)
+            if origin_meta is None:
+                continue
+            origin_prec = precedence_by_source.get(origin_meta.source, origin_meta.source.precedence)
+            if origin_prec <= written_precedence:
+                continue
+            eff_cursor: Any = after_effective
+            for seg in segments:
+                if isinstance(eff_cursor, Mapping) and seg in eff_cursor:
+                    eff_cursor = eff_cursor[seg]
+                else:
+                    eff_cursor = None
+                    break
+            if eff_cursor != requested_val:
+                overridden_metadata = {
+                    "message": f"Config key `{key_path}` was written but overridden by higher-precedence layer `{origin_meta.source.display()}`.",
+                    "overridingLayer": self._config_layer_source_payload(origin_meta.source),
+                    "effectiveValue": copy.deepcopy(eff_cursor),
+                }
+                break
+
         return {
+            "status": "okOverridden" if overridden_metadata is not None else "ok",
             "version": new_version,
             "filePath": str(target_path),
-            "overriddenMetadata": None,
+            "overriddenMetadata": overridden_metadata,
         }
 
     @staticmethod
@@ -7148,7 +7425,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         del params
         from backend.config import get_config_requirements
 
-        payload = await to_thread_cancel_safe(lambda: get_config_requirements().to_payload())
+        payload = await to_thread_cancel_safe(
+            lambda: get_config_requirements().to_codex_requirements_payload()
+        )
         return {"requirements": payload}
 
     async def handle_thread_metadata_update(

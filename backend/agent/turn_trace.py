@@ -24,6 +24,13 @@ _traces: dict[str, "TurnTrace"] = {}
 
 
 def _otlp_traces_enabled() -> bool:
+    try:
+        from backend.agent.otlp_exporter import resolve_otlp_endpoint
+
+        if resolve_otlp_endpoint("traces"):
+            return True
+    except Exception:
+        pass
     return bool(
         (os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip()
     )
@@ -37,13 +44,14 @@ class CriticalPathSpan:
     start_ms: float
     end_ms: float
     depends_on: tuple[str, ...] = ()
+    parent_span_id: str | None = None
 
     @property
     def duration_ms(self) -> float:
         return max(0.0, float(self.end_ms) - float(self.start_ms))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "span_id": self.span_id,
             "kind": self.kind,
             "name": self.name,
@@ -52,6 +60,9 @@ class CriticalPathSpan:
             "duration_ms": round(self.duration_ms, 3),
             "depends_on": list(self.depends_on),
         }
+        if self.parent_span_id:
+            payload["parent_span_id"] = self.parent_span_id
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +217,7 @@ class TurnTrace:
     def __init__(self, label: str) -> None:
         self.label = label
         self.started = time.monotonic()
+        self.started_epoch_ns = time.time_ns()
         self.last = self.started
         self._marks: list[tuple[str, float]] = []
         self._spans: list[CriticalPathSpan] = []
@@ -229,6 +241,7 @@ class TurnTrace:
         start_ms: float,
         end_ms: float,
         depends_on: Sequence[str] = (),
+        parent_span_id: str | None = None,
     ) -> CriticalPathSpan:
         span = CriticalPathSpan(
             span_id=str(span_id),
@@ -237,6 +250,7 @@ class TurnTrace:
             start_ms=float(start_ms),
             end_ms=float(end_ms),
             depends_on=tuple(str(dep) for dep in depends_on if str(dep)),
+            parent_span_id=str(parent_span_id).strip() or None if parent_span_id is not None else None,
         )
         if len(self._spans) >= MAX_TRACE_SPANS:
             self._spans.pop(0)
