@@ -19,9 +19,11 @@ const indexes = new Map<string, EditorWorkspaceIndex>();
 const declaredPaths = new Map<string, string[]>();
 const loads = new Map<string, Promise<Map<string, EditorTab>>>();
 const pending = new Map<string, DraftSnapshot>();
+const failures = new Map<string, unknown>();
+let openFailure: unknown;
+let dbGeneration = 0;
 let database: Promise<IDBDatabase> | undefined;
 let writing: Promise<void> | null = null;
-let failure: unknown;
 
 function openDatabase() {
   return database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -40,6 +42,7 @@ function openDatabase() {
       const opened = request.result;
       const owner = database;
       opened.onversionchange = () => {
+        dbGeneration += 1;
         opened.close();
         if (database === owner) {
           database = undefined;
@@ -86,6 +89,7 @@ export function loadEditorDrafts(workspace: string, legacy: EditorTab[], legacyK
   const key = windowDraftWorkspaceKey(workspace, ownerId);
   if (loads.has(key)) return loads.get(key)!;
   const loading = (async () => {
+    const generation = dbGeneration;
     const db = await openDatabase();
     const transaction = db.transaction(["drafts", "workspaces"], "readonly");
     const [records, storedIndex] = await Promise.all([
@@ -133,8 +137,10 @@ export function loadEditorDrafts(workspace: string, legacy: EditorTab[], legacyK
       await committed(transaction);
       if (admittedLegacy.length) localStorage.removeItem(legacyKey);
     }
-    drafts.set(key, saved);
-    indexes.set(key, index);
+    if (generation === dbGeneration) {
+      drafts.set(key, saved);
+      indexes.set(key, index);
+    }
     return saved;
   })().catch(error => { loads.delete(key); throw error; });
   loads.set(key, loading);
@@ -151,69 +157,128 @@ export function persistEditorDrafts(workspace: string, tabs: EditorTab[], legacy
   for (const path of index.paths) closed.delete(path);
   declaredPaths.set(key, index.paths);
   pending.set(key, { workspace, ownerId, tabs, legacy, legacyKey, index, legacyIndex, closed });
+  failures.delete(key);
+  openFailure = undefined;
   startWriting();
+}
+
+function nextPendingEntry(skip: Set<string>): [string, DraftSnapshot] | undefined {
+  for (const entry of pending.entries()) {
+    if (!skip.has(entry[0]) && !failures.has(entry[0])) return entry;
+  }
+  return undefined;
 }
 
 function startWriting() {
   if (writing) return;
   writing = (async () => {
-    const db = await openDatabase();
-    while (pending.size) {
-      const [key, snapshot] = pending.entries().next().value!;
-      const saved = await loadEditorDrafts(snapshot.workspace, snapshot.legacy, snapshot.legacyKey, snapshot.legacyIndex, snapshot.ownerId);
-      const latest = pending.get(key)!;
-      const index = mergedIndex(indexes.get(key)!, latest);
-      const paths = new Set([...index.paths, ...latest.tabs.flatMap(tab => tab.recoveryPending && tab.recoveryPath ? [tab.recoveryPath] : [])]);
-      const changes = latest.tabs.filter(tab => !tab.recoveryPending).filter(tab => {
-        const previous = saved.get(tab.path);
-        if (tab.readOnly || tab.largeFile || tab.content === tab.original) return Boolean(previous);
-        return tab.content !== previous?.content || tab.original !== previous?.original
-          || tab.contentHash !== previous?.contentHash || tab.workspaceOwner !== previous?.workspaceOwner
-          || tab.pendingBufferTransactions !== previous?.pendingBufferTransactions;
-      });
-      const removed = [...saved.keys()].filter(path => !paths.has(path));
-      const indexChanged = JSON.stringify(index) !== JSON.stringify(indexes.get(key));
-      if (!changes.length && !removed.length && !indexChanged) {
-        failure = undefined;
-        if (pending.get(key) === latest) pending.delete(key);
-        continue;
-      }
-      const transaction = db.transaction(["drafts", "workspaces"], "readwrite");
-      const records = transaction.objectStore("drafts");
-      transaction.objectStore("workspaces").put({ ...index, workspace: key, windowOwnerId: latest.ownerId });
-      for (const path of removed) records.delete([key, path]);
-      for (const tab of changes) {
-        if (!tab.readOnly && !tab.largeFile && tab.content !== tab.original) records.put({ workspace: key, path: tab.path, tab });
-        else records.delete([key, tab.path]);
-      }
-      // Update memory only after commit; a failed commit retains the authored
-      // snapshot and propagates to flush instead of claiming it is saved.
-      await committed(transaction);
-      failure = undefined;
-      for (const path of removed) saved.delete(path);
-      for (const tab of changes) {
-        if (!tab.readOnly && !tab.largeFile && tab.content !== tab.original) saved.set(tab.path, tab);
-        else saved.delete(tab.path);
-      }
-      indexes.set(key, index);
-      if (pending.get(key) === latest) pending.delete(key);
+    const failedThisPass = new Set<string>();
+    let db: IDBDatabase;
+    let generation = dbGeneration;
+    try {
+      db = await openDatabase();
+      generation = dbGeneration;
+      openFailure = undefined;
+    } catch (error) {
+      openFailure = error;
+      console.error("Editor draft recovery commit failed", error);
+      pushToast(`无法保存编辑器恢复草稿：${error instanceof Error ? error.message : String(error)}。请保留窗口和未保存内容。`, "error");
+      return;
     }
-  })().catch(error => {
-    failure = error;
-    console.error("Editor draft recovery commit failed", error);
-    pushToast(`无法保存编辑器恢复草稿：${error instanceof Error ? error.message : String(error)}。请保留窗口和未保存内容。`, "error");
-  }).finally(() => {
+    while (true) {
+      const next = nextPendingEntry(failedThisPass);
+      if (!next) break;
+      const [key, snapshot] = next;
+      let attempts = 0;
+      while (attempts < 3) {
+        attempts += 1;
+        try {
+          if (generation !== dbGeneration) {
+            db = await openDatabase();
+            generation = dbGeneration;
+          }
+          const saved = await loadEditorDrafts(snapshot.workspace, snapshot.legacy, snapshot.legacyKey, snapshot.legacyIndex, snapshot.ownerId);
+          const latest = pending.get(key);
+          if (!latest) break;
+          const savedIndex = indexes.get(key);
+          if (generation !== dbGeneration || !savedIndex) {
+            db = await openDatabase();
+            generation = dbGeneration;
+            continue;
+          }
+          const index = mergedIndex(savedIndex, latest);
+          const paths = new Set([...index.paths, ...latest.tabs.flatMap(tab => tab.recoveryPending && tab.recoveryPath ? [tab.recoveryPath] : [])]);
+          const changes = latest.tabs.filter(tab => !tab.recoveryPending).filter(tab => {
+            const previous = saved.get(tab.path);
+            if (tab.readOnly || tab.largeFile || tab.content === tab.original) return Boolean(previous);
+            return tab.content !== previous?.content || tab.original !== previous?.original
+              || tab.contentHash !== previous?.contentHash || tab.workspaceOwner !== previous?.workspaceOwner
+              || tab.pendingBufferTransactions !== previous?.pendingBufferTransactions;
+          });
+          const removed = [...saved.keys()].filter(path => !paths.has(path));
+          const indexChanged = JSON.stringify(index) !== JSON.stringify(savedIndex);
+          if (!changes.length && !removed.length && !indexChanged) {
+            failures.delete(key);
+            if (pending.get(key) === latest) pending.delete(key);
+            break;
+          }
+          const transaction = db.transaction(["drafts", "workspaces"], "readwrite");
+          const records = transaction.objectStore("drafts");
+          transaction.objectStore("workspaces").put({ ...index, workspace: key, windowOwnerId: latest.ownerId });
+          for (const path of removed) records.delete([key, path]);
+          for (const tab of changes) {
+            if (!tab.readOnly && !tab.largeFile && tab.content !== tab.original) records.put({ workspace: key, path: tab.path, tab });
+            else records.delete([key, tab.path]);
+          }
+          // Update memory only after commit; a failed commit retains the authored
+          // snapshot and propagates to flush instead of claiming it is saved.
+          await committed(transaction);
+          failures.delete(key);
+          if (generation === dbGeneration) {
+            for (const path of removed) saved.delete(path);
+            for (const tab of changes) {
+              if (!tab.readOnly && !tab.largeFile && tab.content !== tab.original) saved.set(tab.path, tab);
+              else saved.delete(tab.path);
+            }
+            indexes.set(key, index);
+          }
+          if (pending.get(key) === latest) pending.delete(key);
+          break;
+        } catch (error) {
+          if (generation !== dbGeneration && attempts < 3) {
+            try {
+              db = await openDatabase();
+              generation = dbGeneration;
+              continue;
+            } catch (reopenError) {
+              error = reopenError;
+            }
+          }
+          failures.set(key, error);
+          failedThisPass.add(key);
+          console.error("Editor draft recovery commit failed", error);
+          pushToast(`无法保存编辑器恢复草稿：${error instanceof Error ? error.message : String(error)}。请保留窗口和未保存内容。`, "error");
+          break;
+        }
+      }
+    }
+  })().finally(() => {
     writing = null;
-    if (pending.size && failure === undefined) startWriting();
+    if (openFailure === undefined && [...pending.keys()].some(key => !failures.has(key))) startWriting();
   });
 }
 
 export const hasPendingEditorDrafts = () => Boolean(writing || pending.size);
 export async function flushEditorDrafts() {
-  if (pending.size && failure !== undefined) startWriting();
+  if (!writing && pending.size && (openFailure !== undefined || failures.size > 0)) {
+    openFailure = undefined;
+    failures.clear();
+    startWriting();
+  }
   const loaded = await Promise.allSettled([...loads.values()]);
   while (writing) await writing;
-  if (failure !== undefined) throw failure;
+  const firstFailure = openFailure ?? failures.values().next().value;
+  if (firstFailure !== undefined) throw firstFailure;
   const rejected = loaded.find(result => result.status === "rejected");
   if (rejected?.status === "rejected") throw rejected.reason;
 }
@@ -223,12 +288,14 @@ export async function resetEditorDraftStorageForTests(preserveDatabase = false) 
   while (writing) await writing;
   if (database) (await database).close();
   database = undefined;
+  dbGeneration += 1;
   drafts.clear();
   indexes.clear();
   declaredPaths.clear();
   loads.clear();
   pending.clear();
-  failure = undefined;
+  failures.clear();
+  openFailure = undefined;
   if (preserveDatabase) return;
   await new Promise<void>((resolve, reject) => {
     const request = indexedDB.deleteDatabase("minicode-editor-drafts");

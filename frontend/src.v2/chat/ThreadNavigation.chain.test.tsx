@@ -427,4 +427,44 @@ describe("ThreadNavigation native behavior chain", () => {
     expect(manyPanel.querySelectorAll(".thread-topic-rail-chip").length).toBeGreaterThanOrEqual(10);
     manyView.unmount();
   });
+
+  it("W5FE1-05: guards Alt+ArrowUp/Down inside Monaco/ProseMirror/open modals & menus, and waits via rAF after onRevealItem", async () => {
+    const items = navigationItems(4);
+    const fixture = transcript(items);
+    fixture.rows[0].remove();
+    const reveal = vi.fn(async () => {
+      // Simulate React committing the revealed node on a subsequent frame instead of synchronously
+    });
+    render(<ThreadNavigation getScrollElement={fixture.getScrollElement} items={items} reducedMotion={false} onBeforeScroll={() => {}} onRevealItem={reveal} />);
+    flushFrames();
+
+    // 1. Inside Monaco editor: Alt+ArrowDown must NOT be intercepted
+    const monaco = document.createElement("div");
+    monaco.className = "monaco-editor";
+    const monacoInput = document.createElement("textarea");
+    monaco.append(monacoInput);
+    document.body.append(monaco);
+    expect(fireEvent.keyDown(monacoInput, { key: "ArrowDown", altKey: true })).toBe(true);
+    for (const row of fixture.rows) expect(row.scrollIntoView).not.toHaveBeenCalled();
+    monaco.remove();
+
+    // 2. When a menu or modal dialog is open: Alt+ArrowDown must NOT be intercepted
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    expect(fireEvent.keyDown(fixture.scroll, { key: "ArrowDown", altKey: true })).toBe(true);
+    for (const row of fixture.rows) expect(row.scrollIntoView).not.toHaveBeenCalled();
+    dialog.remove();
+
+    // 3. Deferred DOM mount after onRevealItem is waited via rAF and scrolled
+    fireEvent.click(marker(items[0].id));
+    await act(async () => { await Promise.resolve(); });
+    expect(reveal).toHaveBeenCalledOnce();
+    expect(fixture.rows[0].scrollIntoView).not.toHaveBeenCalled();
+    fixture.content.append(fixture.rows[0]);
+    flushFrames();
+    await act(async () => { await Promise.resolve(); });
+    expect(fixture.rows[0].scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "instant" });
+  });
 });

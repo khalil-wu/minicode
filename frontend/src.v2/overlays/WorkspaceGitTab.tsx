@@ -1,5 +1,11 @@
 import { GitPreferencesSettings } from "./GitPreferencesSettings";
+import { GithubConnection } from "./GithubConnection";
 
 export const WorkspaceGitTab = ({ active = true }: { active?: boolean }) => {
-  return <GitPreferencesSettings active={active} />;
+  return (
+    <>
+      <GithubConnection active={active} />
+      <GitPreferencesSettings active={active} />
+    </>
+  );
 };

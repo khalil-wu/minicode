@@ -209,38 +209,54 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       }
       theme?.disconnect();
       theme = undefined;
-      if (active) {
-        // Hide and detach the body-level overlay synchronously so an unresponsive
-        // guest can never keep intercepting pointer events across thread/panel closes.
-        hideOverlayHost(active.host);
-        active.host.remove();
-        if (live.current === active) live.current = undefined;
-      }
-      return closePromise ||= (async () => {
+      return closePromise ||= (() => {
         if (!active) {
-          if (pendingSandboxId) await desktop()!.mcpAppSandbox.release(pendingSandboxId).catch(() => {});
-          if (pendingView) await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: pendingView.viewId }).catch(() => {});
-          return;
+          return (async () => {
+            if (pendingSandboxId) await desktop()?.mcpAppSandbox?.release(pendingSandboxId).catch(() => {});
+            if (pendingView) await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: pendingView.viewId }).catch(() => {});
+          })();
         }
         const closingActive = active;
-        let teardownTimeout: ReturnType<typeof setTimeout> | undefined;
+        if (live.current === closingActive) live.current = undefined;
+        // 1. Hide the body-level overlay synchronously so an unresponsive guest
+        //    cannot keep intercepting pointer events or visually occluding content.
+        hideOverlayHost(closingActive.host);
+        // 2. Dispatch ui/resource-teardown synchronously BEFORE removing host from
+        //    DOM or destroying the webview so iframe.contentWindow / webview IPC
+        //    is still live when the teardown request is sent.
+        let teardownPromise: Promise<unknown>;
         try {
-          await Promise.race([
-            Promise.resolve()
-              .then(() => closingActive.bridge.teardownResource({}, { timeout: MCP_APP_TEARDOWN_TIMEOUT_MS }))
-              .catch(() => {}),
-            new Promise<void>(resolve => {
-              teardownTimeout = setTimeout(resolve, MCP_APP_TEARDOWN_TIMEOUT_MS);
-            }),
-          ]);
-        } finally {
-          if (teardownTimeout) clearTimeout(teardownTimeout);
-          if (live.current === closingActive) live.current = undefined;
-          await Promise.resolve().then(() => closingActive.bridge.close()).catch(() => {});
-          closingActive.host.remove();
-          if (closingActive.sandboxId) await desktop()!.mcpAppSandbox.release(closingActive.sandboxId).catch(() => {});
-          await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: closingActive.view.viewId }).catch(() => {});
+          teardownPromise = Promise.resolve(
+            closingActive.bridge.teardownResource({}, { timeout: MCP_APP_TEARDOWN_TIMEOUT_MS }),
+          ).catch(() => {});
+        } catch {
+          teardownPromise = Promise.resolve();
         }
+        return (async () => {
+          let teardownTimeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              teardownPromise,
+              new Promise<void>(resolve => {
+                teardownTimeout = setTimeout(resolve, MCP_APP_TEARDOWN_TIMEOUT_MS);
+              }),
+            ]);
+          } finally {
+            if (teardownTimeout) clearTimeout(teardownTimeout);
+            if (live.current === closingActive) live.current = undefined;
+            await Promise.resolve().then(() => closingActive.bridge.close()).catch(() => {});
+            if (!(closingActive.frame instanceof HTMLIFrameElement)) {
+              try {
+                (closingActive.frame as McpAppWebview & { destroy?: () => void }).destroy?.();
+              } catch {
+                // Best-effort guest webview teardown.
+              }
+            }
+            closingActive.host.remove();
+            if (closingActive.sandboxId) await desktop()?.mcpAppSandbox?.release(closingActive.sandboxId).catch(() => {});
+            await appHostRequest(app.id, "close", { conversation_id: conversationId, view_id: closingActive.view.viewId }).catch(() => {});
+          }
+        })();
       })();
     };
     lastContextSignature.current = "";

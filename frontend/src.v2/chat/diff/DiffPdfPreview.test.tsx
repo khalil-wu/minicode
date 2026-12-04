@@ -147,18 +147,37 @@ describe("Source PDF diff preview", () => {
     expect(currentTask.destroy).toHaveBeenCalledOnce();
   });
 
-  it("retains Source's native password request behavior for encrypted documents", () => {
-    const task = { promise: new Promise(() => {}), destroy: vi.fn(),
-      onPassword: undefined as undefined | ((update: (password: string) => void, reason: number) => void) };
+  it("W6FE1-03: handles encrypted PDF passwords with inline form instead of window.prompt and guards ResizeObserver across loading transitions", async () => {
+    const task = {
+      promise: new Promise(() => {}),
+      destroy: vi.fn(),
+      onPassword: undefined as undefined | ((update: (password: string) => void, reason: number) => void),
+    };
     pdf.getDocument.mockReturnValueOnce(task);
-    const prompt = vi.spyOn(window, "prompt").mockReturnValueOnce("secret").mockReturnValueOnce(null);
-    render(<DiffPdfPreview newUrl="blob:encrypted" status="new" />);
+    const prompt = vi.spyOn(window, "prompt").mockImplementation(() => {
+      throw new Error("window.prompt must not be called in Electron");
+    });
+
+    const view = render(<DiffPdfPreview newUrl="blob:encrypted" status="new" newLoading />);
+    // While newLoading=true, widthRef is unmounted so ResizeObserver must not throw or attach yet
+    expect(pdf.observers).toHaveLength(0);
+
+    view.rerender(<DiffPdfPreview newUrl="blob:encrypted" status="new" newLoading={false} />);
+    expect(pdf.observers).toHaveLength(1);
+    expect(pdf.observers[0].element).toBeTruthy();
+
     const update = vi.fn();
-    task.onPassword!(update, 1);
-    expect(prompt).toHaveBeenLastCalledWith("Enter the password to open this PDF file.");
+    act(() => task.onPassword!(update, 1));
+    expect(prompt).not.toHaveBeenCalled();
+    expect(screen.getByText("请输入密码以打开此 PDF 文件。")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("PDF 密码"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(update).toHaveBeenLastCalledWith("secret");
-    task.onPassword!(update, 2);
-    expect(prompt).toHaveBeenLastCalledWith("Invalid password. Please try again.");
-    expect(update).toHaveBeenLastCalledWith(null);
+
+    act(() => task.onPassword!(update, 2));
+    expect(screen.getByText("密码错误，请重新输入以打开此 PDF。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByText("无法渲染 PDF 预览")).toBeTruthy();
+    expect(prompt).not.toHaveBeenCalled();
   });
 });

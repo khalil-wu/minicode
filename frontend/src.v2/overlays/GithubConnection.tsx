@@ -67,13 +67,35 @@ export function GithubConnection({ active = true }: { active?: boolean }) {
       const decoder = new TextDecoder();
       let pending = "";
       let completed = false;
+      const isValidStatus = (value: unknown): value is GithubStatus => Boolean(
+        value
+        && typeof value === "object"
+        && typeof (value as GithubStatus).available === "boolean"
+        && typeof (value as GithubStatus).authenticated === "boolean"
+        && typeof (value as GithubStatus).host === "string",
+      );
       const receive = (line: string) => {
-        const event = JSON.parse(line) as LoginEvent;
-        setMessage(event.message ?? "");
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new Error(tr("授权连接中断，尚未收到 GitHub 的完成状态，请重新连接。"));
+        }
+        if (!parsed || typeof parsed !== "object" || typeof (parsed as { phase?: unknown }).phase !== "string") {
+          throw new Error(tr("授权连接中断，尚未收到 GitHub 的完成状态，请重新连接。"));
+        }
+        const event = parsed as LoginEvent;
+        setMessage(typeof event.message === "string" ? event.message : "");
         if (event.phase === "authorizing") setAuthorization((previous) => ({ ...previous, ...event }));
         if (event.phase === "connected") {
           completed = true;
-          setConnection(event.connection!);
+          if (isValidStatus(event.connection)) {
+            setConnection(event.connection);
+          } else {
+            setRevision((value) => value + 1);
+          }
           setAuthorization(null);
         }
         if (event.phase === "error") {
@@ -110,7 +132,8 @@ export function GithubConnection({ active = true }: { active?: boolean }) {
   const openAuthorization = async () => {
     const controller = operation.current;
     try {
-      const target = authorization!.verification_uri!;
+      const target = authorization?.verification_uri;
+      if (!target) return;
       if (isDesktop()) {
         if (!await openExternal(target)) throw new Error(tr("未能打开授权页面，请重试。"));
       } else {
@@ -118,8 +141,9 @@ export function GithubConnection({ active = true }: { active?: boolean }) {
       }
     } catch (reason) { if (operation.current === controller && !controller?.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason)); }
   };
-  const knownAccount = connection?.available && connection.authenticated ? connection.login : null;
-  const connected = Boolean(connection?.available && connection.authenticated && !error);
+  const authenticated = Boolean(connection?.available && connection.authenticated);
+  const knownAccount = authenticated ? connection?.login ?? null : null;
+  const connected = authenticated && !error;
   const stateLabel = connecting ? tr("等待授权") : loading ? tr("读取连接状态…") : connected ? tr("已连接")
     : error ? tr("状态待确认") : connection?.available ? tr("尚未连接") : connection ? tr("连接组件未就绪") : tr("尚未读取");
 
@@ -128,10 +152,10 @@ export function GithubConnection({ active = true }: { active?: boolean }) {
     <div className="settings-card">
       <div className="settings-row settings-row-compact">
         <div className="settings-row-copy"><div className="settings-row-title github-connection-title"><Github size={18} aria-hidden="true" />{knownAccount || tr("连接 GitHub")}</div>
-          <div className="settings-row-description">{knownAccount ? connection!.host + (error ? tr(" · 上次连接账号，当前状态待确认。") : tr(" · 读取 PR 与检查状态，提交和推送由你发起。")) : tr("连接账号后，在工作区查看 PR、检查状态并创建草稿 PR。")}</div></div>
+          <div className="settings-row-description">{knownAccount ? (connection?.host ?? "github.com") + (error ? tr(" · 上次连接账号，当前状态待确认。") : tr(" · 读取 PR 与检查状态，提交和推送由你发起。")) : tr("连接账号后，在工作区查看 PR、检查状态并创建草稿 PR。")}</div></div>
         <div className="settings-row-control github-connection-controls">
           <span className="github-connection-status" data-connected={connected} role="status">{connecting || loading ? <LoaderCircle size={13} className="settings-spin" /> : connected ? <Check size={13} /> : null}{stateLabel}</span>
-          {!connected && !connecting && <button type="button" className="settings-action-button" disabled={loading || !connection?.available} onClick={() => void connect()}>{tr("连接 GitHub")}</button>}
+          {!authenticated && !connecting && <button type="button" className="settings-action-button" disabled={loading || !connection?.available} onClick={() => void connect()}>{tr("连接 GitHub")}</button>}
           {!connecting && <button type="button" className="settings-icon-button" aria-label={tr("刷新 GitHub 连接状态")} disabled={loading} onClick={() => { setMessage(""); setRevision((value) => value + 1); }}><RefreshCw size={14} /></button>}
         </div>
       </div>

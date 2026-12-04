@@ -392,7 +392,19 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     const isEditingQueued = Boolean(activeQueuedEdit && !activeQueuedEdit.completed);
     setSubmitting(true);
     try {
-      const nativeContext = await buildContextNativeAttachments(contextRefs, getWebSocket()?.sessionId, id, workingDirectory);
+      const sessionId = getWebSocket()?.sessionId;
+      const activeMainConversationId = useAppStore.getState().conversationId;
+      const nativeContext = await buildContextNativeAttachments(
+        contextRefs,
+        sessionId,
+        id,
+        workingDirectory,
+        {
+          workspaceOwner: sessionId && activeMainConversationId
+            ? { session_id: sessionId, conversation_id: activeMainConversationId }
+            : undefined,
+        },
+      );
       const prefix = await buildContextPayload(contextRefs);
       if (!mountedRef.current) return;
       await sendChatMessage({

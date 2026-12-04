@@ -113,6 +113,7 @@ export class WorkspaceIndexSession {
       const workers = await syncWorkspaceTypeScriptModels(this.index.resources());
       if (signal.aborted) return;
       const attempted = new Set<string>();
+      const optionalReadIssues: Array<{ path: string; message: string }> = [];
       while (!signal.aborted) {
         const requested = [...new Set([...await workers.configurationRequests(), ...await workers.dependencyRequests()])]
           .filter((uri) => !attempted.has(uri));
@@ -129,8 +130,12 @@ export class WorkspaceIndexSession {
               additions.push({ filePath: uri, file: { ...file, content_hash: file.content_hash!,
                 kind: /\.d\.[cm]?ts$/i.test(path) ? "declaration" : /(?:^|[/\\])package\.json$/i.test(path) ? "package" : "config" } });
             } catch (error) {
+              if (signal.aborted) return;
               if (error instanceof ApiError && error.status === 404) return;
-              throw error;
+              optionalReadIssues.push({
+                path,
+                message: error instanceof Error ? error.message : String(error),
+              });
             }
           }));
           if (signal.aborted) return;
@@ -142,8 +147,12 @@ export class WorkspaceIndexSession {
       if (signal.aborted) return;
       const configurationIssues = await workers.configurationDiagnostics();
       if (signal.aborted) return;
-      const issues = [...snapshot.issues.map((issue) => ({ path: issue.path, message: issue.message })), ...sourceIssues,
-        ...configurationIssues.map((issue) => ({ path: this.index.configurationPath(issue.path), message: issue.message }))];
+      const issues = [
+        ...snapshot.issues.map((issue) => ({ path: issue.path, message: issue.message })),
+        ...sourceIssues,
+        ...optionalReadIssues,
+        ...configurationIssues.map((issue) => ({ path: this.index.configurationPath(issue.path), message: issue.message })),
+      ];
       this.loaded = true;
       this.publish({ phase: issues.length ? "partial" : "ready", sourceCount: this.index.sourceCount(), issues });
     } catch (error) {

@@ -68,6 +68,8 @@ export function unifiedDiffFilePaths(lines: { kind: string; text: string }[]): {
     else if (line.text.startsWith("+++ ")) newPath = headerPath(line.text.slice(4), /^b\//);
     else if (line.text.startsWith("rename from ")) oldPath = unquoteGitPath(line.text.slice(12));
     else if (line.text.startsWith("rename to ")) newPath = unquoteGitPath(line.text.slice(10));
+    else if (line.text.startsWith("copy from ")) oldPath = unquoteGitPath(line.text.slice(10));
+    else if (line.text.startsWith("copy to ")) newPath = unquoteGitPath(line.text.slice(8));
   }
   return { oldPath, newPath };
 }
@@ -103,13 +105,18 @@ export function parseUnifiedDiffLines(patch: string): UnifiedDiffLine[] {
     // next file's ---/+++ headers in a concatenated patch are metadata rather
     // than removed and added lines.
     if (inHunk && counted && oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
-    if (!inHunk && /^(?:---|\+\+\+|index |new file mode|deleted file mode|old mode|new mode|similarity index|rename (?:from|to)|Binary files |GIT binary patch)/.test(text)) {
+    if (!inHunk && /^(?:---|\+\+\+|index |new file mode|deleted file mode|old mode|new mode|(?:dis)?similarity index|rename (?:from|to)|copy (?:from|to)|Binary files |GIT binary patch)/.test(text)) {
       return { kind: "meta", text };
     }
     if (inHunk || !hasHunks) {
       if (text.startsWith("+")) { newRemaining -= 1; return { kind: "add", text }; }
       if (text.startsWith("-")) { oldRemaining -= 1; return { kind: "del", text }; }
-      if (inHunk && text.startsWith(" ")) { oldRemaining -= 1; newRemaining -= 1; }
+      if (inHunk && text.startsWith(" ")) { oldRemaining -= 1; newRemaining -= 1; return { kind: "context", text }; }
+      if (inHunk && text === "" && (!counted || (oldRemaining > 0 && newRemaining > 0))) {
+        oldRemaining -= 1;
+        newRemaining -= 1;
+        return { kind: "context", text: "" };
+      }
     }
     return { kind: text ? "context" : "meta", text };
   });

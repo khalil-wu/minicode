@@ -27,6 +27,7 @@ const selectionRequests = new Map<string, { key: string; controller: AbortContro
 const materializations = new Map<string, Promise<string | null>>();
 const preferenceRequests = new Map<string, Promise<DesktopPreferences | null>>();
 const retiredDrafts = new Set<string>();
+const activationFailedDrafts = new Set<string>();
 export const activeDraftStorageKey = () => `minicode.conversationDraft.active:${draftWindowOwnerId()}`;
 export const savedActiveConversationDraftId = () => {
   const navigation = window.__MINICODE_RUNTIME__?.initialNavigation;
@@ -163,12 +164,24 @@ export const editConversationDraftModel = async (selection: ConversationDraftCon
   const state = useAppStore.getState(), id = state.activeConversationDraftId;
   if (!id) return false;
   const previous = state.conversationDrafts[id];
-  useAppStore.setState(current => ({ conversationDrafts: { ...current.conversationDrafts,
-    [id]: { ...previous, modelSelection: selection } } }));
+  if (!previous) return false;
+  useAppStore.setState(current => {
+    const latest = current.conversationDrafts[id];
+    if (!latest) return current;
+    return { conversationDrafts: { ...current.conversationDrafts,
+      [id]: { ...latest, modelSelection: selection } } };
+  });
   if (await refreshConversationDraftSelection(id)) return true;
   useAppStore.setState(current => {
-    if (current.conversationDrafts[id]?.modelSelection !== selection) return current;
-    const restored = { ...previous, selectionLoading: false, selectionError: current.conversationDrafts[id].selectionError };
+    const latest = current.conversationDrafts[id];
+    if (!latest || latest.modelSelection !== selection) return current;
+    const restored = {
+      ...latest,
+      modelSelection: previous.modelSelection,
+      modelProjection: previous.modelProjection,
+      selectionLoading: false,
+      selectionError: latest.selectionError,
+    };
     return { conversationDrafts: { ...current.conversationDrafts, [id]: restored },
       ...(current.activeConversationDraftId === id ? draftSelectionView(restored) : {}) };
   });
@@ -192,7 +205,7 @@ export const editConversationDraftOfficialAccount = (account: OfficialDraftAccou
 export const selectConversationDraft = (id: string, options: { snapshotCurrent?: boolean } = {}) => {
   const before = useAppStore.getState(), context = before.conversationDrafts[id];
   if (!context) return;
-  if (context.adopted && context.conversationId) { before.requestConversationSwitch(context.conversationId); return; }
+  if (context.adopted && context.conversationId && !activationFailedDrafts.has(id)) { before.requestConversationSwitch(context.conversationId); return; }
   if (options.snapshotCurrent !== false) {
     if (before.conversationId) before.snapshotAgentState(before.conversationId);
     before.snapshotWorkbenchState();
@@ -201,10 +214,14 @@ export const selectConversationDraft = (id: string, options: { snapshotCurrent?:
     cacheEditorStateForWorkspace(before.workingDirectory, before.editorTabs, before.activeTabPath, before.activeEditorPath);
   }
   const state = useAppStore.getState();
+  const restoredBody = state.workspaceComposerDrafts[id]
+    ?? (context.conversationId && state.conversationWorkbenchStates[context.conversationId]
+      ? composerDraftOf(state.conversationWorkbenchStates[context.conversationId])
+      : undefined);
   rememberLocalConversationDraftSelection(id);
   closeAutomations();
   useAppStore.setState({ ...conversationResetPayload(), ...cacheMessagesForConversation(state, state.conversationId),
-    ...emptyConversationWorkbenchState(), ...state.workspaceComposerDrafts[id],
+    ...emptyConversationWorkbenchState(), ...restoredBody,
     ...readBrowserWorkbench(draftBrowserOwnerId(id))?.layout,
     ...(workspaceRootsEqual(before.workingDirectory, context.workspaceRoot)
       ? { editorTabs: before.editorTabs, activeTabPath: before.activeTabPath, activeEditorPath: before.activeEditorPath }
@@ -262,7 +279,12 @@ export const startConversationDraft = (options: ConversationDraftOptions = {}): 
   const key = conversationDraftTargetKey(workspaceRoot, options.sidebarSectionId);
   const savedId = state.homeConversationDraftIds[key];
   const saved = savedId ? state.conversationDrafts[savedId] : undefined;
-  if (!options.forceNew && saved && !saved.conversationId && !materializations.has(saved.id)) { selectConversationDraft(saved.id); return saved.id; }
+  const canReuseSaved = Boolean(
+    saved
+    && (!saved.conversationId || (activationFailedDrafts.has(saved.id) && state.conversationId !== saved.conversationId))
+    && !materializations.has(saved.id),
+  );
+  if (!options.forceNew && saved && canReuseSaved) { selectConversationDraft(saved.id); return saved.id; }
   if (state.conversationId) state.snapshotAgentState(state.conversationId);
   state.snapshotWorkbenchState();
   const context = newConversationDraftContext(state, workspaceRoot, bindWorkspace, options);
@@ -324,6 +346,7 @@ export const discardConversationDraftsForOwner = (owner: string) => {
   }
   const active = drafts.find(context => context.id === before.activeConversationDraftId);
   for (const draft of drafts) {
+    activationFailedDrafts.delete(draft.id);
     if (materializations.has(draft.id)) retiredDrafts.add(draft.id);
     selectionRequests.get(draft.id)?.controller.abort();
     selectionRequests.delete(draft.id);
@@ -442,10 +465,60 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
     useAppStore.setState(state => ({ conversationDrafts: { ...state.conversationDrafts,
       [id]: { ...state.conversationDrafts[id], materializing: true } } }));
     if (initial.adopted) {
-      if (!await activateMaterializedDraft(id, initial.conversationId!, requestedIntent)) return null;
-      return retiredDrafts.has(id) ? null : initial.conversationId!;
+      const targetOwner = initial.conversationId!;
+      const retryBody = atStart.activeConversationDraftId === id
+        ? composerDraftOf(atStart)
+        : atStart.workspaceComposerDrafts[id];
+      if (retryBody) {
+        useAppStore.setState(state => ({
+          conversationWorkbenchStates: {
+            ...state.conversationWorkbenchStates,
+            [targetOwner]: {
+              ...emptyConversationWorkbenchState(),
+              ...state.conversationWorkbenchStates[targetOwner],
+              ...retryBody,
+            },
+          },
+        }));
+      }
+      if (!await activateMaterializedDraft(id, targetOwner, requestedIntent)) {
+        if (!retiredDrafts.has(id) && useAppStore.getState().conversationId !== targetOwner) {
+          activationFailedDrafts.add(id);
+          useAppStore.setState(state => {
+            const draft = state.conversationDrafts[id];
+            if (!draft) return state;
+            const latestBody = (state.activeConversationDraftId === id ? composerDraftOf(state) : state.workspaceComposerDrafts[id])
+              ?? (state.conversationWorkbenchStates[targetOwner] ? composerDraftOf(state.conversationWorkbenchStates[targetOwner]) : undefined);
+            return latestBody ? {
+              workspaceComposerDrafts: { ...state.workspaceComposerDrafts, [id]: latestBody },
+              conversationWorkbenchStates: {
+                ...state.conversationWorkbenchStates,
+                [targetOwner]: {
+                  ...emptyConversationWorkbenchState(),
+                  ...state.conversationWorkbenchStates[targetOwner],
+                  ...latestBody,
+                },
+              },
+            } : state;
+          });
+        }
+        return null;
+      }
+      activationFailedDrafts.delete(id);
+      if (retiredDrafts.has(id)) return null;
+      useAppStore.setState(state => {
+        const draft = state.conversationDrafts[id];
+        if (!draft) return state;
+        const key = conversationDraftTargetKey(draft.workspaceRoot, draft.sidebarSectionId);
+        const nextHome = { ...state.homeConversationDraftIds };
+        if (nextHome[key] === id) delete nextHome[key];
+        const nextBodies = { ...state.workspaceComposerDrafts };
+        delete nextBodies[id];
+        return { homeConversationDraftIds: nextHome, workspaceComposerDrafts: nextBodies };
+      });
+      return targetOwner;
     }
-    const body = atStart.activeConversationDraftId === id ? composerDraftOf(atStart) : atStart.workspaceComposerDrafts[id];
+    const body = (atStart.activeConversationDraftId === id ? composerDraftOf(atStart) : atStart.workspaceComposerDrafts[id]) ?? emptyComposerDraft();
     const readyDefault = initial.modelSelection.mode === "default" && initial.modelProjection
       && !initial.selectionLoading && !initial.selectionError;
     const [preferences, selectionReady] = await Promise.all([
@@ -457,6 +530,7 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
     if (!initial.officialAccount && pendingSelection && !await pendingSelection.promise) return null;
     if (retiredDrafts.has(id)) return null;
     let context = useAppStore.getState().conversationDrafts[id];
+    if (!context) return null;
     const owner = context.conversationId ?? context.requestedConversationId ?? newConversationId();
     const creating = !context.conversationId;
     if (!context.conversationId) {
@@ -495,22 +569,30 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
       if (!created || retiredDrafts.has(id)) return null;
     }
     context = useAppStore.getState().conversationDrafts[id];
+    if (!context) return null;
     const executionCwd = context.executionCwd ?? conversationWorkspacePath(useAppStore.getState().conversations.find(item => item.id === owner));
-    useAppStore.setState(state => ({ conversationDrafts: { ...state.conversationDrafts,
-      [id]: { ...state.conversationDrafts[id], executionCwd } } }));
+    useAppStore.setState(state => state.conversationDrafts[id] ? ({ conversationDrafts: { ...state.conversationDrafts,
+      [id]: { ...state.conversationDrafts[id], executionCwd } } }) : state);
     // Default selection is resolved by model.set against this owner's actual
     // execution cwd. The ensuing switch projects it; a second catalog HTTP
     // request here repeats the same resolution before the first message.
     if (!context.officialAccount && context.modelSelection.mode === "model" && !await refreshConversationDraftSelection(id, executionCwd)) return null;
     if (retiredDrafts.has(id)) return null;
     context = useAppStore.getState().conversationDrafts[id];
+    if (!context) return null;
     if (preferences) useAppStore.getState().initializeWorkspaceView(owner, Boolean(preferences.defaultWorkspaceFullView));
     if (!context.officialAccount) {
-      const projection = context.modelProjection!;
+      if (!context.modelProjection) {
+        if (!await refreshConversationDraftSelection(id, executionCwd)) return null;
+        if (retiredDrafts.has(id)) return null;
+        context = useAppStore.getState().conversationDrafts[id];
+        if (!context) return null;
+      }
+      const projection = context.modelProjection;
       const selection = context.modelSelection;
-      const model = selection.mode === "model" ? selection.model! : projection.default_model_selection?.model;
+      const model = selection.mode === "model" ? selection.model : projection?.default_model_selection?.model;
       if (selection.mode === "model" && !model) { pushToast("请选择可用模型后再发送。", "error"); return null; }
-      const effort = selection.effort ?? projection.effective_reasoning_effort;
+      const effort = selection.effort ?? projection?.effective_reasoning_effort;
       const selected = await sendClientCommandAwaitResult({ type: "llm.model.set", conversation_id: owner,
         selection_mode: selection.mode, ...(selection.mode === "model" ? { model,
           ...(typeof effort === "string" && effort ? { reasoning_effort: effort } : {}) } : {}) }, "model.set");
@@ -528,8 +610,42 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
     await transferDraftBrowserWorkbench(id, owner);
     if (retiredDrafts.has(id)) return null;
     transferDraftBrowserRequests(draftBrowserOwnerId(id), owner);
+    const beforeAdopt = useAppStore.getState();
+    const targetKey = conversationDraftTargetKey(context.workspaceRoot, context.sidebarSectionId);
+    const wasHomeDraft = beforeAdopt.homeConversationDraftIds[targetKey] === id;
     adoptConversationDraftContent(id, owner);
-    if (!await activateMaterializedDraft(id, owner, requestedIntent)) return null;
+    if (!await activateMaterializedDraft(id, owner, requestedIntent)) {
+      if (!retiredDrafts.has(id) && useAppStore.getState().conversationId !== owner) {
+        activationFailedDrafts.add(id);
+        useAppStore.setState(state => {
+          const currentDraft = state.conversationDrafts[id];
+          if (!currentDraft) return state;
+          const nextHome = { ...state.homeConversationDraftIds };
+          if (wasHomeDraft && !nextHome[targetKey]) nextHome[targetKey] = id;
+          const latestBody = (state.activeConversationDraftId === id ? composerDraftOf(state) : state.workspaceComposerDrafts[id])
+            ?? (state.conversationWorkbenchStates[owner] ? composerDraftOf(state.conversationWorkbenchStates[owner]) : undefined);
+          return {
+            homeConversationDraftIds: nextHome,
+            ...(latestBody ? {
+              workspaceComposerDrafts: {
+                ...state.workspaceComposerDrafts,
+                [id]: latestBody,
+              },
+              conversationWorkbenchStates: {
+                ...state.conversationWorkbenchStates,
+                [owner]: {
+                  ...emptyConversationWorkbenchState(),
+                  ...state.conversationWorkbenchStates[owner],
+                  ...latestBody,
+                },
+              },
+            } : {}),
+          };
+        });
+      }
+      return null;
+    }
+    activationFailedDrafts.delete(id);
     return retiredDrafts.has(id) ? null : owner;
   })().catch(error => {
     if (retiredDrafts.has(id)) return null;

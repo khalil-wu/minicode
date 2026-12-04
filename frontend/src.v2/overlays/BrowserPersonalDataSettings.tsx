@@ -123,6 +123,26 @@ function classifyPasswordOriginIssue(origin: string): PasswordOriginIssue | null
   return null;
 }
 
+function isLocalOrIpHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return normalized === "localhost"
+    || normalized.endsWith(".localhost")
+    || normalized.includes(":")
+    || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized);
+}
+
+function websiteNeedsTldSuggestion(rawWebsite: string): boolean {
+  try {
+    const parsed = new URL(rawWebsite.trim());
+    const hostname = parsed.hostname;
+    if (!hostname) return true;
+    if (isLocalOrIpHostname(hostname)) return false;
+    return !hostname.includes(".");
+  } catch {
+    return !rawWebsite.includes(".");
+  }
+}
+
 function originIssueMessage(issue: PasswordOriginIssue, t: Translate): string {
   switch (issue) {
     case "unsupported_protocol":
@@ -581,7 +601,10 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
         )}
       </div>
       <div className="settings-browser-history-section-heading"><h3>{section === "passwords" ? t("已保存的密码") : t("已保存的地址")}</h3><button ref={addButtonRef} type="button" className="settings-action-button" disabled={busy || openingPassword} onClick={event => section === "passwords" ? openNewPassword(event.currentTarget) : openContactEditor({ ...EMPTY_CONTACT }, event.currentTarget)}>{t("添加")}</button></div>
-      {section === "passwords" ? passwords.length ? <div className="settings-card" role="list" aria-label={t("已保存的密码")}>{passwords.map((item, index) => <div className="settings-row settings-browser-personal-row" role="listitem" key={item.id}><Globe2 size={18} aria-hidden="true" /><button ref={index === 0 ? firstPasswordButtonRef : undefined} type="button" disabled={busy || openingPassword} className="settings-browser-personal-item" aria-label={[new URL(item.origin).hostname, item.username].filter(Boolean).join(" ")} onClick={event => void openPasswordDetails(item.id, event.currentTarget)}><span>{new URL(item.origin).hostname}</span><small>{item.username}</small></button><button type="button" className="settings-browser-history-actions" aria-label={t("密码操作：{site}", { site: item.origin })} aria-haspopup="menu" disabled={busy || openingPassword} onClick={event => actions(event, item.id)}><MoreHorizontal size={16} /></button></div>)}</div> : <p>{query ? t("没有匹配的密码") : t("尚未保存密码")}</p>
+      {section === "passwords" ? passwords.length ? <div className="settings-card" role="list" aria-label={t("已保存的密码")}>{passwords.map((item, index) => {
+        const siteLabel = formatPasswordSiteLabel(item.origin);
+        return <div className="settings-row settings-browser-personal-row" role="listitem" key={item.id}><Globe2 size={18} aria-hidden="true" /><button ref={index === 0 ? firstPasswordButtonRef : undefined} type="button" disabled={busy || openingPassword} className="settings-browser-personal-item" aria-label={[siteLabel, item.username].filter(Boolean).join(" ")} onClick={event => void openPasswordDetails(item.id, event.currentTarget)}><span>{siteLabel}</span><small>{item.username}</small></button><button type="button" className="settings-browser-history-actions" aria-label={t("密码操作：{site}", { site: item.origin })} aria-haspopup="menu" disabled={busy || openingPassword} onClick={event => actions(event, item.id)}><MoreHorizontal size={16} /></button></div>;
+      })}</div> : <p>{query ? t("没有匹配的密码") : t("尚未保存密码")}</p>
         : matchingContacts.length ? <div className="settings-card">{matchingContacts.map(item => {
           const primary = contactSummaryLabel(item);
           const sublabel = contactSummarySublabel(item, primary);
@@ -615,7 +638,14 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       </div>
     )}
     {active && menu && <ContextMenu position={menu.position} returnFocusTo={menuTriggerRef.current ?? undefined} onClose={() => setMenu(null)} items={[
-      { label: t("编辑"), onClick: () => section === "passwords" ? void editPassword(menu.id, menuTriggerRef.current) : openContactEditor({ ...contacts.find(item => item.id === menu.id)! }, menuTriggerRef.current) },
+      { label: t("编辑"), onClick: () => {
+        if (section === "passwords") {
+          void editPassword(menu.id, menuTriggerRef.current);
+          return;
+        }
+        const contact = contacts.find(item => item.id === menu.id);
+        if (contact) openContactEditor({ ...contact }, menuTriggerRef.current);
+      } },
       { label: t("删除"), onClick: () => section === "passwords" ? void deletePassword(menu.id) : confirmRemoveContact(menu.id, menuTriggerRef.current) },
     ]} />}
     {passwordDetails && (
@@ -1101,7 +1131,7 @@ function PasswordEditor({
       setWebsiteBlurError(originIssueMessage(issue, t));
       return;
     }
-    if (!rawWebsite.includes(".")) {
+    if (websiteNeedsTldSuggestion(rawWebsite)) {
       setWebsiteBlurError(t("添加顶级域名，例如 {suggestion}", { suggestion: `${rawWebsite}.com` }));
       return;
     }
@@ -1123,7 +1153,7 @@ function PasswordEditor({
         setErrorVersion(version => version + 1);
         return;
       }
-      if (!rawWebsite.includes(".")) {
+      if (websiteNeedsTldSuggestion(rawWebsite)) {
         setWebsiteBlurError(null);
         setErrorField("origin");
         setError(t("添加顶级域名，例如 {suggestion}", { suggestion: `${rawWebsite}.com` }));

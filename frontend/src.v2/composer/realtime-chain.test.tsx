@@ -191,3 +191,73 @@ it("encodes actual signed 16-bit little endian microphone samples", async () => 
   const values = new DataView(bytes.buffer);
   expect(Array.from({ length: 6 }, (_, index) => values.getInt16(index * 2, true))).toEqual([-32768, 0, 32767, 16384, -32768, 32767]);
 });
+
+describe("W5FE1-01: realtime controller resilience and mute sync", () => {
+  it("syncs startup mute states to RealtimeAudio right after open completes", async () => {
+    let finishOpen!: () => void;
+    fixtures.open.mockImplementationOnce(() => new Promise<void>(resolve => { finishOpen = resolve; }));
+    const controller = new RealtimeController();
+    const starting = controller.start(capability);
+    await waitFor(() => expect(fixtures.open).toHaveBeenCalledOnce());
+    // Toggle both mutes before audio.open resolves
+    controller.toggleMicrophone();
+    controller.toggleOutput();
+    fixtures.microphone.mockClear();
+    fixtures.output.mockClear();
+    finishOpen();
+    await starting;
+    expect(fixtures.microphone).toHaveBeenCalledWith(true);
+    expect(fixtures.output).toHaveBeenCalledWith(true);
+    await controller.stop();
+  });
+
+  it("releases audio and transitions back to inactive even if connected thread/realtime/stop fails", async () => {
+    const controller = new RealtimeController();
+    await controller.start(capability);
+    controller.handleEvent(started);
+    fixtures.awaitResult.mockResolvedValueOnce({ type: "command.result", command: "thread/realtime/stop", level: "error", message: "session not found", data: {} });
+    const stopped = await controller.stop();
+    expect(stopped).toBe(false);
+    expect(fixtures.close).toHaveBeenCalledOnce();
+    expect(controller.getSnapshot().phase).toBe("inactive");
+  });
+
+  it("falls back to default microphone when exact deviceId throws OverconstrainedError", async () => {
+    const { RealtimeAudio } = await vi.importActual<typeof import("./realtime-audio")>("./realtime-audio");
+    const stopTrack = vi.fn();
+    const fakeStream = { getTracks: () => [{ stop: stopTrack }], getAudioTracks: () => [{ enabled: true, stop: stopTrack }] } as unknown as MediaStream;
+    const getUserMedia = vi.fn()
+      .mockRejectedValueOnce(new DOMException("device missing", "OverconstrainedError"))
+      .mockResolvedValueOnce(fakeStream);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+    const audio = new RealtimeAudio();
+    const origAC = globalThis.AudioContext;
+    const origAWN = globalThis.AudioWorkletNode;
+    vi.stubGlobal("AudioContext", class {
+      sampleRate = 24000;
+      state = "running";
+      destination = {};
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+      createGain() { return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }; }
+      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => { this.state = "closed"; });
+    });
+    vi.stubGlobal("AudioWorkletNode", class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    });
+    try {
+      await audio.open(24000, "missing-mic-id", () => {});
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(getUserMedia.mock.calls[0][0].audio.deviceId).toEqual({ exact: "missing-mic-id" });
+      expect(getUserMedia.mock.calls[1][0].audio.deviceId).toBeUndefined();
+      await audio.close();
+      expect(stopTrack).toHaveBeenCalled();
+    } finally {
+      vi.stubGlobal("AudioContext", origAC);
+      vi.stubGlobal("AudioWorkletNode", origAWN);
+    }
+  });
+});

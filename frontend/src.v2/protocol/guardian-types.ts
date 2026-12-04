@@ -3,6 +3,7 @@ import type { AdditionalPermissionProfile } from "./common-types";
 export type GuardianStatus = "in_progress" | "approved" | "denied" | "timed_out" | "aborted";
 export type GuardianAction =
   | { type: "command"; source: "unified_exec"; command: string; cwd: string }
+  | { type: "execve"; program: string; argv: string[]; cwd?: string }
   | { type: "write_stdin"; approval_id: string; process_id: string; stdin: string; cwd: string }
   | { type: "apply_patch"; cwd: string; files: string[] }
   | { type: "request_permissions"; reason?: string | null; permissions: AdditionalPermissionProfile }
@@ -56,6 +57,7 @@ export function isGuardianAction(value: unknown): value is GuardianAction {
   if (!record(value)) return false;
   switch (value.type) {
     case "command": return value.source === "unified_exec" && text(value.command) && text(value.cwd);
+    case "execve": return text(value.program) && Array.isArray(value.argv) && value.argv.every(text) && optionalText(value.cwd);
     case "write_stdin": return text(value.approval_id) && text(value.process_id) && text(value.stdin) && text(value.cwd);
     case "apply_patch": return text(value.cwd) && Array.isArray(value.files) && value.files.every(text);
     case "request_permissions": return optionalText(value.reason) && record(value.permissions);

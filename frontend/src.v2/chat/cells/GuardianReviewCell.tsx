@@ -15,16 +15,27 @@ export function GuardianReviewGlyph({ warning = false }: { warning?: boolean }) 
   </svg>;
 }
 
+function isHighRiskReview(review: GuardianAssessment): boolean {
+  return review.risk_level === "high" || review.risk_level === "critical";
+}
+
 export function guardianActionSummary(review: GuardianAssessment, t: Translate): string {
   const action = review.action;
+  if (!action) return t("请求");
   switch (action.type) {
     case "command": return action.command;
+    case "execve": {
+      const parts = action.argv.filter(Boolean);
+      const command = (parts.length > 0 ? parts : [action.program]).filter(Boolean).join(" ").trim();
+      return command || t("请求");
+    }
     case "write_stdin": return t("向进程 {processId} 发送输入：{stdin}", { processId: action.process_id, stdin: action.stdin });
     case "apply_patch": return action.files.length === 1 ? t("正在编辑 {file}", { file: action.files[0] })
       : t("正在编辑 {fileCount} 个文件", { fileCount: action.files.length });
     case "mcp_tool_call": return t("{connector} 上的 MCP {toolName}", { connector: action.connector_name ?? action.server, toolName: action.tool_name });
     case "network_access": return t("通过网络访问 {target}", { target: action.target });
     case "request_permissions": return action.reason == null ? t("权限请求") : t("权限请求：{reason}", { reason: action.reason });
+    default: return t("请求");
   }
 }
 
@@ -32,7 +43,7 @@ function reviewTitle(review: GuardianAssessment, t: Translate): string {
   switch (review.status) {
     case "in_progress": return t("自动审核中");
     case "approved": return t("自动审核已批准");
-    case "denied": return t(review.risk_level === "high" ? "自动审核已拒绝高风险操作" : "自动审核已拒绝");
+    case "denied": return t(isHighRiskReview(review) ? "自动审核已拒绝高风险操作" : "自动审核已拒绝");
     case "timed_out": return t("自动审核超时");
     case "aborted": return t("自动审核已停止");
   }
@@ -41,10 +52,11 @@ function reviewTitle(review: GuardianAssessment, t: Translate): string {
 function reviewSummary(review: GuardianAssessment, t: Translate): string {
   if (review.rationale?.trim()) return review.rationale;
   switch (review.status) {
-    case "in_progress": return t("经过精心提示的审查智能体正在审查此请求，随后 ChatGPT 才会运行它");
-    case "aborted": return t("经过精心提示的审查智能体在 ChatGPT 运行此请求前已停止审查此请求");
-    case "timed_out": return t("经过精心提示的审查智能体在 ChatGPT 运行此请求前已超时。");
-    default: return t("经优化提示的审查智能体已审查此请求。");
+    case "in_progress": return t("正在检查此操作是否可以继续");
+    case "aborted": return t("自动审核未得出结论即已结束");
+    case "timed_out": return t("自动审核未能在时限内得出结论");
+    case "approved": return t("此操作已获批准");
+    case "denied": return t(isHighRiskReview(review) ? "此操作因被评估为高风险而未获批准" : "此操作未获批准");
   }
 }
 
@@ -54,7 +66,7 @@ export function GuardianReviewDetails({ review }: { review: GuardianAssessment }
   const [preference, setExpanded, userToggled] = useTranscriptReadingPreference(`guardian-detail:${review.id}`, false);
   const expanded = useTranscriptSearch() || preference;
   const disclosure = useProcessDisclosure(expanded);
-  return <div className="guardian-review-details" data-high-risk={review.status === "denied" && review.risk_level === "high"}>
+  return <div className="guardian-review-details" data-high-risk={review.status === "denied" && isHighRiskReview(review)}>
     <button type="button" className="guardian-review-detail-button" aria-expanded={expanded} onClick={() => { userToggled.current = true; setExpanded(value => !value); }}>
       <span className={review.status === "in_progress" ? "agent-loop-timeline-group-live-title" : undefined}>{reviewTitle(review, t)}</span>
       <ChevronRight size={12} className="mc-process-disclosure guardian-review-chevron" data-expanded={expanded} />
@@ -67,9 +79,9 @@ export function GuardianReviewDetails({ review }: { review: GuardianAssessment }
 
 export function GuardianToolReviews({ reviews, declined = false }: { reviews?: GuardianAssessment[]; declined?: boolean }) {
   const { t } = useI18n();
-  const visible = reviews?.filter(review => review.status !== "approved") ?? [];
+  const visible = reviews ?? [];
   if (!visible.length) return null;
-  if (declined) return <p className="guardian-review-rationale">{t(visible.some(review => review.status === "denied" && review.risk_level === "high")
+  if (declined) return <p className="guardian-review-rationale">{t(visible.some(review => review.status === "denied" && isHighRiskReview(review))
     ? "此操作被视为高风险，需要明确授权" : "需要明确授权")}</p>;
   return <>{visible.map(review => <GuardianReviewDetails key={review.id} review={review} />)}</>;
 }

@@ -242,4 +242,29 @@ describe("plain-mode documents and meaningful content", () => {
     expect(hasRichComposerContent(undefined, " plain ")).toBe(true);
     expect(hasRichComposerContent(undefined, "\n ")).toBe(false);
   });
+
+  it("W5FE1-02: guards malformed mention DOM attrs, malformed URIs, corrupted saved JSON, and strong+code enclosing whitespace", () => {
+    // 1. Malformed parseDOM attributes return false instead of throwing SyntaxError/TypeError
+    const parseRule = schema.nodes.context_mention.spec.parseDOM![0];
+    const fakeEl = (value: string | null) => ({ getAttribute: () => value }) as unknown as HTMLElement;
+    expect(parseRule.getAttrs!(fakeEl("{bad-json"))).toBe(false);
+    expect(parseRule.getAttrs!(fakeEl("null"))).toBe(false);
+    expect(parseRule.getAttrs!(fakeEl("{}"))).toBe(false);
+
+    // 2. Malformed file:// and codex:// links never throw URIError/TypeError
+    expect(() => parseComposerMarkdown("[bad](file://%ZZ) [bad2](file://[bad) [bad3](codex://threads/%ZZ)")).not.toThrow();
+    expect(() => literalComposerDocument("[bad](file://%ZZ) [bad3](codex://threads/%ZZ)")).not.toThrow();
+
+    // 3. Corrupted saved JSON falls back safely without throwing RangeError
+    const corrupted = { markdown: "recovered text", document: { type: "unknown_corrupt_node" } as unknown as ReturnType<Node["toJSON"]> };
+    expect(restoreComposerDocument("recovered text", corrupted).textContent).toBe("recovered text");
+    expect(inlineComposerReferences(corrupted)).toEqual([]);
+    expect(hasRichComposerContent(corrupted, "recovered text")).toBe(true);
+
+    // 4. expelEnclosingWhitespace + code mark keeps finite monotonic offsets & caret roundtrip
+    const mixed = document(paragraph(schema.text(" foo ", [schema.marks.strong.create(), schema.marks.code.create()])));
+    const md = serializeComposerDocument(mixed);
+    expect(md).toBe(" **`foo`** ");
+    assertCaretRoundtrip(mixed);
+  });
 });

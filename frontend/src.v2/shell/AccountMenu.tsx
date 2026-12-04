@@ -720,14 +720,15 @@ export function ProfileAccountMenu({
           const isCurrent = Boolean(connection && activeConnectionId && connection.id === activeConnectionId)
             || (!activeConnectionId && ready && activeConnection?.id === connection?.id);
           const op = connection?.operation;
-          const isPending = op?.status === "pending" || op?.status === "requires_action";
+          const isPending = op?.status === "pending";
+          const isRequiresAction = op?.status === "requires_action";
           const isLoginPending = isPending && op?.type === "login";
           const isInstallPending = isPending && op?.type === "install";
           const notInstalled = connection?.state === "not_installed" || connection?.runtime?.available === false;
           const quotaChip = ready && connection ? formatQuotaInlineChip(connection.quota, quotaMode, t) : null;
-          const hasError = !ready && !notInstalled && !isPending
+          const hasError = !ready && !notInstalled && !isPending && !isRequiresAction
             && (connection?.state === "error" || connection?.auth.status === "error" || Boolean(connection?.error));
-          const isDirectBrowserOAuth = !ready && !isPending && !notInstalled && !hasError
+          const isDirectBrowserOAuth = !ready && !isPending && !isRequiresAction && !notInstalled && !hasError
             && provider?.login_mode === "browser"
             && (!provider?.can_install_managed || Boolean(connection));
 
@@ -782,6 +783,12 @@ export function ProfileAccountMenu({
                     </span>
                     <ChevronRight size={14} className="mc-account-chevron" aria-hidden="true" />
                   </>
+                ) : isRequiresAction ? (
+                  <>
+                    <span className="mc-account-menu-dot is-pending" aria-hidden="true" />
+                    <span className="mc-account-menu-status is-warning">{t("需要登录")}</span>
+                    <ChevronRight size={14} className="mc-account-chevron" aria-hidden="true" />
+                  </>
                 ) : notInstalled ? (
                   <>
                     <span className="mc-account-menu-status">{t("未安装")}</span>
@@ -833,7 +840,8 @@ export function ProfileAccountMenu({
       || (connection && busyConnectionIds.includes(connection.id)),
     );
     const op = connection?.operation;
-    const isPending = op?.status === "pending" || op?.status === "requires_action";
+    const isPending = op?.status === "pending";
+    const isRequiresAction = op?.status === "requires_action";
     const isLoginPending = isPending && op?.type === "login";
     const isInstallPending = isPending && op?.type === "install";
     const isVerifying = Boolean(
@@ -843,7 +851,7 @@ export function ProfileAccountMenu({
     const requiresConsent = Boolean(isLoginPending && op?.requires_consent && op?.interaction_id);
     const notInstalled = connection?.state === "not_installed" || connection?.runtime?.available === false;
     const canInstallManaged = Boolean(provider?.can_install_managed);
-    const hasError = !ready && !notInstalled && !isPending
+    const hasError = !ready && !notInstalled && !isPending && !isRequiresAction
       && (connection?.state === "error" || connection?.auth.status === "error" || Boolean(connection?.error));
     const connectionError = op?.status === "error"
       ? (op.message || connection?.error || connection?.auth.message)
@@ -1116,10 +1124,38 @@ export function ProfileAccountMenu({
             <>
               <div className="mc-account-detail-status">
                 {hasError && <span className="mc-account-menu-dot is-error" aria-hidden="true" />}
-                <span className={hasError ? "mc-account-menu-status is-error" : "mc-account-menu-status"}>
-                  {t(hasError ? "失败" : "未登录")}
+                {!hasError && isRequiresAction && <span className="mc-account-menu-dot is-pending" aria-hidden="true" />}
+                <span className={hasError ? "mc-account-menu-status is-error" : isRequiresAction ? "mc-account-menu-status is-warning" : "mc-account-menu-status"}>
+                  {t(hasError ? "失败" : isRequiresAction ? "需要登录" : "未登录")}
                 </span>
               </div>
+              {isRequiresAction && op?.message && (
+                <p className="mc-account-detail-note" role="status">{op.message}</p>
+              )}
+              {isRequiresAction && op?.authorization_url && (
+                <div className="mc-account-inline-actions">
+                  <button type="button" role="menuitem" className="mc-account-inline-btn is-primary"
+                    onClick={() => void openAuthWebLink(op.authorization_url!)}>
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{t("在浏览器打开授权页")}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="mc-account-inline-btn"
+                    onClick={() => copyText(op.authorization_url!, "已复制授权链接")}>
+                    <Copy size={12} aria-hidden="true" />
+                    <span>{t("复制授权链接")}</span>
+                  </button>
+                </div>
+              )}
+              {isRequiresAction && op?.user_code && (
+                <div className="mc-account-code-box">
+                  <span className="mc-account-code-label">{t("设备代码")}</span>
+                  <button type="button" className="mc-account-code-copy" title={t("复制命令")}
+                    onClick={() => copyText(op.user_code!, "已复制设备代码")}>
+                    <code>{op.user_code}</code>
+                    <Copy size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
               {hasError && connection?.auth.label && (
                 <p className="mc-account-detail-identity">
                   <MaskedEmail className="mc-account-detail-identity-text" value={connection.auth.label} />

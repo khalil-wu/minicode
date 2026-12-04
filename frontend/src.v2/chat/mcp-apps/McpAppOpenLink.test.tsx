@@ -189,18 +189,28 @@ it("keeps one overlay host and guest webview without reparenting across inline, 
 });
 
 it("immediately hides and detaches the top-level overlay on unmount even if teardownResource hangs, and supports retry and inline return", async () => {
-  // 1. Hanging teardownResource must never leave a blocking overlay in document.body on unmount.
-  mocks.bridge.teardownResource = vi.fn(() => new Promise(() => {}));
+  // 1. Hanging teardownResource must hide immediately, dispatch teardown while host is still connected,
+  //    and bound DOM removal to the 500ms timeout (zero 30s ghost overlay).
+  let hostConnectedDuringTeardown = false;
+  mocks.bridge.teardownResource = vi.fn(() => {
+    const current = document.body.querySelector<HTMLElement>(`[data-mcp-app-id="${app.id}"]`);
+    hostConnectedDuringTeardown = Boolean(current?.isConnected);
+    return new Promise(() => {});
+  });
   const firstRender = render(<McpAppRenderer app={app} conversationId="owner" />);
   await waitFor(() => expect(mocks.bridge.oninitialized).toBeTypeOf("function"));
   const overlayBeforeUnmount = document.body.querySelector<HTMLElement>(`[data-mcp-app-id="${app.id}"]`);
   expect(overlayBeforeUnmount).not.toBeNull();
 
   firstRender.unmount();
-  // Synchronous removal — zero 30s ghost overlay!
-  expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeNull();
+  // Synchronously hidden so pointer events are never intercepted, while teardownResource
+  // ran synchronously before host removal!
+  expect(mocks.bridge.teardownResource).toHaveBeenCalledTimes(1);
+  expect(hostConnectedDuringTeardown).toBe(true);
   expect(overlayBeforeUnmount!.style.visibility).toBe("hidden");
   expect(overlayBeforeUnmount!.style.pointerEvents).toBe("none");
+  // Bounded 500ms timeout removes the host automatically (never lingers 30s)
+  await waitFor(() => expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeNull(), { timeout: 1500 });
 
   // 2. Open failure shows a retry button that reloads the MCP App cleanly, and fullscreen mode offers return-to-inline.
   mocks.request.mockRejectedValueOnce(new Error("Gateway 502"));
@@ -427,6 +437,50 @@ it("W11UI-03: surfaces 5-second ui/initialize handshake timeout diagnostics with
     view.unmount();
   } finally {
     vi.useRealTimers();
+    document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+  }
+});
+
+it("FE8-01 / W10FW5-03: dispatches teardownResource before host.remove() and frame.destroy(), and safely tears down in web mode", async () => {
+  const events: string[] = [];
+  let hostConnectedAtTeardown = false;
+  let destroyCalledAtTeardown = false;
+  const destroySpy = vi.fn(() => { events.push("frame.destroy"); });
+  mocks.bridge.teardownResource = vi.fn(async () => {
+    const current = document.body.querySelector<HTMLElement>(`[data-mcp-app-id="${app.id}"]`);
+    hostConnectedAtTeardown = Boolean(current?.isConnected);
+    destroyCalledAtTeardown = destroySpy.mock.calls.length > 0;
+    events.push("teardownResource");
+  });
+
+  // Desktop webview path: teardownResource must run before destroy() and host.remove()
+  const desktopView = render(<McpAppRenderer app={app} conversationId="owner" />);
+  await waitFor(() => expect(mocks.bridge.oninitialized).toBeTypeOf("function"));
+  const overlay = document.body.querySelector<HTMLElement>(`[data-mcp-app-id="${app.id}"]`)!;
+  const webview = overlay.querySelector("webview") as HTMLElement & { destroy?: () => void };
+  expect(webview).toBeTruthy();
+  webview.destroy = destroySpy;
+  const origRemove = overlay.remove.bind(overlay);
+  overlay.remove = () => { events.push("host.remove"); origRemove(); };
+
+  desktopView.unmount();
+  expect(hostConnectedAtTeardown).toBe(true);
+  expect(destroyCalledAtTeardown).toBe(false);
+  await waitFor(() => expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeNull());
+  expect(destroySpy).toHaveBeenCalledTimes(1);
+  expect(events).toEqual(["teardownResource", "frame.destroy", "host.remove"]);
+
+  // Web mode without desktop mcpAppSandbox bridge tears down without throwing or leaking host
+  const prevBridge = (window as unknown as { minicodeDesktop?: unknown }).minicodeDesktop;
+  (window as unknown as { minicodeDesktop?: unknown }).minicodeDesktop = undefined;
+  try {
+    const view = render(<McpAppRenderer app={app} conversationId="owner" />);
+    await waitFor(() => expect(mocks.bridge.oninitialized).toBeTypeOf("function"));
+    expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeTruthy();
+    expect(() => view.unmount()).not.toThrow();
+    await waitFor(() => expect(document.body.querySelector(`[data-mcp-app-id="${app.id}"]`)).toBeNull());
+  } finally {
+    (window as unknown as { minicodeDesktop?: unknown }).minicodeDesktop = prevBridge;
     document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
   }
 });

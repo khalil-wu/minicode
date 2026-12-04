@@ -343,3 +343,40 @@ it("requests only native reachable dependency files while preserving package met
   expect(await service.getDefinitionAtPosition(modelUri("src/main.ts"), sources[0].content.lastIndexOf("value") + 2))
     .toEqual(expect.arrayContaining([expect.objectContaining({ fileName: modelUri("node_modules/library/dist/value.d.ts") })]));
 });
+
+it("W5FE2-02: degrades safely without metadata extraLib, binds unindexed mirror files to owning tsconfig paths, and cleans closed mirror directories", async () => {
+  // Cold start / Diff / Search worker without WORKSPACE_TYPESCRIPT_METADATA_URI must not throw
+  const coldMirrors: WorkspaceMirrorModel[] = [
+    { uri: URI.parse("minicode-diff://left/demo.ts"), version: 1, getValue: () => "export const x: number = 1;" },
+  ];
+  const coldService = new WorkspaceTypeScriptService({ getMirrorModels: () => coldMirrors }, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.NodeJs },
+    extraLibs: {},
+  });
+  expect(await coldService.getSemanticDiagnostics("minicode-diff://left/demo.ts")).toEqual([]);
+  await expect(coldService.updateExtraLibs({})).resolves.toBeUndefined();
+
+  // Unindexed newly opened workspace mirror file inherits owning tsconfig.json paths & strict settings
+  const { service, mirrors, uri } = fixture([
+    { path: "tsconfig.json", content: '{"compilerOptions":{"strict":true,"baseUrl":".","paths":{"@app/*":["src/*"]}},"include":["src/**/*.ts"]}' },
+    { path: "src/helper.ts", content: "export const greet = (name: string) => name;" },
+  ]);
+  const newFileUri = uri("src/fresh.ts");
+  const newMirror: WorkspaceMirrorModel = {
+    uri: URI.parse(newFileUri),
+    version: 1,
+    getValue: () => 'import { greet } from "@app/helper";\nexport const ok: string = greet("hi");\nexport const bad: number = greet("hi");',
+  };
+  mirrors.push(newMirror);
+  const diags = await service.getSemanticDiagnostics(newFileUri);
+  // Path alias @app/helper resolved cleanly (no TS2307) and real type mismatch TS2322 reported
+  expect(diags.some((d) => d.code === 2307)).toBe(false);
+  expect(diags.some((d) => d.code === 2322)).toBe(true);
+
+  // Temporary nested directory mirror does not linger after model closes
+  const transientUri = uri("src/transient-dir/temp.ts");
+  mirrors.push({ uri: URI.parse(transientUri), version: 1, getValue: () => "export const a = 1;" });
+  await service.getSemanticDiagnostics(transientUri);
+  mirrors.pop();
+  expect(await service.getScriptText(transientUri)).toBeUndefined();
+});

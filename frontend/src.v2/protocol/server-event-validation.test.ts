@@ -2233,3 +2233,31 @@ it("FE-DONE-UNREPORTED-USAGE-PROTOCOL-REJECT: accepts empty unreported usage on 
   }
   warn.mockRestore();
 });
+
+it("W4FE2-01: accepts projectless checkpoint.list, checkpoint.run.list, and checkpoint.run.resume events without workspace_root", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  expect(normalizeInboundServerEvent({
+    type: "checkpoint.list",
+    conversation_id: "conv-projectless",
+    checkpoints: [],
+  })).toMatchObject({ type: "checkpoint.list", conversation_id: "conv-projectless" });
+  expect(normalizeInboundServerEvent({
+    type: "checkpoint.run.list",
+    conversation_id: "conv-projectless",
+    session_id: "session-1",
+    checkpoints: [],
+    runs: [],
+    subagents: [],
+  })).toMatchObject({ type: "checkpoint.run.list", conversation_id: "conv-projectless" });
+  expect(normalizeInboundServerEvent({
+    type: "checkpoint.run.resume",
+    conversation_id: "conv-projectless",
+    session_id: "session-1",
+    resumed: true,
+    iteration: 2,
+    checkpoint_run_id: "cp-run-1",
+    run_id: "run-2",
+  })).toMatchObject({ type: "checkpoint.run.resume", conversation_id: "conv-projectless", run_id: "run-2" });
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
+});

@@ -33,7 +33,7 @@ function safeRemoveItem(key: string): void {
 }
 
 /** Preserve authored pre-variant settings before retiring the two old maps. */
-function migrateAppearanceStorage() {
+function migrateAppearanceStorage(options?: { throwOnQuotaExceeded?: boolean }) {
   const oldColors = safeGetItem(APPEARANCE_STORAGE_KEYS.legacyColors);
   const oldThemes = safeGetItem(APPEARANCE_STORAGE_KEYS.legacyThemes);
   if (oldColors === null && oldThemes === null) return;
@@ -44,7 +44,7 @@ function migrateAppearanceStorage() {
       try {
         localStorage.setItem(APPEARANCE_STORAGE_KEYS[variant], JSON.stringify({ colors: colors[variant], theme: themes[variant] }));
       } catch (error) {
-        if (error instanceof DOMException && error.name === "QuotaExceededError") {
+        if (options?.throwOnQuotaExceeded && error instanceof DOMException && error.name === "QuotaExceededError") {
           throw error;
         }
         return;
@@ -97,7 +97,7 @@ export function writeAppearanceVariant(
   snapshot: SavedAppearanceVariant,
   options?: { suppressWriteError?: boolean },
 ) {
-  migrateAppearanceStorage();
+  migrateAppearanceStorage({ throwOnQuotaExceeded: !options?.suppressWriteError });
   try {
     localStorage.setItem(APPEARANCE_STORAGE_KEYS[variant], JSON.stringify(snapshot));
   } catch (error) {

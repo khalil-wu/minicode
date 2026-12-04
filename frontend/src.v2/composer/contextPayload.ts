@@ -3,7 +3,7 @@ import { uploadAttachment } from "../protocol/api";
 import type { MessageAttachmentRef, MessageContextRef } from "../stores/types";
 import { MAX_IMAGE_SOURCE_BYTES, prepareNativeImageFile } from "./imagePreparation";
 import { collectWorkbenchContextSnapshot } from "./workbenchContextSources";
-import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
+import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
 import { mediaTypeForPath } from "../lib/media-types";
 import { formatBytes } from "../lib/format-bytes";
 import type { WorkspaceRequestOwner } from "../protocol/workspace-owner";
@@ -32,16 +32,26 @@ export const buildContextPayload = async (
   return blocks.filter(Boolean).join("\n\n");
 };
 
+export interface BuildNativeContextOptions {
+  /**
+   * Explicit workspace-read owner (e.g. main window active conversation for SideChat)
+   * when the attachment upload owner (`conversationId`) differs from `session.active_conversation_id`.
+   */
+  workspaceOwner?: WorkspaceRequestOwner;
+  /** Optional execution environment id for remote/non-default workspace reads. */
+  environmentId?: string;
+}
+
 export const buildContextNativeAttachments = async (
   refs: MessageContextRef[],
   sessionId?: string,
   conversationId = "",
   workspaceRoot = "",
+  options?: BuildNativeContextOptions,
 ): Promise<NativeContextAttachments> => {
   const initialOwner = conversationId.trim();
   if (!sessionId) return emptyNativeContextAttachments(initialOwner);
 
-  const owner = initialOwner ? { session_id: sessionId, conversation_id: initialOwner } : undefined;
   const candidates = collectNativeContextCandidates(refs);
   if (candidates.length === 0) return emptyNativeContextAttachments(initialOwner);
 
@@ -50,13 +60,15 @@ export const buildContextNativeAttachments = async (
   const notes: string[] = [];
   const seen = new Set<string>();
   let ownerConversationId = initialOwner;
+  const hasExplicitWorkspaceOwner = Boolean(options && "workspaceOwner" in options);
 
   for (const candidate of candidates) {
     if (attachments.length >= MAX_NATIVE_CONTEXT_ATTACHMENTS) {
       notes.push(`Native context attachments capped at ${MAX_NATIVE_CONTEXT_ATTACHMENTS}; remaining files stay available through workspace tools.`);
       break;
     }
-    const key = normalizePathKey(candidate.path, workspaceRoot);
+    const candidateWorkspaceRoot = (candidate.workspaceRoot || workspaceRoot || "").trim();
+    const key = normalizePathKey(candidate.path, candidateWorkspaceRoot);
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -64,7 +76,32 @@ export const buildContextNativeAttachments = async (
       ? MAX_NATIVE_PDF_BYTES
       : MAX_IMAGE_SOURCE_BYTES;
     try {
-      const blob = await fetchWorkspaceBlob(candidate.path, workspaceRoot, owner);
+      const candidateEnvironmentId = candidate.environmentId || options?.environmentId || options?.workspaceOwner?.environment_id;
+      const isCrossWorkspaceLocalRef = Boolean(
+        candidate.workspaceRoot
+        && workspaceRoot.trim()
+        && !candidateWorkspaceRoot.startsWith("file:")
+        && !candidateEnvironmentId
+        && !workspaceRootsEqual(candidateWorkspaceRoot, workspaceRoot),
+      );
+      let fetchOwner: WorkspaceRequestOwner | undefined;
+      if (!isCrossWorkspaceLocalRef) {
+        if (hasExplicitWorkspaceOwner) {
+          fetchOwner = options?.workspaceOwner
+            ? {
+                ...options.workspaceOwner,
+                ...(candidateEnvironmentId ? { environment_id: candidateEnvironmentId } : {}),
+              }
+            : undefined;
+        } else if (ownerConversationId) {
+          fetchOwner = {
+            session_id: sessionId,
+            conversation_id: ownerConversationId,
+            ...(candidateEnvironmentId ? { environment_id: candidateEnvironmentId } : {}),
+          };
+        }
+      }
+      const blob = await fetchWorkspaceBlob(candidate.path, candidateWorkspaceRoot, fetchOwner);
       if (blob.size > sourceLimit) {
         notes.push(`Native attachment skipped: ${candidate.path} is ${formatBytes(blob.size)}, above ${formatBytes(sourceLimit)}.`);
         continue;
@@ -77,7 +114,11 @@ export const buildContextNativeAttachments = async (
         : originalFile;
       // Every file in this batch uses the captured resource owner, including
       // reads and uploads that finish after the user selects another chat.
-      const result = await uploadAttachment(sessionId, ownerConversationId, file, { workspaceRoot });
+      // POST /api/uploads validates workspace_root against the target conversation's
+      // workspace, so cross-workspace refs read from candidateWorkspaceRoot above
+      // but upload under the conversation's owning workspaceRoot.
+      const uploadWorkspaceRoot = workspaceRoot.trim() || candidateWorkspaceRoot;
+      const result = await uploadAttachment(sessionId, ownerConversationId, file, { workspaceRoot: uploadWorkspaceRoot });
       const returnedOwner = String(result.conversation_id || "").trim();
       if (!returnedOwner) {
         throw new Error("附件上传没有返回所属会话。");
@@ -158,6 +199,8 @@ interface NativeContextCandidate {
   path: string;
   name: string;
   mediaType: string;
+  workspaceRoot?: string;
+  environmentId?: string;
 }
 
 const emptyNativeContextAttachments = (conversationId = ""): NativeContextAttachments => ({
@@ -173,7 +216,18 @@ const collectNativeContextCandidates = (refs: MessageContextRef[]): NativeContex
     if (ref.kind !== "file") continue;
     const { path, anchor } = splitAnchor(ref.path);
     if (!anchor && isNativeContextPath(path)) {
-      candidates.push({ path, name: ref.name || basename(path), mediaType: mediaTypeForPath(path) });
+      const refWithEnv = ref as typeof ref & { environmentId?: string; environment_id?: string };
+      candidates.push({
+        path,
+        name: ref.name || basename(path),
+        mediaType: mediaTypeForPath(path),
+        workspaceRoot: typeof ref.workspaceRoot === "string" && ref.workspaceRoot.trim() ? ref.workspaceRoot.trim() : undefined,
+        environmentId: typeof refWithEnv.environmentId === "string" && refWithEnv.environmentId.trim()
+          ? refWithEnv.environmentId.trim()
+          : (typeof refWithEnv.environment_id === "string" && refWithEnv.environment_id.trim()
+            ? refWithEnv.environment_id.trim()
+            : undefined),
+      });
     }
   }
   return candidates;

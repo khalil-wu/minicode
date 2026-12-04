@@ -1588,6 +1588,71 @@ describe("SubagentsTab", () => {
       expect(screen.getByRole("button", { name: "Open subagent task: Original retained task" })).toBeTruthy();
       expect(sendClientCommandMock).not.toHaveBeenCalledWith(expect.objectContaining({ type: "subagent.stop" }));
     });
+
+    it("FE8-03: renders interactive follow-up composer for background subagents and dispatches real followup_task WS command while keeping read-only subagents immutable", async () => {
+      sendClientCommandAwaitResultMock.mockImplementation(async (command: unknown) => {
+        sendClientCommandMock(command);
+        const type = (command as { type?: string }).type;
+        if (type === "followup_task") {
+          return {
+            type: "command.result",
+            command: "followup_task",
+            level: "success",
+            message: "Sent",
+            data: { status: "running" },
+          };
+        }
+        return {
+          type: "command.result",
+          command: "subagent.transcript",
+          level: "success",
+          message: "",
+          data: { messages: [] },
+        };
+      });
+
+      useAppStore.setState({
+        conversationId: "conv-bg-interactive",
+        workingDirectory: "/workspace-bg",
+        focusedSubagentId: "bg-worker-1",
+        subagents: [{
+          id: "bg-worker-1",
+          role: "worker",
+          status: "running",
+          objective: "Background refactor",
+          background: true,
+        }],
+      });
+
+      const view = render(<SubagentsTab />);
+      const input = await screen.findByRole("textbox", { name: /向后台代理.*发送追问/ });
+      fireEvent.change(input, { target: { value: "请同时补齐单测断言" } });
+      fireEvent.submit(input.closest("form")!);
+
+      await waitFor(() => expect(sendClientCommandMock).toHaveBeenCalledWith({
+        type: "followup_task",
+        target: "bg-worker-1",
+        message: "请同时补齐单测断言",
+        conversation_id: "conv-bg-interactive",
+        workspace_root: "/workspace-bg",
+      }));
+      await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
+
+      // Read-only background subagent must NOT expose interactive follow-up composer
+      act(() => {
+        useAppStore.setState({
+          subagents: [{
+            id: "bg-worker-1",
+            role: "worker",
+            status: "running",
+            objective: "Background refactor",
+            background: true,
+            readOnly: true,
+          }],
+        });
+      });
+      expect(view.container.querySelector('[data-subagent-interactive-composer="true"]')).toBeNull();
+    });
   });
 
 });

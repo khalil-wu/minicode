@@ -22,33 +22,55 @@ export class RealtimeAudio {
   private nextOutputAt = 0;
   private closed = false;
 
-  async open(sampleRate: number, microphoneId: string, onFrame: (audio: RealtimeAudioChunk, level: number) => void) {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-      ...(microphoneId ? { deviceId: { exact: microphoneId } } : {}),
+  private async openMicrophoneStream(microphoneId: string): Promise<MediaStream> {
+    const baseConstraints: MediaTrackConstraints = {
       channelCount: 1, echoCancellation: true, noiseSuppression: true,
-    } });
+    };
+    if (!microphoneId) {
+      return navigator.mediaDevices.getUserMedia({ audio: baseConstraints });
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { ...baseConstraints, deviceId: { exact: microphoneId } },
+      });
+    } catch (error) {
+      const name = (error && typeof error === "object" && "name" in error && typeof (error as { name?: unknown }).name === "string")
+        ? (error as { name: string }).name
+        : "";
+      if (name !== "OverconstrainedError" && name !== "NotFoundError") throw error;
+      return navigator.mediaDevices.getUserMedia({ audio: baseConstraints });
+    }
+  }
+
+  async open(sampleRate: number, microphoneId: string, onFrame: (audio: RealtimeAudioChunk, level: number) => void) {
+    const stream = await this.openMicrophoneStream(microphoneId);
     if (this.closed) { stream.getTracks().forEach(track => track.stop()); return; }
     this.stream = stream;
-    const context = new AudioContext({ sampleRate, latencyHint: "interactive" });
-    this.context = context;
-    await context.audioWorklet.addModule(captureWorkletUrl);
-    if (this.closed) return;
-    this.output = context.createGain();
-    this.output.connect(context.destination);
-    this.input = context.createMediaStreamSource(stream);
-    this.capture = new AudioWorkletNode(context, "minicode-realtime-capture");
-    this.capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+    try {
+      const context = new AudioContext({ sampleRate, latencyHint: "interactive" });
+      this.context = context;
+      await context.audioWorklet.addModule(captureWorkletUrl);
       if (this.closed) return;
-      let sum = 0;
-      for (const sample of data) sum += sample * sample;
-      onFrame({ data: encodeRealtimePcm(data), sampleRate: context.sampleRate, numChannels: 1,
-        samplesPerChannel: data.length }, Math.sqrt(sum / data.length));
-    };
-    this.input.connect(this.capture);
-    // The worklet emits silence; connecting it keeps capture processing live
-    // without playing the microphone back through the speakers.
-    this.capture.connect(context.destination);
-    await context.resume();
+      this.output = context.createGain();
+      this.output.connect(context.destination);
+      this.input = context.createMediaStreamSource(stream);
+      this.capture = new AudioWorkletNode(context, "minicode-realtime-capture");
+      this.capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+        if (this.closed) return;
+        let sum = 0;
+        for (const sample of data) sum += sample * sample;
+        onFrame({ data: encodeRealtimePcm(data), sampleRate: context.sampleRate, numChannels: 1,
+          samplesPerChannel: data.length }, Math.sqrt(sum / data.length));
+      };
+      this.input.connect(this.capture);
+      // The worklet emits silence; connecting it keeps capture processing live
+      // without playing the microphone back through the speakers.
+      this.capture.connect(context.destination);
+      await context.resume();
+    } catch (error) {
+      await this.close().catch(() => {});
+      throw error;
+    }
   }
 
   play(audio: RealtimeAudioChunk) {

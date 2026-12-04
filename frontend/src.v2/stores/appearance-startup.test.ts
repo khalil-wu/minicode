@@ -135,3 +135,23 @@ it("recovers cleanly on cold startup when appearance, permissions, and preferenc
     window.matchMedia = originalMatchMedia;
   }
 });
+
+it("W7FE5-01: does not throw during startup migration when localStorage is full (QuotaExceededError)", async () => {
+  localStorage.clear();
+  localStorage.setItem("minicode.appearance.colors.light", JSON.stringify({ accent: "#123456", surface: "#ffffff", ink: "#111111" }));
+  const originalSetItem = Storage.prototype.setItem;
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+    if (key.startsWith("minicode.appearance")) {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    }
+    return originalSetItem.call(this, key, value);
+  });
+  try {
+    const { readAppearanceStorage, readAppearanceVariant } = await import("../lib/appearance-storage");
+    expect(() => readAppearanceStorage()).not.toThrow();
+    expect(() => readAppearanceVariant("light")).not.toThrow();
+  } finally {
+    setItemSpy.mockRestore();
+    localStorage.clear();
+  }
+});
