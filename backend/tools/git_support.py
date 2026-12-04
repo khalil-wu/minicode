@@ -85,6 +85,7 @@ async def _run_git(
     worktree_write_paths: tuple[Path, ...] = (),
     timeout: float | None = None,
     index_file: Path | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run repository-selected executables under the captured request authority.
 
@@ -136,6 +137,10 @@ async def _run_git(
             selected = {key: value for key, value in environment.items()
                         if not _is_git_repository_env(key)
                         or (index_file is not None and (key.upper() if os.name == "nt" else key) == "GIT_INDEX_FILE")}
+            if extra_env:
+                for key, value in extra_env.items():
+                    if isinstance(key, str) and isinstance(value, str):
+                        selected[key] = value
             selected["GIT_CEILING_DIRECTORIES"] = str(Path.home())
             if not write_git_metadata:
                 selected["GIT_OPTIONAL_LOCKS"] = "0"

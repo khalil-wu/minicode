@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.workspace.executor_commands import run_workbench_command, target_programs, workbench_policy
 from backend.workspace.executor_git import executor_git_environment, executor_git_write_scope, run_executor_git, registered_worktree_metadata, executor_git_action_scope
 from backend.workspace.executor_paths import ExecutorPath
@@ -23,6 +24,7 @@ from backend.workspace.worktree_snapshot_git import IN_PROGRESS_GIT_STATE, RAW_A
 _REFS = "refs/minicode/wt-snapshots/"
 _MESSAGE = "minicode executor worktree snapshot\n\n"
 _ID = re.compile(r"wtsnap_[a-f0-9]{32}\Z")
+_LOCAL_ID = re.compile(r"wtsnap_[a-f0-9]{12}\Z")
 
 
 def _display(service, path):
@@ -47,15 +49,32 @@ async def _git(service, programs, *args, cwd=None, write=False, index=None, env=
         scope = await executor_git_write_scope(service, cwd=cwd, write_paths=write_paths) if write else executor_git_action_scope(service.scope)
     command_service = copy(service)
     command_service.cwd = cwd or service.cwd
+    hooks_path = "NUL" if command_service.cwd.convention == "windows" else "/dev/null"
+    hardened_prefix = [
+        "-c", "safe.bareRepository=explicit",
+        "-c", f"core.hooksPath={hooks_path}",
+        "-c", "core.fsmonitor=false",
+        "-c", "core.pager=cat",
+        "-c", "protocol.file.allow=never",
+        "-c", "attr.tree=",
+        "-c", "core.attributesFile=",
+        "-c", "submodule.recurse=false",
+    ]
     stdout = []
 
     def collect(text, stream):
         if stream == "stdout":
             stdout.append(text)
 
+    merged_env = {
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        **overrides,
+        **(env or {}),
+    }
     result = await run_workbench_command(command_service,
-        [programs["git"], *([] if write else ["--no-optional-locks"]), *args],
-        env={**overrides, **(env or {})}, shell_policy=policy, permission_scope=scope,
+        [programs["git"], *([] if write else ["--no-optional-locks"]), *hardened_prefix, *args],
+        env=merged_env, shell_policy=policy, permission_scope=scope,
         allow_failure=True, on_runner=runners.append if runners is not None else None, stream_callback=collect)
     if result.exit_code not in allowed:
         raise HTTPException(409, result.stderr.strip() or result.stdout.strip() or f"Git exited with {result.exit_code}")
@@ -109,10 +128,10 @@ async def _registered(service, programs, inventory, target, *, write=False):
     if (not primary_info["isDirectory"] or primary_info["isSymlink"]
             or await _canonical(service, primary_git) != inventory.common or inventory.common.parent != inventory.main):
         raise HTTPException(409, "The primary checkout does not own this worktree repository")
+    gitdir = await _canonical(service, gitdir)
     if target != inventory.main:
-        gitdir = await _canonical(service, gitdir)
         await registered_worktree_metadata(service, target, gitdir, inventory.common)
-        entry = {**entry, "gitdir": gitdir}
+    entry = {**entry, "gitdir": gitdir}
     return target, entry
 
 
@@ -176,6 +195,11 @@ async def _snapshot_records(service, programs, inventory, *, known=None):
             continue
         body, _, _ = await _git(service, programs, "show", "-s", "--format=%B", ref)
         if not body.startswith(_MESSAGE):
+            ref_name = ref.removeprefix(_REFS)
+            if _LOCAL_ID.fullmatch(ref_name):
+                # Local WorktreeSnapshotStore shares refs/minicode/wt-snapshots/ with 12-hex IDs;
+                # skip non-executor local snapshots rather than failing executor listing/pruning.
+                continue
             raise HTTPException(409, f"Snapshot metadata is unavailable on this executor: {ref}")
         record = json.loads(body[len(_MESSAGE):])
         if not _ID.fullmatch(record["id"]) or ref != _REFS + record["id"]:
@@ -324,7 +348,7 @@ async def _create(service, programs, path, branch=None, new_branch=False, commit
     if not service.scope.resolve_access(target.uri).can_write:
         raise PermissionError(f"Executor write permission denied: {target.uri}")
     nearest = target.parent
-    while await service.metadata(nearest) is None:
+    while await service.metadata(nearest) is None and nearest != nearest.parent:
         nearest = nearest.parent
     actual = await _canonical(service, nearest)
     target = actual.joinpath(target.relative_to(nearest).as_posix())
@@ -335,12 +359,18 @@ async def _create(service, programs, path, branch=None, new_branch=False, commit
             raise HTTPException(409, "Worktree path already exists")
         args = ["worktree", "add"]
         if new_branch and branch:
-            args.extend(("-b", branch))
+            if str(branch).startswith("-"):
+                raise HTTPException(400, f"Invalid branch name: {branch}")
+            args.extend(("-b", str(branch)))
         args.extend(("--", target.native))
         if branch and not new_branch:
-            args.append(branch)
+            if str(branch).startswith("-"):
+                raise HTTPException(400, f"Invalid branch name: {branch}")
+            args.append(str(branch))
         elif commit:
-            args.append(commit)
+            if str(commit).startswith("-"):
+                raise HTTPException(400, f"Invalid commit reference: {commit}")
+            args.append(str(commit))
         await _git(service, programs, *args, write=True, write_paths=(target.parent,))
     return {"path": target.uri, "branch": branch or "", "workspace_root": inventory.main.uri}
 
@@ -398,19 +428,27 @@ async def _restore(service, programs, snapshot_id, dest):
     target = service.resolve(dest) if dest else original
     if target == original.parent or not target.is_relative_to(original.parent):
         raise HTTPException(409, "Restore destination must stay within the original worktree parent")
-    if not dest and await service.metadata(target) is not None and await service.list_directory(target):
+    async def _is_occupied(candidate: ExecutorPath) -> bool:
+        meta = await service.metadata(candidate)
+        if meta is None:
+            return False
+        if not meta.get("isDirectory"):
+            return True
+        return bool(await service.list_directory(candidate))
+
+    if not dest and await _is_occupied(target):
         target = original.parent.joinpath(original.name + "-restored")
-        if await service.metadata(target) is not None and await service.list_directory(target):
+        if await _is_occupied(target):
             target = original.parent.joinpath(original.name + "-restored-" + snapshot_id[-6:])
     nearest = target
-    while await service.metadata(nearest) is None:
+    while await service.metadata(nearest) is None and nearest != nearest.parent:
         nearest = nearest.parent
     actual = await _canonical(service, nearest, write=True)
     target = actual.joinpath(target.relative_to(nearest).as_posix())
     if target == parent or not target.is_relative_to(parent):
         raise HTTPException(409, "Restore destination resolves outside the original worktree parent")
     async with service.mutate([inventory.common, target]):
-        if await service.metadata(target) is not None and await service.list_directory(target):
+        if await _is_occupied(target):
             raise HTTPException(409, "Restore destination is not empty")
         _, code, error = await _git(service, programs, "worktree", "add", "--detach", "--no-checkout", "--", target.native,
             record["snapshot_sha"], write=True, write_paths=(parent,), allowed=(0, 1, 128))
@@ -530,14 +568,30 @@ async def executor_worktree_tool(tool, args, context):
     """Model snapshots share the workbench's executor refs and byte recovery."""
     from backend.workspace.executor_editor import ExecutorEditorService
 
+    app_config = (
+        context.model_execution.config
+        if context is not None and getattr(context, "model_execution", None) is not None
+        else None
+    )
+    repository = (
+        context.run_context.conversation_repository
+        if context is not None and getattr(context, "run_context", None) is not None
+        else None
+    )
+    conversation_id = getattr(context, "conversation_id", "") if context is not None else ""
     try:
-        async with ExecutorEditorService(context, application_config=context.model_execution.config) as service:
+        async with ExecutorEditorService(context, application_config=app_config) as service:
             if tool.name == "create_worktree":
                 result = await executor_worktree_action(service, "create", path=args["path"], branch=args.get("branch"),
                     new_branch=bool(args.get("new_branch")), commit=args.get("commit"))
-                repository = context.run_context.conversation_repository
-                if repository is not None and context.conversation_id:
-                    repository.register_worktree(context.conversation_id, path=result["path"], backend="executor", workspace_root=result["workspace_root"])
+                if repository is not None and conversation_id:
+                    await to_thread_cancel_safe(
+                        repository.register_worktree,
+                        conversation_id,
+                        path=result["path"],
+                        backend="executor",
+                        workspace_root=result["workspace_root"],
+                    )
                 basis = f"分支 {result['branch']}" if result["branch"] else f"提交 {args.get('commit') or 'HEAD'}"
                 return tool._success_result(f"已创建 worktree: {result['path']}\n基于: {basis}")
             if tool.name == "list_worktrees":
@@ -553,16 +607,24 @@ async def executor_worktree_tool(tool, args, context):
                 result = await executor_worktree_action(service, "remove", path=args["path"], force=bool(args.get("force")), model_relative=True)
                 if not result["removed"]:
                     return tool._error_result(f"删除 worktree 失败: {result['error']}")
-                repository = context.run_context.conversation_repository
-                if repository is not None and context.conversation_id:
-                    repository.unregister_worktree(context.conversation_id, path=result["path"])
+                if repository is not None and conversation_id:
+                    await to_thread_cancel_safe(
+                        repository.unregister_worktree,
+                        conversation_id,
+                        path=result["path"],
+                    )
                 saved = f"\n  快照 ID: {result['snapshot_id']}" if result.get("snapshot_id") else ""
                 return tool._success_result(f"已删除 worktree: {result['path']}{saved}")
             if tool.name == "worktree_snapshot":
                 record = await executor_worktree_action(service, "snapshot", path=args.get("path"), label=str(args.get("label", "")))
-                repository = context.run_context.conversation_repository
-                if repository is not None and context.conversation_id:
-                    repository.thread_resources.add(context.conversation_id, "worktree_snapshot", record["id"], record)
+                if repository is not None and conversation_id:
+                    await to_thread_cancel_safe(
+                        repository.thread_resources.add,
+                        conversation_id,
+                        "worktree_snapshot",
+                        record["id"],
+                        record,
+                    )
                 return tool._success_result(
                     f"已保存 worktree 快照\n  快照 ID: {record['id']}\n  提交: {record['snapshot_sha'][:8]}\n"
                     f"  引用: {record['snapshot_ref']}\n  原路径: {record['original_path']}\n"
@@ -571,10 +633,14 @@ async def executor_worktree_tool(tool, args, context):
                 result = await executor_worktree_action(service, "restore", snapshot_id=args["snapshot_id"], dest=args.get("dest"))
                 if not result["restored"]:
                     return tool._error_result(f"恢复失败: {result['error']}")
-                repository = context.run_context.conversation_repository
-                if repository is not None and context.conversation_id:
-                    repository.register_worktree(context.conversation_id, path=result["path"], backend="executor",
-                        workspace_root=str(context.workspace_root))
+                if repository is not None and conversation_id:
+                    await to_thread_cancel_safe(
+                        repository.register_worktree,
+                        conversation_id,
+                        path=result["path"],
+                        backend="executor",
+                        workspace_root=str(getattr(context, "workspace_root", "") or ""),
+                    )
                 return tool._success_result(f"已从快照 {result['snapshot_id']} 恢复 worktree\n  路径: {result['path']}\n"
                     "该 worktree 处于 detached HEAD,改动以快照提交的形式存在。")
             result = await executor_worktree_action(service, "snapshots", conversation_id=args.get("conversation_id"))
