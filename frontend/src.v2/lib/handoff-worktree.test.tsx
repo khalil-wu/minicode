@@ -4,6 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { registerWebSocketSender, rejectAllPendingCommandResults, resolveClientCommandResult } from "../protocol/ws-outbox";
 import { handoffConversationWorktree } from "./handoff-worktree";
+import {
+  clearBackgroundHandoffTask,
+  collectClientHandoffGuards,
+  getBackgroundHandoffTasks,
+  validateHandoffBranchName,
+} from "./thread-handoff-state";
 import { pushToast } from "../overlays/ToastContainer";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
@@ -149,4 +155,60 @@ it("keeps action ownership per conversation instead of serializing independent t
     answer(commands[1], { allowed: false, checks: [] }, "b running", "warning");
     await Promise.all([a.operation, b.operation]);
   });
+});
+
+it("W11UI-20: validates branch names across Git ref rules, conflicts, and default branch warnings", () => {
+  expect(validateHandoffBranchName("", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("feat/bad/", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("feat..bad", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("feat.lock", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("bad space", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("release", { checkedOutBranches: ["release"], isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("existing", { existingBranches: ["existing"], isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("main", { defaultBranches: ["main", "master"], isEn: false })).toMatchObject({ valid: true, level: "warning" });
+  expect(validateHandoffBranchName("codex/handoff-feature", { existingBranches: ["main"], isEn: false })).toMatchObject({ valid: true, level: "ok" });
+});
+
+it("W11UI-20: collects client-side preflight guards for streaming, uploading attachments, and queued messages", () => {
+  const guards = collectClientHandoffGuards("conv-1", {
+    conversationId: "conv-1",
+    isStreaming: true,
+    messages: [{ role: "user", queueState: "queued" }],
+    attachments: [{ status: "uploading" }],
+  });
+  expect(guards.map((g) => g.code)).toEqual([
+    "client.queued_messages",
+    "client.uploading_attachments",
+    "client.streaming",
+  ]);
+  expect(guards.find((g) => g.code === "client.streaming")?.severity).toBe("blocking");
+  expect(guards.find((g) => g.code === "client.uploading_attachments")?.severity).toBe("blocking");
+  expect(guards.find((g) => g.code === "client.queued_messages")?.severity).toBe("warning");
+});
+
+it("W11UI-20: renders multi-step execution timeline and supports continuing handoff in background", async () => {
+  const { operation } = await start("owner-bg", "worktree");
+  await openConfirmation();
+  expect(screen.getByTestId("thread-handoff-modal")).toBeTruthy();
+
+  // Mode switcher renders reuse and remote options with honest contract guard when selected
+  fireEvent.click(screen.getByRole("radio", { name: /远程 SSH 主机/ }));
+  expect(screen.getByText("已配置的远程 SSH / WSL 主机")).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: /新建 Worktree/ }));
+
+  fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
+  await waitFor(() => expect(commands).toHaveLength(2));
+  expect(screen.getByTestId("handoff-step-timeline")).toBeTruthy();
+
+  // Continue in background closes modal while execute completes asynchronously
+  fireEvent.click(screen.getByRole("button", { name: "在后台继续" }));
+  await waitFor(() => expect(screen.queryByTestId("thread-handoff-modal")).toBeNull());
+  expect(getBackgroundHandoffTasks()["owner-bg"]?.status).toBe("running");
+
+  await act(async () => {
+    answer(commands[1], { completed: true }, "后台移交已完成");
+    await operation;
+  });
+  expect(pushToast).toHaveBeenCalledWith("后台移交已完成", "success", 5000);
+  clearBackgroundHandoffTask("owner-bg");
 });

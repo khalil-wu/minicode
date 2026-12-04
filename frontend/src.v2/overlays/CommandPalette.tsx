@@ -7,6 +7,7 @@ import { toBackendPermissionMode } from "../protocol/permissions";
 import { buildRuntimeSlashPaletteItems, executeRuntimeSlashCommand } from "../lib/runtime-commands";
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
+import { openCodeReview } from "../lib/code-review-navigation";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
@@ -767,6 +768,14 @@ const CommandPaletteActions = ({
       hint: "gh pr / github",
       group: "工作区",
       run: () => onOpenPullRequests?.(),
+    },
+    {
+      id: "workspace.code-review",
+      label: locale === "en-US" ? "Open Code Review workspace" : "打开代码审查工作区",
+      hint: "/code-review / github / gitlab pr",
+      keywords: "code review pull request pr mr merge checks gitlab github",
+      group: "工作区",
+      run: () => queueMicrotask(() => openCodeReview()),
     },
     {
       id: "workspace.dap-debugger",

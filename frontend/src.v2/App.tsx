@@ -15,6 +15,9 @@ import { TipProvider } from "./components/Tooltip";
 import { AppshotsBridge } from "./desktop/AppshotsBridge";
 import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotlight-store";
 import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
+import { openPluginEditor, parsePluginEditorRoute, usePluginEditorRoute } from "./lib/plugin-editor-navigation";
+import { openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
+import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const SpotlightPage = lazy(() => import("./overlays/SpotlightPage").then((m) => ({ default: m.SpotlightPage })));
@@ -29,6 +32,8 @@ const LiveArtifacts = lazy(() => import("./overlays/LiveArtifacts").then((m) => 
 const AgentEditor = lazy(() => import("./overlays/AgentEditor").then((m) => ({ default: m.AgentEditor })));
 const ProjectDialogHost = lazy(() => import("./overlays/ProjectDialog").then(m => ({ default: m.ProjectDialogHost })));
 const DeferredDesktopEffects = lazy(() => import("./desktop/DeferredDesktopEffects").then(m => ({ default: m.DeferredDesktopEffects })));
+const PluginEditorPage = lazy(() => import("./overlays/PluginEditorPage").then((m) => ({ default: m.PluginEditorPage })));
+const CodeReviewPage = lazy(() => import("./overlays/CodeReviewPage").then((m) => ({ default: m.CodeReviewPage })));
 
 const DeferredDesktopEffectsHost = () => {
   const [ready, setReady] = useState(false);
@@ -58,7 +63,8 @@ const RouteLoading = ({ settings = false, label }: { settings?: boolean; label?:
 };
 
 const AppContent = () => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   useWebSocketConnection();
   useKeyboardShortcuts();
   useDesktopEvents();
@@ -83,6 +89,8 @@ const AppContent = () => {
   const agentEditorOpen = useAppStore((s) => s.agentEditorOpen);
   const projectEditTarget = useAppStore(s => s.projectEditTarget);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
+  const pluginEditorRoute = usePluginEditorRoute();
+  const codeReviewRoute = useCodeReviewRoute();
   const settingsStageRef = useRef<HTMLDivElement>(null);
   const settingsReturnFocus = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => useAppStore.subscribe(
@@ -108,13 +116,36 @@ const AppContent = () => {
   useEffect(() => { if (modelsOpen) setModelsVisited(true); }, [modelsOpen]);
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
   useEffect(() => {
+    registerHandoffStoreSnapshotGetter(() => useAppStore.getState());
+    return () => registerHandoffStoreSnapshotGetter(null);
+  }, []);
+  useEffect(() => {
     if (typeof window === "undefined") return;
-    const path = window.location.pathname.replace(/\/+$/, "").toLowerCase();
-    const hash = window.location.hash.replace(/^#/, "").replace(/\/+$/, "").toLowerCase();
-    if (path === "/settings/gateways" || hash === "/settings/gateways") {
-      publishSettingsDeepLink({ section: "general", subpath: "gateways" });
-      openSettings("general");
-    }
+    const syncLocationRoute = () => {
+      const path = window.location.pathname.replace(/\/+$/, "").toLowerCase();
+      const hash = window.location.hash.replace(/^#/, "").replace(/\/+$/, "").toLowerCase();
+      if (path === "/settings/gateways" || hash === "/settings/gateways") {
+        publishSettingsDeepLink({ section: "general", subpath: "gateways" });
+        openSettings("general");
+        return;
+      }
+      const pluginTarget = parsePluginEditorRoute(window.location.pathname, window.location.hash);
+      if (pluginTarget) {
+        openPluginEditor(pluginTarget);
+        return;
+      }
+      const reviewTarget = parseCodeReviewRoute(window.location.pathname, window.location.hash);
+      if (reviewTarget) {
+        openCodeReview({ prRef: reviewTarget.prRef, initialNumber: reviewTarget.initialNumber });
+      }
+    };
+    syncLocationRoute();
+    window.addEventListener("popstate", syncLocationRoute);
+    window.addEventListener("hashchange", syncLocationRoute);
+    return () => {
+      window.removeEventListener("popstate", syncLocationRoute);
+      window.removeEventListener("hashchange", syncLocationRoute);
+    };
   }, []);
   const overlayRoute = [
     commandPaletteOpen, spotlightOpen, quickOpenVisible, settingsOpen, modelsOpen, shortcutsHelpOpen,
@@ -182,6 +213,20 @@ const AppContent = () => {
           </Suspense>
         </ChunkErrorBoundary>
       </div>
+      {pluginEditorRoute && (
+        <ChunkErrorBoundary resetKey={`plugin-editor:${pluginEditorRoute.pluginId}`}>
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading plugin editor" : "正在加载插件编辑器"} />}>
+            <PluginEditorPage target={pluginEditorRoute} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {codeReviewRoute.open && (
+        <ChunkErrorBoundary resetKey={`code-review:${codeReviewRoute.prRef?.url || codeReviewRoute.initialNumber || "list"}`}>
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading code review workspace" : "正在加载代码审查工作区"} />}>
+            <CodeReviewPage route={codeReviewRoute} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
       <ToastContainer placement={commandPaletteOpen || quickOpenVisible ? "bottom" : "top"} />
     </>
   );

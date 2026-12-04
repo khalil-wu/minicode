@@ -1,10 +1,10 @@
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import type { ClientCommand } from "../protocol/events";
-import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
-import { getAppLocale, translateApp as tr } from "../i18n";
-import { createElement } from "react";
-import { HandoffLocalBranchSelection } from "./handoff-worktree-confirmation";
+import { desktop, isDesktop } from "../desktop/runtime";
+import { getAppLocale } from "../i18n";
+import type { HandoffPreflightPayload } from "../overlays/ThreadHandoffModal";
+import { clearBackgroundHandoffTask, setBackgroundHandoffTask } from "./thread-handoff-state";
 
 export interface HandoffWorktreeResult {
   ok: boolean;
@@ -18,46 +18,102 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
     if (!commandResultSucceeded(result)) throw new Error(result.message);
     return result;
   };
-  let result = await request({ type: "conversation.worktree.handoff.preflight", conversation_id: id, target });
-  let checks = (result.data?.checks ?? []) as Array<{ code: string; severity: string; message: string }>;
-  if (!result.data?.allowed && checks.some(check => check.code === "source.dirty" && check.severity === "blocking")) {
-    if (!await showConfirm({ title: tr("检测到未提交改动"), message: tr("将已跟踪和未跟踪文件暂存，并在目标工作区恢复。发生冲突时暂存内容保留，可手动恢复。"), confirmLabel: tr("暂存后继续"), danger: true })) {
-      return { ok: false, cancelled: true };
-    }
-    result = await request({ type: "conversation.worktree.handoff.preflight", conversation_id: id, target, dirty_action: "stash" });
-    checks = (result.data?.checks ?? []) as Array<{ code: string; severity: string; message: string }>;
-  }
-  if (!result.data?.allowed) {
-    const blockingMessage = checks.filter(check => check.severity === "blocking").map(check => check.message).join("\n") || result.message;
+
+  const initial = await request({ type: "conversation.worktree.handoff.preflight", conversation_id: id, target });
+  const initialData = (initial.data ?? {}) as HandoffPreflightPayload;
+  const initialChecks = initialData.checks ?? [];
+  const hasDirtyBlock = !initialData.allowed
+    && initialChecks.some((check) => check.code === "source.dirty" && check.severity === "blocking");
+
+  if (!initialData.allowed && !hasDirtyBlock) {
+    const blockingMessage = initialChecks
+      .filter((check) => check.severity === "blocking")
+      .map((check) => check.message)
+      .join("\n") || initial.message;
     pushToast(blockingMessage, "warning", 6000);
     return { ok: false, error: blockingMessage };
   }
-  let localBranch = result.data?.local_checkout_branch as string | undefined;
-  const confirmationMessage = [target === "local" ? tr("移除干净的隔离工作区，并把本地检出切换到此任务分支。")
-    : result.data?.reuse_branch ? tr("在 Worktree 中继续分支 {branch}。", { branch: (result.data.destination as { branch: string }).branch })
-    : tr("为此任务创建干净、隔离的 Worktree。"), ...checks.filter(check => check.severity === "warning").map(check => check.message)].join("\n\n");
-  if (!await showConfirm({
-    title: target === "local" ? tr("将“{name}”移到本地检出？", { name: taskName }) : tr("将“{name}”移到隔离工作区？", { name: taskName }),
-    message: result.data?.reuse_branch ? createElement(HandoffLocalBranchSelection, {
-      message: confirmationMessage, branches: result.data.local_branches as string[], initialBranch: localBranch!,
-      onSelect: branch => { localBranch = branch; },
-    }) : confirmationMessage,
-    confirmLabel: tr("移动任务"),
-  })) return { ok: false, cancelled: true };
-  if (result.data?.reuse_branch && localBranch !== result.data.local_checkout_branch) {
-    result = await request({ type: "conversation.worktree.handoff.preflight", conversation_id: id, target,
-      local_branch: localBranch, dirty_action: result.data.dirty_action === "stash" ? "stash" : "block" });
-    if (!result.data?.allowed) {
-      const currentChecks = result.data?.checks as Array<{ severity: string; message: string }>;
-      const blockingMessage = currentChecks.filter(check => check.severity === "blocking").map(check => check.message).join("\n") || result.message;
-      pushToast(blockingMessage, "warning", 6000);
-      return { ok: false, error: blockingMessage };
+
+  const executeRef: { current: Promise<{ ok: boolean; message: string; recoveryRequired?: boolean }> | null } = { current: null };
+  const { openThreadHandoffModal } = await import("../overlays/ThreadHandoffModal");
+
+  const outcome = await openThreadHandoffModal({
+    conversationId: id,
+    taskName,
+    initialTarget: target,
+    initialPreflight: initialData,
+    initialPreflightMessage: initial.message,
+    onPreflight: async ({ target: nextTarget, dirtyAction, localBranch }) => {
+      const response = await request({
+        type: "conversation.worktree.handoff.preflight",
+        conversation_id: id,
+        target: nextTarget,
+        ...(dirtyAction ? { dirty_action: dirtyAction } : {}),
+        ...(localBranch ? { local_branch: localBranch } : {}),
+      });
+      return {
+        data: (response.data ?? {}) as HandoffPreflightPayload,
+        message: response.message,
+      };
+    },
+    onExecute: async ({ target: nextTarget, fingerprint, dirtyAction, localBranch, reuseBranch }) => {
+      executeRef.current = (async () => {
+        const completed = await request({
+          type: "conversation.worktree.handoff.execute",
+          conversation_id: id,
+          target: nextTarget,
+          fingerprint,
+          dirty_action: dirtyAction,
+          ...(reuseBranch && localBranch ? { local_branch: localBranch } : {}),
+        });
+        const ok = Boolean(completed.data?.completed && completed.level !== "warning");
+        const message = completed.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成");
+        return {
+          ok,
+          message,
+          recoveryRequired: Boolean(completed.data?.recovery_required),
+        };
+      })();
+      return executeRef.current;
+    },
+  });
+
+  if (outcome.backgrounded && executeRef.current) {
+    const finalResult = await executeRef.current;
+    pushToast(finalResult.message, finalResult.ok ? "success" : "warning", 5000);
+    if (isDesktop() && typeof desktop()?.notify === "function") {
+      void desktop()!.notify({
+        kind: "completion",
+        title: getAppLocale() === "en-US" ? "Workspace handoff finished" : "工作区移交完成",
+        body: finalResult.message,
+        target: { kind: "conversation", conversationId: id },
+      }).catch(() => {});
     }
+    setBackgroundHandoffTask({
+      conversationId: id,
+      taskName,
+      target,
+      status: finalResult.ok ? "completed" : "failed",
+      steps: [],
+      message: finalResult.message,
+      updatedAt: Date.now(),
+    });
+    window.setTimeout(() => clearBackgroundHandoffTask(id), 8000);
+    return finalResult.ok ? { ok: true } : { ok: false, error: finalResult.message };
   }
-  const completed = await request({ type: "conversation.worktree.handoff.execute", conversation_id: id, target,
-    fingerprint: result.data!.fingerprint as string, dirty_action: result.data!.dirty_action === "stash" ? "stash" : "block",
-    ...(result.data?.reuse_branch ? { local_branch: result.data.local_checkout_branch as string } : {}) });
-  const ok = Boolean(completed.data?.completed && completed.level !== "warning");
-  pushToast(completed.message, ok ? "success" : "warning", 5000);
-  return ok ? { ok: true } : { ok: false, error: completed.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成") };
+
+  if (outcome.cancelled) {
+    return { ok: false, cancelled: true };
+  }
+  if (outcome.ok) {
+    pushToast(outcome.message || "", "success", 5000);
+    return { ok: true };
+  }
+  if (outcome.message) {
+    pushToast(outcome.message, "error", 6000);
+  }
+  return {
+    ok: false,
+    error: outcome.error || outcome.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成"),
+  };
 }

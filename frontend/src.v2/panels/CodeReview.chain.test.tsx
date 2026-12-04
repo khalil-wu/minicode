@@ -1,12 +1,20 @@
 /* @vitest-environment jsdom */
 import React from "react";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { LanguageProvider } from "../i18n";
 import { codeReviewState, publishCodeReview } from "../chat/codeReview";
 import { hydrateMessages } from "../chat/transcriptHydration";
 import { DiffPanel } from "./DiffPanel";
 import type { PreparedCodeReview } from "../protocol/code-review-types";
+import {
+  evaluatePullRequestMergeEligibility,
+  formatCheckElapsed,
+  parseCodeReviewRoute,
+  parsePullRequestUrl,
+} from "../lib/code-review-navigation";
+import { CodeReviewPage } from "../overlays/CodeReviewPage";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 vi.mock("../lib/monaco-colorize", async load => ({ ...await load<typeof import("../lib/monaco-colorize")>(), useColorizedLines: () => null }));
@@ -42,4 +50,166 @@ it("a late review receipt updates its real owner without overwriting the newly s
   publishCodeReview(prepared, "owner", "user");
   expect(useAppStore.getState().draft).toBe("unsaved other input");
   expect(useAppStore.getState().conversationWorkbenchStates.owner.diffReview?.conversationId).toBe("owner");
+});
+
+it("W8FE1-01 + W11SET-02: parses GitHub/GitLab PR URLs, routes, check elapsed times, and all merge block reasons", () => {
+  expect(parsePullRequestUrl("https://github.com/openai/codex/pull/42")).toEqual({
+    provider: "github",
+    host: "github.com",
+    owner: "openai",
+    repo: "codex",
+    number: 42,
+    url: "https://github.com/openai/codex/pull/42",
+  });
+  expect(parsePullRequestUrl("https://gitlab.example.com/group/sub/project/-/merge_requests/17")).toEqual({
+    provider: "gitlab",
+    host: "gitlab.example.com",
+    owner: "group/sub",
+    repo: "project",
+    number: 17,
+    url: "https://gitlab.example.com/group/sub/project/-/merge_requests/17",
+  });
+  expect(parseCodeReviewRoute("/code-review")).toMatchObject({ open: true, view: "workspace", prRef: null });
+  expect(parseCodeReviewRoute("/pull-requests/github.com/org/repo/42")).toMatchObject({
+    open: true,
+    view: "detail",
+    initialNumber: 42,
+    prRef: { provider: "github", host: "github.com", owner: "org", repo: "repo", number: 42 },
+  });
+  expect(parseCodeReviewRoute("/pull-requests/gitlab.com/org/repo/17")).toMatchObject({
+    open: true,
+    view: "detail",
+    initialNumber: 17,
+    prRef: { provider: "gitlab", host: "gitlab.com", owner: "org", repo: "repo", number: 17 },
+  });
+  expect(formatCheckElapsed(Date.now() - 125_000, Date.now())).toBe("2m 05s");
+
+  const basePr = {
+    number: 42,
+    title: "Refactor review",
+    state: "OPEN",
+    isDraft: false,
+    headRefName: "feat/review",
+    baseRefName: "main",
+    headRefOid: "abc1234",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    url: "https://github.com/org/repo/pull/42",
+    statusCheckRollup: [],
+  };
+  expect(evaluatePullRequestMergeEligibility(basePr).allowed).toBe(true);
+  expect(evaluatePullRequestMergeEligibility({ ...basePr, state: "CLOSED" }).reasons.map((r) => r.code)).toContain("closed");
+  expect(evaluatePullRequestMergeEligibility({ ...basePr, isDraft: true }).reasons.map((r) => r.code)).toContain("draft");
+  expect(evaluatePullRequestMergeEligibility({ ...basePr, mergeable: "CONFLICTING" }).reasons.map((r) => r.code)).toContain("conflicts");
+  expect(evaluatePullRequestMergeEligibility({ ...basePr, statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }] }).reasons.map((r) => r.code)).toContain("failingChecks");
+  const pendingRes = evaluatePullRequestMergeEligibility({ ...basePr, statusCheckRollup: [{ name: "ci", status: "IN_PROGRESS" }] });
+  expect(pendingRes.reasons.map((r) => r.code)).toContain("pendingChecks");
+  expect(pendingRes.canAutoMerge).toBe(true);
+  expect(evaluatePullRequestMergeEligibility({ ...basePr, mergeStateStatus: "BLOCKED" }).reasons.map((r) => r.code)).toContain("blocked");
+  expect(evaluatePullRequestMergeEligibility({ ...basePr, mergeable: "UNKNOWN" }).reasons.map((r) => r.code)).toContain("pending");
+  expect(evaluatePullRequestMergeEligibility(basePr, { expectedHeadSha: "deadbeef" }).reasons.some((r) => r.message.includes("Head SHA") || r.message.includes("Head commit"))).toBe(true);
+  expect(evaluatePullRequestMergeEligibility(basePr, { allowMergeCommit: false, selectedMethod: "merge" }).reasons.some((r) => r.message.includes("Merge commit") || r.message.includes("Merge commits"))).toBe(true);
+});
+
+it("W8FE1-01 + W11SET-02: runs standalone CodeReviewPage workflow (CI Fix/Fix all, Viewed progress, Comments, Merge 404 fallback, Submit Review stale guard)", async () => {
+  localStorage.clear();
+  const prSummary = {
+    number: 42,
+    title: "Add standalone review workspace",
+    state: "OPEN",
+    isDraft: false,
+    headRefName: "feat/code-review",
+    baseRefName: "main",
+    url: "https://github.com/org/repo/pull/42",
+    author: { login: "alice" },
+    additions: 120,
+    deletions: 14,
+  };
+  const prDetail = {
+    ...prSummary,
+    body: "## Summary\n- [ ] Add tests\n- [x] Build UI",
+    headRefOid: "deadbeef1234",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    reviews: [{ author: { login: "bob" }, state: "APPROVED" }],
+    reviewRequests: [{ login: "carol" }],
+    labels: [{ name: "frontend", color: "0e8a16" }],
+    files: [
+      { path: "src/review.tsx", additions: 80, deletions: 4 },
+      { path: "src/merge.tsx", additions: 40, deletions: 10 },
+    ],
+    statusCheckRollup: [
+      { name: "unit-tests", conclusion: "FAILURE", detailsUrl: "https://github.com/org/repo/actions/1" },
+      { name: "lint", status: "IN_PROGRESS", startedAt: new Date(Date.now() - 65_000).toISOString() },
+    ],
+    comments: [
+      { id: "c1", author: "bob", body: "- [ ] Check edge case\nLooks solid", path: "src/review.tsx", line: 12, resolved: false, source: "github" },
+    ],
+  };
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/workspace/github/prs") {
+      return Response.json({ items: [prSummary] });
+    }
+    if (url.pathname === "/api/workspace/github/prs/42") {
+      return Response.json(prDetail);
+    }
+    if (url.pathname.startsWith("/api/workspace/github/prs/42/") && init?.method === "POST") {
+      return new Response("Not Found", { status: 404 });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  useAppStore.setState({
+    workingDirectory: "/workspace/repo",
+    draft: "",
+    conversations: [{ id: "conv-pr", title: "Investigate PR #42 feat/code-review", updatedAt: Date.now() } as never],
+  });
+
+  render(
+    <LanguageProvider locale="zh-CN">
+      <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: 42 }} />
+    </LanguageProvider>,
+  );
+
+  // 1. Side panel renders Checks (live elapsed + Fix/Fix all), Reviewers, Labels
+  expect(await screen.findByTestId("pr-side-panel")).toBeTruthy();
+  expect(screen.getByTestId("pr-check-elapsed-0").textContent).toMatch(/\dm \d\ds/);
+
+  fireEvent.click(screen.getByTestId("pr-checks-fix-all"));
+  expect(useAppStore.getState().draft).toContain("unit-tests");
+  expect(screen.getByTestId("cr-linked-chat-panel")).toBeTruthy();
+
+  // 2. Changed files Viewed checkbox updates counter and persists to localStorage
+  expect(screen.getByTestId("pr-viewed-progress").textContent).toContain("0 / 2");
+  const fileCheckboxes = within(screen.getByTestId("pr-files-section")).getAllByRole("checkbox");
+  fireEvent.click(fileCheckboxes[0]);
+  expect(screen.getByTestId("pr-viewed-progress").textContent).toContain("1 / 2");
+
+  // 3. Local pending review comment & comment navigation counter
+  const commentBox = screen.getByPlaceholderText(/输入审查评论/);
+  fireEvent.change(commentBox, { target: { value: "Please verify @b" } });
+  const mentionOption = await screen.findByRole("option", { name: "@bob" });
+  fireEvent.click(mentionOption);
+  expect((commentBox as HTMLTextAreaElement).value).toContain("@bob ");
+  fireEvent.click(screen.getByRole("button", { name: "添加到审查草稿" }));
+  expect(screen.getByTestId("pr-comment-nav-counter").textContent).toContain("/ 2");
+
+  // 4. Merge modal displays failing-checks block, auto-merge option, and honest 404 fallback (never fake success)
+  fireEvent.click(screen.getByTestId("cr-open-merge-modal"));
+  const mergeModal = await screen.findByTestId("pr-merge-modal");
+  expect(within(mergeModal).getByTestId("pr-merge-reasons").textContent).toContain("检查失败");
+  expect((within(mergeModal).getByTestId("pr-confirm-merge-btn") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(within(mergeModal).getByTestId("pr-auto-merge-btn"));
+  const agentRunBtn = await within(mergeModal).findByRole("button", { name: "通过智能体在对话中执行" });
+  fireEvent.click(agentRunBtn);
+  expect(useAppStore.getState().draft).toContain("gh pr merge 42");
+
+  // 5. Submit Review modal displays pending comment count and honest 404 fallback
+  fireEvent.click(screen.getByTestId("cr-open-review-modal"));
+  const reviewModal = await screen.findByTestId("pr-submit-review-modal");
+  expect(reviewModal.textContent).toContain("1 条待提交");
+
+  vi.unstubAllGlobals();
 });

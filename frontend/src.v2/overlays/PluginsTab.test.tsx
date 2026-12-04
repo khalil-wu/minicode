@@ -8,6 +8,16 @@ import { pushToast } from "./ToastContainer";
 import { hasActiveFocusTrap, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { PluginMarketplaceDialog } from "./PluginMarketplaceDialog";
 import { PluginsTab, PluginSettingsToolbar } from "./PluginsTab";
+import { PluginEditorPage } from "./PluginEditorPage";
+import {
+  closePluginEditor,
+  getPluginEditorRoute,
+  parsePluginEditorRoute,
+  PLUGIN_MAX_ARCHIVE_FILES,
+  PLUGIN_MAX_FILE_BYTES,
+  validatePluginContentSize,
+  validatePluginRelativePath,
+} from "../lib/plugin-editor-navigation";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import type { DraftModelSelection } from "../protocol/api";
@@ -49,6 +59,7 @@ vi.mock("../desktop/runtime", () => ({
   desktop: () => undefined,
   isDesktop: () => false,
   pickDirectory: vi.fn(),
+  revealPath: vi.fn(),
 }));
 vi.mock("../chat/messages/MarkdownRenderer", () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }));
 
@@ -996,5 +1007,144 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByText("No plugins found")).toBeNull();
     expect(screen.getByText("Alpha Helper")).toBeTruthy();
     expect(screen.getByText("Beta Helper")).toBeTruthy();
+  });
+
+  it("W8FE1-02: validates plugin file paths, size limits, and parses /plugins/:id/edit and /skills/manage/plugins/:id routes", () => {
+    expect(validatePluginRelativePath("../escape.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("/abs/path.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("C:/bad.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("CON", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("skills/dup.md", ["skills/dup.md"], false).ok).toBe(false);
+    expect(validatePluginRelativePath("skills/new-skill/SKILL.md", ["plugin.json"], false)).toMatchObject({
+      ok: true,
+      normalized: "skills/new-skill/SKILL.md",
+    });
+
+    expect(validatePluginContentSize("x".repeat(PLUGIN_MAX_FILE_BYTES + 1), { currentFileCount: 1, currentTotalBytes: 0 }).ok).toBe(false);
+    expect(validatePluginContentSize("hello", { currentFileCount: PLUGIN_MAX_ARCHIVE_FILES, currentTotalBytes: 0, isNewFile: true }).ok).toBe(false);
+    expect(validatePluginContentSize("hello", { currentFileCount: 10, currentTotalBytes: 4096 }).ok).toBe(true);
+
+    expect(parsePluginEditorRoute("/plugins/demo%40local/edit")).toEqual({ pluginId: "demo@local", mode: "edit" });
+    expect(parsePluginEditorRoute("/skills/manage/plugins/demo%40local")).toEqual({ pluginId: "demo@local", mode: "manage" });
+    expect(parsePluginEditorRoute("/", "#/plugins/hash-plugin/edit")).toEqual({ pluginId: "hash-plugin", mode: "edit" });
+    expect(parsePluginEditorRoute("/other/page")).toBeNull();
+  });
+
+  it("W8FE1-02: opens PluginEditorPage from installed plugin detail and completes manifest edit, save, validate, package, and agent handoff", async () => {
+    closePluginEditor();
+    const installed = {
+      id: "demo@local",
+      name: "demo",
+      displayName: "Demo Plugin",
+      version: "1.0.0",
+      description: "Initial description",
+      path: "/workspace/plugins/demo",
+      enabled: true,
+    };
+    const manifestJson = JSON.stringify({
+      name: "demo",
+      version: "1.0.0",
+      description: "Initial description",
+      interface: {
+        displayName: "Demo Plugin",
+        shortDescription: "Short",
+        category: "Developer Tools",
+        capabilities: ["Interactive"],
+        defaultPrompt: ["Run demo"],
+      },
+    }, null, 2);
+
+    const writtenFiles: Array<{ path: string; content: string }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({ marketplaces: [] });
+      }
+      if (url.pathname === "/api/plugins") {
+        return Response.json({ plugins: [installed] });
+      }
+      if (url.pathname === "/api/workspace/tree") {
+        const rel = url.searchParams.get("path") || "";
+        if (rel === "skills") {
+          return Response.json({
+            name: "skills",
+            path: "skills",
+            is_dir: true,
+            children: [{ name: "SKILL.md", path: "skills/SKILL.md", is_dir: false, size_bytes: 42 }],
+          });
+        }
+        return Response.json({
+          name: "demo",
+          path: installed.path,
+          is_dir: true,
+          children: [
+            { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestJson.length },
+            { name: "skills", path: "skills", is_dir: true, has_children: true },
+          ],
+        });
+      }
+      if (url.pathname === "/api/workspace/file" && (!init?.method || init.method === "GET")) {
+        return Response.json({ path: "plugin.json", content: manifestJson, mtime: 100 });
+      }
+      if (url.pathname === "/api/workspace/file" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body || "{}")) as { path: string; content: string };
+        writtenFiles.push(body);
+        return Response.json({ path: body.path, mtime: 200 });
+      }
+      if (url.pathname === "/api/plugins/validate" && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          plugin: { name: "demo", version: "1.2.0", file_count: 2, total_bytes: 512, skill_count: 1, mcp_server_count: 0 },
+          warnings: [],
+          errors: [],
+          excluded: [],
+        });
+      }
+      if (url.pathname === "/api/plugins/package" && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          package: { name: "demo-1.2.0.zip", path: "/tmp/demo-1.2.0.zip", file_count: 2, total_bytes: 1024 },
+        });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useAppStore.setState({ workingDirectory: "/workspace", draft: "" });
+
+    // 1. Entry from PluginsTab installed detail opens PluginEditorRoute
+    const tabView = render(<LanguageProvider locale="zh-CN"><PluginsTab active /></LanguageProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 demo@local" }));
+    fireEvent.click(screen.getByTestId("plugin-detail-edit"));
+    expect(getPluginEditorRoute()).toMatchObject({ pluginId: "demo@local", pluginPath: installed.path, mode: "edit" });
+    tabView.unmount();
+
+    // 2. Render PluginEditorPage and run full visual manifest edit -> save -> validate -> package -> Agent handoff
+    render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: installed.path, pluginName: "Demo Plugin", mode: "edit" }} />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
+
+    const versionInput = screen.getByDisplayValue("1.0.0") as HTMLInputElement;
+    fireEvent.change(versionInput, { target: { value: "1.2.0" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    await waitFor(() => expect(writtenFiles).toHaveLength(1));
+    expect(writtenFiles[0].path).toBe("plugin.json");
+    expect(JSON.parse(writtenFiles[0].content)).toMatchObject({ name: "demo", version: "1.2.0" });
+
+    fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
+    expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
+    expect(screen.getByTestId("plugin-validation-report").textContent).toContain("校验通过");
+
+    fireEvent.click(screen.getByRole("button", { name: /导出 ZIP/ }));
+    expect(await screen.findByTestId("plugin-package-report")).toBeTruthy();
+    expect(screen.getByTestId("plugin-package-report").textContent).toContain("/tmp/demo-1.2.0.zip");
+
+    fireEvent.click(screen.getByRole("button", { name: /用智能体编辑/ }));
+    expect(useAppStore.getState().draft).toContain("/workspace/plugins/demo");
+    expect(useAppStore.getState().draft).toContain("plugin.json");
+    closePluginEditor();
   });
 });

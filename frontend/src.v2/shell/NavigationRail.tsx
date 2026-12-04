@@ -1,10 +1,11 @@
-import { Cpu } from "../lib/icons";
+import { Cpu, GitPullRequest } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { CalendarCheck, CalendarCheckFill, Folder, House, HouseOutline, MoreHorizontal, Plugin, PluginFill } from "../lib/codex-source-icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { visitNavigationRoot } from "../lib/page-navigation";
+import { openCodeReview } from "../lib/code-review-navigation";
 import { ContextMenu } from "../components/ContextMenu";
 import { desktop, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
@@ -59,6 +60,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
         <button type="button" title={tr("探索")} aria-label={tr("探索")} aria-current={railDestination === "projects" || railDestination === "models" ? "page" : undefined} aria-haspopup="menu" aria-expanded={Boolean(moreMenu)} onClick={(event) => { const bounds = event.currentTarget.getBoundingClientRect(); setSettingsMenu(null); setMoreMenu(moreMenu ? null : { x: bounds.right + 4, y: bounds.top }); }}><MoreHorizontal size={20} /></button>
         {moreMenu && <ContextMenu position={moreMenu} onClose={() => setMoreMenu(null)} items={[
           { label: tr("项目"), icon: <Folder size={15} />, onClick: () => visitNavigationRoot("projects") },
+          { label: tr("代码审查"), icon: <GitPullRequest size={15} />, onClick: () => openCodeReview() },
           { label: tr("模型与账号"), icon: <Cpu size={16} />, onClick: () => visitNavigationRoot("models") },
         ]} />}
       </div>
