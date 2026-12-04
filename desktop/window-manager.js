@@ -437,7 +437,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
 function getWindowState(win) {
   return {
     isMaximized: win.isMaximized(),
-    isFocused: !systemFocusSuppressed && win.isFocused(),
+    isFocused: !(typeof systemFocusSuppressed === "boolean" && systemFocusSuppressed) && win.isFocused(),
     isFullScreen: win.isFullScreen(),
     zoomFactor: win.webContents.getZoomFactor(),
   };

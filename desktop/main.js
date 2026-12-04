@@ -738,11 +738,13 @@ function hideDesktopNotifications(selector, owner) {
 }
 
 function showDesktopNotification(payload, owner) {
-  const focused = !windowManager.isSystemFocusSuppressed()
+  const focusSuppressed = typeof windowManager.isSystemFocusSuppressed === "function"
+    && windowManager.isSystemFocusSuppressed();
+  const focused = !focusSuppressed
     && windowManager.getMainWindows().some((window) => window.isFocused());
   if (!desktopPreferences.shouldNotify(payload.kind, focused)) return false;
   if ((payload.kind === "permission" || payload.kind === "question" || payload.kind === "dot")
-    && payload.conversationVisible && !windowManager.isSystemFocusSuppressed() && owner.isFocused()) return false;
+    && payload.conversationVisible && !focusSuppressed && owner.isFocused()) return false;
   if (!Notification.isSupported()) return false;
 
   const notificationTarget = normalizeDeepLinkTarget(payload?.target);

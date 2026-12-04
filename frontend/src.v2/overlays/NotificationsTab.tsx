@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
-import { desktop, isDesktop, type NotificationSound } from "../desktop/runtime";
+import { desktop, isDesktop, MACOS_SYSTEM_NOTIFICATION_SOUNDS, type NotificationSound } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { notificationSoundWav } from "./notificationSoundImport";
 import { pushToast } from "./ToastContainer";
@@ -9,7 +9,8 @@ import { pushToast } from "./ToastContainer";
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
 
 export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const desktopRuntime = isDesktop();
   const api = desktop();
   const hostPlatform = api?.platformInfo?.platform
@@ -147,7 +148,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
         sound = saved.notificationSound;
         startSoundPreview(sound, controller);
       } else {
-        sound = value === "custom" ? sound : value as "default" | "classic" | "none";
+        sound = value === "custom" ? sound : value as NotificationSound;
         startSoundPreview(sound, controller);
         const saved = await update({ notificationSound: sound });
         if ((saved as unknown) === false) {
@@ -213,6 +214,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
         </section>
       )}
       <section className="settings-group">
+        <h3 className="settings-group-title">{t("桌面通知")}</h3>
         <div className="settings-card">
           <div className="settings-row settings-row-compact">
             <div className="settings-row-copy">
@@ -267,6 +269,31 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
           ))}
           <div className="settings-row settings-row-compact">
             <div className="settings-row-copy">
+              <div className="settings-row-title">{pick("启用 Dot 通知", "Enable dot notifications")}</div>
+              <div className="settings-row-description">
+                {pick("当 Dot 向你发送消息或需要你提供意见时显示提醒", "Show alerts when a dot messages you or needs your input")}
+              </div>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="settings-toggle"
+                role="switch"
+                aria-label={pick("启用 Dot 通知", "Enable dot notifications")}
+                aria-checked={preferences.dotNotifications ?? true}
+                data-active={preferences.dotNotifications ?? true}
+                disabled={controlsDisabled}
+                onClick={() => {
+                  if (controlsDisabled) return;
+                  void update({ dotNotifications: !(preferences.dotNotifications ?? true) });
+                }}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+          <div className="settings-row settings-row-compact">
+            <div className="settings-row-copy">
               <div className="settings-row-title">{t("通知提示音")}</div>
               <div className="settings-row-description">{t("任务完成、请求权限和提问时的提示音")}</div>
             </div>
@@ -283,6 +310,9 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 <option value="default">{t("默认")}</option>
                 <option value="classic">{t("经典")}</option>
                 <option value="none">{t("无")}</option>
+                {hostPlatform === "darwin" && MACOS_SYSTEM_NOTIFICATION_SOUNDS.map((soundName) => (
+                  <option key={soundName} value={soundName}>{soundName}</option>
+                ))}
                 {typeof preferences.notificationSound === "object" && (
                   <option value="custom">{preferences.notificationSound.name}</option>
                 )}

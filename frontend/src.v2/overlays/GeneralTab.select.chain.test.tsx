@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.each(["发送快捷键", "默认文件打开位置", "集成终端 Shell", "语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
+it.each(["发送快捷键", "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
   "retires the %s dropdown with its page without changing the saved preference or draft", async label => {
     const view = render(<GeneralTab active />);
     await act(async () => {});
@@ -174,7 +174,7 @@ it("keeps every General preference on the shared menu without embedding notifica
   const view = render(<GeneralTab />);
   const menus = [...view.container.querySelectorAll(".settings-row-control > .mc-select-menu.settings-select")];
   expect(menus.map(menu => menu.querySelector("button")!.getAttribute("aria-label")!.split("，当前：")[0])).toEqual([
-    "默认文件打开位置", "集成终端 Shell", "语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送快捷键",
+    "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送快捷键",
   ]);
   expect(screen.queryByRole("button", { name: /轮次完成通知/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /通知提示音/ })).toBeNull();

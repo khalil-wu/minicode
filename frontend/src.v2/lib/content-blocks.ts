@@ -191,6 +191,13 @@ export function isExplicitFinalAnswerSource(source: string | undefined): boolean
   return Boolean(source && ["model_final", "reply", "recovery", "partial"].includes(source));
 }
 
+export function isCompletedFinalAnswerItemBlock(block: ContentBlock): boolean {
+  if (block.type !== "text") return false;
+  if (!block.itemId || block.isStreaming === true) return false;
+  if (block.status !== "completed" && block.status !== "partial") return false;
+  return !block.source || isExplicitFinalAnswerSource(block.source);
+}
+
 export function isFinalAnswerBlock(block: ContentBlock): boolean {
   if (!isCompletedAgentMessageBlock(block) || block.type !== "text") return false;
   // Typed provider commentary is an assistant-message item too, but it is not

@@ -86,14 +86,18 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const canEditConversation = useAppStore((s) => Boolean(conversationId && s.conversationId === conversationId
     && workspaceRootsEqual(s.workingDirectory, workspaceRoot)));
   const rawMarkdown = cell.markdownSource;
-  const displayMarkdown = rawMarkdown;
+  const fallbackHeartbeatMarkdown = !rawMarkdown.trim() && cell.structuredOutput?.decision === "NOTIFY"
+    ? (cell.structuredOutput.notificationMessage ?? "")
+    : "";
+  const isQuietHeartbeat = Boolean(!rawMarkdown.trim() && !fallbackHeartbeatMarkdown.trim() && cell.structuredOutput?.decision === "DONT_NOTIFY");
+  const displayMarkdown = rawMarkdown.trim() ? rawMarkdown : fallbackHeartbeatMarkdown;
   const copied = copiedSource?.text === displayMarkdown;
   useEffect(() => {
     if (!copiedSource) return;
     const timer = window.setTimeout(() => setCopiedSource(null), isChatMode ? 1200 : 2000);
     return () => window.clearTimeout(timer);
   }, [copiedSource, isChatMode]);
-  const sources = useMemo(() => uniqueCitationSources(rawMarkdown, cell.citations), [rawMarkdown, cell.citations]);
+  const sources = useMemo(() => uniqueCitationSources(displayMarkdown, cell.citations), [displayMarkdown, cell.citations]);
   const visibleSources = sourcesExpanded ? sources : sources.slice(0, 3);
   const hiddenSourceCount = Math.max(0, sources.length - visibleSources.length);
   // Attribute the reply's origin without diverging visually in this phase.
@@ -103,11 +107,12 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const renderInlineVisualizations = useOrdinaryVisualizations();
   const fileMarkdown = useMemo(() => {
     const paths = (cell.attachments ?? []).map(attachment => attachment.path);
+    const beforeSource = cell.markdownBeforeArtifacts?.trim() ? cell.markdownBeforeArtifacts : displayMarkdown;
     return {
-      before: projectStandaloneFileResources(cell.markdownBeforeArtifacts ?? rawMarkdown, paths, workspaceRoot),
+      before: projectStandaloneFileResources(beforeSource, paths, workspaceRoot),
       after: projectStandaloneFileResources(cell.markdownAfterArtifacts ?? "", paths, workspaceRoot),
     };
-  }, [cell.attachments, cell.markdownBeforeArtifacts, cell.markdownAfterArtifacts, rawMarkdown, workspaceRoot]);
+  }, [cell.attachments, cell.markdownBeforeArtifacts, cell.markdownAfterArtifacts, displayMarkdown, workspaceRoot]);
   const visibleGeneratedFiles = useMemo(() => {
     const seen = new Set<string>();
     return (cell.attachments ?? []).filter((attachment) => {
@@ -308,7 +313,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
 
   if (!cell.isStreaming && !fileMarkdown.before.markdown.trim()
     && !fileMarkdown.after.markdown.trim() && imageRows.length === 0 && otherArtifacts.length === 0
-    && visibleGeneratedFiles.length === 0 && sources.length === 0 && !afterContent) return null;
+    && visibleGeneratedFiles.length === 0 && sources.length === 0 && !afterContent && !isQuietHeartbeat) return null;
 
   return (
     <div
@@ -321,6 +326,11 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
       <div className="assistant-cell-content md-prose" ref={contentRef} onCopy={(event) => {
         if (!isChatMode && !event.defaultPrevented && writeMarkdownSelection(event.currentTarget, event.clipboardData)) event.preventDefault();
       }}>
+        {isQuietHeartbeat && (
+          <p className="assistant-cell-heartbeat-quiet" role="status" data-heartbeat-decision="DONT_NOTIFY">
+            {pick("心跳已静默完成", "Heartbeat completed quietly")}
+          </p>
+        )}
         {fileMarkdown.before.markdown.trim() && (
           <ProposedPlanAnswer
           failed={cell.source === "partial" || Boolean(cell.failureMessage)}

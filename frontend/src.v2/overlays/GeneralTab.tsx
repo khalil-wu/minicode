@@ -300,8 +300,11 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           {targets?.terminalShellTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
         </SelectMenu>
       </SettingsRow>}
-      <SettingsRow title={t("语言")} description={t("应用界面语言。")}>
-        <SelectMenu ariaLabel={t("语言")} className="settings-select settings-select-regular" align="end" menuWidth={240} search={languagePicker.search}
+      <SettingsRow
+        title={locale === "en-US" ? "App language" : "应用语言"}
+        description={locale === "en-US" ? "Choose the display language for menus and controls" : "选择菜单和控件的显示语言"}
+      >
+        <SelectMenu ariaLabel={locale === "en-US" ? "App language" : "应用语言"} className="settings-select settings-select-regular" align="end" menuWidth={240} search={languagePicker.search}
           disabled={!active} value={preferences.localeOverride ?? "auto"} onValueChange={(value) => void update({ localeOverride: value === "auto" ? null : value as "zh-CN" | "en-US" })}>
           <option value="auto">{t("自动检测")}</option>
           {languagePicker.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}

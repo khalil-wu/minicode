@@ -77,7 +77,8 @@ async function saveAndTranscribe(current: Capture) {
   persistenceError = undefined;
   try {
     const target = current.target;
-    record = await saveDictationRecording(audio, { language: current.preferences.speechLanguage,
+    const normalizedLanguage = current.preferences.speechLanguage === "auto" ? "" : current.preferences.speechLanguage;
+    record = await saveDictationRecording(audio, { language: normalizedLanguage,
       duration_ms: current.durationMs!, status: current.reason ?? "interrupted",
       conversation_id: target.kind === "composer" ? target.conversationId ?? "" : target.kind === "side" ? target.id : "",
       workspace_root: target.kind === "composer" || target.kind === "side" ? target.workspaceRoot : "" });

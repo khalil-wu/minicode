@@ -3242,7 +3242,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       ["关闭窗口前确认", "关闭窗口前确认, 常规", "general"],
       ["自动归档不活跃的聊天", "自动归档不活跃的聊天, 常规", "general"],
       ["网页搜索", "网页搜索, 配置", "config"],
-      ["语言", "语言, 常规", "general"],
+      ["语言", "应用语言, 常规", "general"],
       ["界面字号", "界面字号, 外观", "appearance"],
       ["启用代码导航", "启用代码导航, 代码审查", "codeReview"],
     ] as const;

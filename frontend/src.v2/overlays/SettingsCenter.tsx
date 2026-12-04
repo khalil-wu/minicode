@@ -27,7 +27,7 @@ import {
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab } from "./settingsSearch";
+import { SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
 import { formatShortcut, isCodeShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
@@ -307,9 +307,9 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [activeTab, settingsOpen, reducedMotion]);
 
   const tabs = useMemo(() => [
-    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: tr("设置工作方式、消息跟进、过程展示与内容加载。"), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
+    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: locale === "en-US" ? "Set your app language and other preferences" : "设置应用语言和其他偏好", keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
     { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: tr("选择应用中显示的颜色和字体"), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
-    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: tr("管理轮次完成、权限、问题提醒与提示音。"), keywords: "notifications alert sound turn completion permission question 通知 提示音", icon: <Bell size={16} /> },
+    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: locale === "en-US" ? "Choose which notifications you get and how you get them" : "选择要接收的通知及接收方式", keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
     { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: tr("设置麦克风与听写服务，录音转成可编辑草稿。"), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
     { id: "config" as const, group: tr("settings.nav.group.app"), label: tr("配置"), description: tr("为新聊天配置权限、网络访问和智能体回复。"), keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
     { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: tr("管理主机记忆与自定义指令。"), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
@@ -318,7 +318,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="config" /> },
     { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
     { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("已归档的聊天"), description: tr("存放已归档任务及消息，并可恢复到任务列表。"), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
-    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("存储"), description: tr("管理保存在这台电脑上的聊天和工作树。"), keywords: "disk storage cleanup", icon: <SettingsSourceIcon icon="storage" /> },
+    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: locale === "en-US" ? "Device storage" : "设备存储", description: tr("管理保存在这台电脑上的聊天和工作树。"), keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
     { id: "plugins" as const, group: tr("集成"), label: tr("插件"), description: tr("管理插件、技能和 MCP"), keywords: tr("导入 Zip 验证 打包 Hook App MCP 技能 服务"), icon: <SettingsSourceIcon icon="plugins" /> },
     { id: "fileTypeHandlers" as const, group: tr("集成"), label: tr("查看器"), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
     { id: "marketplace" as const, group: tr("集成"), label: tr("插件市场"), description: tr("管理插件市场"), keywords: "marketplace git source upgrade", icon: <SettingsSourceIcon icon="plugins" /> },
@@ -335,7 +335,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <FlaskConical /> },
     { id: "advanced" as const, group: tr("编码"), label: tr("环境"), description: tr("本地环境用于配置项目工作树的设置脚本和操作。"), keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
     { id: "worktrees" as const, group: tr("编码"), label: "Worktrees", description: tr("管理项目的独立工作副本"), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
-  ], [tr, activeTab === "pets"]);
+  ], [tr, locale, activeTab === "pets"]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
     const tabs = integrationTabsRef.current!;
@@ -383,7 +383,12 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       if (option.requiresBottomPanel && bottomPanelVisible === false) return false;
       return true;
     })
-    .map((option) => ({ ...option, sourceTitle: option.title, title: tr(option.title), description: tr(option.description) })),
+    .map((option) => ({
+      ...option,
+      sourceTitle: option.title,
+      title: translateSettingsOptionTitle(option, tr, locale),
+      description: translateSettingsOptionDescription(option, tr, locale),
+    })),
     ...SHORTCUT_DEFINITIONS.filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id)).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` })),
   ], [tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
   const matchingOptions = rankSettingsSearchResults(availableTabs
@@ -532,6 +537,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <h1 id="settings-page-title">{activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
+              {activeTab === "general" && <p>{activeTabMeta.description}</p>}
               {activeTab === "import" && <p>{activeTabMeta.description}</p>}
               {activeTab === "appearance" && <p>{activeTabMeta.description}</p>}
               {activeTab === "notifications" && <p>{activeTabMeta.description}</p>}

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Copy, Download, Info, MoreHorizontal, Play, Plus, Square, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { DictationPreferencesPersistError, saveDictationPreferences } from "../lib/dictation-preferences";
 import type { DictationPreferences } from "../lib/workbench-preferences";
+import { buildVoiceLanguageOptions, createVoiceLanguageMatcher, normalizeVoiceLanguageSelection, voiceLanguageToPreferenceValue } from "../lib/voice-languages";
 import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
 import { desktop, type DictationHotkeyState } from "../desktop/runtime";
@@ -20,6 +21,14 @@ const dictionaryPlaceholders = ["Jane Doe", "Acme Widget", "checkout-form.tsx", 
 export function VoiceSettings({ active = true, recordingId, onShowAllRecordings, searchTarget }: { active?: boolean; recordingId?: string | null; onShowAllRecordings?: () => void; searchTarget?: string }) {
   const { t: tr, locale } = useI18n();
   const settings = useAppStore((state) => state.workbenchPreferences);
+  const voiceLanguages = useMemo(() => buildVoiceLanguageOptions(locale), [locale]);
+  const voiceLanguageSearch = useMemo(() => ({
+    placeholder: tr("搜索语言"),
+    actionValue: "auto",
+    matches: createVoiceLanguageMatcher(voiceLanguages),
+  }), [tr, voiceLanguages]);
+  const selectedVoiceLanguage = normalizeVoiceLanguageSelection(settings.speechLanguage);
+  const hasSelectedVoiceLanguage = voiceLanguages.some((option) => option.code === selectedVoiceLanguage);
   const realtime = useAppStore((state) => state.runtimeCapabilities?.realtime);
   const update = (patch: Partial<DictationPreferences>) => {
     void saveDictationPreferences(patch).catch(reason => {
@@ -246,7 +255,24 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </>}
       {native?.error && <p className="voice-settings-error" role="alert">{native.error}</p>}
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("听写语言")}</div><div className="settings-row-description">{tr("按录音语言识别，也可以指定常用语言。")}</div></div>
-        <SelectMenu ariaLabel={tr("语音语言")} className="settings-select" align="end" disabled={!active} value={settings.speechLanguage} onValueChange={value => update({ speechLanguage: value })}><option value="">{tr("自动识别")}</option><option value="zh">{tr("中文")}</option><option value="en">English</option><option value="ja">{tr("日本語")}</option></SelectMenu></div>
+        <SelectMenu
+          ariaLabel={tr("语音语言")}
+          className="settings-select"
+          align="end"
+          menuWidth={240}
+          menuMaxHeight={280}
+          search={voiceLanguageSearch}
+          disabled={!active}
+          value={selectedVoiceLanguage}
+          onValueChange={value => update({ speechLanguage: voiceLanguageToPreferenceValue(value) })}
+        >
+          {voiceLanguages.map((option) => (
+            <option key={option.code} value={option.code}>{option.label}</option>
+          ))}
+          {!hasSelectedVoiceLanguage && (
+            <option value={selectedVoiceLanguage}>{selectedVoiceLanguage}</option>
+          )}
+        </SelectMenu></div>
     </div><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("最近录音")}</div><div className="settings-row-description">{history.length === 0 ? (locale === "en-US" ? "No recordings yet" : "还没有录音") : tr("最近 20 段录音保存在这台设备上。")}</div></div></div>
       {historyError && <div className="voice-settings-observation"><p role="alert">{historyError}</p><button type="button" className="settings-action-button" onClick={changed}>{tr("重试")}</button></div>}

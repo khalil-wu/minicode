@@ -360,7 +360,9 @@ export interface BrowserContact {
   phone: string;
 }
 export interface BrowserSitePermissions { origin: string; permissions: string[] }
-export type NotificationSound = "default" | "classic" | "none" | { fileName: string; name: string };
+export const MACOS_SYSTEM_NOTIFICATION_SOUNDS = ["Basso", "Glass", "Ping", "Pop", "Purr", "Tink"] as const;
+export type MacosSystemNotificationSound = typeof MACOS_SYSTEM_NOTIFICATION_SOUNDS[number];
+export type NotificationSound = "default" | "classic" | "none" | MacosSystemNotificationSound | { fileName: string; name: string };
 
 export interface EmbeddedBrowserSettingsSnapshot extends Omit<EmbeddedBrowserSettings, "origin" | "permissions"> {
   sitePermissions: Record<string, string[]>;
@@ -429,6 +431,7 @@ export type ManagedSettingsTarget = { kind: "config"; hostId?: string; workspace
     editorWorkspaceRoot?: string; sessionId?: string; conversationId?: string }
   | { kind: "import-item"; importId: string; itemId: string; workspaceRoot?: string; sessionId?: string; conversationId?: string }
   | { kind: "data"; workspaceRoot?: string }
+  | { kind: "workspace"; workspaceRoot: string }
   | { kind: "hook"; hookKey: string; workspaceRoot?: string; editorWorkspaceRoot?: string; sessionId?: string; conversationId?: string };
 export type ManagedSettingsOpenResult = true | { openInEditor: true; path: string; workspaceRoot: string };
 // The backend opener registers the exact file. This map only retains its editor route.
@@ -475,6 +478,7 @@ export interface DesktopPreferences extends DictationPreferences {
   turnCompletionNotifications: "never" | "onlyWhenUnfocused" | "always";
   permissionNotifications: boolean;
   questionNotifications: boolean;
+  dotNotifications?: boolean;
   urlOpenTarget: "in-app-browser" | "external-browser";
   localUrlOpenTarget: "in-app-browser" | "external-browser";
   showFullUrl: boolean;
@@ -759,7 +763,7 @@ export interface MiniCodeDesktop {
     resumeUnload(id: string): Promise<boolean>;
   };
   notify(payload: {
-    kind: "completion" | "permission" | "question";
+    kind: "completion" | "permission" | "question" | "dot";
     title: string;
     body: string;
     target?: { kind: "conversation"; conversationId: string };

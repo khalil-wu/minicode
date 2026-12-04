@@ -17,6 +17,7 @@ const OPTIMISTIC_PREFERENCE_KEYS: ReadonlySet<PreferenceKey> = new Set([
   "turnCompletionNotifications",
   "permissionNotifications",
   "questionNotifications",
+  "dotNotifications",
 ]);
 
 type Snapshot = {

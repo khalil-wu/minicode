@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentProcessSummary } from "./AgentProcessSummary";
+import { projectChatTurnToAgentLoop } from "../projection/project-turn";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
 import type { ChatMessage } from "../../stores/types";
 import { LanguageProvider } from "../../i18n";
@@ -298,12 +299,16 @@ describe("AgentProcessSummary", () => {
       },
     ];
     const [interruptedCrashTurn] = projectMessagesToTurns(runtimeInterruptedMessages, false, "/repo");
-    expect(interruptedCrashTurn.status).toBe("partial");
+    expect(interruptedCrashTurn.status).toBe("interrupted");
+    expect(interruptedCrashTurn.interruptedByThisClient).toBe(false);
+    expect(projectChatTurnToAgentLoop(interruptedCrashTurn).status).toBe("interrupted");
 
     const [manualStopTurn] = projectMessagesToTurns([
       { id: "u-stop", role: "user", content: "Manual stop", artifacts: [], timestamp: 500 },
       { id: "a-stop", role: "assistant", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
     ], false, "/repo");
     expect(manualStopTurn.status).toBe("interrupted");
+    expect(manualStopTurn.interruptedByThisClient).toBe(true);
+    expect(projectChatTurnToAgentLoop(manualStopTurn).status).toBe("stopped");
   });
 });

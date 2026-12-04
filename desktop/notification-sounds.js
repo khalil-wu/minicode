@@ -6,11 +6,18 @@ const { createHash } = require("node:crypto");
 const { spawn } = require("node:child_process");
 
 const BUILTIN_SOUNDS = { default: "codex-notification.wav", classic: "codex-classic.wav" };
+const MACOS_SYSTEM_SOUNDS = Object.freeze(["Basso", "Glass", "Ping", "Pop", "Purr", "Tink"]);
 const CUSTOM_SOUND_NAME = /^minicode-custom-[a-f0-9]{64}\.wav$/;
 let playing;
 
-function isNotificationSound(value) {
-  return ["default", "classic", "none"].includes(value)
+function availableSounds(platform = process.platform) {
+  return platform === "darwin"
+    ? ["default", "classic", "none", ...MACOS_SYSTEM_SOUNDS]
+    : ["default", "classic", "none"];
+}
+
+function isNotificationSound(value, platform = process.platform) {
+  return availableSounds(platform).includes(value)
     || value !== null && typeof value === "object" && CUSTOM_SOUND_NAME.test(value.fileName)
       && typeof value.name === "string" && value.name.length > 0;
 }
@@ -51,8 +58,13 @@ function importSound({ name, wav }, userData) {
 }
 
 function soundPath(sound, userData) {
-  return typeof sound === "object" ? path.join(userData, "notification-sounds", sound.fileName)
-    : path.join(__dirname, "sounds", BUILTIN_SOUNDS[sound]);
+  if (typeof sound === "object") {
+    return path.join(userData, "notification-sounds", sound.fileName);
+  }
+  if (MACOS_SYSTEM_SOUNDS.includes(sound)) {
+    return `/System/Library/Sounds/${sound}.aiff`;
+  }
+  return path.join(__dirname, "sounds", BUILTIN_SOUNDS[sound]);
 }
 
 function playSound(sound, userData, { restart = false } = {}) {
@@ -77,4 +89,4 @@ function playSound(sound, userData, { restart = false } = {}) {
   });
 }
 
-module.exports = { isNotificationSound, pickSound, importSound, playSound, soundPath };
+module.exports = { MACOS_SYSTEM_SOUNDS, availableSounds, isNotificationSound, pickSound, importSound, playSound, soundPath };

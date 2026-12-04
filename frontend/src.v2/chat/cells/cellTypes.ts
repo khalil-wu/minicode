@@ -234,6 +234,10 @@ export interface AssistantMarkdownCellState {
   failureRecoverable?: boolean;
   /** Turn-level diagnostics surfaced via the More actions menu on completed replies. */
   turnDiagnostics?: TurnDiagnosticsSummary;
+  /** Structured heartbeat decision/message extracted from `<heartbeat>` or `DONT_NOTIFY`. */
+  structuredOutput?: import("../../lib/source-assistant-text").HeartbeatStructuredOutput;
+  /** True when the model emitted `::SKIP_COMPLETION::`. */
+  isSkippedCompletion?: boolean;
   createdAt: number;
 }
 
@@ -341,6 +345,9 @@ export interface ChatTurnState {
   activeCell: HistoryCellState | null;
   finalAnswerCell: AssistantMarkdownCellState | null;
   hasPostFinalActivity?: boolean;
+  hasCompletedFinalItem?: boolean;
+  /** Whether an interrupted turn was stopped by this client (vs external/runtime interruption). */
+  interruptedByThisClient?: boolean;
   status: "streaming" | "completed" | "partial" | "failed" | "interrupted";
   startedAt?: number;
   completedAt?: number;

@@ -29,7 +29,7 @@ export function AgentProcessSummary({
   const durationLabel = formatElapsedSeconds(
     running && startedAt !== undefined ? Math.max(0, now - startedAt) : durationMs,
     locale,
-    !running && status !== "partial",
+    !running && status !== "partial" && status !== "interrupted",
   );
   const displayLabel = running
     ? durationLabel
@@ -39,13 +39,17 @@ export function AgentProcessSummary({
       ? durationLabel
         ? t("你在 {duration} 后停止了", { duration: durationLabel })
         : t("你已停止")
-      : status === "partial"
+      : status === "interrupted"
         ? durationLabel
-          ? t("处理未完成（用时 {duration}）", { duration: durationLabel })
-          : t("处理未完成")
-        : durationLabel
-          ? t("用时 {duration}", { duration: durationLabel })
-          : t("本轮已完成");
+          ? (locale === "en-US" ? `Interrupted after ${durationLabel}` : `已中断（用时 ${durationLabel}）`)
+          : (locale === "en-US" ? "Interrupted" : "处理已中断")
+        : status === "partial"
+          ? durationLabel
+            ? t("处理未完成（用时 {duration}）", { duration: durationLabel })
+            : t("处理未完成")
+          : durationLabel
+            ? t("用时 {duration}", { duration: durationLabel })
+            : t("本轮已完成");
   const accessibleStatusLabel = displayLabel || t("处理完成");
   const content = (
     <span className="agent-loop-process-summary-body">

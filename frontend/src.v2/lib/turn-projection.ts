@@ -1,7 +1,8 @@
 import type { ContentBlock } from "../stores/types";
-import { projectSourceAssistantText } from "./source-assistant-text";
+import { projectSourceAssistantOutput, type HeartbeatStructuredOutput } from "./source-assistant-text";
 import {
   isCompletedAgentMessageBlock,
+  isCompletedFinalAnswerItemBlock,
   isExplicitFinalAnswerSource,
   isFinalAnswerBlock,
   isLegacyTextBlock,
@@ -97,6 +98,9 @@ export interface TurnProjection {
   hasFailure: boolean;
   hasPendingUserAction: boolean;
   hasPostFinalActivity?: boolean;
+  hasCompletedFinalItem?: boolean;
+  structuredOutput?: HeartbeatStructuredOutput | null;
+  isSkippedCompletion?: boolean;
 }
 
 export interface ProjectTurnOptions {
@@ -104,6 +108,8 @@ export interface ProjectTurnOptions {
   isThinkingStreaming?: boolean;
   terminalStatus?: "completed" | "partial" | "failed" | "interrupted";
   includeHiddenActivity?: boolean;
+  isHeartbeatAutomationTurn?: boolean;
+  isHeartbeatAutomationRequest?: boolean;
 }
 
 const ACTIVITY_KINDS = new Set<TurnActivityKind>([
@@ -405,7 +411,17 @@ export function projectTurn(
   // CC keeps each max-output continuation as another assistant segment. Join
   // all completed/partial agent-message items so a recovered answer does not
   // visually lose the portion emitted before the output boundary.
-  const finalAnswer = finalBlocks.map((block) => projectSourceAssistantText(block.content, block.source === "model_final" || block.source === "reply")).join("");
+  const projectedFinalOutputs = finalBlocks.map((block) => projectSourceAssistantOutput({
+    content: block.content,
+    isFinalPhase: block.source === "model_final" || block.source === "reply",
+    isStreaming: false,
+    isHeartbeatAutomationTurn: options.isHeartbeatAutomationTurn,
+    isHeartbeatAutomationRequest: options.isHeartbeatAutomationRequest,
+  }));
+  const finalAnswer = projectedFinalOutputs.map((output) => output.displayContent).join("");
+  const structuredOutput = [...projectedFinalOutputs].reverse().find((output) => output.structuredOutput)?.structuredOutput ?? null;
+  const isSkippedCompletion = projectedFinalOutputs.length > 0
+    && projectedFinalOutputs.every((output) => output.isSkippedCompletion);
   const finalAnswerSource = selectedFinal?.source;
   let activeThinkingIndex = -1;
   if (options.isThinkingStreaming) {
@@ -444,8 +460,11 @@ export function projectTurn(
   let imageGroup: TurnActivityItem | null = null;
   let sawFinalCandidate = false;
   let activeFinalAfterward = false;
+  let sawCompletedFinalItem = false;
+  let completedFinalItemAfterward = false;
   const markPostFinalActivity = () => {
     if (sawFinalCandidate) activeFinalAfterward = false;
+    if (sawCompletedFinalItem) completedFinalItemAfterward = false;
   };
   blocks.forEach((block, index) => {
     // A typed lifecycle owns its persisted progress mirror.
@@ -699,11 +718,15 @@ export function projectTurn(
       segment += 1;
       return;
     }
-    if (block.type === "text" && isProjectedFinalAnswer(block)) {
+    if (block.type === "text" && (isProjectedFinalAnswer(block) || isCompletedFinalAnswerItemBlock(block))) {
       segment += 1;
       if (block.content.trim() || !block.isStreaming) {
         sawFinalCandidate = true;
         activeFinalAfterward = true;
+      }
+      if (isCompletedFinalAnswerItemBlock(block)) {
+        sawCompletedFinalItem = true;
+        completedFinalItemAfterward = true;
       }
     }
   });
@@ -739,11 +762,12 @@ export function projectTurn(
         ? "interrupted"
         : terminalPartial
           ? "partial"
-          : finalAnswer.trim() || activityItems.length
+          : finalAnswer.trim() || activityItems.length || structuredOutput || sawCompletedFinalItem
             ? "completed"
             : "empty";
 
   const hasPostFinalActivity = Boolean(options.isStreaming && sawFinalCandidate && !activeFinalAfterward);
+  const hasCompletedFinalItem = Boolean(sawCompletedFinalItem && completedFinalItemAfterward);
 
   return {
     activityItems,
@@ -755,5 +779,8 @@ export function projectTurn(
     hasFailure: terminalFailed || hasActivityFailure,
     hasPendingUserAction: activityItems.some((item) => item.hasPendingUserAction),
     ...(hasPostFinalActivity ? { hasPostFinalActivity: true } : {}),
+    ...(hasCompletedFinalItem ? { hasCompletedFinalItem: true } : {}),
+    ...(structuredOutput ? { structuredOutput } : {}),
+    ...(isSkippedCompletion ? { isSkippedCompletion: true } : {}),
   };
 }

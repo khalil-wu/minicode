@@ -19,6 +19,14 @@ const newPage = (): ConfigPage => ({ snapshot: null, scopeId: null, loading: fal
 const managedSources = new Set(["policy", "mdm", "session_flags", "legacy_managed_config_file", "legacy_managed_config_mdm", "enterprise_managed"]);
 const modelDefault = "model-default";
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
+const pageHostId = (key: string): string | null => {
+  try {
+    const parsed = JSON.parse(key);
+    return Array.isArray(parsed) && typeof parsed[0] === "string" ? parsed[0] : null;
+  } catch {
+    return null;
+  }
+};
 const pendingConfigWrites = new Map<string, Promise<void>>();
 export function ConfigTab({ active, children }: { active: boolean; children?: ReactNode }) {
   const { t } = useI18n();
@@ -28,7 +36,11 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const { hostId } = useSettingsHost(active);
   const configCwd = hostId === "local" && currentSettingsHost().id === "local" ? workspaceRoot || null : null;
   const pageId = JSON.stringify([hostId, configCwd]);
+  const activeViewRef = useRef({ active, hostId, configCwd, pageId });
+  activeViewRef.current = { active, hostId, configCwd, pageId };
   const [pages, setPages] = useState<Record<string, ConfigPage>>({});
+  const [hostInvalidationRevision, setHostInvalidationRevision] = useState<Record<string, number>>({});
+  const invalidationRevision = hostInvalidationRevision[hostId] ?? 0;
   const reads = useRef(new Map<string, AbortController>());
   const updatePage = (owner: string, update: (page: ConfigPage) => ConfigPage) => {
     setPages(current => ({ ...current, [owner]: update(current[owner] ?? newPage()) }));
@@ -64,7 +76,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
       controller.abort();
       if (reads.current.get(pageId) === controller) reads.current.delete(pageId);
     };
-  }, [active, hostId, configCwd, pageId]);
+  }, [active, hostId, configCwd, pageId, invalidationRevision]);
 
   const save = (field: Field, requested: AgentConfigFields[Field] | null) => {
     const owner = pageId, requestHost = hostId, cwd = configCwd;
@@ -80,11 +92,52 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
         const current = await readConfig(requestHost, cwd);
         const target = current.scopes.find(item => item.id === targetId)!;
         const next = await updateConfig(requestHost, { workspace_root: cwd, scope_id: targetId, expected_version: target.version, [field]: requested });
+        const isSharedHostScope = target.kind !== "project";
         // A return to this page can start a read during the write. Retire it
         // before publishing the saved snapshot, including on the native bridge.
         reads.current.get(owner)?.abort();
-        updatePage(owner, state => ({ ...state, snapshot: next, loading: false, loadError: "", overrides: { ...state.overrides,
-          [targetId]: { ...state.overrides[targetId], [field]: next.write?.status === "overridden" ? next.write.fields[field] : undefined } } }));
+        if (isSharedHostScope) {
+          for (const [key, controller] of reads.current.entries()) {
+            if (key !== owner && pageHostId(key) === requestHost) {
+              controller.abort();
+            }
+          }
+        }
+        setPages(currentPages => {
+          const ownerState = currentPages[owner] ?? newPage();
+          const nextPages: Record<string, ConfigPage> = {
+            ...currentPages,
+            [owner]: {
+              ...ownerState,
+              snapshot: next,
+              loading: false,
+              loadError: "",
+              overrides: {
+                ...ownerState.overrides,
+                [targetId]: { ...ownerState.overrides[targetId], [field]: next.write?.status === "overridden" ? next.write.fields[field] : undefined },
+              },
+            },
+          };
+          if (isSharedHostScope) {
+            for (const [key, existing] of Object.entries(currentPages)) {
+              if (key !== owner && pageHostId(key) === requestHost) {
+                nextPages[key] = { ...existing, snapshot: null };
+              }
+            }
+          }
+          return nextPages;
+        });
+        if (
+          isSharedHostScope
+          && activeViewRef.current.active
+          && activeViewRef.current.hostId === requestHost
+          && activeViewRef.current.pageId !== owner
+        ) {
+          setHostInvalidationRevision(currentRevisions => ({
+            ...currentRevisions,
+            [requestHost]: (currentRevisions[requestHost] ?? 0) + 1,
+          }));
+        }
       } catch (reason) {
         updatePage(owner, current => ({ ...current, errors: { ...current.errors,
           [targetId]: { ...current.errors[targetId], [field]: errorText(reason) } } }));

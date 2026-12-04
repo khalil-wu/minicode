@@ -9,7 +9,7 @@ import { proposedPlanParts } from "../../lib/proposed-plan";
 
 export type AgentLoopProcessCell = ChatTurnState["committedCells"][number];
 export type AgentLoopAnswerCell = AssistantMarkdownCellState;
-export type AgentTurnStatus = "running" | "completed" | "partial" | "failed" | "stopped";
+export type AgentTurnStatus = "running" | "completed" | "partial" | "failed" | "stopped" | "interrupted";
 
 export interface AgentLoopTurnProjection {
   id: string;
@@ -44,7 +44,8 @@ export function projectChatTurnToAgentLoop(
   const finalAnswerHasContent = Boolean(
     turn.finalAnswerCell?.markdownSource.trim()
     || turn.finalAnswerCell?.artifacts?.length
-    || turn.finalAnswerCell?.imageProgress?.length,
+    || turn.finalAnswerCell?.imageProgress?.length
+    || turn.finalAnswerCell?.structuredOutput,
   );
   const answerCell = finalAnswerHasContent && turn.finalAnswerCell
     ? activeAnswerCell
@@ -94,12 +95,17 @@ export function projectChatTurnToAgentLoop(
     !hasPostFinalActivity
     && statusCanFold
     && imageWorkSettled
-    && (hasCompleteFinalAnswer || (committedFinalReady && !activeTailBlocksFinal) || activeFinalTailReady),
+    && (
+      hasCompleteFinalAnswer
+      || (committedFinalReady && !activeTailBlocksFinal)
+      || activeFinalTailReady
+      || (Boolean(turn.hasCompletedFinalItem) && !activeTailBlocksFinal)
+    ),
   );
 
   return {
     id: turn.id,
-    status: mapStatus(turn.status),
+    status: mapStatus(turn.status, turn.interruptedByThisClient),
     userCell: turn.userCell,
     workItems: turn.workItems,
     processCells: committedCells,
@@ -191,10 +197,13 @@ function appendActiveTail(
   };
 }
 
-function mapStatus(status: ChatTurnState["status"]): AgentTurnStatus {
+function mapStatus(
+  status: ChatTurnState["status"],
+  interruptedByThisClient?: boolean,
+): AgentTurnStatus {
   if (status === "streaming") return "running";
   if (status === "partial") return "partial";
-  if (status === "interrupted") return "stopped";
+  if (status === "interrupted") return interruptedByThisClient === false ? "interrupted" : "stopped";
   if (status === "failed") return "failed";
   return "completed";
 }

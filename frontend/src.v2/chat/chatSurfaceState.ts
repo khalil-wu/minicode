@@ -1,5 +1,6 @@
 import type { ArtifactPreview, ChatMessage, ContentBlock } from "../stores/types";
-import { projectSourceAssistantText } from "../lib/source-assistant-text";
+import { projectSourceAssistantOutput } from "../lib/source-assistant-text";
+import { isTurnLocallyInterrupted } from "./localInterruptedTurns";
 import { acknowledgeMessageUpdate, messageCollectionUpdate, messageTopologyKey, streamingMessageUpdate } from "../lib/message-changes";
 import {
   getContentBlocks,
@@ -741,9 +742,21 @@ const userCell = (message: ChatMessage | null): UserMessageCellState | null => m
     }
   : null;
 
+const heartbeatTurnFlags = (
+  userMessage: { content?: string; backendContent?: string; messageSource?: ChatMessage["messageSource"] } | null | undefined,
+): { isHeartbeatAutomationTurn: boolean; isHeartbeatAutomationRequest: boolean } => {
+  if (!userMessage) return { isHeartbeatAutomationTurn: false, isHeartbeatAutomationRequest: false };
+  const isHeartbeatAutomationTurn = /<heartbeat\b/i.test(userMessage.content || "")
+    || /<heartbeat\b/i.test(userMessage.backendContent || "");
+  const isHeartbeatAutomationRequest = isHeartbeatAutomationTurn
+    || userMessage.messageSource?.kind === "scheduled_task";
+  return { isHeartbeatAutomationTurn, isHeartbeatAutomationRequest };
+};
+
 const liveTail = (
   blocks: ContentBlock[],
   message: ChatMessage,
+  heartbeatFlags?: { isHeartbeatAutomationTurn: boolean; isHeartbeatAutomationRequest: boolean },
 ): StreamingAssistantTailCellState | null => {
   if (!message.isStreaming) return null;
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
@@ -755,7 +768,13 @@ const liveTail = (
       && !["retained", "commentary", "model_preamble", "post_tool", "runtime"].includes(String(block.source || ""))
       && (block.source !== "pending" || /[\p{L}\p{N}]/u.test(block.content))
     ) {
-      const partialMarkdown = projectSourceAssistantText(block.content, block.source === "model_final" || block.source === "reply");
+      const partialMarkdown = projectSourceAssistantOutput({
+        content: block.content,
+        isFinalPhase: block.source === "model_final" || block.source === "reply",
+        isStreaming: true,
+        isHeartbeatAutomationTurn: heartbeatFlags?.isHeartbeatAutomationTurn,
+        isHeartbeatAutomationRequest: heartbeatFlags?.isHeartbeatAutomationRequest,
+      }).displayContent;
       if (!partialMarkdown.trim()) continue;
       return {
         kind: "streaming_assistant_tail",
@@ -793,10 +812,13 @@ function buildTurn(
   const blocks = getPresentedContentBlocks(assistantMessage, rawBlocks);
   const presentedTerminalStatus = assistantMessage.terminalStatus
     ?? (blocks.some((block, index) => block !== rawBlocks[index]) ? "partial" : undefined);
+  const heartbeatFlags = heartbeatTurnFlags(userMessage);
   const projection = projectTurn(blocks, {
     isStreaming: assistantMessage.isStreaming,
     isThinkingStreaming: assistantMessage.isThinkingStreaming,
     terminalStatus: presentedTerminalStatus,
+    isHeartbeatAutomationTurn: heartbeatFlags.isHeartbeatAutomationTurn,
+    isHeartbeatAutomationRequest: heartbeatFlags.isHeartbeatAutomationRequest,
   });
   const hasTypedActivity = blocks.some((block) => block.type === "tool_call" || block.type === "progress");
   const finalBlock = [...blocks].reverse().find(
@@ -833,7 +855,7 @@ function buildTurn(
     artifacts,
   );
   const hasAnswerProjection = Boolean(
-    projection.finalAnswer.trim() || artifacts.length || imageProgress.length,
+    projection.finalAnswer.trim() || artifacts.length || imageProgress.length || projection.structuredOutput,
   );
   const finalAnswerCell: AssistantMarkdownCellState | null = hasAnswerProjection
     ? {
@@ -845,7 +867,12 @@ function buildTurn(
         markdownAfterArtifacts: imageTextSplit.after,
         citations,
         phase: "final",
-        copyable: true,
+        copyable: Boolean(
+          projection.finalAnswer.trim()
+          || artifacts.length
+          || imageProgress.length
+          || projection.structuredOutput?.notificationMessage,
+        ),
         isStreaming: Boolean(assistantMessage.isStreaming && !finalBlock),
         source: projection.finalAnswerSource === "reply"
           || projection.finalAnswerSource === "partial"
@@ -857,10 +884,12 @@ function buildTurn(
         terminalStatus: presentedTerminalStatus,
         failureMessage: assistantMessage.failureMessage,
         failureRecoverable: assistantMessage.failureRecoverable,
+        ...(projection.structuredOutput ? { structuredOutput: projection.structuredOutput } : {}),
+        ...(projection.isSkippedCompletion ? { isSkippedCompletion: true } : {}),
         createdAt: assistantMessage.timestamp,
       }
     : null;
-  const activeCell = liveTail(blocks, assistantMessage);
+  const activeCell = liveTail(blocks, assistantMessage, heartbeatFlags);
   const terminalFailure = assistantMessage.failureMessage?.trim();
   const failedProviderOperations = new Set(projection.activityItems.flatMap(item => {
     const progress = item.progress?.at(-1);
@@ -1031,6 +1060,24 @@ function buildTurn(
     committedCells.push(error);
   }
 
+  const turnStatus: ChatTurnState["status"] = assistantMessage.isStreaming
+    ? "streaming"
+    : presentedTerminalStatus === "failed"
+      ? "failed"
+      : presentedTerminalStatus === "partial"
+        ? "partial"
+        : presentedTerminalStatus === "interrupted"
+          ? "interrupted"
+          : "completed";
+  const interruptedByThisClient = turnStatus === "interrupted"
+    ? (
+        isTurnLocallyInterrupted(assistantMessage.turnId, assistantMessage.id)
+        || assistantMessage.terminationReason === "user_cancelled"
+        || assistantMessage.terminationReason === "user_interrupted"
+        || assistantMessage.terminationReason === "cancelled"
+      )
+    : undefined;
+
   const turn: ChatTurnState = {
     asyncMessages: blocks.filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text" && block.delivery === "async" && block.status === "completed"),
     id: assistantMessage.id,
@@ -1042,16 +1089,9 @@ function buildTurn(
     activeCell,
     finalAnswerCell,
     hasPostFinalActivity: Boolean(projection.hasPostFinalActivity),
-    status: assistantMessage.isStreaming
-      ? "streaming"
-      : presentedTerminalStatus === "failed"
-        ? "failed"
-        : presentedTerminalStatus === "partial"
-          || (presentedTerminalStatus === "interrupted" && assistantMessage.terminationReason === "runtime_interrupted")
-          ? "partial"
-          : presentedTerminalStatus === "interrupted"
-            ? "interrupted"
-            : "completed",
+    hasCompletedFinalItem: Boolean(projection.hasCompletedFinalItem),
+    ...(interruptedByThisClient !== undefined ? { interruptedByThisClient } : {}),
+    status: turnStatus,
     startedAt: assistantMessage.runStartedAt,
     completedAt: assistantMessage.isStreaming
       ? undefined
@@ -1268,7 +1308,7 @@ function updateTurnCells(base: ChatTurnState, message: ChatMessage): ChatTurnSta
         if (base.committedCells[index].kind !== "thinking") return null;
         replaceCell(index, { ...base.committedCells[index], content: block.content } as ThinkingCellState);
       }
-      activeCell = liveTail([block], message) ?? activeCell;
+      activeCell = liveTail([block], message, heartbeatTurnFlags(base.userCell)) ?? activeCell;
     }
   }
   cellPositions.set(committedCells, positions);

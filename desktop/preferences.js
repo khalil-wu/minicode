@@ -5,7 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { atomicWriteTextSync } = require("./utils");
 const { FILE_OPEN_TARGET_IDS, fileOpenTarget, fileOpenTargets } = require("./open-targets");
-const { isNotificationSound } = require("./notification-sounds");
+const { availableSounds, isNotificationSound } = require("./notification-sounds");
 const reasoningEffortOptions = require("./reasoning-effort-options.json");
 
 const DEFAULT_PREFERENCES = Object.freeze({
@@ -24,6 +24,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   turnCompletionNotifications: "onlyWhenUnfocused",
   permissionNotifications: true,
   questionNotifications: true,
+  dotNotifications: true,
   notificationSound: "default",
   autoArchiveAfterDays: 0,
   localHistoryCompression: false,
@@ -51,7 +52,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   speechEnabled: false,
   speechProvider: "",
   speechModel: "",
-  speechLanguage: "zh",
+  speechLanguage: "",
   microphoneId: "",
   dictationDictionary: [],
   dictationMigratedPartitions: [],
@@ -68,7 +69,8 @@ const OPTIONS = {
   turnCompletionNotifications: ["never", "onlyWhenUnfocused", "always"],
   permissionNotifications: [true, false],
   questionNotifications: [true, false],
-  notificationSound: ["default", "classic", "none"],
+  dotNotifications: [true, false],
+  notificationSound: availableSounds(),
   autoArchiveAfterDays: [0, 1, 7, 14, 30, 90],
   localHistoryCompression: [true, false],
   showBottomPanel: [true, false],
@@ -301,6 +303,7 @@ function resolveTerminalShell() {
 function shouldNotify(kind, focused) {
   if (kind === "permission") return preferences.permissionNotifications;
   if (kind === "question") return preferences.questionNotifications;
+  if (kind === "dot") return preferences.dotNotifications;
   if (kind !== "completion") throw new Error("Desktop notification kind is required.");
   return preferences.turnCompletionNotifications === "always"
     || preferences.turnCompletionNotifications === "onlyWhenUnfocused" && !focused;

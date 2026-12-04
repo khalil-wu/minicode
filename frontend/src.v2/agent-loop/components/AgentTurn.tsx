@@ -94,14 +94,16 @@ export const AgentTurn = memo(function AgentTurn({
       turn.answerCell.markdownSource.trim()
       || turn.answerCell.artifacts?.length
       || turn.answerCell.imageProgress?.length
+      || turn.answerCell.structuredOutput
     ),
   );
   // Source SISf keeps cancelled turns inline even with a saved collapse.
   // Its explicit activity view may opt into folding before a final answer.
   const failedBeforeFinal = turn.status === "failed" && !finalBoundaryReached;
+  const isTurnInterrupted = turn.status === "stopped" || turn.status === "interrupted";
   const canShowProcessDisclosure = !standaloneNotice && (
     allowCollapseBeforeFinal
-    || turn.status !== "stopped" && !failedBeforeFinal && (turn.status !== "running" || finalBoundaryReached)
+    || !isTurnInterrupted && !failedBeforeFinal && (turn.status !== "running" || finalBoundaryReached)
   );
   const processExpanded = !canShowProcessDisclosure
     ? true
@@ -181,7 +183,7 @@ export const AgentTurn = memo(function AgentTurn({
     turn.hasProcessContent &&
     (timelineCells.length > 0 || hasMoreHistory);
   const firstProcessItemId = partitionedWorkItems?.find((entry) => entry.kind === "process")?.item.id;
-  const showProcessSummary = (canShowProcessDisclosure || turn.status === "stopped")
+  const showProcessSummary = (canShowProcessDisclosure || isTurnInterrupted)
     && (hasTimelineItems || (turn.status !== "running" && turn.hasProcessContent));
   const processSummary = showProcessSummary ? (
     <AgentProcessSummary

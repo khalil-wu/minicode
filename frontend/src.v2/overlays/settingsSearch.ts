@@ -7,16 +7,33 @@ export type SettingsOptionMeta = {
   platforms?: readonly SettingsSearchPlatform[];
   requiresBottomPanel?: boolean;
   featureFlag?: "agent_editor";
+  enTitle?: string;
+  enDescription?: string;
 };
 type SettingsOption = {
   tab: Tab;
-  title: TranslationKey;
-  description: TranslationKey;
+  title: string;
+  description: string;
   keywords: string;
 } & SettingsOptionMeta;
-type OptionEntry = [TranslationKey, TranslationKey, string] | [TranslationKey, TranslationKey, string, SettingsOptionMeta];
+type OptionEntry =
+  | [TranslationKey, TranslationKey, string]
+  | [TranslationKey, TranslationKey, string, SettingsOptionMeta]
+  | [string, string, string, SettingsOptionMeta & { enTitle: string; enDescription: string }];
 const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
   entries.map(([title, description, keywords, meta]) => ({ tab, title, description, keywords, ...meta }));
+
+export const translateSettingsOptionTitle = (
+  option: SettingsOption,
+  tr: (key: TranslationKey) => string,
+  locale: string,
+): string => (option.enTitle !== undefined ? (locale === "en-US" ? option.enTitle : option.title) : tr(option.title as TranslationKey));
+
+export const translateSettingsOptionDescription = (
+  option: SettingsOption,
+  tr: (key: TranslationKey) => string,
+  locale: string,
+): string => (option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : tr(option.description as TranslationKey));
 
 export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...options("general", [
@@ -25,7 +42,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["项目外聊天文件夹", "在项目外发起的聊天，其数据的默认存储位置。", "projectless task folder directory 文件夹 项目外 聊天"],
     ["默认文件打开位置", "默认打开文件和文件夹的位置。", "default file open target editor finder 位置"],
     ["集成终端 Shell", "选择要在集成终端中打开的 Shell。", "integrated terminal shell powershell cmd wsl 集成终端", { platforms: ["win32"] }],
-    ["语言", "应用界面语言。", "language locale English 简体中文 自动检测 auto detect"],
+    ["应用语言", "选择菜单和控件的显示语言", "language app language locale 语言 English 简体中文 自动检测 auto detect", { enTitle: "App language", enDescription: "Choose the display language for menus and controls" }],
     ["在菜单栏中显示", "主窗口关闭后，仍在 macOS 菜单栏中保留 MiniCode。", "macOS tray menu bar 菜单栏 常驻", { platforms: ["darwin"] }],
     ["关闭窗口前确认", "选择何时在关闭窗口前提醒；Alt+F4 和关闭按钮仅在始终确认时提醒。", "confirm before close quit exit shortcut window 确认 关闭 窗口"],
     ["默认使用完整视图", "在新聊天中以完整视图打开内容标签页。", "full view content tabs 完整视图 内容 标签页"],
@@ -50,6 +67,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["轮次完成通知", "设置 MiniCode 完成后何时提醒你", "notifications turn completion finish alert 轮次 完成 通知 提醒"],
     ["启用权限通知", "当对话中需要你批准时显示提醒", "notifications permission approval alert 启用 权限 通知 提醒"],
     ["启用问题通知", "当对话中有人提问时显示提醒", "notifications question prompt alert 启用 问题 通知 提醒"],
+    ["启用 Dot 通知", "当 Dot 向你发送消息或需要你提供意见时显示提醒", "notifications dot alert message input 启用 dot 通知 提醒", { enTitle: "Enable dot notifications", enDescription: "Show alerts when a dot messages you or needs your input" }],
     ["通知提示音", "任务完成、请求权限和提问时的提示音", "notifications sound audio custom wav chime 通知 提示音 声音"],
   ]),
   ...options("appearance", [

@@ -193,7 +193,7 @@ it("serializes two captured workspace edits and refreshes the actual User versio
     { workspace_root: "C:/A", scope_id: "user", expected_version: "user-v1", model_verbosity: "high" },
     { workspace_root: "C:/A", scope_id: "user", expected_version: "user-v2", model_reasoning_summary: "detailed" },
   ]);
-  expect(button("推理摘要").textContent).toBe("自动");
+  await waitFor(() => expect(button("推理摘要").textContent).toBe("详细"));
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

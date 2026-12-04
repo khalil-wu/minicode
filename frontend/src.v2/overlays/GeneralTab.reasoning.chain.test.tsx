@@ -116,7 +116,7 @@ it("omits the effort visibility row until a real model catalog declares actual l
   const http = bindHttp();
   useAppStore.setState({ availableModelOptions: [] });
   renderGeneral();
-  await screen.findByRole("button", { name: "语言，当前：简体中文" });
+  await screen.findByRole("button", { name: "应用语言，当前：简体中文" });
   expect(screen.queryByRole("button", { name: /^可用推理强度，当前：/ })).toBeNull();
   expect(native.set).not.toHaveBeenCalled();
   expect(http).not.toHaveBeenCalled();

@@ -49,7 +49,7 @@ export function persistedWorkbenchPreferences(preferences: WorkbenchPreferences)
   return desktopDictationPreferences ? Object.fromEntries(Object.entries(preferences).filter(([key]) => !dictationPreferenceKeys.has(key))) : preferences;
 }
 export const defaultWorkbenchPreferences: WorkbenchPreferences = {
-  speechEnabled: false, speechProvider: "", speechModel: "", speechLanguage: "zh", dictationDictionary: [], microphoneId: "",
+  speechEnabled: false, speechProvider: "", speechModel: "", speechLanguage: "", dictationDictionary: [], microphoneId: "",
   aiEnabled: false, aiModel: "", aiProvider: "", aiMaxTokens: 256,
   proseSize: 14,
   wordWrap: true, minimap: true, tabSize: 4, insertSpaces: true,
