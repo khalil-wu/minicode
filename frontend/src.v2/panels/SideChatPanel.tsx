@@ -56,17 +56,24 @@ import { useReplyViewport } from "../chat/useReplyViewport";
 import {
   clearSideChatCreatedOnServer,
   clearSideChatCreatePromise,
+  clearSideChatExpired,
   consumeSideChatAutoSubmitPrompt,
   consumeSideChatComposerFocus,
+  discardSideChatThread,
   getSideChatEffort,
   isAnySideChatClosing,
   isSideChatClosing,
   isSideChatCreatedOnServer,
   markSideChatCreatedOnServer,
+  markSideChatExpired,
+  markSideChatRead,
+  markSideChatUnread,
   newSideChatId,
+  openNewSideChat,
   registerSideChatCreatePromise,
   setSideChatEffort,
   sideChatHasRetainableState,
+  useSideChatMetaStore,
 } from "../chat/openSideChat";
 import { hydrateMessages } from "../chat/transcriptHydration";
 import type { ConversationTranscriptMessage } from "../protocol/conversation-types";
@@ -658,6 +665,46 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     }
   };
 
+  const expiredReason = useSideChatMetaStore((state) => state.expiredIds[id] || "");
+  const parentConversationId = thread?.parentConversationId || owner.parentConversationId || null;
+  const parentExists = useAppStore((state) => !parentConversationId
+    || state.conversationId === parentConversationId
+    || state.conversations.some((item) => item.id === parentConversationId && !item.archived));
+  const isContextExpired = Boolean(
+    expiredReason
+    || (!parentExists && Boolean(parentConversationId))
+    || /not[_\s-]?found|expired|stale|已过期|不存在/i.test(creationError),
+  );
+  const prevStreamingRef = useRef(Boolean(thread?.isStreaming));
+  useEffect(() => {
+    if (active) markSideChatRead(id);
+  }, [active, id]);
+  useEffect(() => {
+    const currentlyStreaming = Boolean(thread?.isStreaming);
+    if (prevStreamingRef.current && !currentlyStreaming && !active) {
+      markSideChatUnread(id);
+    }
+    prevStreamingRef.current = currentlyStreaming;
+  }, [active, id, thread?.isStreaming]);
+  useEffect(() => {
+    if (/not[_\s-]?found|expired|stale|已过期|不存在/i.test(creationError)) {
+      markSideChatExpired(id, creationError);
+    }
+  }, [creationError, id]);
+  const rebuildExpiredSideChat = () => {
+    const state = useAppStore.getState();
+    const carriedDraft = thread?.draft || "";
+    clearSideChatExpired(id);
+    void discardSideChatThread(id);
+    const nextId = openNewSideChat({
+      conversationId: state.conversationId || "",
+      workspaceRoot: state.workingDirectory,
+      permissionMode: state.permissionMode,
+    });
+    if (carriedDraft.trim()) {
+      useAppStore.getState().setSideChatDraft(nextId, carriedDraft);
+    }
+  };
   if (!thread) return null;
 
   return (
@@ -674,6 +721,39 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         stop();
       }
     }}>
+      {isContextExpired && (
+        <div
+          role="status"
+          data-sidechat-expired="true"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            padding: "8px 12px",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "var(--surface-elevated)",
+            color: "var(--text-primary)",
+            fontSize: "12px",
+          }}
+        >
+          <span>
+            {expiredReason
+              || (isEn
+                ? "This side chat context has expired or its parent conversation changed."
+                : "当前侧边聊天上下文已过期或父会话已变更，建议新建侧边聊天以重新同步上下文。")}
+          </span>
+          <button
+            type="button"
+            className="mc-dialog-btn"
+            data-variant="primary"
+            style={{ flexShrink: 0, padding: "4px 10px", fontSize: "12px" }}
+            onClick={rebuildExpiredSideChat}
+          >
+            {isEn ? "Start new side chat" : "新建侧边聊天"}
+          </button>
+        </div>
+      )}
       <div className="side-chat-transcript-region">
         <div
           ref={listRef}

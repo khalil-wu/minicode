@@ -26,6 +26,15 @@ import { appendPromptHistory, clearPromptHistory, readPromptHistory } from "./pr
 import { acceptAttachmentConversationOwner, uploadComposerFiles } from "./uploads";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { MessageQuote } from "../chat/components/MessageQuote";
+import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
+import {
+  clearSelectionQuotes,
+  formatSelectionQuotesForBackend,
+  getSelectionQuotes,
+  selectSelectionQuotes,
+  selectionQuoteOwnerKey,
+  useSelectionQuoteStore,
+} from "../chat/selectionQuoteStore";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -210,6 +219,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const currentModel = useAppStore((s) => s.currentModel);
   const conversationId = useAppStore(state => state.conversationId);
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
+  const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
+  const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
   const planMessages = useAppStore(state => state.agentMode === "plan" && !state.isStreaming ? state.messages : null);
   const agentMode = useAppStore(state => state.agentMode);
   const promptDrafts = useAppStore(state => state.promptDrafts);
@@ -432,7 +443,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     hasContent: goalMode
       ? hasRichComposerContent(richDraft, draft) || hasReadyGoalAttachment || hasGoalSelectionRef
       : hasRichComposerContent(richDraft, draft)
-        || selectedSkills.length > 0 || selectedMentions.length > 0 || hasReadyAttachment || Boolean(selectedSlashCommand) || commentState.comments.length > 0,
+        || selectedSkills.length > 0 || selectedMentions.length > 0 || hasReadyAttachment || Boolean(selectedSlashCommand) || commentState.comments.length > 0 || selectionQuotes.length > 0,
     isStreaming,
     isConnected,
     hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0,
@@ -977,7 +988,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     let failureReason: string | undefined;
     let draftRestored = false;
     let draftRetained = false;
-    const quoteContext = quotedMessage ? formatQuotedMessageForBackend(quotedMessage) : "";
+    const selectionOwnerAtSend = selectionQuoteOwnerKey(submissionState.conversationId, submissionState.activeConversationDraftId);
+    const submittedSelectionQuotes = [...getSelectionQuotes(selectionOwnerAtSend)];
+    const quoteContext = [
+      quotedMessage ? formatQuotedMessageForBackend(quotedMessage) : "",
+      formatSelectionQuotesForBackend(submittedSelectionQuotes),
+    ].filter(Boolean).join("\n\n");
     const displayContent = content;
 
     if (slashInput) {
@@ -1100,6 +1116,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       });
       clearSubmittedComposer(composerStateAtSend, conversationAtSend, workspaceAtSend, submittedUserMessageId,
         admittedConversationId, finalContent, submittedComments, capturedDraft);
+      if (submittedSelectionQuotes.length > 0) {
+        clearSelectionQuotes(selectionOwnerAtSend);
+      }
       draftClaim = claimSubmittedDraft({ conversationId: conversationAtSend, draftId: capturedDraft.draftId,
         workspaceRoot: workspaceAtSend, userMessageId: submittedUserMessageId,
         selectedCommand: () => selectedSlashCommandRef.current });
@@ -1557,7 +1576,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         data-command-mode={commandModeActive ? "true" : "false"}
         data-goal-mode={goalMode ? "true" : "false"}
         data-drag-over={dragOver ? "true" : "false"}
-        data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !activeGoal && !activeSlashCommand && !commentState.comments.length
+        data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !selectionQuotes.length && !activeGoal && !activeSlashCommand && !commentState.comments.length
           && !hasPendingPrompt && !goalMode ? "true" : "false"}
         data-layout-mode={codeLayout ? "code" : "cowork"}
         style={{
@@ -1583,6 +1602,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         onRemove={comment => removeDiffComment(commentScope, diffCommentKey(comment))}
         onRemoveAll={() => clearSubmittedDiffComments(commentScope, commentState.comments)} />
       {quotedMessage && <MessageQuote message={quotedMessage} onRemove={clearQuotedMessage} />}
+      <SelectionQuoteStrip ownerKey={selectionQuoteOwner} />
       <ComposerTextarea
         rich
         richDocument={richDraft}

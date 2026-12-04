@@ -838,4 +838,30 @@ describe("SideChatPanel server lifecycle", () => {
       }),
     ));
   });
+
+  it("W10UX-05: shows expired context recovery banner and rebuilds a fresh side chat on click", async () => {
+    const { markSideChatExpired, useSideChatMetaStore } = await import("../chat/openSideChat");
+    useSideChatMetaStore.setState({ unreadIds: {}, expiredReasons: {} });
+    useAppStore.setState({ isConnected: true });
+    const oldId = openNewSideChat({
+      conversationId: "main-conversation",
+      workspaceRoot: "C:/workspace/primary",
+      permissionMode: "confirm",
+    });
+    const { container } = render(<SideChatPanel active />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
+
+    act(() => markSideChatExpired(oldId, "父会话已切换分支，此侧聊上下文已过期。"));
+    const banner = container.querySelector('[data-sidechat-expired="true"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain("父会话已切换分支");
+
+    fireEvent.click(screen.getByRole("button", { name: "新建侧边聊天" }));
+    await waitFor(() => {
+      const nextId = useAppStore.getState().activeSideChatId;
+      expect(nextId).toBeTruthy();
+      expect(nextId).not.toBe(oldId);
+    });
+    expect(container.querySelector('[data-sidechat-expired="true"]')).toBeNull();
+  });
 });

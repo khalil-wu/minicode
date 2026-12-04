@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { McpAppRenderer } from "./McpAppRenderer";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({ confirm: vi.fn(), external: vi.fn(), request: 
     onopenlink?: (request: { url: string }) => Promise<{ isError: boolean }>;
     onrequestdisplaymode?: (request: { mode: "inline" | "fullscreen" }) => Promise<{ mode: "inline" | "fullscreen" }>;
     onrequestteardown?: () => void;
+    onmessage?: (request: { role: string; content: Array<{ type: string; text: string }> }) => Promise<{ isError: boolean }>;
     setHostContext?: ReturnType<typeof vi.fn>;
     [key: string]: unknown;
   } }));
@@ -225,6 +226,124 @@ it("immediately hides and detaches the top-level overlay on unmount even if tear
     view.unmount();
   } finally {
     panelAnchor.remove();
+    document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+  }
+});
+
+it("W11UI-03: opens editable follow-up confirmation modal with 32KB JSON validation, supports raw output toggle and nav controls", async () => {
+  const onFollowUpMessage = vi.fn(async () => true);
+  mocks.request.mockImplementation(async (_app, operation) => operation === "open"
+    ? {
+      viewId: "view-w11",
+      frameUrl: "http://mcp-app-fixture.localhost:8000/mcp-app/frame/fixture",
+      frameOrigin: "http://mcp-app-fixture.localhost:8000",
+      readOnly: false,
+      csp: {},
+      prefersBorder: false,
+      toolInput: { query: "hello" },
+      toolResult: { ok: true, rows: 2 },
+      toolDefinition: { name: "fixture" },
+      widgetState: { step: 1 },
+    }
+    : {});
+
+  const view = render(
+    <McpAppRenderer
+      app={app}
+      conversationId="owner"
+      onFollowUpMessage={onFollowUpMessage}
+      onDisplayModeChange={vi.fn()}
+    />,
+  );
+  await waitFor(() => expect(mocks.bridge.onmessage).toBeTypeOf("function"));
+  await act(async () => {
+    (mocks.bridge.oninitialized as (() => void) | undefined)?.();
+  });
+
+  // Back / Forward & Raw JSON toggle in header
+  expect(screen.getByRole("button", { name: `${app.title} 后退` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: `${app.title} 前进` })).toBeTruthy();
+  const rawToggle = screen.getByRole("button", { name: `查看 ${app.title} 原始输出` });
+  fireEvent.click(rawToggle);
+  const rawPanel = view.container.querySelector('[data-mcp-raw-output="true"]');
+  expect(rawPanel?.textContent).toContain('"rows": 2');
+  fireEvent.click(rawToggle);
+  expect(view.container.querySelector('[data-mcp-raw-output="true"]')).toBeNull();
+
+  // Trigger editable follow-up confirmation modal
+  let followUpPromise!: Promise<{ isError: boolean }>;
+  act(() => {
+    followUpPromise = mocks.bridge.onmessage!({
+      role: "user",
+      content: [{ type: "text", text: "Initial widget prompt" }],
+    });
+  });
+
+  const modal = await screen.findByRole("dialog");
+  expect(modal.getAttribute("data-mcp-followup-modal")).toBe("true");
+  const promptInput = screen.getByLabelText("追问内容") as HTMLTextAreaElement;
+  expect(promptInput.value).toBe("Initial widget prompt");
+  fireEvent.change(promptInput, { target: { value: "Edited widget prompt" } });
+
+  // Expand Widget State JSON editor & test invalid JSON + >= 32KB validation + Reset
+  fireEvent.click(screen.getByRole("button", { name: /Widget State JSON/ }));
+  const stateInput = screen.getByLabelText("Widget State JSON") as HTMLTextAreaElement;
+  const submitBtn = screen.getByRole("button", { name: "发送追问" }) as HTMLButtonElement;
+
+  fireEvent.change(stateInput, { target: { value: "{invalid json" } });
+  expect(submitBtn.disabled).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("JSON 语法无效");
+
+  fireEvent.change(stateInput, { target: { value: JSON.stringify({ pad: "x".repeat(33 * 1024) }) } });
+  expect(submitBtn.disabled).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("32 KB");
+
+  fireEvent.click(screen.getByRole("button", { name: "重置状态" }));
+  expect(submitBtn.disabled).toBe(false);
+  fireEvent.change(stateInput, { target: { value: JSON.stringify({ step: 2 }) } });
+  expect(submitBtn.disabled).toBe(false);
+
+  fireEvent.click(submitBtn);
+  expect(await followUpPromise).toEqual({ isError: false });
+  expect(onFollowUpMessage).toHaveBeenCalledWith("Edited widget prompt");
+  expect(mocks.request).toHaveBeenCalledWith(
+    app.id,
+    "request",
+    expect.objectContaining({
+      method: "ui/update-model-context",
+      params: { widgetState: { step: 2 } },
+    }),
+  );
+
+  view.unmount();
+  document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+});
+
+it("W11UI-03: surfaces 5-second ui/initialize handshake timeout diagnostics with expandable details", async () => {
+  vi.useFakeTimers();
+  try {
+    const view = render(<McpAppRenderer app={app} conversationId="owner" />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.bridge.oninitialized).toBeTypeOf("function");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("ui/initialize");
+    const detailsToggle = screen.getByRole("button", { name: "超时诊断详情" });
+    fireEvent.click(detailsToggle);
+    const diagnostics = view.container.querySelector('[data-mcp-timeout-diagnostics="true"]');
+    expect(diagnostics?.textContent).toContain("ui/initialize → ui/notifications/initialized (5000ms)");
+    expect(diagnostics?.textContent).toContain("awaiting_ui_initialize");
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
     document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
   }
 });

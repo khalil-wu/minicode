@@ -700,3 +700,44 @@ it("Q6: keeps completed queuedEdit backup deferred while quote or diff comment r
     disposeRecovery();
   }
 });
+
+it("W10UX-05: lifts Edit lock on side-chat queued messages and exposes Open in side chat for main queued messages", () => {
+  // 1. Main queued message menu offers "在侧边聊天中打开"
+  const mainView = render(<QueuedMessageList />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "在侧边聊天中打开" })).toBeTruthy();
+  mainView.unmount();
+
+  // 2. Side chat queued message menu unlocks "编辑" (L198 lock lifted)
+  const sideId = "side-queue-owner";
+  const sideQueued: ChatMessage = {
+    id: "side-queued-1",
+    role: "user",
+    content: "Side queued follow-up",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "side-queue-msg-1",
+    queuePosition: 1,
+  };
+  useAppStore.setState({
+    sideChats: {
+      [sideId]: {
+        id: sideId,
+        workspaceRoot: root,
+        permissionMode: "confirm",
+        parentConversationId: owner,
+        messages: [sideQueued],
+        isStreaming: true,
+        draft: "",
+        attachments: [],
+        contextRefs: [],
+      },
+    },
+  });
+
+  render(<QueuedMessageList ownerId={sideId} messages={[sideQueued]} />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "编辑" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "在侧边聊天中打开" })).toBeNull();
+});

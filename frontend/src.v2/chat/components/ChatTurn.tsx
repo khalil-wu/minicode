@@ -30,6 +30,9 @@ import { McpAppInlineSlot } from "../mcp-apps/app-surfaces";
 import { OrdinaryVisualizationTranscriptScope } from "../visualizations/OrdinaryVisualizationSurface";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 import { AsyncUserMessage } from "./AsyncUserMessage";
+import { sendChatMessage } from "../sendChatMessage";
+import { userMessageAttachmentsForTransport } from "../userMessageInput";
+import { sendClientCommand } from "../../protocol/ws-outbox";
 
 // ── ChatTurn ────────────────────────────────────────────────────────
 
@@ -191,8 +194,62 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
     case "diff":
       return <DiffCell cell={cell} allowRevert={allowFileRevert} conversationId={conversationId} workspaceRoot={workspaceRoot} />;
 
-    case "error":
-      return <ErrorCell cell={cell} conversationId={conversationId} />;
+    case "error": {
+      const store = useAppStore.getState();
+      const targetConvId = conversationId || store.conversationId || undefined;
+      const availableModels = store.availableModels;
+      const currentModel = store.currentModel;
+      const retryTurn = targetConvId ? () => {
+        const live = useAppStore.getState();
+        const list = live.getVisibleMessages(targetConvId);
+        const lastUser = [...list].reverse().find((msg) => msg.role === "user");
+        if (!lastUser) return;
+        void sendChatMessage({
+          displayContent: lastUser.content,
+          backendContent: lastUser.backendContent ?? lastUser.content,
+          quotedMessage: lastUser.quotedMessage ?? null,
+          conversationId: targetConvId,
+          contextRefs: lastUser.contextRefs ?? [],
+          attachmentRefs: lastUser.attachmentRefs ?? [],
+          attachments: userMessageAttachmentsForTransport(lastUser),
+          retryFromMessageId: lastUser.id,
+        });
+      } : undefined;
+      const forkTurn = targetConvId ? () => {
+        const live = useAppStore.getState();
+        const conv = live.conversations.find((item) => item.id === targetConvId);
+        const list = live.getVisibleMessages(targetConvId);
+        const anchorMsg = list.at(-1);
+        if (!anchorMsg) return;
+        const forkRoot = conv?.worktreePath || conv?.workspaceRoot || "";
+        sendClientCommand({
+          type: "context.fork",
+          conversation_id: targetConvId,
+          ...(forkRoot ? { workspace_root: forkRoot } : {}),
+          message_id: anchorMsg.id,
+          create_branch: true,
+          activate: true,
+        });
+      } : undefined;
+      const switchModelAndRetry = targetConvId ? (nextModel: string) => {
+        sendClientCommand({ type: "llm.config.set", model: nextModel, conversation_id: targetConvId });
+        useAppStore.setState({ currentModel: nextModel });
+        retryTurn?.();
+      } : undefined;
+      return (
+        <ErrorCell
+          cell={cell}
+          conversationId={conversationId}
+          turnId={turnId}
+          showSelfHealing={!isTranscriptMode}
+          onRetry={retryTurn}
+          onFork={forkTurn}
+          availableModels={availableModels}
+          currentModel={currentModel}
+          onSwitchModel={switchModelAndRetry}
+        />
+      );
+    }
 
     case "assistant_markdown":
       return <AssistantMarkdownCell

@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { CornerDownLeft, Copy, ListEnd, MoreHorizontal, Pencil, Trash2 } from "../lib/icons";
+import { CornerDownLeft, Copy, ListEnd, MessageCirclePlus, MoreHorizontal, Pencil, Trash2 } from "../lib/icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -15,12 +15,14 @@ import { artifactResourceUrl } from "../lib/artifact-resource";
 import { fileIcon } from "../lib/file-icons";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
+import { openNewSideChat } from "../chat/openSideChat";
 import { isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 const NO_MESSAGES: ChatMessage[] = [];
 
 export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { wide?: boolean; minimal?: boolean; ownerId?: string }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const queuedMessages = useAppStore(useShallow((state) => (ownerId ? state.sideChats[ownerId]?.messages ?? NO_MESSAGES : state.messages)
     .filter((message) => message.role === "user" && message.queueState === "queued")));
   const conversationId = useAppStore((state) => ownerId ?? state.conversationId);
@@ -195,9 +197,30 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
               </button>
               {menuFor === message.id ? (
                 <div className="queued-message-menu" role="menu">
-                  {!ownerId && <button type="button" role="menuitem" onClick={() => {
+                  <button type="button" role="menuitem" onClick={() => {
                     setMenuFor(null); void beginQueuedMessageEdit(conversationId, message);
-                  }}><Pencil size={14} aria-hidden="true" />{tr("编辑")}</button>}
+                  }}><Pencil size={14} aria-hidden="true" />{tr("编辑")}</button>
+                  {!ownerId && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuFor(null);
+                        const prompt = (message.content || label).trim();
+                        const state = useAppStore.getState();
+                        void deleteQueuedMessage(conversationId, message);
+                        openNewSideChat({
+                          conversationId,
+                          workspaceRoot: state.workingDirectory,
+                          permissionMode: state.permissionMode,
+                          initialPrompt: prompt,
+                        });
+                      }}
+                    >
+                      <MessageCirclePlus size={14} aria-hidden="true" />
+                      {isEn ? "Open in side chat" : "在侧边聊天中打开"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

@@ -1,15 +1,40 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { Maximize2, Minimize2, RotateCw } from "../../lib/icons";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Copy, Maximize2, Minimize2, RotateCw, ShieldAlert } from "../../lib/icons";
 import { useI18n } from "../../i18n";
 import { desktop, isDesktop, openExternal } from "../../desktop/runtime";
 import { showConfirm } from "../../overlays/DialogService";
+import { copyText } from "../../lib/clipboard";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { attachMcpAppOverlayAnchor, ensureMcpAppGlobalHost, hideOverlayHost } from "./app-container";
 import { AppFrameTransport, AppWebviewTransport, appHostContext, appHostRequest, createAppBridge, type McpAppView, type McpAppWebview } from "./app-host";
 import "./mcp-apps.css";
 
 const MCP_APP_TEARDOWN_TIMEOUT_MS = 500;
+export const MCP_APP_INIT_TIMEOUT_MS = 5_000;
+export const MCP_APP_MAX_WIDGET_STATE_BYTES = 32 * 1024;
+
+type InitHandshakePhase =
+  | "opening_view"
+  | "preparing_sandbox"
+  | "connecting_transport"
+  | "awaiting_ui_initialize"
+  | "sending_tool_payload"
+  | "ready";
+
+interface PendingFollowUpState {
+  initialPrompt: string;
+  initialWidgetStateJson: string;
+  resolve: (result: { accepted: boolean; prompt: string; widgetStateChanged: boolean; widgetState?: unknown }) => void;
+}
+
+function utf8ByteLength(value: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(value).length;
+  }
+  return value.length;
+}
 
 export interface McpAppRendererProps {
   app: McpAppReceipt;
@@ -37,12 +62,45 @@ export function McpAppRenderer(props: McpAppRendererProps) {
   const [readyHost, setReadyHost] = useState<HTMLDivElement | null>(null);
   const [inlineHeight, setInlineHeight] = useState(320);
   const [error, setError] = useState<string>();
+  const [timedOut, setTimedOut] = useState(false);
+  const [timeoutDetailsOpen, setTimeoutDetailsOpen] = useState(false);
+  const [handshakePhase, setHandshakePhase] = useState<InitHandshakePhase>("opening_view");
   const [loading, setLoading] = useState(true);
   const [closed, setClosed] = useState(false);
+  const [showRawOutput, setShowRawOutput] = useState(false);
+  const [rawSnapshot, setRawSnapshot] = useState<{ toolInput?: unknown; toolResult?: unknown; widgetState?: unknown; frameOrigin?: string } | null>(null);
+  const [pendingFollowUp, setPendingFollowUp] = useState<PendingFollowUpState | null>(null);
+  const [followUpPrompt, setFollowUpPrompt] = useState("");
+  const [followUpWidgetState, setFollowUpWidgetState] = useState("{}");
+  const [followUpStateOpen, setFollowUpStateOpen] = useState(false);
+  const followUpTitleId = useId();
   const [localReloadNonce, setLocalReloadNonce] = useState(0);
   const effectiveReloadNonce = reloadNonce + localReloadNonce;
   const handleReload = () => {
+    setTimedOut(false);
+    setTimeoutDetailsOpen(false);
+    setShowRawOutput(false);
     setLocalReloadNonce(value => value + 1);
+  };
+  const navigateFrameHistory = (direction: "back" | "forward") => {
+    const frame = live.current?.frame;
+    if (!frame) return;
+    const webview = frame as McpAppWebview & { goBack?: () => void; goForward?: () => void; canGoBack?: () => boolean; canGoForward?: () => boolean };
+    try {
+      if (direction === "back") {
+        if (typeof webview.goBack === "function") {
+          if (!webview.canGoBack || webview.canGoBack()) webview.goBack();
+        } else {
+          (frame as HTMLIFrameElement).contentWindow?.history.back();
+        }
+      } else if (typeof webview.goForward === "function") {
+        if (!webview.canGoForward || webview.canGoForward()) webview.goForward();
+      } else {
+        (frame as HTMLIFrameElement).contentWindow?.history.forward();
+      }
+    } catch {
+      // Cross-origin iframes may disallow direct history navigation.
+    }
   };
 
   useEffect(() => {
@@ -129,7 +187,7 @@ export function McpAppRenderer(props: McpAppRendererProps) {
     };
     lastContextSignature.current = "";
     setReadyHost(null); setInlineHeight(320);
-    setError(undefined); setLoading(true); setClosed(false);
+    setError(undefined); setTimedOut(false); setHandshakePhase("opening_view"); setLoading(true); setClosed(false);
     void (async () => {
       const view = await appHostRequest<McpAppView>(app.id, "open", { conversation_id: conversationId });
       if (disposed) {
@@ -137,6 +195,13 @@ export function McpAppRenderer(props: McpAppRendererProps) {
         return;
       }
       pendingView = view;
+      setRawSnapshot({
+        toolInput: view.toolInput,
+        toolResult: view.toolResult,
+        widgetState: view.widgetState,
+        frameOrigin: view.frameOrigin,
+      });
+      setHandshakePhase("preparing_sandbox");
       const host = document.createElement("div");
       host.className = `mc-mcp-app-frame-host${view.prefersBorder ? " mc-mcp-app-bordered" : ""}`;
       host.dataset.mcpAppId = app.id;
@@ -177,10 +242,14 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       if (!disposed) setReadyHost(host);
       bridge.oninitialized = () => {
         if (timer) clearTimeout(timer);
+        if (!disposed) setHandshakePhase("sending_tool_payload");
         void (async () => {
           await bridge.sendToolInput({ arguments: view.toolInput });
           await bridge.sendToolResult(view.toolResult);
-          if (!disposed) setLoading(false);
+          if (!disposed) {
+            setHandshakePhase("ready");
+            setLoading(false);
+          }
         })().catch(failed);
       };
       bridge.onsizechange = ({ height }) => {
@@ -208,8 +277,27 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       bridge.onmessage = async ({ content }) => {
         if (view.readOnly || !latest.current.onFollowUpMessage || content.some(block => block.type !== "text")) return { isError: true };
         const text = content.map(block => block.type === "text" ? block.text : "").join("\n");
-        if (!await showConfirm({ title: app.title, message: text, confirmLabel: isEn ? "Send message" : "发送消息" })) return { isError: true };
-        return { isError: !await latest.current.onFollowUpMessage(text) };
+        const initialWidgetStateJson = view.widgetState !== undefined
+          ? JSON.stringify(view.widgetState, null, 2)
+          : "{}";
+        const decision = await new Promise<{ accepted: boolean; prompt: string; widgetStateChanged: boolean; widgetState?: unknown }>((resolve) => {
+          setFollowUpPrompt(text);
+          setFollowUpWidgetState(initialWidgetStateJson);
+          setFollowUpStateOpen(false);
+          setPendingFollowUp({ initialPrompt: text, initialWidgetStateJson, resolve });
+        });
+        if (!decision.accepted || !decision.prompt.trim()) return { isError: true };
+        if (decision.widgetStateChanged) {
+          view.widgetState = decision.widgetState;
+          setRawSnapshot((current) => current ? { ...current, widgetState: decision.widgetState } : current);
+          void appHostRequest(app.id, "request", {
+            conversation_id: conversationId,
+            view_id: view.viewId,
+            method: "ui/update-model-context",
+            params: { widgetState: decision.widgetState },
+          }).catch(() => {});
+        }
+        return { isError: !await latest.current.onFollowUpMessage(decision.prompt) };
       };
       bridge.ondownloadfile = async ({ contents }) => {
         if (!await showConfirm({
@@ -234,8 +322,15 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       };
       bridge.onrequestteardown = () => { void close().then(() => { if (!disposed) setClosed(true); }).catch(failed); };
       bridge.onloggingmessage = params => console.info(`[MCP App ${app.server}]`, params.data);
+      setHandshakePhase("connecting_transport");
       await bridge.connect(sandbox ? new AppWebviewTransport(frame as McpAppWebview) : new AppFrameTransport(frame as HTMLIFrameElement, view.frameOrigin));
-      timer = setTimeout(() => failed(new Error("MCP App initialization timed out after 20 seconds")), 20_000);
+      setHandshakePhase("awaiting_ui_initialize");
+      timer = setTimeout(() => {
+        if (!disposed) setTimedOut(true);
+        failed(new Error(isEn
+          ? "MCP App initialization timed out after 5 seconds (waiting for ui/initialize -> ui/notifications/initialized)"
+          : "MCP App 初始化超时（5 秒内未完成 ui/initialize → ui/notifications/initialized 握手）"));
+      }, MCP_APP_INIT_TIMEOUT_MS);
       theme = new MutationObserver(updateContext); theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang"] });
       frame.src = sandbox ? sandbox.src : view.frameUrl;
       if (!latest.current.fullscreenContainer && app.displayMode === "fullscreen") latest.current.onDisplayModeChange?.("fullscreen", app);
@@ -256,12 +351,44 @@ export function McpAppRenderer(props: McpAppRendererProps) {
     current.host.classList.toggle("mc-mcp-app-fullscreen", Boolean(fullscreenContainer));
     const detach = attachMcpAppOverlayAnchor(current.host, anchor, {
       fullscreen: Boolean(fullscreenContainer),
-      visible: !error && !closed,
+      visible: !error && !closed && !showRawOutput,
       onGeometryChange: size => syncHostContext(size),
     });
     syncHostContext();
     return detach;
-  }, [readyHost, fullscreenContainer, inlineContainer, error, closed, inlineHeight]);
+  }, [readyHost, fullscreenContainer, inlineContainer, error, closed, inlineHeight, showRawOutput]);
+
+  const widgetStateBytes = utf8ByteLength(followUpWidgetState);
+  let widgetStateParseError = "";
+  let parsedWidgetState: unknown = undefined;
+  if (pendingFollowUp) {
+    if (widgetStateBytes >= MCP_APP_MAX_WIDGET_STATE_BYTES) {
+      widgetStateParseError = isEn
+        ? `Widget state exceeds 32 KB limit (${(widgetStateBytes / 1024).toFixed(1)} KB).`
+        : `小组件状态超过 32 KB 上限（当前 ${(widgetStateBytes / 1024).toFixed(1)} KB）。`;
+    } else if (followUpWidgetState.trim()) {
+      try {
+        parsedWidgetState = JSON.parse(followUpWidgetState);
+      } catch (reason) {
+        widgetStateParseError = isEn
+          ? `Invalid JSON: ${reason instanceof Error ? reason.message : String(reason)}`
+          : `JSON 语法无效：${reason instanceof Error ? reason.message : String(reason)}`;
+      }
+    }
+  }
+  const canConfirmFollowUp = Boolean(pendingFollowUp && followUpPrompt.trim() && !widgetStateParseError);
+  const settleFollowUp = (accepted: boolean) => {
+    const activeFollowUp = pendingFollowUp;
+    if (!activeFollowUp) return;
+    setPendingFollowUp(null);
+    activeFollowUp.resolve({
+      accepted,
+      prompt: followUpPrompt,
+      widgetStateChanged: followUpWidgetState !== activeFollowUp.initialWidgetStateJson,
+      widgetState: parsedWidgetState,
+    });
+  };
+  const formattedRawOutput = JSON.stringify(rawSnapshot ?? { server: app.server, tool: app.tool, resourceUri: app.resourceUri }, null, 2);
 
   const showHeader = !closed && !error && (!loading || Boolean(props.onDisplayModeChange));
 
@@ -272,9 +399,9 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       </div>
     )}
     {error && (
-      <div className="mc-mcp-app-status mc-mcp-app-status-error" role="alert">
+      <div className="mc-mcp-app-status mc-mcp-app-status-error" role="alert" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
         <span>{isEn ? `${app.title} could not be displayed: ${error}` : `${app.title} 无法显示：${error}`}</span>
-        <div className="mc-mcp-app-status-actions">
+        <div className="mc-mcp-app-status-actions" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           <button
             type="button"
             className="mc-mcp-app-action-btn"
@@ -282,6 +409,26 @@ export function McpAppRenderer(props: McpAppRendererProps) {
           >
             <RotateCw size={13} aria-hidden="true" />
             <span>{isEn ? "Try again" : "重试"}</span>
+          </button>
+          {timedOut && (
+            <button
+              type="button"
+              className="mc-mcp-app-action-btn"
+              aria-expanded={timeoutDetailsOpen}
+              data-mcp-timeout-details-toggle="true"
+              onClick={() => setTimeoutDetailsOpen((value) => !value)}
+            >
+              {timeoutDetailsOpen ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+              <span>{isEn ? "Timeout details" : "超时诊断详情"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="mc-mcp-app-action-btn"
+            onClick={() => { void import("../../lib/settings-navigation").then(({ openSettings }) => openSettings("connectors", { integrationSearch: app.server })); }}
+          >
+            <ShieldAlert size={13} aria-hidden="true" />
+            <span>{isEn ? "Review permissions" : "检查权限"}</span>
           </button>
           {fullscreenContainer && props.onDisplayModeChange && (
             <button
@@ -294,6 +441,26 @@ export function McpAppRenderer(props: McpAppRendererProps) {
             </button>
           )}
         </div>
+        {timedOut && timeoutDetailsOpen && (
+          <div
+            data-mcp-timeout-diagnostics="true"
+            style={{
+              padding: "8px 10px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-base)",
+              fontSize: "12px",
+              color: "var(--text-secondary)",
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            <div>handshake_phase: {handshakePhase}</div>
+            <div>expected_sequence: ui/initialize → ui/notifications/initialized (5000ms)</div>
+            <div>server: {app.server} · tool: {app.tool}</div>
+            <div>resource_uri: {app.resourceUri}</div>
+            {rawSnapshot?.frameOrigin && <div>frame_origin: {rawSnapshot.frameOrigin}</div>}
+          </div>
+        )}
       </div>
     )}
     {closed && !error && (
@@ -315,6 +482,37 @@ export function McpAppRenderer(props: McpAppRendererProps) {
     {showHeader && <div className="mc-mcp-app-header">
       {!loading ? <div className="mc-mcp-app-attribution">{app.server} · {app.title}</div> : <span />}
       <div className="mc-mcp-app-header-actions">
+        <button
+          type="button"
+          className="mc-mcp-app-expand"
+          title={isEn ? "Back" : "后退"}
+          aria-label={isEn ? `Back in ${app.title}` : `${app.title} 后退`}
+          disabled={loading || showRawOutput}
+          onClick={() => navigateFrameHistory("back")}
+        >
+          <ChevronLeft size={14} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="mc-mcp-app-expand"
+          title={isEn ? "Forward" : "前进"}
+          aria-label={isEn ? `Forward in ${app.title}` : `${app.title} 前进`}
+          disabled={loading || showRawOutput}
+          onClick={() => navigateFrameHistory("forward")}
+        >
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="mc-mcp-app-expand"
+          title={isEn ? "Toggle raw JSON output" : "切换原始 JSON 输出"}
+          aria-label={isEn ? `Raw output for ${app.title}` : `查看 ${app.title} 原始输出`}
+          aria-pressed={showRawOutput}
+          data-mcp-raw-toggle="true"
+          onClick={() => setShowRawOutput((value) => !value)}
+        >
+          <Code2 size={14} aria-hidden="true" />
+        </button>
         <button
           type="button"
           className="mc-mcp-app-expand"
@@ -349,6 +547,152 @@ export function McpAppRenderer(props: McpAppRendererProps) {
         )}
       </div>
     </div>}
-    <div ref={inline} className="mc-mcp-app-inline" style={{ height: `${inlineHeight}px` }} hidden={Boolean(error) || closed || Boolean(fullscreenContainer)} />
+    {showRawOutput && !error && !closed && (
+      <div
+        data-mcp-raw-output="true"
+        style={{
+          padding: "10px",
+          borderTop: "1px solid var(--border-subtle)",
+          background: "var(--surface-base)",
+          maxHeight: "360px",
+          overflow: "auto",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", color: "var(--text-muted)" }}>
+          <span>{isEn ? "Raw MCP tool output" : "原始 MCP 工具输出 (JSON)"}</span>
+          <button type="button" className="mc-mcp-app-action-btn" onClick={() => void copyText(formattedRawOutput, isEn ? "Raw JSON output" : "原始 JSON 输出")}>
+            <Copy size={12} aria-hidden="true" />
+            <span>{isEn ? "Copy JSON" : "复制 JSON"}</span>
+          </button>
+        </div>
+        <pre style={{ margin: 0, fontSize: "11px", fontFamily: "var(--font-mono)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+          {formattedRawOutput}
+        </pre>
+      </div>
+    )}
+    <div ref={inline} className="mc-mcp-app-inline" style={{ height: `${inlineHeight}px` }} hidden={Boolean(error) || closed || Boolean(fullscreenContainer) || showRawOutput} />
+    {pendingFollowUp && createPortal(
+      <div
+        role="presentation"
+        className="mc-dialog-backdrop mc-service-dialog-backdrop"
+        onClick={() => settleFollowUp(false)}
+      >
+        <form
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={followUpTitleId}
+          className="mc-dialog-panel mc-service-dialog-panel"
+          style={{ maxWidth: "520px" }}
+          data-mcp-followup-modal="true"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              settleFollowUp(false);
+            }
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canConfirmFollowUp) settleFollowUp(true);
+          }}
+        >
+          <h2 id={followUpTitleId} className="mc-service-dialog-title">
+            {isEn ? `Confirm follow-up from ${app.title}` : `确认来自 ${app.title} 的追问`}
+          </h2>
+          <label style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "12px", fontSize: "12px" }}>
+            <span style={{ fontWeight: 500 }}>{isEn ? "Follow-up prompt" : "可编辑追问内容 (Prompt)"}</span>
+            <textarea
+              aria-label={isEn ? "Follow-up prompt" : "追问内容"}
+              rows={4}
+              value={followUpPrompt}
+              onChange={(event) => setFollowUpPrompt(event.target.value)}
+              style={{
+                width: "100%",
+                padding: "8px",
+                borderRadius: "8px",
+                border: "1px solid var(--border-subtle)",
+                background: "var(--surface-base)",
+                color: "var(--text-primary)",
+                fontSize: "13px",
+                resize: "vertical",
+              }}
+            />
+          </label>
+          <div style={{ marginBottom: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
+              <button
+                type="button"
+                className="mc-dialog-btn"
+                data-variant="ghost"
+                aria-expanded={followUpStateOpen}
+                style={{ padding: "3px 8px", fontSize: "12px" }}
+                onClick={() => setFollowUpStateOpen((value) => !value)}
+              >
+                {followUpStateOpen ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                <span>{isEn ? "Widget State (JSON)" : "查看小组件状态 (Widget State JSON)"}</span>
+              </button>
+              <span
+                data-widget-state-bytes={widgetStateBytes}
+                style={{
+                  fontSize: "11px",
+                  fontFamily: "var(--font-mono)",
+                  color: widgetStateBytes >= MCP_APP_MAX_WIDGET_STATE_BYTES ? "var(--text-danger, #ef4444)" : "var(--text-muted)",
+                }}
+              >
+                {(widgetStateBytes / 1024).toFixed(1)} KB / 32 KB
+              </span>
+            </div>
+            {followUpStateOpen && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <textarea
+                  aria-label={isEn ? "Widget State JSON" : "Widget State JSON"}
+                  rows={6}
+                  value={followUpWidgetState}
+                  onChange={(event) => setFollowUpWidgetState(event.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "8px",
+                    borderRadius: "8px",
+                    border: `1px solid ${widgetStateParseError ? "var(--text-danger, #ef4444)" : "var(--border-subtle)"}`,
+                    background: "var(--surface-base)",
+                    color: "var(--text-primary)",
+                    fontSize: "12px",
+                    fontFamily: "var(--font-mono)",
+                    resize: "vertical",
+                  }}
+                />
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  {widgetStateParseError
+                    ? <span role="alert" style={{ fontSize: "11px", color: "var(--text-danger, #ef4444)" }}>{widgetStateParseError}</span>
+                    : <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>{isEn ? "Valid JSON (< 32 KB)" : "JSON 校验通过 (< 32 KB)"}</span>}
+                  <button
+                    type="button"
+                    className="mc-dialog-btn"
+                    data-variant="ghost"
+                    style={{ padding: "3px 8px", fontSize: "11px" }}
+                    onClick={() => setFollowUpWidgetState(pendingFollowUp.initialWidgetStateJson)}
+                  >
+                    {isEn ? "Reset" : "重置状态"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="mc-service-dialog-actions">
+            <button type="button" className="mc-dialog-btn" data-variant="ghost" onClick={() => settleFollowUp(false)}>
+              {isEn ? "Cancel" : "取消"}
+            </button>
+            <button type="submit" className="mc-dialog-btn" data-variant="primary" disabled={!canConfirmFollowUp}>
+              {isEn ? "Send follow-up" : "发送追问"}
+            </button>
+          </div>
+        </form>
+      </div>,
+      document.body,
+    )}
   </div>;
 }

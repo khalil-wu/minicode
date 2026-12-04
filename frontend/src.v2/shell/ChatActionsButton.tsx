@@ -9,6 +9,7 @@ import type { ClientCommand } from "../protocol/events";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { copyText } from "../lib/clipboard";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
 import { useWorkspaceOpenMenu } from "./useWorkspaceOpenMenu";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
@@ -67,10 +68,33 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
     }
     catch (error) { pushToast(error instanceof Error ? error.message : String(error), "error"); }
   };
-  const fork = (owner: MenuOwner, createBranch: boolean) => runCommand({
-    type: "context.fork", conversation_id: owner.id, ...(owner.forkWorkspaceRoot ? { workspace_root: owner.forkWorkspaceRoot } : {}),
-    message_id: owner.messages.at(-1)!.id, create_branch: createBranch, activate: true,
-  });
+  const fork = async (owner: MenuOwner, useWorktree: boolean) => {
+    setBusy(true);
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "context.fork",
+        conversation_id: owner.id,
+        ...(owner.forkWorkspaceRoot ? { workspace_root: owner.forkWorkspaceRoot } : {}),
+        message_id: owner.messages.at(-1)!.id,
+        create_branch: true,
+        activate: true,
+      }, "context.fork");
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || tr("聊天操作未完成，请重试。"), "error");
+        return;
+      }
+      if (useWorktree) {
+        const branchId = String(result.data?.branch_conversation_id || result.data?.conversation_id || "").trim();
+        if (branchId) {
+          await handoffConversationWorktree(branchId, `${owner.title || tr("新聊天")} · ${tr("分支")}`, "worktree");
+        }
+      }
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
   const owner = useMemo(() => menu && conversation?.id === menu.owner.id ? {
     ...menu.owner, title: conversation.title, pinned: Boolean(conversation.pinned), archived: Boolean(conversation.archived), isRunning: conversationRunning,
   } : undefined, [menu, conversation, conversationRunning]);

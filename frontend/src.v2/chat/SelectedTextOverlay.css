@@ -1,0 +1,202 @@
+.mc-selected-text-overlay {
+  position: fixed;
+  z-index: var(--z-popover, 60);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.24));
+  color: var(--text-primary);
+  font-size: 12px;
+  max-width: min(380px, calc(100vw - 24px));
+  transition: opacity var(--transition-fast);
+}
+
+.mc-selected-text-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+
+.mc-selected-text-anchor-pill {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 6px;
+  border-right: 1px solid var(--border-subtle);
+  margin-right: 2px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.mc-selected-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.mc-selected-text-btn:hover {
+  background: var(--surface-hover);
+}
+
+.mc-selected-text-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -1px;
+}
+
+.mc-selected-text-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 2px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mc-selected-text-input {
+  flex: 1;
+  min-width: 190px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.mc-selected-text-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.mc-selected-text-submit {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: none;
+  background: var(--accent-primary);
+  color: var(--text-on-accent, #fff);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mc-selected-text-submit:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mc-selection-quote-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px 4px;
+}
+
+.mc-selection-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, 100%);
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle, var(--surface-elevated));
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.mc-selection-quote-chip-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.mc-selection-quote-chip-source {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-selection-quote-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.mc-selection-quote-chip-comment {
+  font-size: 11px;
+  color: var(--text-info, var(--accent-primary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-selection-quote-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mc-selection-quote-chip-remove:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.mc-codex-annotation-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  color: var(--text-info, var(--accent-primary));
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: super;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.mc-codex-annotation-badge:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-primary);
+}
+
+[data-annotation-highlight="true"] {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 4px;
+  border-radius: 8px;
+}

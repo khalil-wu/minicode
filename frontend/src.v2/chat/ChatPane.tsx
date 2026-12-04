@@ -12,6 +12,8 @@ import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { ChatContextCard } from "./ChatContextCard";
 import { TurnChangeSummary } from "./TurnChangeSummary";
 import { WorktreeRestoreBanner } from "./WorktreeRestoreBanner";
+import { SelectedTextOverlay } from "./SelectedTextOverlay";
+import { buildParentDiffContextSnippet, openOrReuseSideChatWithPrompt } from "./openSideChat";
 import { useAppStore } from "../stores";
 import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
@@ -360,6 +362,31 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               </TranscriptSearchContext.Provider>
             </SafeBoundary>
           </div>
+          {!archivedPreview && (
+            <SelectedTextOverlay
+              containerRef={messageContainerRef}
+              mode="chat"
+              conversationId={conversationId}
+              disabled={!active || !panelVisible || switching || floating}
+              onAskInSideChat={(selectedText, anchor) => {
+                const state = useAppStore.getState();
+                const diffSnippet = buildParentDiffContextSnippet(state);
+                const quoted = `> ${selectedText.replace(/\r?\n/g, "\n> ")}`;
+                const prompt = [
+                  anchor.sourceLabel ? `[${anchor.sourceLabel}]` : "",
+                  quoted,
+                  diffSnippet ? `\n${diffSnippet}` : "",
+                ].filter(Boolean).join("\n");
+                openOrReuseSideChatWithPrompt({
+                  conversationId: state.conversationId || "",
+                  workspaceRoot: state.workingDirectory,
+                  permissionMode: state.permissionMode,
+                  prompt,
+                  autoSubmit: false,
+                });
+              }}
+            />
+          )}
           <div className="chat-pane-composer-region" ref={node => { setComposerRegionEl(node); if (node) node.inert = Boolean(switchPreviewId); }}
             aria-hidden={Boolean(switchPreviewId) || undefined} style={switchPreviewId ? { visibility: "hidden" } : undefined}>
             {archivedPreview ? (

@@ -1,3 +1,4 @@
+import { create } from "zustand";
 import { useAppStore } from "../stores";
 import type { AppStore, EffortLevel, PermissionMode, SideChatThread } from "../stores/types";
 import { workspaceRootsEqual } from "../lib/workspace-path";
@@ -22,6 +23,97 @@ const pendingComposerFocusIds = new Set<string>();
 const pendingAutoSubmitPrompts = new Map<string, string>();
 const sideChatEfforts = new Map<string, EffortLevel>();
 let pendingGenericComposerFocus = false;
+
+interface SideChatMetaState {
+  unreadIds: Record<string, boolean>;
+  expiredIds: Record<string, string>;
+  markUnread: (id: string) => void;
+  markRead: (id: string) => void;
+  markExpired: (id: string, reason: string) => void;
+  clearExpired: (id: string) => void;
+}
+
+export const useSideChatMetaStore = create<SideChatMetaState>((set) => ({
+  unreadIds: {},
+  expiredIds: {},
+  markUnread: (id) => set((state) => ({ unreadIds: { ...state.unreadIds, [id]: true } })),
+  markRead: (id) => set((state) => {
+    if (!state.unreadIds[id]) return state;
+    const { [id]: _, ...rest } = state.unreadIds;
+    return { unreadIds: rest };
+  }),
+  markExpired: (id, reason) => set((state) => ({ expiredIds: { ...state.expiredIds, [id]: reason } })),
+  clearExpired: (id) => set((state) => {
+    if (!(id in state.expiredIds)) return state;
+    const { [id]: _, ...rest } = state.expiredIds;
+    return { expiredIds: rest };
+  }),
+}));
+
+export function markSideChatUnread(id: string): void {
+  if (!id) return;
+  const state = useAppStore.getState();
+  if (state.rightPanelOpen && state.rightStackTab === "sidechat" && state.activeSideChatId === id) {
+    return;
+  }
+  useSideChatMetaStore.getState().markUnread(id);
+}
+
+export function markSideChatRead(id: string): void {
+  if (!id) return;
+  useSideChatMetaStore.getState().markRead(id);
+}
+
+export function markSideChatExpired(id: string, reason: string): void {
+  if (!id) return;
+  useSideChatMetaStore.getState().markExpired(id, reason);
+}
+
+export function clearSideChatExpired(id: string): void {
+  if (!id) return;
+  useSideChatMetaStore.getState().clearExpired(id);
+}
+
+export function reopenSideChatThread(id: string): void {
+  if (!id) return;
+  const state = useAppStore.getState();
+  const existing = state.sideChats[id];
+  if (!existing) {
+    const conv = state.conversations.find((item) => item.id === id);
+    state.ensureSideChat(id, {
+      workspaceRoot: conv?.worktreePath || conv?.workspaceRoot || state.workingDirectory,
+      permissionMode: state.permissionMode,
+      ...(conv?.attachedToThreadId || conv?.parentConversationId
+        ? { parentConversationId: conv.attachedToThreadId || conv.parentConversationId }
+        : state.conversationId ? { parentConversationId: state.conversationId } : {}),
+    });
+  }
+  markSideChatRead(id);
+  requestSideChatComposerFocus(id);
+  useAppStore.setState({ activeSideChatId: id });
+  state.setRightStackTab("sidechat");
+}
+
+export function buildParentDiffContextSnippet(state: Pick<AppStore, "messages" | "workspaceGit">): string {
+  const diffLines: string[] = [];
+  if (state.workspaceGit?.branch) {
+    diffLines.push(`Branch: ${state.workspaceGit.branch}`);
+  }
+  for (let i = state.messages.length - 1; i >= 0 && diffLines.length < 6; i -= 1) {
+    const msg = state.messages[i];
+    if (!msg?.blocks) continue;
+    for (const block of msg.blocks) {
+      if (block.type === "tool_call" && block.record?.diff?.patch) {
+        const filePath = String(block.record.args?.file_path || block.record.args?.path || "").trim();
+        const header = filePath ? `Diff (${filePath}):` : "Latest diff:";
+        const patchSnippet = block.record.diff.patch.slice(0, 1200);
+        diffLines.push(`${header}\n\`\`\`diff\n${patchSnippet}\n\`\`\``);
+        break;
+      }
+    }
+  }
+  return diffLines.join("\n");
+}
 
 export function registerSideChatAutoSubmitPrompt(id: string, prompt: string): void {
   const trimmed = prompt.trim();
@@ -348,6 +440,50 @@ export function openNewSideChat(owner: {
   state.setRightStackTab("sidechat");
   for (const emptyId of emptyShellIds) {
     void discardSideChatThread(emptyId);
+  }
+  return id;
+}
+
+/** Reuse an idle owned side chat (unless forceNew is requested) when sending selected text or queued follow-ups to side chat. */
+export function openOrReuseSideChatWithPrompt(owner: {
+  conversationId: string;
+  workspaceRoot: string;
+  permissionMode: PermissionMode;
+  prompt: string;
+  autoSubmit?: boolean;
+  forceNew?: boolean;
+}): string {
+  const state = useAppStore.getState();
+  const prompt = owner.prompt.trim();
+  if (!owner.forceNew) {
+    const reusable = listOwnedSideChatThreads(state, owner.workspaceRoot, owner.conversationId || undefined)
+      .find((thread) =>
+        !closingIds.has(thread.id)
+        && !thread.isStreaming
+        && !thread.draft.trim()
+        && !hasPendingPromptsForSideChat(state, thread.id)
+        && !useSideChatMetaStore.getState().expiredIds[thread.id],
+      );
+    if (reusable) {
+      markSideChatRead(reusable.id);
+      if (prompt) {
+        state.setSideChatDraft(reusable.id, prompt);
+        if (owner.autoSubmit) registerSideChatAutoSubmitPrompt(reusable.id, prompt);
+      }
+      requestSideChatComposerFocus(reusable.id);
+      useAppStore.setState({ activeSideChatId: reusable.id });
+      state.setRightStackTab("sidechat");
+      return reusable.id;
+    }
+  }
+  const id = openNewSideChat({
+    conversationId: owner.conversationId,
+    workspaceRoot: owner.workspaceRoot,
+    permissionMode: owner.permissionMode,
+    ...(owner.autoSubmit && prompt ? { initialPrompt: prompt } : {}),
+  });
+  if (!owner.autoSubmit && prompt) {
+    useAppStore.getState().setSideChatDraft(id, prompt);
   }
   return id;
 }

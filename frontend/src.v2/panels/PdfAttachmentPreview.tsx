@@ -8,6 +8,7 @@ import "pdfjs-dist/web/pdf_viewer.css";
 import "./PdfAttachmentPreview.css";
 import { withPreviewCacheBust } from "../lib/artifact-resource";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -194,6 +195,20 @@ export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name
         <div ref={containerRef} className="mc-pdf-viewer-container" data-pdf-status={status}>
           <div ref={viewerRef} className="pdfViewer" />
         </div>
+        <SelectedTextOverlay
+          containerRef={containerRef}
+          mode="pdf"
+          disabled={status !== "ready"}
+          resolveAnchor={(range) => {
+            const startEl = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+            const detectedPage = Number(startEl?.closest<HTMLElement>(".page[data-page-number], [data-page-number]")?.dataset.pageNumber) || pageNumber;
+            return {
+              sourceLabel: name,
+              pageNumber: detectedPage,
+              editable: false,
+            };
+          }}
+        />
       </div>
     </div>
   );

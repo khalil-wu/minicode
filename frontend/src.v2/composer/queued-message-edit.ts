@@ -59,16 +59,52 @@ const isOwnerDraftEmpty = (draft: ComposerDraft, edit: QueuedMessageEdit) => (
 
 const ownerDraft = (ownerId: string): ComposerDraft => {
   const state = useAppStore.getState();
+  const sideChat = state.sideChats[ownerId];
+  if (sideChat) {
+    return {
+      ...emptyComposerDraft(),
+      draft: sideChat.draft || "",
+      richDraft: sideChat.richDraft,
+      attachments: sideChat.attachments ?? [],
+    };
+  }
   return state.conversationId === ownerId ? composerDraftOf(state)
     : state.conversationWorkbenchStates[ownerId] ?? emptyComposerDraft();
 };
 
-const writeOwnerDraft = (ownerId: string, draft: ComposerDraft) => useAppStore.setState(state => ({
-  ...(state.conversationId === ownerId ? { ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } : {}),
-  conversationWorkbenchStates: { ...state.conversationWorkbenchStates,
-    [ownerId]: { ...emptyConversationWorkbenchState(), ...state.conversationWorkbenchStates[ownerId],
-      ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } },
-}));
+const writeOwnerDraft = (ownerId: string, draft: ComposerDraft) => useAppStore.setState(state => {
+  const existingSide = state.sideChats[ownerId];
+  if (existingSide) {
+    return {
+      sideChats: {
+        ...state.sideChats,
+        [ownerId]: {
+          ...existingSide,
+          draft: draft.draft,
+          richDraft: draft.richDraft,
+          attachments: draft.attachments,
+        },
+      },
+      conversationWorkbenchStates: {
+        ...state.conversationWorkbenchStates,
+        [ownerId]: {
+          ...emptyConversationWorkbenchState(),
+          ...state.conversationWorkbenchStates[ownerId],
+          ...draft,
+          richDraft: draft.richDraft,
+          queuedEdit: draft.queuedEdit,
+          retainedInputEdit: draft.retainedInputEdit,
+        },
+      },
+    };
+  }
+  return {
+    ...(state.conversationId === ownerId ? { ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } : {}),
+    conversationWorkbenchStates: { ...state.conversationWorkbenchStates,
+      [ownerId]: { ...emptyConversationWorkbenchState(), ...state.conversationWorkbenchStates[ownerId],
+        ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } },
+  };
+});
 
 const commentScope = (edit: QueuedMessageEdit) => getDiffCommentScope(edit.ownerId, edit.workspaceRoot);
 const restoreBackup = (edit: QueuedMessageEdit) => {

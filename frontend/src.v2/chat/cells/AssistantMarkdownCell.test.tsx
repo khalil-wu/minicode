@@ -58,7 +58,8 @@ vi.mock("../openAttachmentPreview", () => ({
   openWorkspaceFilePreview: openWorkspaceFilePreviewMock,
 }));
 
-vi.mock("../../overlays/DialogService", () => ({
+vi.mock("../../overlays/DialogService", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../overlays/DialogService")>(),
   showConfirm: vi.fn(async () => true),
 }));
 
@@ -1064,5 +1065,104 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
     const html = document.createElement("div"); html.innerHTML = result.get("text/html")!;
     expect(html.querySelector("ol")?.getAttribute("start")).toBe("3");
     expect(Array.from(html.querySelectorAll("ol > li")).map(item => item.textContent)).toEqual(["HIRD", "FOU"]);
+  });
+
+  it("W10UX-01: keeps Quote and Regenerate actions available in code and cowork modes and renders clickable :codex-annotation badges", async () => {
+    const { addSelectionQuote, clearSelectionQuotes, formatSelectionQuotesForBackend, selectionQuoteOwnerKey } = await import("../selectionQuoteStore");
+    for (const mode of ["code", "cowork"] as const) {
+      useAppStore.setState({
+        appMode: mode,
+        conversationId: `conv-${mode}`,
+        workingDirectory: "",
+        messages: [
+          { id: "u1", role: "user", content: "question", artifacts: [], timestamp: 1 },
+          { id: "a1", role: "assistant", content: "answer", artifacts: [], timestamp: 2 },
+        ],
+        conversationMessages: {
+          [`conv-${mode}`]: [
+            { id: "u1", role: "user", content: "question", artifacts: [], timestamp: 1 },
+            { id: "a1", role: "assistant", content: "answer", artifacts: [], timestamp: 2 },
+          ],
+        },
+      });
+      const view = render(
+        <AssistantMarkdownCell
+          cell={cell({
+            id: `cell-${mode}`,
+            messageId: "a1",
+            markdownSource: 'See annotation :codex-annotation{index="1" id="ann-1"} for details.',
+          })}
+          conversationId={`conv-${mode}`}
+          workspaceRoot=""
+        />,
+      );
+      expect(screen.getByRole("button", { name: "引用回复" }), mode).toBeTruthy();
+      expect(screen.getByRole("button", { name: "重新生成" }), mode).toBeTruthy();
+      const badge = view.container.querySelector<HTMLButtonElement>(".mc-codex-annotation-badge");
+      expect(badge, mode).toBeTruthy();
+      expect(badge?.getAttribute("data-codex-annotation-id")).toBe("ann-1");
+      expect(badge?.textContent).toBe("1");
+      view.unmount();
+    }
+
+    const ownerKey = selectionQuoteOwnerKey("conv-multi-quote", null);
+    clearSelectionQuotes(ownerKey);
+    addSelectionQuote(ownerKey, { kind: "chat_quote", text: "first excerpt", sourceLabel: "助手回复", messageId: "a1" });
+    addSelectionQuote(ownerKey, { kind: "file_comment", text: "const x = 1;", comment: "rename x", sourceLabel: "app.ts:L10", filePath: "app.ts", startLine: 10, endLine: 10 });
+    const serialized = formatSelectionQuotesForBackend(useAppStore.getState ? (await import("../selectionQuoteStore")).useSelectionQuoteStore.getState().byOwner[ownerKey] : []);
+    expect(serialized).toContain("responseTextAnnotations");
+    expect(serialized).toContain(':codex-annotation{index="N" id="ID"}');
+    expect(serialized).toContain("first excerpt");
+    expect(serialized).toContain("app.ts:L10");
+    expect(serialized).toContain("Comment: rename x");
+    clearSelectionQuotes(ownerKey);
+  });
+
+  it("W10UX-03: prompts ForkFromTurnDialog on git repo conversation and forks into an isolated worktree", async () => {
+    const handoffMod = await import("../../lib/handoff-worktree");
+    const handoffSpy = vi.spyOn(handoffMod, "handoffConversationWorktree").mockResolvedValue(true);
+    try {
+      sendMock.mockClear();
+      useAppStore.setState({
+        appMode: "code",
+        conversationId: "conv-git-fork",
+        workingDirectory: "C:/repo",
+        workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/repo" },
+        conversations: [{ id: "conv-git-fork", title: "Git Thread", updatedAt: "", workspaceRoot: "C:/repo", gitBranch: "main" }],
+        messages: [
+          { id: "u1", role: "user", content: "prompt", artifacts: [], timestamp: 1 },
+          { id: "a-target", role: "assistant", content: "reply", artifacts: [], timestamp: 2 },
+        ],
+        conversationMessages: {
+          "conv-git-fork": [
+            { id: "u1", role: "user", content: "prompt", artifacts: [], timestamp: 1 },
+            { id: "a-target", role: "assistant", content: "reply", artifacts: [], timestamp: 2 },
+          ],
+        },
+      });
+
+      render(
+        <AssistantMarkdownCell
+          cell={cell({ id: "cell-git-fork", messageId: "a-target", markdownSource: "reply" })}
+          conversationId="conv-git-fork"
+          workspaceRoot="C:/repo"
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      const dialog = await screen.findByRole("dialog", { name: "从此处分支聊天" });
+      expect(within(dialog).getByRole("radio", { name: /创建新的隔离 Worktree/ })).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "在新 Worktree 中分支" }));
+
+      await waitFor(() => expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+        type: "context.fork",
+        conversation_id: "conv-git-fork",
+        message_id: "a-target",
+        create_branch: true,
+        activate: true,
+      })));
+    } finally {
+      handoffSpy.mockRestore();
+    }
   });
 });
