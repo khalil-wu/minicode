@@ -2683,16 +2683,107 @@ describe("image preview batch 83 reliability fixes", () => {
     expect(useAppStore.getState().draft).toContain("Rotate layer [x: 20.0%–65.0%, y: 20.0%–65.0%]");
     expect(useAppStore.getState().draft).toContain("Tilt logo");
 
-    // 3. Canvas view + multi-select batch annotation assembled into structured Composer prompt
-    useAppStore.setState({ draft: "" });
+    // 3. Canvas view + multi-select batch annotation assembled into structured Composer prompt + image attachments
+    const uploadsMod = await import("../../composer/uploads");
+    const uploadFilesSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    try {
+      useAppStore.setState({ draft: "" });
+      fireEvent.click(within(strip).getByRole("tab", { name: /Canvas|画布视图/ }));
+      const canvas = await screen.findByTestId("image-playground-canvas");
+      fireEvent.click(within(strip).getByRole("button", { name: /Multi-select annotate|多选批注/ }));
+      fireEvent.click(within(canvas).getByRole("checkbox", { name: /Select bg\.png|选择图像 bg\.png/ }));
+      fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for hero\.gif|hero\.gif 的批量批注/ }), { target: { value: "Make glow brighter" } });
+      fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for bg\.png|bg\.png 的批量批注/ }), { target: { value: "Warm sunset palette" } });
+      fireEvent.click(within(canvas).getByRole("button", { name: /Send batch prompt to composer|合并批注回填对话框/ }));
+      expect(useAppStore.getState().draft).toContain("Make glow brighter");
+      expect(useAppStore.getState().draft).toContain("Warm sunset palette");
+      await waitFor(() => {
+        expect(uploadFilesSpy).toHaveBeenCalled();
+      });
+    } finally {
+      uploadFilesSpy.mockRestore();
+    }
+  });
+
+  it("W10FW7-09: computes exact spritesheet grid crop rects, prunes stale selectedItemIds when items change, and renders grid crop offset", async () => {
+    const { computeSpritesheetFrameRect } = await import("./image-playground-model");
+    expect(computeSpritesheetFrameRect({
+      naturalWidth: 400,
+      naturalHeight: 200,
+      columns: 4,
+      rows: 2,
+      frameIndex: 5,
+      separateFrameUrls: false,
+    })).toEqual({
+      sx: 100,
+      sy: 100,
+      sw: 100,
+      sh: 100,
+      col: 1,
+      row: 1,
+      isGridCrop: true,
+    });
+
+    const sheetItem = {
+      id: "sheet-1",
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      alt: "Sprite Sheet",
+      title: "sheet.png",
+      mediaType: "image/png",
+      animation: {
+        spritesheetUrl: "data:image/png;base64,iVBORw0KGgo=",
+        columns: 4,
+        rows: 1,
+        frameCount: 4,
+        fps: 8,
+      },
+    };
+    const otherItem = {
+      id: "other-2",
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      alt: "Other",
+      title: "other.png",
+      mediaType: "image/png",
+    };
+
+    const view = render(
+      <ImagePreviewWorkspace
+        item={sheetItem}
+        items={[sheetItem, otherItem]}
+        presentation="panel"
+      />,
+    );
+    const strip = screen.getByTestId("image-playground-strip");
+    fireEvent.click(within(strip).getByRole("tab", { name: /Spritesheet|精灵图/ }));
+    const spritePreview = await screen.findByTestId("image-spritesheet-preview");
+    const frameCanvas = within(spritePreview).getByTestId("spritesheet-frame-canvas");
+    expect(frameCanvas.getAttribute("data-crop-col")).toBe("0");
+    fireEvent.click(within(spritePreview).getByRole("button", { name: /Next frame|下一帧/ }));
+    expect(frameCanvas.getAttribute("data-crop-col")).toBe("1");
+
+    // Multi-select both items, then swap items list -> stale ID ("other-2") must be pruned cleanly
     fireEvent.click(within(strip).getByRole("tab", { name: /Canvas|画布视图/ }));
-    const canvas = await screen.findByTestId("image-playground-canvas");
+    const canvasView = await screen.findByTestId("image-playground-canvas");
     fireEvent.click(within(strip).getByRole("button", { name: /Multi-select annotate|多选批注/ }));
-    fireEvent.click(within(canvas).getByRole("checkbox", { name: /Select bg\.png|选择图像 bg\.png/ }));
-    fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for hero\.gif|hero\.gif 的批量批注/ }), { target: { value: "Make glow brighter" } });
-    fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for bg\.png|bg\.png 的批量批注/ }), { target: { value: "Warm sunset palette" } });
-    fireEvent.click(within(canvas).getByRole("button", { name: /Send batch prompt to composer|合并批注回填对话框/ }));
-    expect(useAppStore.getState().draft).toContain("Make glow brighter");
-    expect(useAppStore.getState().draft).toContain("Warm sunset palette");
+    fireEvent.click(within(canvasView).getByRole("checkbox", { name: /Select other\.png|选择图像 other\.png/ }));
+    expect(within(canvasView).getByText(/2 image\(s\) selected|已选 2 张图像/)).toBeTruthy();
+
+    const replacement = {
+      id: "fresh-3",
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      alt: "Fresh",
+      title: "fresh.png",
+      mediaType: "image/png",
+    };
+    view.rerender(
+      <ImagePreviewWorkspace
+        item={replacement}
+        items={[replacement]}
+        presentation="panel"
+      />,
+    );
+    await waitFor(() => {
+      expect(within(screen.getByTestId("image-playground-canvas")).getByText(/1 image\(s\) selected|已选 1 张图像/)).toBeTruthy();
+    });
   });
 });

@@ -17,8 +17,10 @@ import {
 import { useI18n } from "../../i18n";
 import { saveBlobFile } from "../../lib/save-blob";
 import { pushToast } from "../../overlays/ToastContainer";
+import { convertImageBlobToPng, dataUrlToBlob } from "./image-preview-composer-bridge";
 import type { ImagePreviewItem } from "./image-preview-state";
 import {
+  computeSpritesheetFrameRect,
   formatAxisRange,
   formatSpatialLayerAction,
   type AnimationVariantSupport,
@@ -363,6 +365,44 @@ export function ImageSpatialLayerPanel({
   );
 }
 
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  return new Promise<Blob | null>((resolve) => {
+    if (typeof canvas.toBlob === "function") {
+      try {
+        canvas.toBlob((blob) => {
+          if (blob) {
+            resolve(blob);
+            return;
+          }
+          try {
+            resolve(dataUrlToBlob(canvas.toDataURL("image/png")));
+          } catch {
+            resolve(null);
+          }
+        }, "image/png");
+        return;
+      } catch {
+        // fall through to toDataURL
+      }
+    }
+    try {
+      resolve(dataUrlToBlob(canvas.toDataURL("image/png")));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function extensionForImageMime(mimeType: string): string {
+  const normalized = mimeType.trim().toLowerCase().split(";", 1)[0];
+  if (normalized === "image/png") return "png";
+  if (normalized === "image/jpeg" || normalized === "image/jpg") return "jpg";
+  if (normalized === "image/webp") return "webp";
+  if (normalized === "image/gif") return "gif";
+  if (normalized === "image/svg+xml") return "svg";
+  return "png";
+}
+
 export function ImageSpritesheetPreview({
   title,
   animation,
@@ -374,8 +414,24 @@ export function ImageSpritesheetPreview({
   const isEn = locale === "en-US";
   const [frameIndex, setFrameIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [sourceLoaded, setSourceLoaded] = useState(false);
+  const [canvasRendered, setCanvasRendered] = useState(false);
+  const sourceImgRef = useRef<HTMLImageElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const totalFrames = Math.max(1, animation.frameCount);
+  const hasSeparateFrames = animation.frames.length > 1;
+  const currentFrameSrc = hasSeparateFrames
+    ? (animation.frames[frameIndex % animation.frames.length] || animation.spritesheetSrc)
+    : animation.spritesheetSrc;
+  const col = frameIndex % Math.max(1, animation.columns);
+  const row = Math.floor(frameIndex / Math.max(1, animation.columns));
+  const useGridCrop = !hasSeparateFrames && animation.columns * animation.rows > 1;
+
+  useEffect(() => {
+    setSourceLoaded(false);
+    setCanvasRendered(false);
+  }, [currentFrameSrc]);
 
   useEffect(() => {
     if (!playing || totalFrames <= 1) return;
@@ -385,26 +441,159 @@ export function ImageSpritesheetPreview({
     return () => window.clearInterval(interval);
   }, [playing, totalFrames, animation.fps]);
 
-  const exportSpritesheet = async () => {
+  useEffect(() => {
+    const img = sourceImgRef.current;
+    const canvas = canvasRef.current;
+    if (!img || !canvas || !sourceLoaded) return;
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) return;
+    const rect = computeSpritesheetFrameRect({
+      naturalWidth: natW,
+      naturalHeight: natH,
+      columns: animation.columns,
+      rows: animation.rows,
+      frameIndex,
+      separateFrameUrls: hasSeparateFrames,
+    });
+    canvas.width = rect.sw;
+    canvas.height = rect.sh;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
     try {
-      const targetUrl = animation.frames[frameIndex] || animation.spritesheetSrc;
-      const response = await fetch(targetUrl);
-      const blob = await response.blob();
-      await saveBlobFile(blob, `${title.replace(/\.[^.]+$/, "")}-frame-${frameIndex + 1}.png`);
-      pushToast(isEn ? "Frame exported." : "帧图像已导出。", "info", 2200);
+      ctx.clearRect(0, 0, rect.sw, rect.sh);
+      ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, rect.sw, rect.sh);
+      setCanvasRendered(true);
+    } catch {
+      setCanvasRendered(false);
+    }
+  }, [sourceLoaded, frameIndex, animation.columns, animation.rows, hasSeparateFrames]);
+
+  const exportSpritesheet = async () => {
+    const baseName = `${title.replace(/\.[^.]+$/, "") || "sprite"}-frame-${frameIndex + 1}`;
+    try {
+      const img = sourceImgRef.current;
+      const natW = img ? (img.naturalWidth || img.width) : 0;
+      const natH = img ? (img.naturalHeight || img.height) : 0;
+
+      // Primary path: render the exact cropped frame onto an offscreen canvas and encode genuine PNG bytes.
+      if (img && natW > 0 && natH > 0) {
+        const rect = computeSpritesheetFrameRect({
+          naturalWidth: natW,
+          naturalHeight: natH,
+          columns: animation.columns,
+          rows: animation.rows,
+          frameIndex,
+          separateFrameUrls: hasSeparateFrames,
+        });
+        const offscreen = document.createElement("canvas");
+        offscreen.width = rect.sw;
+        offscreen.height = rect.sh;
+        const ctx = offscreen.getContext("2d");
+        if (ctx) {
+          ctx.clearRect(0, 0, rect.sw, rect.sh);
+          ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, rect.sw, rect.sh);
+          const pngBlob = await canvasToPngBlob(offscreen);
+          if (pngBlob) {
+            await saveBlobFile(pngBlob, `${baseName}.png`);
+            pushToast(isEn ? "Cropped PNG frame exported." : "已导出裁切后的 PNG 单帧。", "info", 2200);
+            return;
+          }
+        }
+      }
+
+      // Secondary path: decode fetched frame blob via createImageBitmap -> canvas -> cropped PNG.
+      const response = await fetch(currentFrameSrc);
+      const fetchedBlob = await response.blob();
+      if (typeof createImageBitmap === "function") {
+        try {
+          const bitmap = await createImageBitmap(fetchedBlob);
+          try {
+            const rect = computeSpritesheetFrameRect({
+              naturalWidth: bitmap.width,
+              naturalHeight: bitmap.height,
+              columns: animation.columns,
+              rows: animation.rows,
+              frameIndex,
+              separateFrameUrls: hasSeparateFrames,
+            });
+            const offscreen = document.createElement("canvas");
+            offscreen.width = rect.sw;
+            offscreen.height = rect.sh;
+            const ctx = offscreen.getContext("2d");
+            if (ctx) {
+              ctx.clearRect(0, 0, rect.sw, rect.sh);
+              ctx.drawImage(bitmap, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, rect.sw, rect.sh);
+              const pngBlob = await canvasToPngBlob(offscreen);
+              if (pngBlob) {
+                await saveBlobFile(pngBlob, `${baseName}.png`);
+                pushToast(isEn ? "Cropped PNG frame exported." : "已导出裁切后的 PNG 单帧。", "info", 2200);
+                return;
+              }
+            }
+          } finally {
+            bitmap.close();
+          }
+        } catch {
+          // Fall through to PNG conversion / truthful MIME export
+        }
+      }
+
+      try {
+        const converted = await convertImageBlobToPng(fetchedBlob);
+        await saveBlobFile(converted, `${baseName}.png`);
+        pushToast(isEn ? "PNG frame exported." : "已导出 PNG 帧图像。", "info", 2200);
+        return;
+      } catch {
+        const ext = extensionForImageMime(fetchedBlob.type || "image/png");
+        await saveBlobFile(fetchedBlob, `${baseName}.${ext}`);
+        pushToast(isEn ? `Frame exported (${ext.toUpperCase()}).` : `帧图像已导出（${ext.toUpperCase()}）。`, "info", 2200);
+      }
     } catch (reason) {
       pushToast(reason instanceof Error ? reason.message : String(reason), "error");
     }
   };
 
-  const currentFrameSrc = animation.frames[frameIndex % animation.frames.length] || animation.spritesheetSrc;
-  const col = frameIndex % animation.columns;
-  const row = Math.floor(frameIndex / animation.columns);
-
   return (
     <div className="mc-playground-spritesheet" data-testid="image-spritesheet-preview">
       <div className="mc-playground-spritesheet-stage">
-        <img src={currentFrameSrc} alt={`${title} spritesheet frame ${frameIndex + 1}`} />
+        <canvas
+          ref={canvasRef}
+          className="mc-playground-spritesheet-canvas"
+          data-testid="spritesheet-frame-canvas"
+          data-crop-col={col}
+          data-crop-row={row}
+          data-crop-columns={animation.columns}
+          data-crop-rows={animation.rows}
+          data-frame-index={frameIndex}
+          hidden={!canvasRendered}
+          aria-label={`${title} spritesheet frame ${frameIndex + 1}`}
+        />
+        <div
+          className="mc-playground-spritesheet-viewport"
+          data-grid-crop={useGridCrop ? "true" : "false"}
+          data-crop-col={col}
+          data-crop-row={row}
+          hidden={canvasRendered}
+        >
+          <img
+            ref={sourceImgRef}
+            src={currentFrameSrc}
+            alt={`${title} spritesheet frame ${frameIndex + 1}`}
+            onLoad={() => setSourceLoaded(true)}
+            style={
+              useGridCrop
+                ? {
+                    width: `${animation.columns * 100}%`,
+                    height: `${animation.rows * 100}%`,
+                    maxWidth: "none",
+                    maxHeight: "none",
+                    transform: `translate(${(-col / animation.columns) * 100}%, ${(-row / animation.rows) * 100}%)`,
+                  }
+                : undefined
+            }
+          />
+        </div>
         <span className="mc-playground-frame-badge">
           {`Frame ${frameIndex + 1} / ${totalFrames} · Grid ${animation.columns}×${animation.rows} (r${row + 1}, c${col + 1})`}
         </span>

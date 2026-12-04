@@ -24,9 +24,12 @@ import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
 import { ImagePreviewHeader } from "./ImagePreviewHeader";
 import { ImagePreviewToolbar, type ImageEditingMode } from "./ImagePreviewToolbar";
+import { uploadComposerFiles } from "../../composer/uploads";
 import {
   captureImagePreviewOwner,
+  fetchPreviewImageBlobForItem,
   submitImageCommentsToConversation,
+  suggestedImageFilename,
   type ImageCommentEntry,
 } from "./image-preview-composer-bridge";
 import type {
@@ -36,6 +39,7 @@ import type {
 import {
   formatBatchPlaygroundPrompt,
   resolveAnimationVariants,
+  selectPlaygroundTargetItems,
   type AnimationDisplayVariant,
   type PlaygroundViewMode,
   type SpatialLayerAction,
@@ -155,10 +159,22 @@ export function ImagePreviewWorkspace({
   const [spatialActions, setSpatialActions] = useState<SpatialLayerAction[]>([]);
   const [animationVariant, setAnimationVariant] = useState<AnimationDisplayVariant>("original");
 
+  const validPlaygroundIdsKey = useMemo(
+    () => playgroundItems.map((entry) => entry.id).join("\0"),
+    [playgroundItems],
+  );
+
   useEffect(() => {
     setAnimationVariant("original");
-    setSelectedItemIds((current) => (current.length > 0 ? current : [item.id]));
   }, [item.id, item.src]);
+
+  useEffect(() => {
+    const validIds = new Set(playgroundItems.map((entry) => entry.id));
+    setSelectedItemIds((current) => {
+      const cleaned = current.filter((id) => validIds.has(id));
+      return cleaned.length > 0 ? cleaned : [item.id];
+    });
+  }, [validPlaygroundIdsKey, item.id, playgroundItems]);
 
   const toggleSelectedItem = useCallback((id: string) => {
     setSelectedItemIds((current) =>
@@ -167,9 +183,13 @@ export function ImagePreviewWorkspace({
   }, []);
 
   const applyPlaygroundToComposer = useCallback(() => {
+    const validIds = new Set(playgroundItems.map((entry) => entry.id));
+    const effectiveSelectedIds = multiSelectMode
+      ? selectedItemIds.filter((id) => validIds.has(id))
+      : [item.id];
     const prompt = formatBatchPlaygroundPrompt({
       items: playgroundItems,
-      selectedIds: multiSelectMode ? selectedItemIds : [item.id],
+      selectedIds: effectiveSelectedIds.length > 0 ? effectiveSelectedIds : [item.id],
       annotationsByItem: batchAnnotations,
       spatialActions,
     });
@@ -177,6 +197,37 @@ export function ImagePreviewWorkspace({
     const state = useAppStore.getState();
     const nextDraft = state.draft.trim() ? `${state.draft.trimEnd()}\n\n${prompt}` : prompt;
     state.setDraft(nextDraft);
+
+    const targetItems = selectPlaygroundTargetItems({
+      items: playgroundItems,
+      selectedIds: effectiveSelectedIds.length > 0 ? effectiveSelectedIds : [item.id],
+      annotationsByItem: batchAnnotations,
+      spatialActions,
+    });
+    const owner = captureImagePreviewOwner(item);
+    if (targetItems.length > 0) {
+      void Promise.all(
+        targetItems.map(async (target) => {
+          try {
+            const blob = await fetchPreviewImageBlobForItem(target, {
+              conversationId: owner.composerOwner.conversationId,
+            });
+            if (!blob) return null;
+            const mime = blob.type || target.mediaType || "image/png";
+            if (!mime.startsWith("image/")) return null;
+            return new File([blob], suggestedImageFilename(target), { type: mime });
+          } catch {
+            return null;
+          }
+        }),
+      ).then((resolved) => {
+        const files = resolved.filter((file): file is File => file !== null);
+        if (files.length > 0) {
+          uploadComposerFiles(files, owner.sideConversationId, owner.composerOwner);
+        }
+      });
+    }
+
     pushToast(
       isEn ? "Structured image edit instructions added to composer." : "已将结构化图像编辑指令填入对话框。",
       "info",
@@ -185,7 +236,7 @@ export function ImagePreviewWorkspace({
     if (presentation === "overlay") {
       onClose?.();
     }
-  }, [playgroundItems, multiSelectMode, selectedItemIds, item.id, batchAnnotations, spatialActions, isEn, presentation, onClose]);
+  }, [playgroundItems, multiSelectMode, selectedItemIds, item, batchAnnotations, spatialActions, isEn, presentation, onClose]);
 
   const displayedSrc =
     animationVariant === "gif"

@@ -22,10 +22,13 @@ import {
   buildGitHubBlobUrl,
   describeUnsupportedBinaryFile,
   extractFileChangeHunks,
-  extractIdentifierAtOffset,
-  extractOriginRemoteFromGitConfig,
+  getLanguageServerMode,
   isDelimitedTableFile,
   queryFileViewerLsp,
+  resolveGitHubRemoteFromDelivery,
+  resolveIdentifierFromMouseEvent,
+  type FileViewerLspStatus,
+  type GitDeliveryGitHubPayload,
   type LspLocationEntry,
   type LspNavMethod,
 } from "./file-viewer-extras";
@@ -375,26 +378,12 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       deliveryUrl.searchParams.set("workspace_root", comparisonRoot);
       const deliveryRes = await fetchWithTimeout(deliveryUrl, { headers: authHeaders() }).catch(() => null);
       if (deliveryRes && deliveryRes.ok) {
-        const delivery = (await deliveryRes.json()) as {
-          branch?: string;
-          repo_root?: string;
-          remote_url?: string;
-          github?: { host?: string; branch?: string; remote_url?: string; repository?: string };
-        };
-        if (delivery.branch) branch = delivery.branch;
+        const delivery = (await deliveryRes.json()) as GitDeliveryGitHubPayload;
+        if (delivery.branch || delivery.github?.branch) {
+          branch = delivery.branch || delivery.github?.branch || branch;
+        }
         if (delivery.repo_root) repoRoot = delivery.repo_root;
-        remoteUrl = delivery.remote_url || delivery.github?.remote_url || "";
-        if (!remoteUrl && delivery.github?.host && delivery.github?.repository) {
-          remoteUrl = `https://${delivery.github.host}/${delivery.github.repository}`;
-        }
-      }
-      if (!remoteUrl) {
-        try {
-          const gitConfig = await readFileWorkspacePreview(comparisonOwner, ".git/config");
-          remoteUrl = extractOriginRemoteFromGitConfig(gitConfig.content ?? "") || "";
-        } catch {
-          // ignore
-        }
+        remoteUrl = resolveGitHubRemoteFromDelivery(delivery);
       }
       const relativeToRepo = workspacePathWithin(absolutePath, repoRoot)
         ? absolutePath.slice(repoRoot.replace(/[\\/]+$/, "").length).replace(/^[/\\]+/, "")
@@ -478,10 +467,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   };
   const handleLineContextMenu = (event: ReactMouseEvent<HTMLDivElement>, lineNumber: number, lineText: string) => {
     event.preventDefault();
-    const sel = window.getSelection()?.toString().trim();
-    const identified = sel && /^[A-Za-z0-9_$]+$/.test(sel)
-      ? { name: sel, character: Math.max(0, lineText.indexOf(sel)) }
-      : extractIdentifierAtOffset(lineText, Math.max(0, lineText.search(/[A-Za-z_$]/)));
+    const identified = resolveIdentifierFromMouseEvent(event, lineText);
     setLineContextMenu({
       x: event.clientX,
       y: event.clientY,
@@ -490,6 +476,22 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       symbolName: identified?.name ?? "",
     });
   };
+  const lspMode = getLanguageServerMode(language);
+  const lspStatus: FileViewerLspStatus = lspPanel?.loading
+    ? "indexing"
+    : lspPanel?.error
+      ? "unavailable"
+      : lspMode === "unsupported"
+        ? "unavailable"
+        : "ready";
+  const lspStatusLabel =
+    lspStatus === "indexing"
+      ? (isEn ? "Indexing…" : "索引中…")
+      : lspStatus === "ready"
+        ? (lspMode === "frontend_ts"
+          ? (isEn ? "TS/JS Ready" : "TS/JS 就绪")
+          : (isEn ? "LSP Ready" : "LSP 就绪"))
+        : (isEn ? "LSP Unavailable" : "LSP 不可用");
   const viewerItems: ContextMenuItem[] = [
     { label: t("复制路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(); } },
     { label: t("复制相对路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(true); } },
@@ -520,6 +522,17 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       renderFrame={tree => <FileBrowserFrame tree={tree}
         navigation={<FileViewerBreadcrumbs owner={tab.owner} path={tab.path} connected={active && connected} version={treeVersion} />}
         actions={<div className="mc-file-viewer-toolbar">
+      {showSource && language !== "plaintext" && (
+        <span
+          className="mc-file-viewer-lsp-status"
+          data-lsp-status={lspStatus}
+          data-testid="file-viewer-lsp-status"
+          title={`${language} · ${lspStatusLabel}`}
+        >
+          <span className="mc-file-viewer-lsp-dot" aria-hidden="true" />
+          <span>{`${language} · ${lspStatusLabel}`}</span>
+        </span>
+      )}
       {changeHunks.length > 0 && (
         <div className="mc-file-viewer-change-nav" data-testid="file-viewer-change-stepper">
           <Tip content={showChanges ? (isEn ? "Hide changes" : "隐藏变更") : (isEn ? "Show changes" : "显示变更")}>

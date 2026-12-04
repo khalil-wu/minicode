@@ -35,27 +35,67 @@ export type GatewayConnectionStatus =
   | "failed"
   | "pending_restart";
 
-interface BedrockDiscoveryPayload {
-  profiles?: string[];
-  default_region?: string;
-  has_env_credentials?: boolean;
-  has_bedrock_api_key?: boolean;
-  has_access_keys?: boolean;
+export interface BedrockProfileOption {
+  name: string;
+  region: string | null;
 }
 
-interface ConfigLayersPayload {
+export interface BedrockEnvCredentialOption {
+  type: string;
+  region: string | null;
+}
+
+export interface NormalizedBedrockDiscovery {
+  profiles: BedrockProfileOption[];
+  environmentCredentials: BedrockEnvCredentialOption[];
+  hasEnvCredentials: boolean;
+  defaultRegion: string;
+}
+
+export interface GcpDiscoveryPayload {
+  gcloudAvailable?: boolean;
+  adcAvailable?: boolean;
+  projectId?: string | null;
+  location?: string | null;
+  credentialsPath?: string | null;
+  credentialFileValid?: boolean | null;
+  diagnostic?: string | null;
+  message?: string | null;
+}
+
+export interface ConfigLayerSourcePayload {
+  type?: string;
+  display?: string;
+  file?: string | null;
+  domain?: string | null;
+  key?: string | null;
+  name?: string | null;
+}
+
+export interface ConfigLayersPayload {
   layers?: Array<{
-    source?: string;
+    source?: ConfigLayerSourcePayload | string;
+    version?: string;
+    disabled_reason?: string | null;
     managed?: boolean;
     read_only?: boolean;
     keys?: string[];
-    config?: Record<string, unknown>;
   }>;
-  requirements?: Record<string, unknown>;
+  origins?: Record<string, { source?: ConfigLayerSourcePayload | string }>;
+  requirements?: {
+    configured?: boolean;
+    fields?: Record<string, { value?: unknown; source?: ConfigLayerSourcePayload | null }>;
+  };
   managed?: boolean;
 }
 
-interface GatewayRowItem {
+export interface ManagedLockEvaluation {
+  locked: boolean;
+  reasonEn: string;
+  reasonZh: string;
+}
+
+export interface GatewayRowItem {
   id: string;
   provider: string;
   profileId: string;
@@ -71,6 +111,152 @@ interface GatewayRowItem {
 
 const GCP_MODELS = ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"] as const;
 const GCP_ASCII_ID_RE = /^[A-Za-z0-9-]+$/;
+
+const MANAGED_SOURCE_TYPES = new Set([
+  "enterprise_managed",
+  "legacy_managed_config_mdm",
+  "legacy_managed_config_toml",
+  "legacy_managed_config_file",
+  "managed_preferences",
+  "mdm",
+  "policy",
+  "managed",
+]);
+
+const PROVIDER_POLICY_KEY_RE = /^(?:llm(?:\.|$)|model_provider(?:s)?(?:\.|$)|allowed_login_methods|gateways(?:\.|$)|openai_base_url|chatgpt_base_url)/i;
+
+function extractSourceType(source: ConfigLayerSourcePayload | string | null | undefined): string {
+  if (!source) return "";
+  if (typeof source === "string") return source.trim().toLowerCase();
+  return String(source.type || "").trim().toLowerCase();
+}
+
+function extractSourceDisplay(source: ConfigLayerSourcePayload | string | null | undefined): string {
+  if (!source) return "";
+  if (typeof source === "string") return source;
+  return String(source.display || source.name || source.type || "");
+}
+
+export function normalizeBedrockDiscovery(raw: unknown): NormalizedBedrockDiscovery {
+  const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const rawProfiles = Array.isArray(record.profiles) ? record.profiles : [];
+  const profiles: BedrockProfileOption[] = [];
+  const seenProfiles = new Set<string>();
+  for (const item of rawProfiles) {
+    let name = "";
+    let region: string | null = null;
+    if (typeof item === "string") {
+      name = item.trim();
+    } else if (item && typeof item === "object") {
+      const obj = item as Record<string, unknown>;
+      name = typeof obj.name === "string" ? obj.name.trim() : "";
+      region = typeof obj.region === "string" && obj.region.trim() ? obj.region.trim() : null;
+    }
+    if (!name || seenProfiles.has(name)) continue;
+    seenProfiles.add(name);
+    profiles.push({ name, region });
+  }
+
+  const rawEnv = Array.isArray(record.environmentCredentials) ? record.environmentCredentials : [];
+  const environmentCredentials: BedrockEnvCredentialOption[] = [];
+  for (const item of rawEnv) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const type = typeof obj.type === "string" ? obj.type.trim() : "";
+    if (!type) continue;
+    const region = typeof obj.region === "string" && obj.region.trim() ? obj.region.trim() : null;
+    environmentCredentials.push({ type, region });
+  }
+
+  const legacyEnv = Boolean(record.has_env_credentials || record.has_access_keys || record.has_bedrock_api_key);
+  const legacyRegion = typeof record.default_region === "string" ? record.default_region.trim() : "";
+  const defaultRegion =
+    profiles.find((p) => p.region)?.region
+    || environmentCredentials.find((e) => e.region)?.region
+    || legacyRegion
+    || "";
+
+  return {
+    profiles,
+    environmentCredentials,
+    hasEnvCredentials: environmentCredentials.length > 0 || legacyEnv,
+    defaultRegion,
+  };
+}
+
+export function evaluateManagedProviderLock(layersPayload: ConfigLayersPayload | null | undefined): ManagedLockEvaluation {
+  if (!layersPayload || typeof layersPayload !== "object") {
+    return { locked: false, reasonEn: "", reasonZh: "" };
+  }
+
+  const activeManagedLayer = (layersPayload.layers ?? []).find((layer) => {
+    if (!layer || layer.disabled_reason) return false;
+    const sourceType = extractSourceType(layer.source);
+    return MANAGED_SOURCE_TYPES.has(sourceType) || Boolean(layer.managed) || Boolean(layer.read_only);
+  });
+
+  const managedOriginEntry = Object.entries(layersPayload.origins ?? {}).find(([key, origin]) => {
+    if (!PROVIDER_POLICY_KEY_RE.test(key)) return false;
+    const sourceType = extractSourceType(origin?.source);
+    return MANAGED_SOURCE_TYPES.has(sourceType);
+  });
+
+  const reqFields =
+    layersPayload.requirements && layersPayload.requirements.configured !== false && layersPayload.requirements.fields
+      ? layersPayload.requirements.fields
+      : undefined;
+
+  let lockedRequirementKey = "";
+  if (reqFields && typeof reqFields === "object") {
+    for (const [fieldKey, fieldEntry] of Object.entries(reqFields)) {
+      if (fieldKey === "allowed_login_methods") {
+        const val = fieldEntry?.value;
+        if (Array.isArray(val)) {
+          const allowsApi = val.some((item) => String(item).toLowerCase() === "api");
+          if (!allowsApi) {
+            lockedRequirementKey = fieldKey;
+            break;
+          }
+        } else if (val !== undefined && val !== null) {
+          lockedRequirementKey = fieldKey;
+          break;
+        }
+      } else if (PROVIDER_POLICY_KEY_RE.test(fieldKey)) {
+        lockedRequirementKey = fieldKey;
+        break;
+      }
+    }
+  }
+
+  if (managedOriginEntry) {
+    const [key, origin] = managedOriginEntry;
+    const sourceLabel = extractSourceDisplay(origin?.source) || "organization policy";
+    return {
+      locked: true,
+      reasonEn: `Model providers and gateways are locked by ${sourceLabel} (${key}). Read-only mode.`,
+      reasonZh: `模型提供商与网关已被托管策略「${sourceLabel}」锁定（${key}），当前为只读模式。`,
+    };
+  }
+
+  if (lockedRequirementKey) {
+    return {
+      locked: true,
+      reasonEn: `Model providers and gateways are restricted by organization requirement "${lockedRequirementKey}" (read-only).`,
+      reasonZh: `模型提供商与网关受组织策略要求「${lockedRequirementKey}」限制，当前为只读模式。`,
+    };
+  }
+
+  if (activeManagedLayer || layersPayload.managed) {
+    const sourceLabel = extractSourceDisplay(activeManagedLayer?.source) || "enterprise managed policy";
+    return {
+      locked: true,
+      reasonEn: `Model providers and gateways are managed by ${sourceLabel} (read-only).`,
+      reasonZh: `模型提供商与网关由托管策略「${sourceLabel}」管控，当前为只读模式。`,
+    };
+  }
+
+  return { locked: false, reasonEn: "", reasonZh: "" };
+}
 
 export function buildVertexBaseUrl(projectId: string, location: string): string {
   const cleanProject = projectId.trim();
@@ -98,6 +284,84 @@ function inferGatewayKind(entry: ProviderHistoryEntry): GatewayProviderKind {
   return "custom_gateway";
 }
 
+export function buildGatewaySettingsBody(
+  row: GatewayRowItem,
+  options: {
+    mode: "refresh" | "activate";
+    confirmSensitiveChange: boolean;
+  },
+): Record<string, unknown> {
+  const normalizedProvider = (row.provider || "custom").trim().toLowerCase();
+  const baseHeaders = row.entry.headers ? { ...row.entry.headers } : {};
+  const base: Record<string, unknown> = {
+    provider: normalizedProvider,
+    profile_id: row.profileId,
+    confirm_sensitive_change: options.confirmSensitiveChange,
+    ...(options.mode === "activate" ? { profile_mode: "activate" } : {}),
+  };
+
+  if (normalizedProvider === "openai") {
+    base.openai = {
+      profile_id: row.profileId,
+      display_name: row.name,
+      base_url: row.baseUrl,
+      model: row.model,
+      wire_api: row.wireApi || "responses",
+      ...(options.mode === "refresh" ? { api_key: row.entry.api_key || "" } : {}),
+      headers: baseHeaders,
+    };
+    return base;
+  }
+
+  if (normalizedProvider === "anthropic") {
+    base.anthropic = {
+      profile_id: row.profileId,
+      display_name: row.name,
+      base_url: row.baseUrl,
+      model: row.model,
+      ...(options.mode === "refresh" ? { api_key: row.entry.api_key || "" } : {}),
+      headers: baseHeaders,
+    };
+    return base;
+  }
+
+  if (normalizedProvider === "ollama" || normalizedProvider === "lmstudio") {
+    base[normalizedProvider] = {
+      display_name: row.name,
+      base_url: row.baseUrl,
+      model: row.model,
+      wire_api: row.wireApi || "responses",
+      ...(options.mode === "refresh" ? { api_key: row.entry.api_key || "" } : {}),
+      headers: baseHeaders,
+    };
+    return base;
+  }
+
+  if (normalizedProvider === "gcp") {
+    const match = row.baseUrl.match(/\/projects\/([^/]+)\/locations\/([^/]+)\//);
+    base.gcp = {
+      display_name: row.name,
+      base_url: row.baseUrl,
+      model: row.model || GCP_MODELS[0],
+      ...(match ? { project_id: match[1], location: match[2] } : {}),
+    };
+    return base;
+  }
+
+  base.provider = "custom";
+  base.custom = {
+    profile_id: row.profileId,
+    display_name: row.name,
+    base_url: row.baseUrl,
+    model: row.model,
+    wire_api: row.wireApi || "responses",
+    ...(options.mode === "refresh" ? { api_key: row.entry.api_key || "" } : {}),
+    headers: baseHeaders,
+    aws: row.entry.aws ?? null,
+  };
+  return base;
+}
+
 function hasRunningConversations(): boolean {
   const state = useAppStore.getState();
   if (state.isStreaming) return true;
@@ -108,6 +372,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const { selectedHost, selectHost } = useSettingsHost(active);
+  const isRemoteHost = Boolean(selectedHost && selectedHost.kind !== "local");
   const isStreaming = useAppStore((state) => state.isStreaming);
   const conversationStreaming = useAppStore((state) => state.conversationStreaming);
   const anyChatRunning = isStreaming || Object.values(conversationStreaming || {}).some(Boolean);
@@ -119,7 +384,10 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   const [managedReason, setManagedReason] = useState("");
   const [restartRequired, setRestartRequired] = useState(false);
   const [statuses, setStatuses] = useState<Record<string, { state: GatewayConnectionStatus; detail?: string }>>({});
-  const [bedrockDiscovery, setBedrockDiscovery] = useState<BedrockDiscoveryPayload | null>(null);
+  const [bedrockDiscovery, setBedrockDiscovery] = useState<NormalizedBedrockDiscovery | null>(null);
+  const [gcpDiscovery, setGcpDiscovery] = useState<GcpDiscoveryPayload | null>(null);
+
+  const writeLocked = managedReadOnly || isRemoteHost;
 
   // Add / Edit / View wizard modal state
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -149,8 +417,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   // Custom Gateway fields
   const [customName, setCustomName] = useState("");
   const [customBaseUrl, setCustomBaseUrl] = useState("");
-  const [customAuthMode, setCustomAuthMode] = useState<"env" | "none">("env");
-  const [customEnvVar, setCustomEnvVar] = useState("OPENAI_API_KEY");
+  const [customAuthMode, setCustomAuthMode] = useState<"api_key" | "none">("api_key");
   const [customApiKey, setCustomApiKey] = useState("");
   const [customModel, setCustomModel] = useState("gpt-5");
   const [customWireApi, setCustomWireApi] = useState<"responses" | "chat" | "anthropic">("responses");
@@ -165,10 +432,11 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
     setLoading(true);
     setError("");
     try {
-      const [settingsRes, layersRes, bedrockRes] = await Promise.all([
+      const [settingsRes, layersRes, bedrockRes, gcpRes] = await Promise.all([
         fetchWithTimeout(new URL("/api/llm/settings", apiBase()), { headers: authHeaders(), cache: "no-store", signal }),
         fetchWithTimeout(new URL("/api/settings/config-layers", apiBase()), { headers: authHeaders(), cache: "no-store", signal }).catch(() => null),
         fetchWithTimeout(new URL("/api/llm/bedrock/discover", apiBase()), { headers: authHeaders(), cache: "no-store", signal }).catch(() => null),
+        fetchWithTimeout(new URL("/api/llm/gcp/discover", apiBase()), { headers: authHeaders(), cache: "no-store", signal }).catch(() => null),
       ]);
       if (!settingsRes.ok) {
         throw new Error(errorMessageFromResponseText(await settingsRes.text(), settingsRes.statusText));
@@ -178,28 +446,43 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
 
       if (layersRes && layersRes.ok) {
         const layers = (await layersRes.json()) as ConfigLayersPayload;
-        const managedLayer = layers.layers?.find((layer) => layer.managed || layer.read_only || layer.source === "managed" || layer.source === "mdm");
-        const hasProviderLock = Boolean(
-          layers.managed
-          || managedLayer?.keys?.some((k) => /model_provider|model_providers|llm\.|allowed_login_methods/i.test(k))
-          || (layers.requirements && Object.keys(layers.requirements).some((k) => /model_provider|allowed_login_methods|gateways/i.test(k))),
-        );
+        const lock = evaluateManagedProviderLock(layers);
         if (!signal?.aborted) {
-          setManagedReadOnly(hasProviderLock);
-          setManagedReason(
-            hasProviderLock
-              ? (isEn ? "Model providers and gateways are managed by your organization policy (read-only)." : "模型提供商与网关由组织 MDM/托管策略控制，当前为只读模式。")
-              : "",
-          );
+          setManagedReadOnly(lock.locked);
+          setManagedReason(lock.locked ? (isEn ? lock.reasonEn : lock.reasonZh) : "");
         }
       }
 
       if (bedrockRes && bedrockRes.ok) {
-        const discovered = (await bedrockRes.json()) as BedrockDiscoveryPayload;
+        const discovered = normalizeBedrockDiscovery(await bedrockRes.json());
         if (!signal?.aborted) {
           setBedrockDiscovery(discovered);
-          if (discovered.default_region) setAwsRegion((current) => current || discovered.default_region!);
-          if (discovered.profiles?.length) setAwsProfile((current) => current || discovered.profiles![0]);
+          if (discovered.defaultRegion) {
+            setAwsRegion((current) => current || discovered.defaultRegion);
+          }
+          if (discovered.profiles.length > 0) {
+            const first = discovered.profiles[0];
+            setAwsProfile((current) => (current && current !== "default" ? current : first.name));
+            if (first.region) {
+              setAwsRegion((current) => (current && current !== "us-east-1" ? current : first.region!));
+            }
+          }
+        }
+      }
+
+      if (gcpRes && gcpRes.ok) {
+        const discoveredGcp = (await gcpRes.json()) as GcpDiscoveryPayload;
+        if (!signal?.aborted) {
+          setGcpDiscovery(discoveredGcp);
+          if (discoveredGcp.projectId) {
+            setGcpProjectId((current) => current || discoveredGcp.projectId || "");
+          }
+          if (discoveredGcp.location) {
+            setGcpLocation((current) => (current && current !== "global" ? current : discoveredGcp.location || "global"));
+          }
+          if (discoveredGcp.credentialsPath) {
+            setGcpCredentialFile((current) => current || discoveredGcp.credentialsPath || "");
+          }
         }
       }
     } catch (reason) {
@@ -235,8 +518,9 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
               : (entry.display_name || entry.name || entry.provider || "Custom Gateway");
       const profileId = entry.profile_id || entry.provider_id || key;
       const isActive = Boolean(
-        profileId && activeProviderId && (profileId === activeProviderId || entry.provider_id === activeProviderId)
-        || (entry.provider === payload.provider && entry.base_url && entry.base_url === payload.custom?.base_url),
+        (profileId && activeProviderId && (profileId === activeProviderId || entry.provider_id === activeProviderId))
+        || (entry.provider === payload.provider && entry.base_url && entry.base_url === payload.custom?.base_url)
+        || (entry.provider === payload.provider && (entry.provider === "openai" || entry.provider === "anthropic" || entry.provider === "gcp") && !activeProviderId),
       );
       items.push({
         id: profileId,
@@ -285,34 +569,40 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       const response = await fetchWithTimeout(new URL("/api/llm/models/refresh", apiBase()), {
         method: "POST",
         headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify({
-          provider: row.provider === "openai" || row.provider === "anthropic" ? row.provider : "custom",
-          profile_id: row.profileId,
-          custom: {
-            profile_id: row.profileId,
-            display_name: row.name,
-            base_url: row.baseUrl,
-            model: row.model,
-            wire_api: row.wireApi,
-            api_key: row.entry.api_key || "",
-            headers: row.entry.headers || {},
-            aws: row.entry.aws ?? null,
-          },
-          confirm_sensitive_change: false,
-        }),
+        body: JSON.stringify(
+          buildGatewaySettingsBody(row, { mode: "refresh", confirmSensitiveChange: false }),
+        ),
       });
       if (!response.ok) {
         const message = errorMessageFromResponseText(await response.text(), response.statusText);
         throw new Error(message);
       }
-      const data = (await response.json()) as { models?: string[]; message?: string };
+      const data = (await response.json()) as {
+        source?: string;
+        failure_kind?: string;
+        error?: string;
+        message?: string;
+        source_message?: string;
+        models?: string[];
+      };
+      const isLiveVerified = data?.source === "live" && !data?.failure_kind;
+      if (!isLiveVerified) {
+        const detail =
+          data?.error
+          || data?.source_message
+          || data?.message
+          || (data?.failure_kind
+            ? (isEn ? `Connection check failed (${data.failure_kind}).` : `连接探测失败（${data.failure_kind}）。`)
+            : (isEn ? "Provider did not return a live /models verification." : "提供商未返回实时模型列表验证结果。"));
+        throw new Error(detail);
+      }
       const count = Array.isArray(data.models) ? data.models.length : 0;
       setRowStatus(
         row.id,
         "connected",
         count > 0
-          ? (isEn ? `${count} models verified` : `已验证 ${count} 个可用模型`)
-          : (data.message || (isEn ? "Endpoint reachable" : "连接测试通过")),
+          ? (isEn ? `${count} live models verified` : `已实时验证 ${count} 个可用模型`)
+          : (data.source_message || data.message || (isEn ? "Live endpoint verified" : "实时连接测试通过")),
       );
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : String(reason);
@@ -332,7 +622,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   };
 
   const activateGatewayRow = async (row: GatewayRowItem) => {
-    if (managedReadOnly) return;
+    if (writeLocked) return;
     if (hasRunningConversations()) {
       setError(isEn ? "Finish running chats before changing sign-in or active provider." : "请先完成当前运行中的聊天，再切换模型提供商或登录方式。");
       return;
@@ -342,20 +632,9 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       const response = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
         method: "PUT",
         headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify({
-          provider: row.provider === "openai" || row.provider === "anthropic" ? row.provider : "custom",
-          profile_id: row.profileId,
-          profile_mode: "activate",
-          custom: {
-            profile_id: row.profileId,
-            display_name: row.name,
-            base_url: row.baseUrl,
-            model: row.model,
-            wire_api: row.wireApi,
-            aws: row.entry.aws ?? null,
-          },
-          confirm_sensitive_change: true,
-        }),
+        body: JSON.stringify(
+          buildGatewaySettingsBody(row, { mode: "activate", confirmSensitiveChange: true }),
+        ),
       });
       if (!response.ok) {
         throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
@@ -370,7 +649,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   };
 
   const openAddWizard = (kind: GatewayProviderKind) => {
-    if (managedReadOnly) return;
+    if (writeLocked) return;
     if (hasRunningConversations()) {
       setError(isEn ? "Finish running chats before changing sign-in or adding a provider." : "请先完成当前运行中的聊天，再新增或切换模型提供商。");
       return;
@@ -399,12 +678,13 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       setCustomBaseUrl(row.baseUrl);
       setCustomModel(row.model);
       setCustomWireApi((row.wireApi as "responses" | "chat" | "anthropic") || "responses");
+      setCustomAuthMode(row.entry.auth_header === false && !row.entry.api_key ? "none" : "api_key");
     }
     setWizardOpen(true);
   };
 
   const submitWizard = async () => {
-    if (wizardReadOnly || managedReadOnly || wizardBusy) return;
+    if (wizardReadOnly || writeLocked || wizardBusy) return;
     if (hasRunningConversations()) {
       setWizardError(isEn ? "Finish running chats before changing sign-in." : "请先完成当前运行中的聊天，再变更提供商配置。");
       return;
@@ -451,32 +731,33 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
             );
           }
         }
-        const headers: Record<string, string> = {
-          "X-GCP-Project-ID": gcpProjectId.trim(),
-          "X-GCP-Location": gcpLocation.trim() || "global",
-          "X-GCP-Auth-Mode": gcpAuthMode,
-          ...(gcpAuthMode === "credential_file" ? { "X-GCP-Credential-File": gcpCredentialFile.trim() } : {}),
-        };
         const response = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
           method: "PUT",
           headers: authHeaders({ "content-type": "application/json" }),
           body: JSON.stringify({
-            provider: "custom",
-            profile_mode: "create",
-            custom: {
-              display_name: gcpName.trim() || `Google Cloud (${gcpProjectId.trim()})`,
-              base_url: baseUrl,
-              wire_api: "responses",
-              model: gcpModel || GCP_MODELS[0],
-              available_models: [...GCP_MODELS],
-              headers,
-              api_key: "",
-            },
+            provider: "gcp",
             confirm_sensitive_change: true,
+            gcp: {
+              display_name: gcpName.trim() || `Google Cloud (${gcpProjectId.trim()})`,
+              project_id: gcpProjectId.trim(),
+              location: gcpLocation.trim() || "global",
+              base_url: baseUrl,
+              model: gcpModel || GCP_MODELS[0],
+              auth_mode: gcpAuthMode,
+              ...(gcpAuthMode === "credential_file" ? { credentials_path: gcpCredentialFile.trim() } : {}),
+            },
           }),
         });
         if (!response.ok) {
-          throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+          const serverErr = errorMessageFromResponseText(await response.text(), response.statusText);
+          if (response.status === 400 || response.status === 422) {
+            throw new Error(
+              isEn
+                ? `${serverErr} — If this backend build does not yet accept PUT /api/llm/settings with provider="gcp", configure llm.gcp (project_id="${gcpProjectId.trim()}", location="${gcpLocation.trim() || "global"}") in settings.json.`
+                : `${serverErr} — 若当前后端版本暂未开放 PUT /api/llm/settings 的 gcp 写段，请在 settings.json 中直接配置 llm.gcp（project_id="${gcpProjectId.trim()}", location="${gcpLocation.trim() || "global"}"）。`,
+            );
+          }
+          throw new Error(serverErr);
         }
         const next = (await response.json()) as LLMSettingsPayload;
         setPayload(next);
@@ -490,10 +771,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       if (!/^https?:\/\//i.test(baseUrl)) {
         throw new Error(isEn ? "Gateway Base URL must start with http:// or https://." : "网关 Base URL 必须以 http:// 或 https:// 开头。");
       }
-      const headers: Record<string, string> =
-        customAuthMode === "env" && customEnvVar.trim()
-          ? { "X-API-Key-Env": customEnvVar.trim() }
-          : {};
+      const useAuth = customAuthMode === "api_key";
       const response = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
         method: "PUT",
         headers: authHeaders({ "content-type": "application/json" }),
@@ -505,8 +783,9 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
             base_url: baseUrl,
             wire_api: customWireApi,
             model: customModel.trim() || "gpt-5",
-            api_key: customAuthMode === "env" ? customApiKey.trim() : "",
-            headers,
+            auth_header: useAuth,
+            api_key: useAuth ? customApiKey.trim() : "",
+            headers: {},
           },
           confirm_sensitive_change: true,
         }),
@@ -538,7 +817,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   };
 
   const requestDeleteRow = (row: GatewayRowItem) => {
-    if (managedReadOnly) return;
+    if (writeLocked) return;
     if (hasRunningConversations()) {
       setError(isEn ? "Finish running chats before removing an active provider." : "请先完成当前运行中的聊天，再移除模型提供商。");
       return;
@@ -554,6 +833,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   };
 
   const performDeleteRow = async (row: GatewayRowItem, replacement: GatewayRowItem | null) => {
+    if (writeLocked) return;
     setDeleteBusy(true);
     setDeleteError("");
     setError("");
@@ -569,20 +849,9 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
         const switchRes = await fetchWithTimeout(new URL("/api/llm/settings", apiBase()), {
           method: "PUT",
           headers: authHeaders({ "content-type": "application/json" }),
-          body: JSON.stringify({
-            provider: replacement.provider === "openai" || replacement.provider === "anthropic" ? replacement.provider : "custom",
-            profile_id: replacement.profileId,
-            profile_mode: "activate",
-            custom: {
-              profile_id: replacement.profileId,
-              display_name: replacement.name,
-              base_url: replacement.baseUrl,
-              model: replacement.model,
-              wire_api: replacement.wireApi,
-              aws: replacement.entry.aws ?? null,
-            },
-            confirm_sensitive_change: true,
-          }),
+          body: JSON.stringify(
+            buildGatewaySettingsBody(replacement, { mode: "activate", confirmSensitiveChange: true }),
+          ),
         });
         if (!switchRes.ok) {
           throw new Error(errorMessageFromResponseText(await switchRes.text(), switchRes.statusText));
@@ -622,8 +891,22 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
     const profiles = bedrockDiscovery?.profiles ?? [];
     const q = awsProfileFilter.trim().toLowerCase();
     if (!q) return profiles;
-    return profiles.filter((p) => p.toLowerCase().includes(q));
+    return profiles.filter((p) => p.name.toLowerCase().includes(q));
   }, [bedrockDiscovery, awsProfileFilter]);
+
+  const envCredentialSummary = useMemo(() => {
+    const creds = bedrockDiscovery?.environmentCredentials ?? [];
+    if (creds.length === 0) return "";
+    return creds
+      .map((item) =>
+        item.type === "bedrockApiKey"
+          ? "Bedrock API Key"
+          : item.type === "accessKeys"
+            ? "AWS Access Keys"
+            : item.type,
+      )
+      .join(" / ");
+  }, [bedrockDiscovery]);
 
   const renderStatusBadge = (row: GatewayRowItem) => {
     const status = statuses[row.id] ?? { state: "untested" as GatewayConnectionStatus };
@@ -654,14 +937,14 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
 
   return (
     <div className="mc-gateways-page" data-testid="gateways-settings-page">
-      {selectedHost && selectedHost.kind !== "local" && (
+      {isRemoteHost && selectedHost && (
         <div className="settings-host-scope-banner" role="status" data-testid="gateways-remote-host-banner">
           <span className="settings-host-scope-banner-copy">
             <span className="settings-host-scope-dot" aria-hidden="true" />
             <span>
               {isEn
-                ? `Managing model providers & gateways on remote host: ${selectedHost.displayName}`
-                : `当前正在查看远程主机「${selectedHost.displayName}」的模型提供商与网关`}
+                ? `Remote host "${selectedHost.displayName}" does not support host-scoped gateway writes yet. Showing local gateways read-only; switch to Local to modify.`
+                : `远程主机「${selectedHost.displayName}」暂未提供 host-scoped 网关写入端点，当前以只读方式展示并已禁用修改，避免误改本机配置。`}
             </span>
           </span>
           <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
@@ -723,7 +1006,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
           <button
             type="button"
             className="mc-gateway-provider-card"
-            disabled={managedReadOnly || anyChatRunning}
+            disabled={writeLocked || anyChatRunning}
             onClick={() => openAddWizard("bedrock_runtime")}
           >
             <Server size={16} aria-hidden="true" />
@@ -733,7 +1016,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
           <button
             type="button"
             className="mc-gateway-provider-card"
-            disabled={managedReadOnly || anyChatRunning}
+            disabled={writeLocked || anyChatRunning}
             onClick={() => openAddWizard("bedrock_mantle")}
           >
             <Server size={16} aria-hidden="true" />
@@ -743,7 +1026,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
           <button
             type="button"
             className="mc-gateway-provider-card"
-            disabled={managedReadOnly || anyChatRunning}
+            disabled={writeLocked || anyChatRunning}
             onClick={() => openAddWizard("gcp_vertex")}
           >
             <Server size={16} aria-hidden="true" />
@@ -753,7 +1036,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
           <button
             type="button"
             className="mc-gateway-provider-card"
-            disabled={managedReadOnly || anyChatRunning}
+            disabled={writeLocked || anyChatRunning}
             onClick={() => openAddWizard("custom_gateway")}
           >
             <Plus size={16} aria-hidden="true" />
@@ -803,14 +1086,14 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                   <button
                     type="button"
                     className="settings-action-button"
-                    disabled={status?.state === "checking"}
+                    disabled={status?.state === "checking" || isRemoteHost}
                     onClick={() => { void testGatewayRow(row); }}
                   >
                     {status?.state === "failed"
                       ? (isEn ? "Retry test" : "重试测试")
                       : (isEn ? "Test connection" : "测试连接")}
                   </button>
-                  {managedReadOnly ? (
+                  {writeLocked ? (
                     <button type="button" className="settings-action-button" onClick={() => openViewRow(row)}>
                       {isEn ? "View" : "查看"}
                     </button>
@@ -891,7 +1174,9 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                     <option value="profile">{isEn ? "AWS Profile (~/.aws/credentials)" : "AWS Profile（本地凭证文件）"}</option>
                     <option value="environment">
                       {isEn ? "Environment credentials" : "环境变量凭证"}
-                      {bedrockDiscovery?.has_env_credentials ? (isEn ? " (Detected)" : "（已检测到）") : ""}
+                      {bedrockDiscovery?.hasEnvCredentials
+                        ? (envCredentialSummary ? ` (${isEn ? "Detected" : "已检测到"}: ${envCredentialSummary})` : (isEn ? " (Detected)" : "（已检测到）"))
+                        : ""}
                     </option>
                     <option value="amazonBedrock">{isEn ? "Bedrock API Key" : "Bedrock API Key"}</option>
                     <option value="amazonBedrockAccessKeys">{isEn ? "AWS Access Keys (AK/SK)" : "AWS Access Keys (AK/SK)"}</option>
@@ -899,7 +1184,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                 </label>
                 {awsAuthMode === "profile" && (
                   <>
-                    {(bedrockDiscovery?.profiles?.length ?? 0) > 0 && (
+                    {(bedrockDiscovery?.profiles.length ?? 0) > 0 && (
                       <label className="mc-gateway-field">
                         <span>{isEn ? "Search discovered AWS profiles" : "筛选本地 AWS Profile"}</span>
                         <input
@@ -911,13 +1196,17 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                         <div className="mc-gateway-profile-chips">
                           {filteredAwsProfiles.map((profile) => (
                             <button
-                              key={profile}
+                              key={profile.name}
                               type="button"
                               className="mc-gateway-chip"
-                              data-active={awsProfile === profile ? "true" : undefined}
-                              onClick={() => setAwsProfile(profile)}
+                              data-active={awsProfile === profile.name ? "true" : undefined}
+                              onClick={() => {
+                                setAwsProfile(profile.name);
+                                if (profile.region) setAwsRegion(profile.region);
+                              }}
                             >
-                              {profile}
+                              {profile.name}
+                              {profile.region ? ` (${profile.region})` : ""}
                             </button>
                           ))}
                         </div>
@@ -958,9 +1247,24 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
               <div className="mc-gateway-form-body">
                 <p className="mc-gateway-form-hint">
                   {isEn
-                    ? "Routes through aiplatform.googleapis.com using OpenAI Responses wire API (aligned with backend/llm/gcp.py)."
-                    : "通过 aiplatform.googleapis.com Vertex AI OpenAI Responses 端点路由（与 backend/llm/gcp.py 对齐）。"}
+                    ? "Routes through aiplatform.googleapis.com using OpenAI Responses wire API via native backend GCP auth (gcloud ADC / credential JSON)."
+                    : "通过后端原生 GCP 鉴权（gcloud ADC / 服务账号凭证 JSON）路由至 aiplatform.googleapis.com Vertex AI OpenAI Responses 端点。"}
                 </p>
+                {gcpDiscovery && (
+                  <div className="mc-gateways-banner" data-tone={gcpDiscovery.gcloudAvailable === false ? "warning" : "managed"} role="status" data-testid="gcp-discovery-status">
+                    <span>
+                      {gcpDiscovery.diagnostic || gcpDiscovery.message || (
+                        gcpDiscovery.gcloudAvailable
+                          ? (isEn
+                            ? `gcloud CLI detected${gcpDiscovery.adcAvailable ? " · ADC ready" : " · Run gcloud auth application-default login"}`
+                            : `已检测到 gcloud CLI${gcpDiscovery.adcAvailable ? " · ADC 已就绪" : " · 请执行 gcloud auth application-default login"}`)
+                          : (isEn
+                            ? "gcloud CLI not detected in PATH; install Google Cloud SDK or select a Service Account JSON credential file."
+                            : "未在 PATH 检测到 gcloud CLI；请安装 Google Cloud SDK 或改用服务账号 JSON 凭证文件。")
+                      )}
+                    </span>
+                  </div>
+                )}
                 <label className="mc-gateway-field">
                   <span>{isEn ? "Display name" : "显示名称"}</span>
                   <input value={gcpName} disabled={wizardReadOnly} onChange={(e) => setGcpName(e.target.value)} />
@@ -1047,22 +1351,22 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                 </label>
                 <label className="mc-gateway-field">
                   <span>{isEn ? "Authentication" : "认证方式"}</span>
-                  <select value={customAuthMode} disabled={wizardReadOnly} onChange={(e) => setCustomAuthMode(e.target.value as "env" | "none")}>
-                    <option value="env">{isEn ? "Environment variable / API key" : "环境变量 / API 密钥"}</option>
+                  <select value={customAuthMode} disabled={wizardReadOnly} onChange={(e) => setCustomAuthMode(e.target.value as "api_key" | "none")}>
+                    <option value="api_key">{isEn ? "API key / Bearer token" : "API 密钥 / Bearer 令牌"}</option>
                     <option value="none">{isEn ? "None (no authentication header)" : "无认证 (None)"}</option>
                   </select>
                 </label>
-                {customAuthMode === "env" && (
-                  <>
-                    <label className="mc-gateway-field">
-                      <span>{isEn ? "API key environment variable" : "API 密钥环境变量名"}</span>
-                      <input value={customEnvVar} disabled={wizardReadOnly} placeholder="OPENAI_API_KEY" onChange={(e) => setCustomEnvVar(e.target.value)} />
-                    </label>
-                    <label className="mc-gateway-field">
-                      <span>{isEn ? "API key (optional if set via env)" : "API 密钥（若已设环境变量可留空）"}</span>
-                      <input type="password" value={customApiKey} disabled={wizardReadOnly} onChange={(e) => setCustomApiKey(e.target.value)} />
-                    </label>
-                  </>
+                {customAuthMode === "api_key" && (
+                  <label className="mc-gateway-field">
+                    <span>{isEn ? "API key / Bearer token" : "API 密钥 / Bearer 令牌"}</span>
+                    <input
+                      type="password"
+                      value={customApiKey}
+                      disabled={wizardReadOnly}
+                      placeholder={isEn ? "sk-... (leave blank if host environment injects key)" : "sk-...（若宿主机环境已注入可留空）"}
+                      onChange={(e) => setCustomApiKey(e.target.value)}
+                    />
+                  </label>
                 )}
                 <label className="mc-gateway-field">
                   <span>{isEn ? "Wire API" : "协议类型 (Wire API)"}</span>
@@ -1086,7 +1390,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                 {wizardReadOnly ? (isEn ? "Close" : "关闭") : (isEn ? "Cancel" : "取消")}
               </button>
               {!wizardReadOnly && (
-                <button type="submit" className="settings-action-button" data-primary="true" disabled={wizardBusy}>
+                <button type="submit" className="settings-action-button" data-primary="true" disabled={wizardBusy || writeLocked}>
                   {wizardBusy ? (isEn ? "Saving…" : "保存中…") : (isEn ? "Save gateway" : "保存配置")}
                 </button>
               )}
@@ -1146,7 +1450,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
                 type="button"
                 className="settings-action-button"
                 data-primary="true"
-                disabled={deleteBusy || !replacementId}
+                disabled={deleteBusy || !replacementId || writeLocked}
                 onClick={() => {
                   const chosen = replacementChoices.find((item) => item.id === replacementId) ?? null;
                   void performDeleteRow(deleteTarget, chosen);

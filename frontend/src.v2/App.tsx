@@ -14,6 +14,7 @@ import { McpAppSurfaces } from "./chat/mcp-apps/app-surfaces";
 import { TipProvider } from "./components/Tooltip";
 import { AppshotsBridge } from "./desktop/AppshotsBridge";
 import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotlight-store";
+import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const SpotlightPage = lazy(() => import("./overlays/SpotlightPage").then((m) => ({ default: m.SpotlightPage })));
@@ -111,9 +112,8 @@ const AppContent = () => {
     const path = window.location.pathname.replace(/\/+$/, "").toLowerCase();
     const hash = window.location.hash.replace(/^#/, "").replace(/\/+$/, "").toLowerCase();
     if (path === "/settings/gateways" || hash === "/settings/gateways") {
-      useAppStore.getState().setSettingsTab("general");
-      useAppStore.setState({ settingsOpen: true });
-      window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "general", subpath: "gateways" } }));
+      publishSettingsDeepLink({ section: "general", subpath: "gateways" });
+      openSettings("general");
     }
   }, []);
   const overlayRoute = [

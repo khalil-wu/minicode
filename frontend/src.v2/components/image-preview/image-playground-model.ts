@@ -102,6 +102,66 @@ export interface AnimationVariantSupport {
   fps: number;
 }
 
+export interface SpritesheetFrameRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  col: number;
+  row: number;
+  isGridCrop: boolean;
+}
+
+export function computeSpritesheetFrameRect(options: {
+  naturalWidth: number;
+  naturalHeight: number;
+  columns: number;
+  rows: number;
+  frameIndex: number;
+  separateFrameUrls: boolean;
+}): SpritesheetFrameRect {
+  const columns = Math.max(1, Math.floor(options.columns || 1));
+  const rows = Math.max(1, Math.floor(options.rows || 1));
+  const total = Math.max(1, columns * rows);
+  const clampedFrame = ((Math.floor(options.frameIndex) % total) + total) % total;
+  const col = clampedFrame % columns;
+  const row = Math.floor(clampedFrame / columns);
+  const natW = Math.max(1, Math.floor(options.naturalWidth || 0));
+  const natH = Math.max(1, Math.floor(options.naturalHeight || 0));
+
+  if (options.separateFrameUrls || (columns === 1 && rows === 1)) {
+    return { sx: 0, sy: 0, sw: natW, sh: natH, col, row, isGridCrop: false };
+  }
+
+  const sw = Math.max(1, Math.floor(natW / columns));
+  const sh = Math.max(1, Math.floor(natH / rows));
+  return {
+    sx: col * sw,
+    sy: row * sh,
+    sw,
+    sh,
+    col,
+    row,
+    isGridCrop: true,
+  };
+}
+
+export function selectPlaygroundTargetItems(options: {
+  items: ImagePreviewItem[];
+  selectedIds: string[];
+  annotationsByItem: Record<string, string>;
+  spatialActions: SpatialLayerAction[];
+}): ImagePreviewItem[] {
+  const selectedSet = new Set(options.selectedIds);
+  const spatialImageIds = new Set(options.spatialActions.map((action) => action.imageId));
+  return options.items.filter(
+    (entry) =>
+      selectedSet.has(entry.id)
+      || Boolean(options.annotationsByItem[entry.id]?.trim())
+      || spatialImageIds.has(entry.id),
+  );
+}
+
 export function resolveAnimationVariants(item: ImagePreviewItem): AnimationVariantSupport {
   const anim = item.animation;
   const isGifFile = item.mediaType?.toLowerCase() === "image/gif"

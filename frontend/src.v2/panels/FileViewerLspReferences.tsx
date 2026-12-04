@@ -3,7 +3,7 @@ import { AlertTriangle, MessageSquare, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import type { LspLocationEntry, LspNavMethod, LspReferenceFilter } from "./file-viewer-extras";
 
-const FILTERS: readonly LspReferenceFilter[] = ["all", "read", "write", "definition", "import"];
+const FILTERS: readonly LspReferenceFilter[] = ["all", "definition", "read", "write", "calls"];
 
 export function FileViewerLspReferences({
   method,
@@ -33,10 +33,10 @@ export function FileViewerLspReferences({
   const filterLabel = (kind: LspReferenceFilter): string => {
     const map: Record<LspReferenceFilter, [string, string]> = {
       all: ["全部", "All"],
+      definition: ["定义", "Definition"],
       read: ["读取", "Read"],
       write: ["写入", "Write"],
-      definition: ["定义", "Definition"],
-      import: ["导入", "Import"],
+      calls: ["调用", "Calls"],
     };
     return isEn ? map[kind][1] : map[kind][0];
   };
@@ -51,10 +51,10 @@ export function FileViewerLspReferences({
   const counts = useMemo(() => {
     const map: Record<LspReferenceFilter, number> = {
       all: locations.length,
+      definition: 0,
       read: 0,
       write: 0,
-      definition: 0,
-      import: 0,
+      calls: 0,
     };
     for (const loc of locations) map[loc.kind] += 1;
     return map;

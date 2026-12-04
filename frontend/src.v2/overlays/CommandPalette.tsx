@@ -6,12 +6,12 @@ import { sendChatMessage } from "../chat/sendChatMessage";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { buildRuntimeSlashPaletteItems, executeRuntimeSlashCommand } from "../lib/runtime-commands";
 import { buildInterruptCommand } from "../lib/interrupt-command";
-import { openSettings } from "../lib/settings-navigation";
+import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
-import { openNewBrowserTab } from "../chat/openWebInBrowser";
+import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
 import { formatShortcut, matchesShortcut } from "../lib/keyboard-shortcuts";
 import { formatNumberedShortcut, numberedShortcut } from "../lib/shortcut-navigation";
 import { dispatchQueuedMessageHistory, queuedMessageHistorySnapshot, subscribeQueuedMessageHistory } from "../composer/queued-message-undo";
@@ -25,7 +25,6 @@ import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/works
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { fsSearchFiles, isDesktop, pickDirectory } from "../desktop/runtime";
 import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
-import { openWebInBrowser } from "../chat/openWebInBrowser";
 import {
   readFileMaskHistory,
   rememberFileMask,
@@ -842,8 +841,8 @@ const CommandPaletteActions = ({
       keywords: "gateways bedrock mantle runtime gcp vertex ai custom provider",
       group: "导航",
       run: () => {
+        publishSettingsDeepLink({ section: "general", subpath: "gateways" });
         openSettings("general");
-        window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "general", subpath: "gateways" } }));
       },
     },
     ...runtimeSlashActions,
@@ -901,8 +900,8 @@ const CommandPaletteActions = ({
               if (saved) writeBrowserWorkbench(owner, { ...saved, activeId: tab.id });
               void desktop()?.embeddedBrowser?.activate({ id: tab.id, conversationId: owner });
             }
-            if (tab.url && /^https?:\/\//i.test(tab.url)) openWebInBrowser(tab.url, { targetId: tab.id });
-            else {
+            const resumed = resumeBrowserTab(tab.id, tab.url || tab.draftUrl, owner || undefined);
+            if (!resumed) {
               state.setRightStackTab("browser");
               if (!state.rightPanelOpen) state.toggleRightPanel();
             }

@@ -836,19 +836,53 @@ describe("CommandPalette pending user action guard", () => {
     fireEvent.keyDown(dialog, { key: "F6" });
     expect(document.activeElement).toBe(maskInput);
 
-    // Switch to Browser tabs & Skills scopes
-    fireEvent.click(within(dialog).getByRole("tab", { name: "浏览器标签页" }));
-    expect(within(dialog).getByText("Local Docs")).toBeTruthy();
+    // Switch to Browser tabs & Skills scopes — clicking an open browser tab dispatches kind="resume" (never kind="open")
+    const { subscribeBrowserRequests, acknowledgeBrowserRequest, __resetOpenWebInBrowserForTests } = await import("../chat/openWebInBrowser");
+    __resetOpenWebInBrowserForTests();
+    const browserEvents: Array<{ kind: string; targetId?: string; url: string }> = [];
+    const unsubscribe = subscribeBrowserRequests((req) => {
+      browserEvents.push({ kind: req.kind, targetId: "targetId" in req ? req.targetId : undefined, url: req.url });
+      acknowledgeBrowserRequest(req.id);
+    });
+    try {
+      fireEvent.click(within(dialog).getByRole("tab", { name: "浏览器标签页" }));
+      expect(within(dialog).getByText("Local Docs")).toBeTruthy();
+      fireEvent.click(within(dialog).getByText("Local Docs"));
+      expect(browserEvents.some((ev) => ev.kind === "resume" && ev.targetId === "bt-1")).toBe(true);
+      expect(browserEvents.some((ev) => ev.kind === "open")).toBe(false);
+    } finally {
+      unsubscribe();
+      __resetOpenWebInBrowserForTests();
+    }
 
-    fireEvent.click(within(dialog).getByRole("tab", { name: "技能" }));
-    fireEvent.click(within(dialog).getByText("$review-pr"));
+    // Reopen palette for Skills & Gateways deep-link queue check (W10FW7-07)
+    act(() => {
+      useAppStore.setState({ commandPaletteOpen: true, settingsOpen: false });
+    });
+    const dialog2 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog2).getByRole("tab", { name: "技能" }));
+    fireEvent.click(within(dialog2).getByText("$review-pr"));
     expect(useAppStore.getState().draft).toContain("$review-pr");
+
+    const { consumePendingSettingsDeepLink } = await import("../lib/settings-navigation");
+    act(() => {
+      useAppStore.setState({ commandPaletteOpen: true, settingsOpen: false });
+    });
+    const dialog3 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog3).getByRole("tab", { name: "全部" }));
+    fireEvent.change(within(dialog3).getByRole("combobox"), { target: { value: "gateways" } });
+    fireEvent.click(within(dialog3).getByRole("option", { name: /模型提供商与网关设置/ }));
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+    expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
 
     view.unmount();
 
-    // Standalone SpotlightPage renders as main surface with all 7 scopes
+    // Standalone SpotlightPage renders as main surface with all 7 scopes and also queues Gateways deep-link cleanly
     render(<SpotlightPage standalone />);
     const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
     expect(within(main).getAllByRole("tab")).toHaveLength(7);
+    fireEvent.click(within(main).getByRole("tab", { name: "命令" }));
+    fireEvent.click(within(main).getByText("模型提供商与网关"));
+    expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
   });
 });

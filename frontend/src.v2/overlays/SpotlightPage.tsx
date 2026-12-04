@@ -22,8 +22,8 @@ import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/works
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { desktop, fsSearchFiles, isDesktop, pickDirectory } from "../desktop/runtime";
 import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench, type BrowserWorkbenchTab } from "../stores/browser-workbench";
-import { openNewBrowserTab, openWebInBrowser } from "../chat/openWebInBrowser";
-import { openSettings } from "../lib/settings-navigation";
+import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
+import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import {
   readFileMaskHistory,
@@ -260,8 +260,8 @@ export function SpotlightPage({
         title: isEn ? "Model Providers & Gateways" : "模型提供商与网关",
         subtitle: isEn ? "Manage Bedrock Runtime/Mantle, Google Cloud Vertex AI, and Custom Gateways" : "管理 Bedrock Runtime/Mantle、Google Cloud Vertex AI 与自定义网关",
         run: () => {
+          publishSettingsDeepLink({ section: "general", subpath: "gateways" });
           openSettings("general");
-          window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: { section: "general", subpath: "gateways" } }));
           finishClose();
         },
       },
@@ -402,9 +402,8 @@ export function SpotlightPage({
             }
             void desktop()?.embeddedBrowser?.activate({ id: tab.id, conversationId: owner });
           }
-          if (tab.url && /^https?:\/\//i.test(tab.url)) {
-            openWebInBrowser(tab.url, { targetId: tab.id });
-          } else {
+          const resumed = resumeBrowserTab(tab.id, tab.url || tab.draftUrl, owner || undefined);
+          if (!resumed) {
             state.setRightStackTab("browser");
             if (!state.rightPanelOpen) state.toggleRightPanel();
           }
