@@ -1,11 +1,11 @@
 "use strict";
 
-const { WebContentsView, app, dialog, ipcMain, session, shell, Menu } = require("electron");
+const { BrowserWindow, WebContentsView, app, clipboard, dialog, ipcMain, session, shell, Menu } = require("electron");
 const net = require("node:net");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { randomUUID, createHash } = require("node:crypto");
 const { platform } = require("node:process");
 const { atomicWriteTextSync } = require("./utils");
 const { attachGuestAutofill } = require("./browser-autofill");
@@ -17,6 +17,12 @@ const {
   DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
+const { isConnectorOAuthCallbackUrl } = require("./deep-link");
+const {
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+} = require("./managed-network-policy");
 
 const DEFAULT_PARTITION = "persist:minicode-browser";
 const GUEST_WEB_PREFERENCES = {
@@ -33,6 +39,8 @@ const OCCLUSION_CAPTURE_TIMEOUT_MS = 250;
 let getWindowByInstanceId = () => null;
 let getMainWindows = () => [];
 let getLocale = () => app.getLocale();
+let onDeepLink = null;
+let onOpenLinkInNewWindow = null;
 let getShortcutPreferences = require("./preferences").getPreferences;
 let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
@@ -40,13 +48,24 @@ let assessBrowserNavigationPolicy = null;
 let getBrowserUseRequirements = () => readBrowserUseRequirements();
 let isOwnedPreviewUrl = () => false;
 let lookupHostAddresses = (host) => dns.lookup(host, { all: true, verbatim: true });
+let getManagedBlockedHosts = () => readManagedBlockedHosts({
+  userDataDir: typeof app?.getPath === "function" ? app.getPath("userData") : "",
+});
+let nativeBrowserProxy = null;
+const DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS = 10_000;
+let draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
 let views = new Map();
 const activeViewIds = new Map();
 const pendingNavigations = new Map();
 const configuredSessions = new WeakSet();
+const sessionNativeProxyAttach = new WeakMap();
+const NATIVE_PROXY_READY_TIMEOUT_MS = 1500;
+const cookieTrackedSessions = new WeakSet();
+let extensionsRestoredSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
 const activeDraggedImagesByOwnerWebContentsId = new Map();
 const MAX_DRAGGED_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_TRACKED_COOKIE_TIMESTAMPS = 4000;
 const SITE_PERMISSIONS = new Set(["clipboard-read", "geolocation", "media", "notifications"]);
 const SITE_CATEGORIES = [
   { id: "camera", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
@@ -68,12 +87,17 @@ const LEGACY_SITE_CATEGORIES = { media: ["camera", "microphone"], geolocation: [
 const sessionDeviceGrants = new Map();
 let browserSettingsPath = "";
 let browserSettingsLoaded = false;
+let sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
+let sitePolicyMetaLoaded = false;
+let sitePolicyMetaSaveTimer = null;
 let browserGuestMode = false;
 const DEFAULT_BROWSER_SETTINGS = { downloadDirectory: null, promptForDownloadLocation: false,
   browserEnabled: true, deviceToolbarAlwaysOnNewTabs: false, sitePermissions: {} };
 let browserSettings = { ...DEFAULT_BROWSER_SETTINGS };
 const browserUseSessionGrants = new Map();
 const browserAgentControlOwners = new Map();
+const pendingCursorArrivals = new Map();
+let onAgentFramePreview = null;
 let browserHistory = null;
 let downloadRecords = null;
 const downloadItems = new Map();
@@ -84,26 +108,148 @@ const PERMISSION_LABELS = { camera: ["camera", "摄像头"], microphone: ["micro
   notifications: ["notifications", "通知"], "clipboard-read": ["clipboard", "剪贴板"], automaticDownloads: ["automatic downloads", "自动下载多个文件"],
   mediaKeySystem: ["protected content IDs", "受保护内容 ID"], usb: ["USB devices", "USB 设备"] };
 const getActiveDownloadIds = () => [...downloadItems.keys()];
+const MAX_DOWNLOAD_RECORDS = 200;
+const DOWNLOAD_PROGRESS_BROADCAST_MS = 120;
+const DOWNLOAD_EXISTS_TTL_MS = 5_000;
+const downloadFileExistsCache = new Map();
+let lastDownloadBroadcastAt = 0;
+let downloadBroadcastTimer = null;
 
 function downloadsPath() { return path.join(path.dirname(settingsPath()), "browser-downloads.json"); }
+function cachedFileExists(filePath, fallback = true) {
+  if (!filePath || typeof filePath !== "string") return false;
+  const cached = downloadFileExistsCache.get(filePath);
+  if (cached) return cached.exists;
+  return fallback;
+}
+function refreshDownloadFileExistsAsync(records = downloadRecords, { publishOnChange = true } = {}) {
+  if (!Array.isArray(records) || records.length === 0) return Promise.resolve(false);
+  const now = Date.now();
+  const stale = [];
+  for (const record of records) {
+    if (!record?.path || typeof record.path !== "string") continue;
+    const cached = downloadFileExistsCache.get(record.path);
+    if (!cached || now - cached.checkedAt >= DOWNLOAD_EXISTS_TTL_MS) {
+      const priorExists = cached ? cached.exists : (record.state !== "cancelled");
+      stale.push({ filePath: record.path, priorExists });
+    }
+  }
+  if (stale.length === 0) return Promise.resolve(false);
+  return Promise.all(stale.map(async ({ filePath, priorExists }) => {
+    let nextExists = false;
+    try {
+      await fs.promises.access(filePath);
+      nextExists = true;
+    } catch {
+      nextExists = false;
+    }
+    downloadFileExistsCache.set(filePath, { exists: nextExists, checkedAt: Date.now() });
+    return nextExists !== priorExists;
+  })).then((changes) => {
+    const changed = changes.some(Boolean);
+    if (changed && publishOnChange && downloadRecords !== null) {
+      publishDownloads();
+    }
+    return changed;
+  });
+}
+function pruneDownloadFileExistsCache(retainedRecords) {
+  const retainedPaths = new Set(
+    (Array.isArray(retainedRecords) ? retainedRecords : [])
+      .map(rec => rec?.path)
+      .filter(p => typeof p === "string" && p.length > 0),
+  );
+  for (const cachedPath of Array.from(downloadFileExistsCache.keys())) {
+    if (!retainedPaths.has(cachedPath)) {
+      downloadFileExistsCache.delete(cachedPath);
+    }
+  }
+}
+function trimDownloadRecords(records = downloadRecords) {
+  if (!Array.isArray(records) || records.length <= MAX_DOWNLOAD_RECORDS) return records;
+  const active = [];
+  const inactive = [];
+  for (const rec of records) {
+    if (downloadItems.has(rec.id)) active.push(rec);
+    else inactive.push(rec);
+  }
+  const keepInactive = Math.max(0, MAX_DOWNLOAD_RECORDS - active.length);
+  const retained = [...active, ...inactive.slice(0, keepInactive)];
+  pruneDownloadFileExistsCache(retained);
+  return retained;
+}
+function formatDownloadRecord(record) {
+  const item = downloadItems.get(record.id);
+  const paused = item ? Boolean(item.isPaused?.()) : false;
+  const exists = cachedFileExists(record.path, record.state !== "cancelled");
+  return {
+    ...record,
+    savePath: record.path,
+    mimeType: typeof record.mimeType === "string" ? record.mimeType : "",
+    speedBytesPerSec: Number.isFinite(Number(record.speedBytesPerSec)) ? Number(record.speedBytesPerSec) : 0,
+    remainingMs: Number.isFinite(Number(record.remainingMs)) ? Number(record.remainingMs) : null,
+    completedAt: Number.isFinite(Number(record.completedAt)) ? Number(record.completedAt) : null,
+    updatedAt: Number.isFinite(Number(record.updatedAt)) ? Number(record.updatedAt) : Number(record.startedAt || 0),
+    unacknowledged: Boolean(record.unacknowledged),
+    canPause: Boolean(item && record.state === "progressing" && !paused),
+    canResume: Boolean(item && (paused || record.state === "interrupted") && item.canResume?.()),
+    canCancel: Boolean(item),
+    fileExists: exists,
+    exists,
+  };
+}
 function listDownloads() {
   if (downloadRecords === null) {
     downloadRecords = fs.existsSync(downloadsPath()) ? JSON.parse(fs.readFileSync(downloadsPath(), "utf8")) : [];
     // Persisted entries have no DownloadItem after the owning app exited.
     downloadRecords = downloadRecords.map(record => ["progressing", "paused"].includes(record.state)
-      ? { ...record, state: "interrupted" } : record);
+      ? { ...record, state: "interrupted", speedBytesPerSec: 0, remainingMs: null } : record);
+    downloadRecords = trimDownloadRecords(downloadRecords);
+    void refreshDownloadFileExistsAsync(downloadRecords);
   }
-  return downloadRecords.map(record => {
-    const item = downloadItems.get(record.id);
-    const paused = item ? item.isPaused() : false;
-    return { ...record, canPause: Boolean(item && record.state === "progressing" && !paused),
-      canResume: Boolean(item && (paused || record.state === "interrupted") && item.canResume()), canCancel: Boolean(item),
-      fileExists: fs.existsSync(record.path) };
-  });
+  return downloadRecords.map(formatDownloadRecord);
 }
-function saveDownloads(records = downloadRecords) { atomicWriteTextSync(downloadsPath(), JSON.stringify(records)); }
-function publishDownloads() {
-  for (const window of getMainWindows()) window.webContents.send("minicode:embeddedBrowser:downloadsChanged", listDownloads());
+function saveDownloads(records = downloadRecords) {
+  const bounded = trimDownloadRecords(records);
+  atomicWriteTextSync(downloadsPath(), JSON.stringify(bounded));
+  if (records === downloadRecords) downloadRecords = bounded;
+}
+function publishDownloads({ throttled = false } = {}) {
+  if (throttled) {
+    const now = Date.now();
+    const elapsed = now - lastDownloadBroadcastAt;
+    if (elapsed < DOWNLOAD_PROGRESS_BROADCAST_MS) {
+      if (!downloadBroadcastTimer) {
+        downloadBroadcastTimer = setTimeout(() => {
+          downloadBroadcastTimer = null;
+          publishDownloads({ throttled: false });
+        }, DOWNLOAD_PROGRESS_BROADCAST_MS - elapsed);
+        downloadBroadcastTimer.unref?.();
+      }
+      return;
+    }
+  }
+  if (downloadBroadcastTimer) {
+    clearTimeout(downloadBroadcastTimer);
+    downloadBroadcastTimer = null;
+  }
+  lastDownloadBroadcastAt = Date.now();
+  // Build snapshot ONCE outside the window loop (eliminates O(W*D) work & sync stat storms).
+  const snapshot = listDownloads();
+  for (const window of getMainWindows()) {
+    if (window && !window.isDestroyed?.()) {
+      window.webContents.send("minicode:embeddedBrowser:downloadsChanged", snapshot);
+    }
+  }
+}
+function publishDownloadPeek(record) {
+  if (!record) return;
+  const payload = formatDownloadRecord(record);
+  for (const window of getMainWindows()) {
+    if (window && !window.isDestroyed?.()) {
+      window.webContents.send("minicode:embeddedBrowser:downloadPeek", payload);
+    }
+  }
 }
 function claimAgentControl(entry, control) {
   if (control.agentControl) {
@@ -159,42 +305,280 @@ function browserDebugger(entry) {
   return debuggerApi;
 }
 
+function clearPendingCursorArrivalsForEntry(entryKey) {
+  for (const [k, waiter] of Array.from(pendingCursorArrivals.entries())) {
+    if (!entryKey || k.startsWith(`${entryKey}:`)) {
+      pendingCursorArrivals.delete(k);
+      clearTimeout(waiter.timer);
+      waiter.resolve({ arrived: false, reason: "released" });
+    }
+  }
+}
+
+function publishBrowserUseCursorState(entry, patch = {}) {
+  if (!entry || !entry.view?.webContents || entry.view.webContents.isDestroyed?.()) return null;
+  const prev = entry.aiCursor || { visible: false, x: 0, y: 0, moveSequence: 0, animateMovement: true, action: null, label: "" };
+  const nextX = patch.x !== undefined && Number.isFinite(Number(patch.x)) ? Number(patch.x) : prev.x;
+  const nextY = patch.y !== undefined && Number.isFinite(Number(patch.y)) ? Number(patch.y) : prev.y;
+  const moved = nextX !== prev.x || nextY !== prev.y || patch.bumpSequence === true;
+  const moveSequence = moved ? prev.moveSequence + 1 : prev.moveSequence;
+  const win = getWindowByInstanceId(entry.windowInstanceId);
+  const windowFocused = Boolean(win && !win.isDestroyed?.() && (typeof win.isFocused !== "function" || win.isFocused()));
+  const activeTab = activeViewIds.get(entry.windowInstanceId) === entry.id;
+  const animateMovement = patch.animateMovement !== undefined
+    ? Boolean(patch.animateMovement)
+    : Boolean(windowFocused && activeTab);
+  entry.aiCursor = {
+    visible: patch.visible !== undefined ? Boolean(patch.visible) : prev.visible,
+    x: nextX,
+    y: nextY,
+    moveSequence,
+    animateMovement,
+    action: patch.action !== undefined ? patch.action : prev.action,
+    label: typeof patch.label === "string" ? patch.label : prev.label,
+  };
+  emit(entry, "browser-use-cursor-state", { cursor: { ...entry.aiCursor } });
+  if (win && !win.isDestroyed?.()) {
+    win.webContents.send("minicode:embeddedBrowser:cursorState", {
+      id: entry.id,
+      conversationId: entry.conversationId,
+      ...entry.aiCursor,
+    });
+  }
+  return { ...entry.aiCursor };
+}
+
+function waitForBrowserUseCursorArrival(entry, moveSequence, timeoutMs = 250) {
+  if (!entry || !Number.isFinite(Number(moveSequence)) || moveSequence <= 0) {
+    return Promise.resolve({ arrived: false, reason: "invalid_sequence" });
+  }
+  const key = `${entry.key}:${moveSequence}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingCursorArrivals.delete(key);
+      resolve({ arrived: false, reason: "timeout", moveSequence });
+    }, Math.max(10, Math.min(Number(timeoutMs) || 250, 2_000)));
+    timer.unref?.();
+    pendingCursorArrivals.set(key, { resolve, timer });
+  });
+}
+
+function acknowledgeBrowserUseCursorArrived(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const moveSequence = Number(payload.moveSequence);
+  if (!Number.isInteger(moveSequence) || moveSequence < 0) {
+    throw new TypeError("cursorArrived requires a nonnegative integer moveSequence.");
+  }
+  const key = `${entry.key}:${moveSequence}`;
+  const waiter = pendingCursorArrivals.get(key);
+  if (waiter) {
+    pendingCursorArrivals.delete(key);
+    clearTimeout(waiter.timer);
+    waiter.resolve({ arrived: true, moveSequence });
+  }
+  emit(entry, "browser-use-cursor-arrived", { moveSequence });
+  return { ok: true, id: entry.id, conversationId: entry.conversationId, moveSequence, matchedWaiter: Boolean(waiter) };
+}
+
+function setBrowserUseCursorState(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const state = publishBrowserUseCursorState(entry, payload);
+  return { ok: Boolean(state), id: entry.id, conversationId: entry.conversationId, cursor: state };
+}
+
+function applyBrowserUseViewportToPage(entry, containerBounds = null) {
+  if (!entry || !entry.view?.webContents || entry.view.webContents.isDestroyed?.()) return;
+  const webContents = entry.view.webContents;
+  if (entry.aiViewport?.locked) {
+    const { width, height } = entry.aiViewport;
+    const curBounds = containerBounds || entry.lastRequestedBounds?.bounds || entry.view.getBounds?.() || { x: 0, y: 0, width: 0, height: 0 };
+    if (typeof webContents.enableDeviceEmulation === "function") {
+      const panelW = Number(curBounds.width) || 0;
+      const panelH = Number(curBounds.height) || 0;
+      const scale = panelW > 0 && panelH > 0 ? Math.min(1, panelW / width, panelH / height) : 1;
+      const key = JSON.stringify(["ai", width, height, scale]);
+      if (entry.deviceViewport !== key || !entry.aiViewportEmulated) {
+        webContents.enableDeviceEmulation({
+          screenPosition: "desktop",
+          screenSize: { width, height },
+          viewPosition: { x: 0, y: 0 },
+          viewSize: { width, height },
+          deviceScaleFactor: 1,
+          scale,
+        });
+        entry.deviceViewport = key;
+        entry.aiViewportEmulated = true;
+      }
+      if (!entry.layoutBound && typeof entry.view.setBounds === "function") {
+        entry.view.setBounds({ x: curBounds.x || 0, y: curBounds.y || 0, width, height });
+      }
+    } else if (webContents.debugger && typeof webContents.debugger.sendCommand === "function") {
+      try {
+        const dbg = browserDebugger(entry);
+        void dbg.sendCommand("Emulation.setDeviceMetricsOverride", {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        }).catch(() => {});
+        entry.aiViewportCdpOverride = true;
+      } catch { /* fallback to view bounds */ }
+      if (typeof entry.view.setBounds === "function") {
+        entry.view.setBounds({ x: curBounds.x || 0, y: curBounds.y || 0, width, height });
+      }
+    } else if (typeof entry.view.setBounds === "function") {
+      entry.view.setBounds({ x: curBounds.x || 0, y: curBounds.y || 0, width, height });
+    }
+    return;
+  }
+
+  // Unlock / restore viewport
+  if (entry.aiViewportEmulated) {
+    entry.aiViewportEmulated = false;
+    entry.deviceViewport = null;
+    if (typeof webContents.disableDeviceEmulation === "function") {
+      try { webContents.disableDeviceEmulation(); } catch { /* ignore */ }
+    }
+  }
+  if (entry.aiViewportCdpOverride) {
+    entry.aiViewportCdpOverride = false;
+    if (entry.browserDebugger?.debugger && typeof entry.browserDebugger.debugger.sendCommand === "function") {
+      void entry.browserDebugger.debugger.sendCommand("Emulation.clearDeviceMetricsOverride", {}).catch(() => {});
+    }
+  }
+  if (entry.lastRequestedBounds) {
+    const { payload: savedPayload, bounds: savedBounds, zoomFactor: savedZoom } = entry.lastRequestedBounds;
+    applyBoundsAndViewport(entry, savedPayload, savedBounds, savedZoom);
+  }
+}
+
+function setBrowserUseViewport(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const locked = payload.locked !== false;
+  if (!locked) {
+    entry.aiViewport = null;
+    applyBrowserUseViewportToPage(entry);
+    emit(entry, "browser-use-viewport", { viewport: null, captureSurface: null });
+    return { ok: true, id: entry.id, conversationId: entry.conversationId, viewport: null };
+  }
+  const width = Math.max(240, Math.min(4096, Math.round(Number(payload.width) || 1280)));
+  const height = Math.max(160, Math.min(4096, Math.round(Number(payload.height) || 720)));
+  const captureWidth = Math.max(240, Math.min(4096, Math.round(Number(payload.captureWidth) || width)));
+  const captureHeight = Math.max(160, Math.min(4096, Math.round(Number(payload.captureHeight) || height)));
+  entry.aiViewport = { width, height, locked: true, captureWidth, captureHeight };
+  applyBrowserUseViewportToPage(entry);
+  emit(entry, "browser-use-viewport", {
+    viewport: { width, height, locked: true },
+    captureSurface: { width: captureWidth, height: captureHeight },
+  });
+  return { ok: true, id: entry.id, conversationId: entry.conversationId, viewport: { ...entry.aiViewport } };
+}
+
+function pushAgentFramePreviewIfAvailable(entry, dataUrl = "", width = 0, height = 0) {
+  if (typeof onAgentFramePreview !== "function" || !entry) return;
+  try {
+    onAgentFramePreview({
+      id: entry.id,
+      conversationId: entry.conversationId,
+      title: entry.title || entry.url || "Browser",
+      dataUrl,
+      autoShow: true,
+      width: width || entry.aiViewport?.width || entry.view?.getBounds?.()?.width || 1280,
+      height: height || entry.aiViewport?.height || entry.view?.getBounds?.()?.height || 720,
+      cursor: entry.aiCursor ? { ...entry.aiCursor } : { visible: false, x: 0, y: 0 },
+    });
+  } catch { /* ignore preview callback errors */ }
+}
+
 function releaseAgentControl({ conversation_id, window_instance_id, control }) {
   const conversationId = conversationIdFrom({ conversation_id });
-  const owner = browserAgentControlOwners.get(browserAgentControlKey(window_instance_id, conversationId, control.id));
-  if (owner?.turnId === control.turnId) owner.active = false;
+  const controlId = control?.id;
+  const controlTurnId = control?.turnId;
+  if (controlId) {
+    const owner = browserAgentControlOwners.get(browserAgentControlKey(window_instance_id, conversationId, controlId));
+    if (owner && (controlTurnId === undefined || owner.turnId === controlTurnId)) owner.active = false;
+  }
   let released = 0;
   for (const entry of views.values()) {
-    if (entry.windowInstanceId !== window_instance_id || entry.conversationId !== conversationId
-      || entry.agentControls.get(control.id)?.turnId !== control.turnId) continue;
-    entry.agentControls.delete(control.id);
-    if (entry.allowedDownload?.control.id === control.id) entry.allowedDownload = null;
-    if (entry.blobDownload?.control.id === control.id) entry.blobDownload = null;
+    if (entry.windowInstanceId !== window_instance_id || entry.conversationId !== conversationId) continue;
+    if (controlId) {
+      if (entry.agentControls.get(controlId)?.turnId !== controlTurnId) continue;
+      entry.agentControls.delete(controlId);
+      if (entry.allowedDownload?.control.id === controlId) entry.allowedDownload = null;
+      if (entry.blobDownload?.control.id === controlId) entry.blobDownload = null;
+    } else {
+      if (entry.agentControls.size === 0 && !entry.aiCursor?.visible && !entry.aiViewport) continue;
+      entry.agentControls.clear();
+      entry.allowedDownload = null;
+      entry.blobDownload = null;
+    }
     if (entry.agentControls.size === 0) {
       entry.manualNavigation = true;
+      clearPendingCursorArrivalsForEntry(entry.key);
+      if (entry.aiCursor?.visible) {
+        publishBrowserUseCursorState(entry, { visible: false, action: null });
+      }
+      if (entry.aiViewport) {
+        entry.aiViewport = null;
+        applyBrowserUseViewportToPage(entry);
+        emit(entry, "browser-use-viewport", { viewport: null, captureSurface: null });
+      }
       closeBrowserDebugger(entry);
+      emit(entry, "browser-use-page-released", {
+        releasedControlId: controlId || null,
+        turnId: controlTurnId ?? null,
+      });
     }
     released++;
   }
   return released;
 }
 
-async function runDownloadAction({ action, id }) {
-  if (action === "open-folder") return shell.openPath(getBrowserSettings().downloadDirectory ?? app.getPath("downloads"));
+async function runDownloadAction({ action, id } = {}) {
+  const normalizedAction = String(action || "").trim();
+  if (normalizedAction === "open-folder" || normalizedAction === "openFolder") {
+    return shell.openPath(getBrowserSettings().downloadDirectory ?? app.getPath("downloads"));
+  }
   listDownloads();
+  if (normalizedAction === "clear" || normalizedAction === "clearDownloads") {
+    const nextRecords = downloadRecords.filter(item => downloadItems.has(item.id));
+    saveDownloads(nextRecords);
+    downloadRecords = nextRecords;
+    pruneDownloadFileExistsCache(nextRecords);
+    publishDownloads();
+    return "";
+  }
+  if (normalizedAction === "acknowledge") {
+    let changed = false;
+    for (const rec of downloadRecords) {
+      if ((!id || rec.id === id) && rec.unacknowledged) {
+        rec.unacknowledged = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveDownloads();
+      publishDownloads();
+    }
+    return "";
+  }
   const record = downloadRecords.find(item => item.id === id);
   if (!record) throw new Error("Download record no longer exists");
-  if (["pause", "resume", "cancel"].includes(action)) {
+  if (["pause", "resume", "cancel", "pauseDownload", "resumeDownload", "cancelDownload"].includes(normalizedAction)) {
+    const method = normalizedAction.replace(/Download$/, "");
     const item = downloadItems.get(id);
     if (!item) throw new Error("Download is no longer active");
-    item[action]();
-    if (action !== "cancel") {
+    item[method]();
+    if (method !== "cancel") {
       const updatedRecord = {
         ...record,
         state: item.isPaused() ? "paused" : item.getState(),
         path: item.getSavePath(),
         filename: path.basename(item.getSavePath()),
         receivedBytes: item.getReceivedBytes(),
+        speedBytesPerSec: item.isPaused() ? 0 : record.speedBytesPerSec || 0,
+        remainingMs: item.isPaused() ? null : record.remainingMs ?? null,
+        updatedAt: Date.now(),
       };
       const nextRecords = downloadRecords.map(entry => (entry.id === id ? updatedRecord : entry));
       saveDownloads(nextRecords);
@@ -203,13 +587,25 @@ async function runDownloadAction({ action, id }) {
     }
     return "";
   }
-  if (action === "open") return shell.openPath(record.path);
-  if (action === "reveal") { shell.showItemInFolder(record.path); return ""; }
-  if (action === "remove") {
+  if (normalizedAction === "open") return shell.openPath(record.path);
+  if (normalizedAction === "reveal" || normalizedAction === "revealDownload") {
+    shell.showItemInFolder(record.path);
+    return "";
+  }
+  if (normalizedAction === "copy-url" || normalizedAction === "copyUrl" || normalizedAction === "copyDownloadUrl") {
+    if (clipboard && typeof clipboard.writeText === "function") clipboard.writeText(String(record.url || ""));
+    return String(record.url || "");
+  }
+  if (normalizedAction === "copy-path" || normalizedAction === "copyPath" || normalizedAction === "copyDownloadPath") {
+    if (clipboard && typeof clipboard.writeText === "function") clipboard.writeText(String(record.path || ""));
+    return String(record.path || "");
+  }
+  if (normalizedAction === "remove" || normalizedAction === "removeDownload") {
     if (downloadItems.has(id)) throw new Error("Cancel the active download before removing its history");
     const nextRecords = downloadRecords.filter(item => item.id !== id);
     saveDownloads(nextRecords);
     downloadRecords = nextRecords;
+    downloadFileExistsCache.delete(record.path);
     publishDownloads();
     return "";
   }
@@ -225,6 +621,9 @@ function init(deps = {}) {
   if (typeof deps.getShortcutPreferences === "function") getShortcutPreferences = deps.getShortcutPreferences;
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.onMenuStateChanged === "function") onMenuStateChanged = deps.onMenuStateChanged;
+  if (typeof deps.onDeepLink === "function") onDeepLink = deps.onDeepLink;
+  if (typeof deps.onOpenLinkInNewWindow === "function") onOpenLinkInNewWindow = deps.onOpenLinkInNewWindow;
+  if (typeof deps.onAgentFramePreview === "function") onAgentFramePreview = deps.onAgentFramePreview;
   if (typeof deps.assessBrowserNavigationPolicy === "function") {
     assessBrowserNavigationPolicy = deps.assessBrowserNavigationPolicy;
   }
@@ -233,13 +632,27 @@ function init(deps = {}) {
   }
   if (typeof deps.isOwnedPreviewUrl === "function") isOwnedPreviewUrl = deps.isOwnedPreviewUrl;
   if (typeof deps.lookupHostAddresses === "function") lookupHostAddresses = deps.lookupHostAddresses;
+  if (typeof deps.getManagedBlockedHosts === "function") getManagedBlockedHosts = deps.getManagedBlockedHosts;
+  if (deps.nativeBrowserProxy !== undefined) nativeBrowserProxy = deps.nativeBrowserProxy || null;
+  if (Number.isFinite(deps.draggedImageFetchTimeoutMs) && deps.draggedImageFetchTimeoutMs > 0) {
+    draggedImageFetchTimeoutMs = Math.floor(deps.draggedImageFetchTimeoutMs);
+  } else if (deps.draggedImageFetchTimeoutMs === null) {
+    draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
+  }
   if (typeof deps.browserSettingsPath === "string" && deps.browserSettingsPath !== browserSettingsPath) {
     browserSettingsPath = deps.browserSettingsPath;
     browserSettingsLoaded = false;
     browserSettings = { ...DEFAULT_BROWSER_SETTINGS };
+    if (sitePolicyMetaSaveTimer) {
+      clearTimeout(sitePolicyMetaSaveTimer);
+      sitePolicyMetaSaveTimer = null;
+    }
+    sitePolicyMetaLoaded = false;
+    sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
     downloadRecords = null;
     sessionDeviceGrants.clear();
     browserUseSessionGrants.clear();
+    extensionsRestoredSessions = new WeakSet();
     browserGuestMode = false;
   }
   if (typeof deps.isGuestSession === "function") {
@@ -247,6 +660,13 @@ function init(deps = {}) {
   } else if (typeof deps.guestMode === "boolean") {
     browserGuestMode = deps.guestMode;
   }
+  try {
+    if (session && typeof session.fromPartition === "function") {
+      const defaultBrowserSession = session.fromPartition(DEFAULT_PARTITION);
+      attachCookieChangeTracker(defaultBrowserSession);
+      void restoreManagedExtensions(defaultBrowserSession).catch(() => {});
+    }
+  } catch {}
 }
 
 function settingsPath() {
@@ -273,10 +693,191 @@ function normalizeBrowserSettings(raw) {
   }
   const browserUse = permissionDocument(raw);
   if (raw.browserUse == null && raw.downloadPolicy === "block") browserUse.defaultOriginPolicy.downloads = "deny";
+  const managedExtensions = Array.isArray(raw.managedExtensions)
+    ? raw.managedExtensions
+      .filter(item => item && typeof item === "object" && typeof item.id === "string" && item.id.trim() && typeof item.path === "string" && item.path.trim())
+      .map(item => ({
+        id: item.id.trim(),
+        name: typeof item.name === "string" ? item.name.trim() : item.id.trim(),
+        version: typeof item.version === "string" ? item.version.trim() : "",
+        description: typeof item.description === "string" ? item.description.trim() : "",
+        path: item.path.trim(),
+        enabled: item.enabled !== false,
+        permissions: Array.isArray(item.permissions) ? item.permissions.filter(p => typeof p === "string") : [],
+        loadedAt: Number.isFinite(Number(item.loadedAt)) ? Number(item.loadedAt) : 0,
+      }))
+    : [];
   return { downloadDirectory: raw.downloadDirectory ?? null, promptForDownloadLocation: raw.promptForDownloadLocation ?? raw.downloadPolicy === "ask",
     browserEnabled: raw.browserEnabled ?? true, deviceToolbarAlwaysOnNewTabs: raw.deviceToolbarAlwaysOnNewTabs ?? false,
+    ...(typeof raw.extensionsToolbarVisible === "boolean" ? { extensionsToolbarVisible: raw.extensionsToolbarVisible } : {}),
+    ...(managedExtensions.length ? { managedExtensions } : {}),
     ...(typeof raw.alwaysOpenPdfExternally === "boolean" ? { alwaysOpenPdfExternally: raw.alwaysOpenPdfExternally } : {}),
     sitePermissions, ...(raw.sitePolicy ? { sitePolicy: raw.sitePolicy } : {}), browserUse };
+}
+
+function sitePolicyMetaPath() {
+  const file = settingsPath();
+  return file ? path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.policy-meta.json`) : "";
+}
+
+function cookieMetaKey(cookie) {
+  const domain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "").toLowerCase() : "";
+  const name = typeof cookie?.name === "string" ? cookie.name : "";
+  if (!domain || !name) return "";
+  const cookiePath = typeof cookie?.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${domain}|${cookiePath}|${name}`;
+}
+
+function pruneCookieUpdatedAt(map) {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_TRACKED_COOKIE_TIMESTAMPS) return;
+  entries.sort((a, b) => Number(a[1] || 0) - Number(b[1] || 0));
+  const excess = entries.length - MAX_TRACKED_COOKIE_TIMESTAMPS;
+  for (let i = 0; i < excess; i += 1) {
+    delete map[entries[i][0]];
+  }
+}
+
+function loadSitePolicyMeta() {
+  if (sitePolicyMetaLoaded) return sitePolicyMeta;
+  sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
+  const file = sitePolicyMetaPath();
+  if (file && fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        if (parsed.originUpdatedAt && typeof parsed.originUpdatedAt === "object") {
+          for (const [origin, ts] of Object.entries(parsed.originUpdatedAt)) {
+            if (normalizeOrigin(origin) === origin && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.originUpdatedAt[origin] = Number(ts);
+            }
+          }
+        }
+        if (parsed.defaultsUpdatedAt && typeof parsed.defaultsUpdatedAt === "object") {
+          for (const [category, ts] of Object.entries(parsed.defaultsUpdatedAt)) {
+            if (SITE_CATEGORIES.some(item => item.id === category) && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.defaultsUpdatedAt[category] = Number(ts);
+            }
+          }
+        }
+        if (parsed.deviceGrantedAt && typeof parsed.deviceGrantedAt === "object") {
+          for (const [id, ts] of Object.entries(parsed.deviceGrantedAt)) {
+            if (typeof id === "string" && id && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.deviceGrantedAt[id] = Number(ts);
+            }
+          }
+        }
+        if (parsed.cookieUpdatedAt && typeof parsed.cookieUpdatedAt === "object") {
+          for (const [key, ts] of Object.entries(parsed.cookieUpdatedAt)) {
+            if (typeof key === "string" && key && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.cookieUpdatedAt[key] = Number(ts);
+            }
+          }
+          pruneCookieUpdatedAt(sitePolicyMeta.cookieUpdatedAt);
+        }
+      }
+    } catch {}
+  }
+  sitePolicyMetaLoaded = true;
+  return sitePolicyMeta;
+}
+
+function saveSitePolicyMeta(nextMeta) {
+  if (sitePolicyMetaSaveTimer) {
+    clearTimeout(sitePolicyMetaSaveTimer);
+    sitePolicyMetaSaveTimer = null;
+  }
+  const cookieUpdatedAt = { ...(nextMeta?.cookieUpdatedAt ?? sitePolicyMeta.cookieUpdatedAt ?? {}) };
+  pruneCookieUpdatedAt(cookieUpdatedAt);
+  sitePolicyMeta = {
+    originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
+    defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
+    deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
+    cookieUpdatedAt,
+  };
+  sitePolicyMetaLoaded = true;
+  const file = sitePolicyMetaPath();
+  if (!file) return;
+  try {
+    atomicWriteTextSync(file, `${JSON.stringify(sitePolicyMeta, null, 2)}\n`);
+  } catch {}
+}
+
+function scheduleSitePolicyMetaSave(nextMeta) {
+  const cookieUpdatedAt = { ...(nextMeta?.cookieUpdatedAt ?? sitePolicyMeta.cookieUpdatedAt ?? {}) };
+  pruneCookieUpdatedAt(cookieUpdatedAt);
+  sitePolicyMeta = {
+    originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
+    defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
+    deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
+    cookieUpdatedAt,
+  };
+  sitePolicyMetaLoaded = true;
+  if (sitePolicyMetaSaveTimer) clearTimeout(sitePolicyMetaSaveTimer);
+  sitePolicyMetaSaveTimer = setTimeout(() => {
+    sitePolicyMetaSaveTimer = null;
+    saveSitePolicyMeta(sitePolicyMeta);
+  }, 150);
+  sitePolicyMetaSaveTimer.unref?.();
+}
+
+function flushSitePolicyMeta() {
+  if (sitePolicyMetaSaveTimer) {
+    clearTimeout(sitePolicyMetaSaveTimer);
+    sitePolicyMetaSaveTimer = null;
+    saveSitePolicyMeta(sitePolicyMeta);
+  }
+}
+
+function attachCookieChangeTracker(browserSession) {
+  if (!browserSession || cookieTrackedSessions.has(browserSession)) return;
+  if (!browserSession.cookies || typeof browserSession.cookies.on !== "function") return;
+  cookieTrackedSessions.add(browserSession);
+  browserSession.cookies.on("changed", (_event, cookie, _cause, removed) => {
+    const key = cookieMetaKey(cookie);
+    if (!key) return;
+    const meta = effectiveSitePolicyMeta();
+    if (removed) {
+      if (key in meta.cookieUpdatedAt) {
+        delete meta.cookieUpdatedAt[key];
+        scheduleSitePolicyMetaSave(meta);
+      }
+    } else {
+      meta.cookieUpdatedAt[key] = Date.now();
+      pruneCookieUpdatedAt(meta.cookieUpdatedAt);
+      scheduleSitePolicyMetaSave(meta);
+    }
+  });
+}
+
+function effectiveSitePolicyMeta() {
+  loadBrowserSettings();
+  const meta = loadSitePolicyMeta();
+  const originUpdatedAt = { ...meta.originUpdatedAt };
+  const defaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
+  const deviceGrantedAt = { ...meta.deviceGrantedAt };
+  const cookieUpdatedAt = { ...meta.cookieUpdatedAt };
+  const raw = browserSettings.sitePolicy;
+  if (raw?.originUpdatedAt && typeof raw.originUpdatedAt === "object") {
+    for (const [origin, ts] of Object.entries(raw.originUpdatedAt)) {
+      if (originUpdatedAt[origin] === undefined && normalizeOrigin(origin) === origin && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+        originUpdatedAt[origin] = Number(ts);
+      }
+    }
+  }
+  if (raw?.defaultsUpdatedAt && typeof raw.defaultsUpdatedAt === "object") {
+    for (const [category, ts] of Object.entries(raw.defaultsUpdatedAt)) {
+      if (defaultsUpdatedAt[category] === undefined && SITE_CATEGORIES.some(item => item.id === category) && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+        defaultsUpdatedAt[category] = Number(ts);
+      }
+    }
+  }
+  for (const device of raw?.devices || []) {
+    if (device?.id && deviceGrantedAt[device.id] === undefined && Number.isFinite(Number(device.grantedAt)) && Number(device.grantedAt) > 0) {
+      deviceGrantedAt[device.id] = Number(device.grantedAt);
+    }
+  }
+  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt, cookieUpdatedAt };
 }
 
 function readSitePolicy() {
@@ -348,11 +949,21 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
   }
   if (setting !== "default") validateSiteDecision(category, setting, origin === undefined);
   const policy = readSitePolicy();
-  if (origin === undefined) policy.defaults[category] = setting === "default" ? definition.defaultSetting : setting;
-  else {
+  const meta = effectiveSitePolicyMeta();
+  const now = Date.now();
+  if (origin === undefined) {
+    policy.defaults[category] = setting === "default" ? definition.defaultSetting : setting;
+    if (setting === "default") delete meta.defaultsUpdatedAt[category];
+    else meta.defaultsUpdatedAt[category] = now;
+  } else {
     policy.origins[origin] ??= {};
     if (setting === "default") delete policy.origins[origin][category]; else policy.origins[origin][category] = setting;
-    if (!Object.keys(policy.origins[origin]).length) delete policy.origins[origin];
+    if (!Object.keys(policy.origins[origin]).length) {
+      delete policy.origins[origin];
+      delete meta.originUpdatedAt[origin];
+    } else {
+      meta.originUpdatedAt[origin] = now;
+    }
   }
   const legacy = { ...browserSettings.sitePermissions };
   if (origin) {
@@ -366,6 +977,7 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
     alwaysOpenPdfExternally: policy.defaults.pdfDocuments === "download",
     sitePolicy: policy,
   });
+  saveSitePolicyMeta(meta);
   for (const entry of views.values()) {
     if (origin && setting === "default") entry.documentGrants.get(origin)?.delete(category);
     applyAudioPolicy(entry);
@@ -402,8 +1014,9 @@ function saveBrowserSettings(settings) {
   if (canonicalJson(permissionDocument(browserSettings)) !== canonicalJson(permissionDocument(settings))) browserUseSessionGrants.clear();
   browserSettings = settings;
   const requirements = getBrowserUseRequirements();
+  const extensionsEnabled = Boolean(browserSettings.managedExtensions?.some(item => item.enabled !== false));
   for (const window of getMainWindows()) {
-    window.webContents.send("minicode:embeddedBrowser:settingsChanged", { ...browserSettings, browserUse: browserUseState(permissionDocument(browserSettings), requirements), extensions: { enabled: false } });
+    window.webContents.send("minicode:embeddedBrowser:settingsChanged", { ...browserSettings, browserUse: browserUseState(permissionDocument(browserSettings), requirements), extensions: { enabled: extensionsEnabled } });
   }
 }
 
@@ -417,9 +1030,366 @@ function getBrowserSettings(url = "") {
   const origin = normalizeOrigin(url);
   const policy = readSitePolicy();
   const allowed = origin ? Object.entries(LEGACY_SITE_CATEGORIES).filter(([, categories]) => categories.every(category => effectiveSiteSetting(origin, category, policy) === "allow")).map(([permission]) => permission).sort() : [];
+  const extensionsEnabled = Boolean(browserSettings.managedExtensions?.some(item => item.enabled !== false));
   return { downloadDirectory: browserSettings.downloadDirectory, browserEnabled: browserSettings.browserEnabled,
     promptForDownloadLocation: browserSettings.promptForDownloadLocation,
-    deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: browserUseState(permissionDocument(browserSettings), getBrowserUseRequirements()), extensions: { enabled: false }, origin, permissions: allowed };
+    deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: browserUseState(permissionDocument(browserSettings), getBrowserUseRequirements()), extensions: { enabled: extensionsEnabled }, origin, permissions: allowed };
+}
+
+function resolveBrowserExtensionApi(explicitSession = null) {
+  let browserSession = explicitSession;
+  if (!browserSession) {
+    try {
+      if (session && typeof session.fromPartition === "function") {
+        browserSession = session.fromPartition(DEFAULT_PARTITION);
+      }
+    } catch {
+      browserSession = null;
+    }
+  }
+  if (browserSession?.extensions && typeof browserSession.extensions.loadExtension === "function") {
+    return {
+      supported: true,
+      session: browserSession,
+      load: (dirPath, opts) => browserSession.extensions.loadExtension(dirPath, opts),
+      remove: (id) => browserSession.extensions.removeExtension?.(id),
+      getAll: () => (typeof browserSession.extensions.getAllExtensions === "function" ? browserSession.extensions.getAllExtensions() : []),
+    };
+  }
+  if (browserSession && typeof browserSession.loadExtension === "function") {
+    return {
+      supported: true,
+      session: browserSession,
+      load: (dirPath, opts) => browserSession.loadExtension(dirPath, opts),
+      remove: (id) => browserSession.removeExtension?.(id),
+      getAll: () => (typeof browserSession.getAllExtensions === "function" ? browserSession.getAllExtensions() : []),
+    };
+  }
+  return {
+    supported: false,
+    session: browserSession,
+    load: null,
+    remove: null,
+    getAll: () => [],
+  };
+}
+
+function isPathInsideBase(targetPath, baseDir) {
+  const isWin = platform === "win32";
+  const a = isWin ? targetPath.toLowerCase() : targetPath;
+  const b = isWin ? baseDir.toLowerCase() : baseDir;
+  const prefix = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
+  return a === b || a.startsWith(prefix);
+}
+
+function validateExtensionDirectory(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new Error("Extension directory path is required.");
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.includes("\0")) {
+    throw new Error("Extension directory path contains invalid null characters.");
+  }
+  const segments = trimmed.split(/[\\/]+/);
+  if (segments.includes("..")) {
+    throw new Error("Extension directory path must not contain path traversal segments.");
+  }
+  const resolved = path.resolve(trimmed);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error(`Extension directory does not exist: ${resolved}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error("Extension path must point to an unpacked extension directory containing manifest.json.");
+  }
+  const canonicalPath = fs.realpathSync(resolved);
+  const manifestPath = path.join(canonicalPath, "manifest.json");
+  let manifestRealPath;
+  let manifestStat;
+  try {
+    manifestRealPath = fs.realpathSync(manifestPath);
+    manifestStat = fs.statSync(manifestRealPath);
+  } catch {
+    throw new Error("Extension directory is missing manifest.json.");
+  }
+  if (!isPathInsideBase(manifestRealPath, canonicalPath)) {
+    throw new Error("Extension manifest.json must resolve inside the extension directory (symlink escape rejected).");
+  }
+  if (!manifestStat.isFile()) {
+    throw new Error("Extension manifest.json must be a regular file.");
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestRealPath, "utf8"));
+  } catch {
+    throw new Error("Extension manifest.json is not valid JSON.");
+  }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error("Extension manifest.json must be a JSON object.");
+  }
+  const manifestVersion = Number(manifest.manifest_version);
+  if (manifestVersion !== 2 && manifestVersion !== 3) {
+    throw new Error("Extension manifest_version must be 2 or 3.");
+  }
+  const name = typeof manifest.name === "string" ? manifest.name.trim() : "";
+  if (!name) {
+    throw new Error("Extension manifest.json requires a non-empty name.");
+  }
+  const permissions = Array.isArray(manifest.permissions)
+    ? manifest.permissions.filter(item => typeof item === "string")
+    : [];
+  const hostPermissions = Array.isArray(manifest.host_permissions)
+    ? manifest.host_permissions.filter(item => typeof item === "string")
+    : [];
+  return {
+    path: canonicalPath,
+    name,
+    version: typeof manifest.version === "string" ? manifest.version.trim() : "",
+    description: typeof manifest.description === "string" ? manifest.description.trim() : "",
+    manifestVersion,
+    permissions: Array.from(new Set([...permissions, ...hostPermissions])),
+  };
+}
+
+async function restoreManagedExtensions(explicitSession = null, { force = false } = {}) {
+  loadBrowserSettings();
+  const api = resolveBrowserExtensionApi(explicitSession);
+  if (!api.supported || typeof api.load !== "function" || !api.session) {
+    return { restored: 0, failed: 0 };
+  }
+  if (!force && extensionsRestoredSessions.has(api.session)) {
+    return { restored: 0, failed: 0, skipped: true };
+  }
+  extensionsRestoredSessions.add(api.session);
+  const existing = Array.isArray(browserSettings.managedExtensions) ? browserSettings.managedExtensions : [];
+  if (existing.length === 0) return { restored: 0, failed: 0 };
+
+  const liveList = Array.isArray(api.getAll()) ? api.getAll() : [];
+  const liveById = new Map();
+  const liveByPath = new Map();
+  for (const ext of liveList) {
+    if (ext?.id) liveById.set(ext.id, ext);
+    if (ext?.path) liveByPath.set(ext.path, ext);
+  }
+
+  let restored = 0;
+  let failed = 0;
+  let changed = false;
+  const nextExtensions = [];
+  for (const record of existing) {
+    if (record.enabled === false) {
+      nextExtensions.push(record);
+      continue;
+    }
+    try {
+      const meta = validateExtensionDirectory(record.path);
+      const alreadyLive = liveById.get(record.id) || liveByPath.get(meta.path);
+      let nextId = record.id;
+      if (alreadyLive) {
+        if (typeof alreadyLive.id === "string" && alreadyLive.id.trim() && alreadyLive.id !== record.id) {
+          nextId = alreadyLive.id.trim();
+          changed = true;
+        }
+      } else {
+        const loaded = await api.load(meta.path, { allowFileAccess: false });
+        restored += 1;
+        if (typeof loaded?.id === "string" && loaded.id.trim() && loaded.id !== record.id) {
+          nextId = loaded.id.trim();
+          changed = true;
+        }
+      }
+      nextExtensions.push({
+        ...record,
+        id: nextId,
+        name: meta.name,
+        version: meta.version,
+        description: meta.description,
+        path: meta.path,
+        permissions: meta.permissions,
+      });
+    } catch (error) {
+      failed += 1;
+      appendDesktopLog(`[desktop] failed to restore managed extension ${record.id || record.path}: ${error?.message || error}`);
+      nextExtensions.push(record);
+    }
+  }
+  if (changed) {
+    saveBrowserSettings({ ...browserSettings, managedExtensions: nextExtensions });
+  }
+  if (restored > 0 || changed) {
+    publishExtensionsChanged();
+  }
+  return { restored, failed };
+}
+
+function listExtensions() {
+  loadBrowserSettings();
+  const api = resolveBrowserExtensionApi();
+  const liveList = Array.isArray(api.getAll()) ? api.getAll() : [];
+  const liveById = new Map();
+  for (const ext of liveList) {
+    if (ext && typeof ext.id === "string" && ext.id) {
+      liveById.set(ext.id, ext);
+    }
+  }
+  const persisted = Array.isArray(browserSettings.managedExtensions) ? browserSettings.managedExtensions : [];
+  const items = [];
+  const seen = new Set();
+  for (const record of persisted) {
+    const live = liveById.get(record.id);
+    seen.add(record.id);
+    items.push({
+      ...record,
+      name: live?.name || record.name,
+      version: live?.version || record.version,
+      loaded: Boolean(live),
+      managed: true,
+    });
+  }
+  for (const [id, live] of liveById.entries()) {
+    if (seen.has(id)) continue;
+    items.push({
+      id,
+      name: live?.name || id,
+      version: live?.version || "",
+      description: live?.manifest?.description || "",
+      path: live?.path || "",
+      enabled: true,
+      permissions: Array.isArray(live?.manifest?.permissions) ? live.manifest.permissions : [],
+      loadedAt: 0,
+      loaded: true,
+      managed: false,
+    });
+  }
+  return {
+    supported: api.supported,
+    toolbarVisible: browserSettings.extensionsToolbarVisible !== false,
+    extensions: items,
+  };
+}
+
+function publishExtensionsChanged() {
+  const snapshot = listExtensions();
+  for (const window of getMainWindows()) {
+    if (window && !window.isDestroyed?.()) {
+      window.webContents.send("minicode:embeddedBrowser:extensionsChanged", snapshot);
+    }
+  }
+  return snapshot;
+}
+
+async function loadExtension(payload = {}) {
+  loadBrowserSettings();
+  if (payload?.allowFileAccess === true) {
+    throw new Error("Enabling file:// access for browser extensions is not permitted.");
+  }
+  const meta = validateExtensionDirectory(payload.path ?? payload.extensionPath);
+  const api = resolveBrowserExtensionApi();
+  let extensionId = "";
+  let runtimeLoaded = false;
+  let loadWarning = "";
+  if (api.supported && typeof api.load === "function") {
+    // W10DW4-03: Always force allowFileAccess: false to prevent renderer privilege escalation.
+    const loaded = await api.load(meta.path, { allowFileAccess: false });
+    extensionId = typeof loaded?.id === "string" && loaded.id.trim() ? loaded.id.trim() : "";
+    runtimeLoaded = true;
+  } else {
+    loadWarning = "Electron session.extensions API is unavailable in this runtime; recorded extension metadata locally.";
+  }
+  if (!extensionId) {
+    extensionId = `ext_${createHash("sha256").update(meta.path).digest("hex").slice(0, 16)}`;
+  }
+  const now = Date.now();
+  const existing = Array.isArray(browserSettings.managedExtensions) ? browserSettings.managedExtensions : [];
+  const nextRecord = {
+    id: extensionId,
+    name: meta.name,
+    version: meta.version,
+    description: meta.description,
+    path: meta.path,
+    enabled: true,
+    permissions: meta.permissions,
+    loadedAt: now,
+  };
+  const nextExtensions = [
+    ...existing.filter(item => item.id !== extensionId && item.path !== meta.path),
+    nextRecord,
+  ];
+  saveBrowserSettings({ ...browserSettings, managedExtensions: nextExtensions });
+  const snapshot = publishExtensionsChanged();
+  return {
+    ok: true,
+    extension: { ...nextRecord, loaded: runtimeLoaded, managed: true },
+    ...(loadWarning ? { warning: loadWarning } : {}),
+    ...snapshot,
+  };
+}
+
+async function removeExtension(payload = {}) {
+  loadBrowserSettings();
+  const id = typeof payload.id === "string" ? payload.id.trim() : "";
+  if (!id) throw new Error("Extension id is required.");
+  const api = resolveBrowserExtensionApi();
+  if (api.supported && typeof api.remove === "function") {
+    try { await api.remove(id); } catch { /* extension may already be unloaded */ }
+  }
+  const existing = Array.isArray(browserSettings.managedExtensions) ? browserSettings.managedExtensions : [];
+  const nextExtensions = existing.filter(item => item.id !== id);
+  saveBrowserSettings({ ...browserSettings, managedExtensions: nextExtensions });
+  const snapshot = publishExtensionsChanged();
+  return { ok: true, id, ...snapshot };
+}
+
+async function setExtensionEnabled(payload = {}) {
+  loadBrowserSettings();
+  const id = typeof payload.id === "string" ? payload.id.trim() : "";
+  if (!id) throw new Error("Extension id is required.");
+  if (typeof payload.enabled !== "boolean") {
+    throw new TypeError("enabled must be a boolean.");
+  }
+  const existing = Array.isArray(browserSettings.managedExtensions) ? browserSettings.managedExtensions : [];
+  const target = existing.find(item => item.id === id);
+  if (!target) throw new Error(`Extension not found: ${id}`);
+  const api = resolveBrowserExtensionApi();
+  let nextId = id;
+  let meta = null;
+  if (payload.enabled) {
+    meta = validateExtensionDirectory(target.path);
+    if (api.supported && typeof api.load === "function") {
+      const loaded = await api.load(meta.path, { allowFileAccess: false });
+      if (typeof loaded?.id === "string" && loaded.id.trim()) {
+        nextId = loaded.id.trim();
+      }
+    }
+  } else if (api.supported && typeof api.remove === "function") {
+    try { await api.remove(id); } catch { /* ignore if not loaded */ }
+  }
+  const nextExtensions = existing
+    .filter(item => item.id === id || item.id !== nextId)
+    .map(item => (item.id === id
+      ? {
+          ...item,
+          id: nextId,
+          ...(meta ? { name: meta.name, version: meta.version, description: meta.description, path: meta.path, permissions: meta.permissions } : {}),
+          enabled: payload.enabled,
+        }
+      : item));
+  saveBrowserSettings({ ...browserSettings, managedExtensions: nextExtensions });
+  const snapshot = publishExtensionsChanged();
+  return { ok: true, id: nextId, previousId: id, enabled: payload.enabled, ...snapshot };
+}
+
+function setExtensionsToolbarVisible(payload = {}) {
+  loadBrowserSettings();
+  const visible = typeof payload === "boolean" ? payload : payload?.visible;
+  if (typeof visible !== "boolean") {
+    throw new TypeError("extensionsToolbarVisible requires a boolean value.");
+  }
+  saveBrowserSettings({ ...browserSettings, extensionsToolbarVisible: visible });
+  const snapshot = publishExtensionsChanged();
+  return { ok: true, toolbarVisible: visible, ...snapshot };
 }
 
 function setBrowserSettings(payload = {}) {
@@ -451,6 +1421,12 @@ function setBrowserSettings(payload = {}) {
     policy.origins[origin] ??= {};
     for (const category of LEGACY_SITE_CATEGORIES[permission]) policy.origins[origin][category] = payload.allowed ? "allow" : "block";
     next.sitePolicy = policy;
+    const meta = effectiveSitePolicyMeta();
+    meta.originUpdatedAt[origin] = Date.now();
+    saveBrowserSettings(next);
+    saveSitePolicyMeta(meta);
+    for (const entry of views.values()) void presentGuestPermission(entry);
+    return getBrowserSettings(origin);
   }
   saveBrowserSettings(next);
   if (origin && permission) for (const entry of views.values()) void presentGuestPermission(entry);
@@ -571,12 +1547,16 @@ async function selectUsbDevice(event, details, callback) {
       buttons: [...details.deviceList.map(device => device.productName || device.manufacturerName || "USB device"), "Cancel"], defaultId: details.deviceList.length, cancelId: details.deviceList.length, noLink: true });
     const device = details.deviceList[response];
     if (!device || entry.window.isDestroyed() || entry.view.webContents.isDestroyed() || navigation !== entry.navigationVersion) { callback(""); return; }
+    const grantedAt = Date.now();
     const grant = { id: randomUUID(), origin, name: device.productName || device.manufacturerName || "USB device", deviceKey: usbIdentity(device) };
     if (device.serialNumber) {
       const policy = readSitePolicy();
       policy.devices = [...policy.devices.filter(item => item.origin !== origin || item.deviceKey !== grant.deviceKey), grant];
       saveBrowserSettings({ ...browserSettings, sitePolicy: policy });
-    } else sessionDeviceGrants.set(grant.id, grant);
+      const meta = effectiveSitePolicyMeta();
+      meta.deviceGrantedAt[grant.id] = grantedAt;
+      saveSitePolicyMeta(meta);
+    } else sessionDeviceGrants.set(grant.id, { ...grant, grantedAt });
     callback(device.deviceId);
   } catch (error) { callback(""); emit(entry, "error", { error: error instanceof Error ? error.message : String(error) }); }
 }
@@ -584,15 +1564,28 @@ async function selectUsbDevice(event, details, callback) {
 async function handlePasswordSubmission(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   const frame = event.senderFrame;
-  if (!entry || !browserPersonalData || !entry.presented || frame !== event.sender.mainFrame || !frame) return false;
+  if (!entry || !browserPersonalData || !entry.presented || !frame) return false;
+  const pageOrigin = normalizeOrigin(event.sender.getURL?.() || entry.url);
   const origin = normalizeOrigin(frame.url);
-  if (!origin || payload?.origin !== origin || payload.documentUrl !== frame.url
+  // Allow top-level mainFrame as well as verified same-origin embedded login iframes; never cross-origin or detached/synthetic frames.
+  const isSameOriginSubFrame = Boolean(
+    frame !== event.sender.mainFrame
+    && frame.top === event.sender.mainFrame
+    && frame.parent
+    && !frame.detached
+    && !frame.isDestroyed?.()
+    && pageOrigin
+    && origin === pageOrigin
+  );
+  const isAllowedFrame = frame === event.sender.mainFrame || isSameOriginSubFrame;
+  if (!isAllowedFrame || !origin || payload?.origin !== origin || payload.documentUrl !== frame.url
     || typeof payload.username !== "string" || typeof payload.password !== "string" || !payload.password
     || payload.oldPassword !== undefined && typeof payload.oldPassword !== "string" || entry.passwordSavePending) return false;
   entry.passwordSavePending = true;
   try {
     const status = browserPersonalData.listPasswords();
-    if (!status.available) return false;
+    // DTX-07: strictly respect passwordAutofillEnabled; silently ignore submissions when disabled.
+    if (!status.available || status.passwordAutofillEnabled === false) return false;
     let username = payload.username.trim();
     let previous = status.items.find(item => item.origin === origin && item.username === username);
     if (!previous && !username && payload.oldPassword) {
@@ -676,6 +1669,21 @@ function decodeDataUrlImage(rawUrl) {
   return { type: match[1], bytes: new Uint8Array(bytes) };
 }
 
+const DRAGGED_IMAGE_GRACE_MS = 2_000;
+let draggedImageSeq = 0;
+
+function scheduleDraggedImageCleanup(ownerId, record) {
+  if (!record || record.released) return;
+  if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
+  record.cleanupTimer = setTimeout(() => {
+    record.cleanupTimer = null;
+    if (activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+      activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+    }
+  }, DRAGGED_IMAGE_GRACE_MS);
+  record.cleanupTimer.unref?.();
+}
+
 function handleImageDragStarted(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   if (!entry || views.get(entry.key) !== entry) return false;
@@ -683,50 +1691,243 @@ function handleImageDragStarted(event, payload) {
   if (!url || !/^(?:https?|data|blob):/i.test(url)) return false;
   const ownerId = ownerWebContentsIdForEntry(entry);
   if (ownerId == null) return false;
+  const previous = activeDraggedImagesByOwnerWebContentsId.get(ownerId);
+  if (previous) {
+    if (previous.cleanupTimer) {
+      clearTimeout(previous.cleanupTimer);
+      previous.cleanupTimer = null;
+    }
+    if (previous.fetchTimeoutTimer) {
+      clearTimeout(previous.fetchTimeoutTimer);
+      previous.fetchTimeoutTimer = null;
+    }
+    previous.released = true;
+    // W10DW5-05: Abort superseded drag's in-flight network fetch immediately.
+    try { previous.abortController?.abort?.(); } catch {}
+    previous.abortController = null;
+  }
+  const inlineDataUrl = typeof payload?.dataUrl === "string" ? payload.dataUrl.trim() : "";
+  const dragId = typeof payload?.dragId === "string" && payload.dragId.trim()
+    ? payload.dragId.trim()
+    : `drag_main_${++draggedImageSeq}_${Date.now()}`;
+  const cached = decodeDataUrlImage(inlineDataUrl) ?? decodeDataUrlImage(url);
   const record = {
+    dragId,
     url,
     alt: typeof payload?.alt === "string" ? payload.alt : "",
     documentUrl: typeof payload?.documentUrl === "string" ? payload.documentUrl : "",
     startedAt: Date.now(),
-    cached: decodeDataUrlImage(url),
+    cached,
+    fetchSettled: Boolean(cached),
+    pendingFetch: null,
+    abortController: null,
+    fetchTimeoutTimer: null,
+    dragEnded: false,
+    released: false,
+    cleanupTimer: null,
     entry,
   };
   activeDraggedImagesByOwnerWebContentsId.set(ownerId, record);
-  if (!record.cached && /^https?:/i.test(url) && typeof entry.view?.webContents?.session?.fetch === "function") {
-    void entry.view.webContents.session.fetch(url).then(async (resp) => {
-      if (!resp.ok) return;
-      const contentType = String(resp.headers.get("content-type") || "image/png").split(";")[0].trim();
-      if (!contentType.startsWith("image/")) return;
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
-        record.cached = { type: contentType, bytes: new Uint8Array(buf) };
+  const clearFetchTimeout = () => {
+    if (record.fetchTimeoutTimer) {
+      clearTimeout(record.fetchTimeoutTimer);
+      record.fetchTimeoutTimer = null;
+    }
+  };
+  const finalizeFetch = () => {
+    clearFetchTimeout();
+    record.fetchSettled = true;
+    record.pendingFetch = null;
+    if (record.dragEnded && !record.released && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+      scheduleDraggedImageCleanup(ownerId, record);
+    }
+  };
+  const armFetchTimeout = (controller) => {
+    clearFetchTimeout();
+    const timeoutMs = draggedImageFetchTimeoutMs;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+    record.fetchTimeoutTimer = setTimeout(() => {
+      record.fetchTimeoutTimer = null;
+      if (record.fetchSettled || record.released) return;
+      try { controller?.abort?.(); } catch {}
+      record.fetchSettled = true;
+      record.pendingFetch = null;
+      if (record.dragEnded && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+        scheduleDraggedImageCleanup(ownerId, record);
       }
-    }).catch(() => {});
+    }, timeoutMs);
+    record.fetchTimeoutTimer.unref?.();
+  };
+  if (!record.cached && /^https?:/i.test(url) && typeof entry.view?.webContents?.session?.fetch === "function") {
+    const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
+    const sameOriginAsPage = normalizeOrigin(url) && normalizeOrigin(url) === normalizeOrigin(entry.view.webContents.getURL?.() || entry.url);
+    if (decision.allowed || (sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      record.abortController = controller;
+      armFetchTimeout(controller);
+      record.pendingFetch = Promise.resolve(
+        entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined),
+      ).then(async (resp) => {
+        if (!resp?.ok || record.released) return null;
+        const contentType = String(resp.headers?.get?.("content-type") || "image/png").split(";")[0].trim();
+        if (!contentType.startsWith("image/")) return null;
+        const buf = await readBoundedResponseBytes(resp, MAX_DRAGGED_IMAGE_BYTES, controller);
+        if (buf && buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES && !record.released && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+          record.cached = { type: contentType, bytes: new Uint8Array(buf) };
+          return record.cached;
+        }
+        return null;
+      }).catch(() => null).finally(finalizeFetch);
+    } else {
+      record.fetchSettled = true;
+    }
+  } else if (!record.cached && /^blob:/i.test(url) && typeof entry.view?.webContents?.executeJavaScript === "function") {
+    const readBlobScript = `(async () => {
+      const resp = await fetch(${JSON.stringify(url)});
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob.size || blob.size > ${MAX_DRAGGED_IMAGE_BYTES}) return null;
+      const mime = (blob.type && blob.type.startsWith("image/")) ? blob.type : "image/png";
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return "data:" + mime + ";base64," + btoa(binary);
+    })()`;
+    armFetchTimeout(null);
+    record.pendingFetch = Promise.resolve(
+      entry.view.webContents.executeJavaScript(readBlobScript, true),
+    ).then((dataUrl) => {
+      if (record.released) return null;
+      const decoded = decodeDataUrlImage(dataUrl);
+      if (decoded && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+        record.cached = decoded;
+        return decoded;
+      }
+      return null;
+    }).catch(() => null).finally(finalizeFetch);
+  } else {
+    record.fetchSettled = true;
   }
   const win = getWindowByInstanceId(entry.windowInstanceId);
   if (win && !win.isDestroyed()) {
-    win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: true, url, alt: record.alt });
+    win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: true, dragId, url, alt: record.alt });
   }
   return true;
 }
 
-function handleImageDragEnded(event) {
+function handleImageDragEnded(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   if (!entry) return false;
   const ownerId = ownerWebContentsIdForEntry(entry);
   if (ownerId != null) {
-    activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+    const record = activeDraggedImagesByOwnerWebContentsId.get(ownerId);
+    const endedDragId = typeof payload?.dragId === "string" ? payload.dragId.trim() : "";
+    if (record) {
+      // Ignore stale dragend from an earlier superseded drag so a newer drag snapshot is never torn down.
+      if (endedDragId && record.dragId && endedDragId !== record.dragId) {
+        return true;
+      }
+      record.dragEnded = true;
+      // Never interrupt an in-flight async fetch on dragend; defer grace-period cleanup until fetch settles.
+      if (record.fetchSettled || !record.pendingFetch) {
+        scheduleDraggedImageCleanup(ownerId, record);
+      }
+    }
     const win = getWindowByInstanceId(entry.windowInstanceId);
     if (win && !win.isDestroyed()) {
-      win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: false, url: null, alt: "" });
+      win.webContents.send("minicode:embeddedBrowser:imageDragState", { active: false, dragId: endedDragId || null, url: null, alt: "" });
     }
   }
   return true;
 }
 
+function releaseDraggedImageRecord(ownerId, record) {
+  if (!record) return;
+  record.released = true;
+  if (record.cleanupTimer) {
+    clearTimeout(record.cleanupTimer);
+    record.cleanupTimer = null;
+  }
+  if (record.fetchTimeoutTimer) {
+    clearTimeout(record.fetchTimeoutTimer);
+    record.fetchTimeoutTimer = null;
+  }
+  try { record.abortController?.abort?.(); } catch {}
+  record.abortController = null;
+  record.pendingFetch = null;
+  record.cached = null;
+  record.entry = null;
+  if (activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+    activeDraggedImagesByOwnerWebContentsId.delete(ownerId);
+  }
+}
+
+function clearDraggedImagesForEntry(entry) {
+  if (!entry) return;
+  for (const [ownerId, record] of Array.from(activeDraggedImagesByOwnerWebContentsId.entries())) {
+    if (record?.entry === entry) {
+      releaseDraggedImageRecord(ownerId, record);
+    }
+  }
+}
+
+function clearDraggedImagesForWindow(windowInstanceId) {
+  if (!windowInstanceId) return;
+  for (const [ownerId, record] of Array.from(activeDraggedImagesByOwnerWebContentsId.entries())) {
+    if (record?.entry?.windowInstanceId === windowInstanceId) {
+      releaseDraggedImageRecord(ownerId, record);
+    }
+  }
+}
+
+function clearAllDraggedImages() {
+  for (const [ownerId, record] of Array.from(activeDraggedImagesByOwnerWebContentsId.entries())) {
+    releaseDraggedImageRecord(ownerId, record);
+  }
+  activeDraggedImagesByOwnerWebContentsId.clear();
+}
+
 function readDraggedImageForOwner(ownerWebContentsId, rawUrl) {
   const record = activeDraggedImagesByOwnerWebContentsId.get(ownerWebContentsId);
-  if (!record) return null;
+  if (!record || record.released) return null;
+  if (rawUrl && record.url !== rawUrl) return null;
+  return record.cached ?? decodeDataUrlImage(record.url);
+}
+
+async function readDraggedImageForOwnerAsync(ownerWebContentsId, rawUrl, options = {}) {
+  const record = activeDraggedImagesByOwnerWebContentsId.get(ownerWebContentsId);
+  if (!record || record.released) return null;
+  if (rawUrl && record.url !== rawUrl) return null;
+  if (record.cached) return record.cached;
+  if (record.pendingFetch) {
+    const rawTimeout = options?.timeoutMs;
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.floor(rawTimeout)
+      : draggedImageFetchTimeoutMs;
+    let timer = null;
+    let timedOut = false;
+    try {
+      await Promise.race([
+        record.pendingFetch,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            try { record.abortController?.abort?.(); } catch {}
+            resolve(null);
+          }, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      // Ignore fetch errors; fall through to null
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    if (timedOut) return null;
+  }
+  if (record.released) return null;
   if (rawUrl && record.url !== rawUrl) return null;
   return record.cached ?? decodeDataUrlImage(record.url);
 }
@@ -756,6 +1957,19 @@ function getWebMcpPolicy(_event, _payload) {
   };
 }
 
+function handleWebMcpToolChange(event, payload) {
+  const entry = entriesByWebContentsId.get(event?.sender?.id);
+  if (!entry || views.get(entry.key) !== entry) return false;
+  entry.webMcpGeneration += 1;
+  entry.webMcpRegistrations.clear();
+  emit(entry, "webmcp-tools-changed", {
+    generation: entry.webMcpGeneration,
+    origin: typeof payload?.origin === "string" ? payload.origin : normalizeOrigin(entry.url) || "",
+    documentUrl: typeof payload?.documentUrl === "string" ? payload.documentUrl : entry.url || "",
+  });
+  return true;
+}
+
 function listSitePermissions() {
   return getSitePolicy().sites.map(({ origin }) => ({ origin, permissions: getBrowserSettings(origin).permissions }));
 }
@@ -771,6 +1985,9 @@ function removeSitePermissions({ origin: rawOrigin }) {
   policy.devices = policy.devices.filter(item => item.origin !== origin);
   next.sitePolicy = policy;
   saveBrowserSettings(next);
+  const meta = effectiveSitePolicyMeta();
+  delete meta.originUpdatedAt[origin];
+  saveSitePolicyMeta(meta);
   for (const [id, device] of sessionDeviceGrants) if (device.origin === origin) sessionDeviceGrants.delete(id);
   for (const entry of views.values()) {
     entry.documentGrants.delete(origin);
@@ -872,6 +2089,49 @@ function isPrivateOrLinkLocalHost(host) {
 function approvedPrivateOrigin(entry, value) {
   const origin = normalizeOrigin(value);
   return Boolean(origin && entry?.approvedPrivateOrigins instanceof Set && entry.approvedPrivateOrigins.has(origin));
+}
+
+function collectApprovedBrowserOrigins() {
+  const origins = new Set();
+  for (const entry of views.values()) {
+    if (entry?.approvedPrivateOrigins instanceof Set) {
+      for (const origin of entry.approvedPrivateOrigins) {
+        if (origin) origins.add(origin);
+      }
+    }
+    if (entry?.url && ownedPreviewTarget(entry.url, entry.conversationId)) {
+      const origin = normalizeOrigin(entry.url);
+      if (origin) origins.add(origin);
+    }
+  }
+  return origins;
+}
+
+function syncNativeBrowserTargets() {
+  if (!nativeBrowserProxy || typeof nativeBrowserProxy.setApprovedOrigins !== "function") {
+    return Promise.resolve(false);
+  }
+  return Promise.resolve(nativeBrowserProxy.setApprovedOrigins(collectApprovedBrowserOrigins())).catch(() => false);
+}
+
+async function awaitNativeBrowserProxyReady(session, targetsPromise = null, timeoutMs = NATIVE_PROXY_READY_TIMEOUT_MS) {
+  const waiters = [];
+  const attachPromise = session ? sessionNativeProxyAttach.get(session) : null;
+  if (attachPromise) waiters.push(attachPromise);
+  if (targetsPromise) waiters.push(targetsPromise);
+  if (waiters.length === 0) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      Promise.allSettled(waiters),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.max(20, Number(timeoutMs) || NATIVE_PROXY_READY_TIMEOUT_MS));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function ownedPreviewTarget(value, conversationId) {
@@ -1114,24 +2374,92 @@ function resolveDownloadSavePath(entry, item, grant) {
 
 function registerDownloadRecord(entry, item, grant) {
   listDownloads();
-  const record = { id: randomUUID(), filename: path.basename(item.getSavePath()), url: item.getURL(), path: item.getSavePath(),
-    conversationId: entry.conversationId, windowInstanceId: entry.windowInstanceId, tabId: entry.id, isUserInitiated: grant === null,
-    state: "progressing", receivedBytes: 0, totalBytes: item.getTotalBytes(), startedAt: Date.now() };
+  const startedAt = Date.now();
+  const savePath = item.getSavePath();
+  const record = {
+    id: randomUUID(),
+    filename: path.basename(savePath),
+    url: item.getURL(),
+    path: savePath,
+    mimeType: typeof item.getMimeType === "function" ? String(item.getMimeType() || "") : "",
+    conversationId: entry.conversationId,
+    windowInstanceId: entry.windowInstanceId,
+    tabId: entry.id,
+    isUserInitiated: grant === null,
+    state: "progressing",
+    receivedBytes: 0,
+    totalBytes: item.getTotalBytes(),
+    speedBytesPerSec: 0,
+    remainingMs: null,
+    startedAt,
+    updatedAt: startedAt,
+    completedAt: null,
+    unacknowledged: false,
+  };
+  downloadFileExistsCache.set(savePath, { exists: true, checkedAt: startedAt });
   downloadRecords.unshift(record);
+  downloadRecords = trimDownloadRecords(downloadRecords);
   downloadItems.set(record.id, item);
   saveDownloads();
   publishDownloads();
+
+  let lastSampleAt = startedAt;
+  let lastSampleBytes = 0;
+  let smoothedSpeed = 0;
+
   item.on("updated", (_event, state) => {
-    Object.assign(record, { state: state === "progressing" && item.isPaused() ? "paused" : state,
-      path: item.getSavePath(), filename: path.basename(item.getSavePath()),
-      receivedBytes: item.getReceivedBytes(), totalBytes: item.getTotalBytes() });
-    publishDownloads();
+    const now = Date.now();
+    const receivedBytes = item.getReceivedBytes();
+    const totalBytes = item.getTotalBytes();
+    const paused = Boolean(item.isPaused?.());
+    const nextState = state === "progressing" && paused ? "paused" : state;
+    const elapsedSec = Math.max(0.001, (now - lastSampleAt) / 1000);
+    const deltaBytes = Math.max(0, receivedBytes - lastSampleBytes);
+    if (nextState === "progressing") {
+      const instant = deltaBytes / elapsedSec;
+      smoothedSpeed = smoothedSpeed > 0 ? Math.round(smoothedSpeed * 0.6 + instant * 0.4) : Math.round(instant);
+    } else {
+      smoothedSpeed = 0;
+    }
+    lastSampleAt = now;
+    lastSampleBytes = receivedBytes;
+    const remainingMs = nextState === "progressing" && totalBytes > receivedBytes && smoothedSpeed > 0
+      ? Math.round(((totalBytes - receivedBytes) / smoothedSpeed) * 1000)
+      : null;
+    const nextPath = item.getSavePath();
+    Object.assign(record, {
+      state: nextState,
+      path: nextPath,
+      filename: path.basename(nextPath),
+      receivedBytes,
+      totalBytes,
+      speedBytesPerSec: smoothedSpeed,
+      remainingMs,
+      updatedAt: now,
+    });
+    publishDownloads({ throttled: true });
   });
   item.once("done", (_event, state) => {
-    Object.assign(record, { state, path: item.getSavePath(), filename: path.basename(item.getSavePath()), receivedBytes: item.getReceivedBytes() });
+    const completedAt = Date.now();
+    const finalPath = item.getSavePath();
+    Object.assign(record, {
+      state,
+      path: finalPath,
+      filename: path.basename(finalPath),
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes?.() ?? record.totalBytes,
+      speedBytesPerSec: 0,
+      remainingMs: null,
+      updatedAt: completedAt,
+      completedAt,
+      unacknowledged: true,
+    });
     downloadItems.delete(record.id);
+    downloadFileExistsCache.set(finalPath, { exists: state === "completed", checkedAt: completedAt });
     saveDownloads();
     publishDownloads();
+    publishDownloadPeek(record);
+    void refreshDownloadFileExistsAsync([record]);
   });
 }
 
@@ -1172,15 +2500,33 @@ async function promptAutomaticDownloads(entry, item, origin) {
 function configureGuestSession(session) {
   if (!session || configuredSessions.has(session)) return;
   configuredSessions.add(session);
+  markManagedNetworkSession(session);
+  try { session.setWebsiteReportingEnabled?.(false); } catch {}
+  if (nativeBrowserProxy && typeof nativeBrowserProxy.attachSession === "function") {
+    const attachPromise = Promise.resolve(nativeBrowserProxy.attachSession(session)).catch(error => {
+      appendDesktopLog(`[desktop] embedded browser native proxy attach failed: ${error?.message || error}`);
+      return null;
+    });
+    sessionNativeProxyAttach.set(session, attachPromise);
+  }
+  attachCookieChangeTracker(session);
+  void restoreManagedExtensions(session).catch(() => {});
   if (ipcMain && typeof ipcMain.on === "function") {
     if (ipcMain.listenerCount("minicode:browserWebMcp:getPolicy") === 0) {
       ipcMain.on("minicode:browserWebMcp:getPolicy", (event, request) => {
-        event.returnValue = getWebMcpPolicy(event, request);
+        try { event.returnValue = getWebMcpPolicy(event, request); }
+        catch { event.returnValue = { enabled: true, limits: { maxTools: DEFAULT_WEBMCP_MAX_TOOLS, maxTotalDescriptorBytes: DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES } }; }
+      });
+    }
+    if (ipcMain.listenerCount("minicode:browserWebMcp:toolChange") === 0) {
+      ipcMain.on("minicode:browserWebMcp:toolChange", (event, request) => {
+        try { handleWebMcpToolChange(event, request); } catch {}
       });
     }
     if (ipcMain.listenerCount("minicode:browserAnnotation:getPolicy") === 0) {
       ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => {
-        event.returnValue = getAnnotationPolicy(event, request);
+        try { event.returnValue = getAnnotationPolicy(event, request); }
+        catch { event.returnValue = { enabled: true, allowSiteApi: true, canUseAnnotationMultiSelect: true }; }
       });
     }
   }
@@ -1277,6 +2623,11 @@ function configureGuestSession(session) {
   });
   if (webRequest?.onBeforeRequest) {
     webRequest.onBeforeRequest(navigationFilter, (details, callback) => {
+      if (isManagedBlockedUrl(details.url, getManagedBlockedHosts())) {
+        appendDesktopLog(`[desktop] managed network policy blocked embedded browser request: ${String(details.url || "").slice(0, 200)}`);
+        callback({ cancel: true });
+        return;
+      }
       const owner = entriesByWebContentsId.get(Number(details.webContentsId));
       if (owner) {
         owner.networkStarted ??= new Map();
@@ -1310,7 +2661,10 @@ function configureGuestSession(session) {
             || (request && pendingNavigations.get(entry.key) !== request)) {
             throw new Error("Browser navigation was cancelled.");
           }
-          if (navigation.privateNetworkApproved) entry.approvedPrivateOrigins.add(normalizeOrigin(navigation.url));
+          if (navigation.privateNetworkApproved) {
+            entry.approvedPrivateOrigins.add(normalizeOrigin(navigation.url));
+            syncNativeBrowserTargets();
+          }
           // Continue the original Chromium request after approval. Replacing it
           // with loadURL would drop POST bodies, referrers and redirect methods.
           callback({ cancel: false });
@@ -1361,6 +2715,9 @@ function navigationState(entry, type, extra = {}) {
     loading: webContents.isLoading(),
     canGoBack: Boolean(history?.canGoBack?.()),
     canGoForward: Boolean(history?.canGoForward?.()),
+    ...(entry.loadError ? { loadError: entry.loadError } : {}),
+    ...(entry.unresponsive ? { unresponsive: true } : {}),
+    ...(entry.crashed ? { crashed: entry.crashed } : {}),
     ...extra,
   };
 }
@@ -1377,6 +2734,9 @@ function targetState(entry) {
     loading: state.loading,
     canGoBack: state.canGoBack,
     canGoForward: state.canGoForward,
+    ...(entry.loadError ? { loadError: entry.loadError } : {}),
+    ...(entry.unresponsive ? { unresponsive: true } : {}),
+    ...(entry.crashed ? { crashed: entry.crashed } : {}),
   };
 }
 
@@ -1614,9 +2974,15 @@ function emit(entry, type, extra = {}) {
 }
 
 function activate(id, conversationId, windowInstanceId) {
+  const requestedId = typeof id === "string" ? id.trim() : "";
+  if (requestedId) {
+    const direct = views.get(viewKey(windowInstanceId, assertViewId(requestedId)));
+    if (direct && direct.awaitingHandoff && isAuthorizedHandoffClaim(direct, { windowInstanceId, conversationId })) {
+      clearViewHandoffState(direct);
+    }
+  }
   const entry = selectEntry(id, conversationId, windowInstanceId);
-  const requestedId = entry.id;
-  activeViewIds.set(windowInstanceId, requestedId);
+  activeViewIds.set(windowInstanceId, entry.id);
   for (const candidate of views.values()) {
     if (candidate.windowInstanceId === windowInstanceId) syncViewPresentation(candidate);
   }
@@ -1796,18 +3162,333 @@ function hasRecentUserActivation(entry, windowMs = 5000) {
     && Date.now() - (entry.lastUserActivationAt ?? 0) <= windowMs;
 }
 
+function classifyLoadError(errorCode, errorDescription = "", validatedURL = "") {
+  const code = Number(errorCode);
+  const desc = String(errorDescription || "").trim();
+  const upper = desc.toUpperCase();
+  let host = "";
+  try {
+    host = validatedURL ? new URL(validatedURL).hostname : "";
+  } catch {
+    host = "";
+  }
+
+  let category = "generic";
+  if (code === -105 || code === -137 || upper.includes("ERR_NAME_NOT_RESOLVED") || upper.includes("ERR_NAME_RESOLUTION_FAILED")) {
+    category = "dns";
+  } else if (code === -106 || code === -21 || upper.includes("ERR_INTERNET_DISCONNECTED") || upper.includes("ERR_NETWORK_CHANGED")) {
+    category = "offline";
+  } else if (
+    code === -102 || code === -109 || code === -101 || code === -100
+    || upper.includes("ERR_CONNECTION_REFUSED")
+    || upper.includes("ERR_ADDRESS_UNREACHABLE")
+    || upper.includes("ERR_CONNECTION_RESET")
+    || upper.includes("ERR_CONNECTION_CLOSED")
+  ) {
+    category = "refused";
+  } else if (code === -7 || code === -118 || upper.includes("ERR_TIMED_OUT") || upper.includes("ERR_CONNECTION_TIMED_OUT")) {
+    category = "timeout";
+  } else if ((Number.isFinite(code) && code <= -200 && code >= -219) || upper.includes("ERR_CERT_")) {
+    category = "certificate";
+  } else if (
+    code === -107 || code === -113 || code === -126 || code === -148
+    || upper.includes("ERR_SSL_") || upper.includes("ERR_TLS_")
+  ) {
+    category = "ssl";
+  }
+
+  const presets = {
+    dns: {
+      title: browserText("Site can't be reached", "无法访问此网站"),
+      message: browserText(
+        host ? `The server IP address for ${host} could not be found.` : "The server DNS address could not be resolved.",
+        host ? `找不到 ${host} 的服务器 IP 地址。` : "无法解析该网站的 DNS 地址。",
+      ),
+      suggestions: [
+        browserText("Check the URL for typos.", "检查网址拼写是否正确。"),
+        browserText("Check your DNS and network connection.", "检查网络连接或 DNS 设置。"),
+      ],
+    },
+    offline: {
+      title: browserText("No internet connection", "未连接到互联网"),
+      message: browserText("Your device appears to be offline.", "当前设备似乎处于离线状态。"),
+      suggestions: [
+        browserText("Reconnect to Wi-Fi or Ethernet and try again.", "请检查 Wi-Fi 或有线网络连接后重试。"),
+        browserText("Verify proxy or VPN settings.", "检查代理或 VPN 设置。"),
+      ],
+    },
+    refused: {
+      title: browserText("Connection refused", "连接被拒绝"),
+      message: browserText(
+        host ? `${host} refused to connect.` : "The remote server refused the connection.",
+        host ? `${host} 拒绝了连接请求。` : "目标服务器拒绝了连接请求。",
+      ),
+      suggestions: [
+        browserText("Verify the local dev server or remote service is running.", "确认本地开发服务或远程服务正在运行。"),
+        browserText("Check the port number and firewall settings.", "检查端口号与防火墙规则。"),
+      ],
+    },
+    timeout: {
+      title: browserText("Connection timed out", "连接超时"),
+      message: browserText(
+        host ? `${host} took too long to respond.` : "The server took too long to respond.",
+        host ? `${host} 响应时间过长。` : "服务器响应超时。",
+      ),
+      suggestions: [
+        browserText("Retry loading the page.", "尝试重新加载此页面。"),
+        browserText("Check network latency, proxy, or firewall.", "检查网络延迟、代理或防火墙设置。"),
+      ],
+    },
+    certificate: {
+      title: browserText("Certificate error", "证书无效"),
+      message: browserText(
+        host ? `The security certificate for ${host} is not trusted.` : "The site's security certificate could not be verified.",
+        host ? `${host} 的安全证书不受信任或已过期。` : "无法验证该网站的安全证书。",
+      ),
+      suggestions: [
+        browserText("Check your system date and time.", "检查系统日期和时间是否准确。"),
+        browserText("Avoid entering sensitive data on untrusted pages.", "请勿在证书异常的页面输入敏感信息。"),
+      ],
+    },
+    ssl: {
+      title: browserText("Secure connection failed", "安全连接失败"),
+      message: browserText(
+        host ? `Could not establish a secure TLS/SSL connection to ${host}.` : "Could not establish a secure TLS/SSL connection.",
+        host ? `无法与 ${host} 建立安全的 TLS/SSL 连接。` : "无法建立安全的 TLS/SSL 连接。",
+      ),
+      suggestions: [
+        browserText("Confirm the server supports modern TLS protocols.", "确认服务器支持受信任的 TLS 协议。"),
+        browserText("Check TLS inspection proxy or antivirus HTTPS scanning.", "检查代理或安全软件的 HTTPS 拦截设置。"),
+      ],
+    },
+    generic: {
+      title: browserText("Page failed to load", "页面加载失败"),
+      message: desc || browserText("The page could not be loaded.", "页面加载失败，请重试。"),
+      suggestions: [
+        browserText("Reload the page or verify the address.", "请刷新重试或检查地址是否有效。"),
+      ],
+    },
+  };
+  const preset = presets[category] || presets.generic;
+  return {
+    category,
+    errorCode: Number.isFinite(code) ? code : 0,
+    errorDescription: desc,
+    validatedURL: String(validatedURL || ""),
+    host,
+    title: preset.title,
+    message: preset.message,
+    suggestions: preset.suggestions,
+    retryable: true,
+    timestamp: Date.now(),
+  };
+}
+
+async function readBoundedResponseBytes(resp, maxBytes, abortController = null) {
+  const contentLengthHeader = resp.headers?.get?.("content-length");
+  if (contentLengthHeader != null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try { await resp.body?.cancel?.(); } catch { /* ignore */ }
+      try { abortController?.abort?.(); } catch { /* ignore */ }
+      return null;
+    }
+  }
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          try { abortController?.abort?.(); } catch { /* ignore */ }
+          return null;
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* ignore */ }
+    }
+    if (total === 0) return null;
+    return Buffer.concat(chunks, total);
+  }
+  // Fallback only for minimal test mocks lacking a ReadableStream body.
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.length === 0 || buf.length > maxBytes) return null;
+  return buf;
+}
+
+async function fetchImagePayloadForAttach(entry, imageInfo = {}) {
+  const url = typeof imageInfo?.url === "string" ? imageInfo.url.trim() : "";
+  if (!url || !/^(?:https?|data|blob):/i.test(url)) return null;
+  let decoded = decodeDataUrlImage(url);
+  if (!decoded && /^https?:/i.test(url) && typeof entry?.view?.webContents?.session?.fetch === "function") {
+    // W10DW3-07: Enforce navigation/SSRF policy (block unapproved private-network
+    // targets and credentialed URLs) and bound streaming reads to MAX_DRAGGED_IMAGE_BYTES.
+    const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
+    const sameOriginAsPage = normalizeOrigin(url) && normalizeOrigin(url) === normalizeOrigin(entry.view.webContents.getURL?.() || entry.url);
+    if (!decision.allowed && !(sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
+      appendDesktopLog(`[desktop] blocked unsafe attach-image fetch for ${url}: ${decision.reason || decision.risk || "denied"}`);
+      return null;
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const resp = await entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined);
+    if (resp?.ok) {
+      const contentType = String(resp.headers?.get?.("content-type") || "image/png").split(";")[0].trim();
+      if (contentType.startsWith("image/")) {
+        const buf = await readBoundedResponseBytes(resp, MAX_DRAGGED_IMAGE_BYTES, controller);
+        if (buf && buf.length > 0 && buf.length <= MAX_DRAGGED_IMAGE_BYTES) {
+          decoded = { type: contentType, bytes: new Uint8Array(buf) };
+        }
+      }
+    }
+  } else if (!decoded && /^blob:/i.test(url) && typeof entry?.view?.webContents?.executeJavaScript === "function") {
+    const readBlobScript = `(async () => {
+      const resp = await fetch(${JSON.stringify(url)});
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob.size || blob.size > ${MAX_DRAGGED_IMAGE_BYTES}) return null;
+      const mime = (blob.type && blob.type.startsWith("image/")) ? blob.type : "image/png";
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return "data:" + mime + ";base64," + btoa(binary);
+    })()`;
+    const dataUrl = await entry.view.webContents.executeJavaScript(readBlobScript, true);
+    decoded = decodeDataUrlImage(dataUrl);
+  }
+  if (!decoded) return null;
+  const dataBase64 = Buffer.from(decoded.bytes).toString("base64");
+  return {
+    id: entry.id,
+    conversationId: entry.conversationId,
+    url,
+    alt: typeof imageInfo?.alt === "string" ? imageInfo.alt : "",
+    mimeType: decoded.type,
+    dataBase64,
+    dataUrl: `data:${decoded.type};base64,${dataBase64}`,
+    byteLength: decoded.bytes.byteLength,
+  };
+}
+
+function openContextLinkInNewWindow(entry, linkURL) {
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
+  if (!decision.allowed) return false;
+  if (typeof onOpenLinkInNewWindow === "function") {
+    try {
+      void Promise.resolve(onOpenLinkInNewWindow(entry, linkURL)).catch(error => {
+        appendDesktopLog(`[desktop] open link in new window handler failed: ${error?.message || error}`);
+      });
+      return true;
+    } catch (error) {
+      appendDesktopLog(`[desktop] open link in new window handler threw: ${error?.message || error}`);
+    }
+  }
+  if (typeof BrowserWindow === "function") {
+    const popup = new BrowserWindow({
+      width: 1120,
+      height: 760,
+      show: true,
+      autoHideMenuBar: true,
+      webPreferences: GUEST_WEB_PREFERENCES,
+    });
+    popup.webContents?.setWindowOpenHandler?.(({ url }) => {
+      if (isAllowedNavigationUrl(url)) return { action: "allow" };
+      return { action: "deny" };
+    });
+    void popup.loadURL(linkURL).catch(error => {
+      appendDesktopLog(`[desktop] new browser window navigation failed: ${error?.message || error}`);
+    });
+    return true;
+  }
+  return openContextLinkInNewTab(entry, linkURL);
+}
+
+function openContextLinkInNewTab(entry, linkURL) {
+  if (!entry || views.get(entry.key) !== entry) return false;
+  const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
+  if (!decision.allowed) return false;
+  const child = createViewEntry({
+    id: randomUUID(),
+    conversationId: entry.conversationId,
+    windowInstanceId: entry.windowInstanceId,
+    mainWindow: entry.window,
+    url: linkURL,
+  });
+  child.manualNavigation = true;
+  if (approvedPrivateOrigin(entry, linkURL)) child.approvedPrivateOrigins.add(normalizeOrigin(linkURL));
+  emit(child, "page", { active: true, insertToRightOfTabId: entry.id });
+  void child.view.webContents.loadURL(linkURL).catch(error => {
+    appendDesktopLog(`[desktop] embedded browser context-menu new tab navigation failed: ${error?.message || error}`);
+  });
+  return true;
+}
+
 function attachViewEvents(entry) {
   const webContents = entry.view.webContents;
-  attachGuestAutofill(entry, () => browserPersonalData, { Menu, dialog, text: browserText, appendDesktopLog });
+  attachGuestAutofill(entry, () => browserPersonalData, {
+    Menu,
+    dialog,
+    clipboard,
+    shell,
+    text: browserText,
+    appendDesktopLog,
+    onOpenInNewTab: (ownerEntry, linkURL) => {
+      openContextLinkInNewTab(ownerEntry, linkURL);
+    },
+    onOpenInNewWindow: (ownerEntry, linkURL) => {
+      openContextLinkInNewWindow(ownerEntry, linkURL);
+    },
+    onOpenExternal: (ownerEntry, linkURL) => {
+      const decision = assessNavigationTarget(linkURL, ownerEntry.conversationId, ownerEntry, { manualNavigation: true });
+      if (!decision.allowed) return;
+      void shell.openExternal(linkURL);
+    },
+    onAttachImage: (ownerEntry, imageInfo) => {
+      void fetchImagePayloadForAttach(ownerEntry, imageInfo).then(payload => {
+        if (!payload || views.get(ownerEntry.key) !== ownerEntry) return;
+        const win = ownerEntry.window;
+        if (win && !win.isDestroyed?.()) {
+          win.webContents.send("minicode:embeddedBrowser:attachImage", payload);
+        }
+        emit(ownerEntry, "attach-image", {
+          url: payload.url,
+          alt: payload.alt,
+          mimeType: payload.mimeType,
+          byteLength: payload.byteLength,
+        });
+      }).catch(error => {
+        appendDesktopLog(`[desktop] attach image from browser context menu failed: ${error?.message || error}`);
+      });
+    },
+  });
   webContents.on("did-start-navigation", details => {
     entry.webMcpGeneration++;
     entry.webMcpRegistrations.clear();
     if (details.isMainFrame) {
+      entry.navigationGeneration++;
       entry.documentVersion++;
       entry.fileChoosers.clear();
       entry.pageLoaded = false;
+      entry.loadError = null;
+      entry.unresponsive = false;
+      entry.crashed = null;
       entry.downloadBurstCount = 0;
       entry.downloadBurstOrigin = "";
+      if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
+      if (entry.savedComments instanceof Map) entry.savedComments.clear();
+      if (entry.designOverlay?.changesets instanceof Map) {
+        entry.designOverlay.changesets.clear();
+        entry.designOverlay.activeSelector = null;
+      }
     }
   });
 
@@ -1850,14 +3531,22 @@ function attachViewEvents(entry) {
   });
 
   webContents.on("will-navigate", (event, url) => {
-    const decision = assessNavigationTarget(url, entry.conversationId, entry);
+    const targetUrl = typeof url === "string" ? url : event?.url || "";
+    if (event?.isMainFrame !== false && isConnectorOAuthCallbackUrl(targetUrl)) {
+      event.preventDefault();
+      if (typeof onDeepLink === "function") {
+        onDeepLink(targetUrl, entry.window);
+      }
+      return;
+    }
+    const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry);
     if (!decision.allowed && !decision.requiresPrivateNetworkApproval) {
       event.preventDefault();
       emit(entry, "error", { error: decision.reason || "已阻止不安全的页面跳转。" });
       return;
     }
     const sourceOrigin = normalizeOrigin(webContents.getURL() || entry.url);
-    const targetOrigin = normalizeOrigin(url);
+    const targetOrigin = normalizeOrigin(targetUrl);
     if (
       entry.pageLoaded
       && !entry.manualNavigation
@@ -1873,8 +3562,17 @@ function attachViewEvents(entry) {
     }
   });
   webContents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
-    if (!isMainFrame) return;
-    const decision = assessNavigationTarget(url, entry.conversationId, entry);
+    const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event?.isMainFrame !== false;
+    if (!mainFrame) return;
+    const targetUrl = typeof url === "string" ? url : event?.url || "";
+    if (isConnectorOAuthCallbackUrl(targetUrl)) {
+      event.preventDefault();
+      if (typeof onDeepLink === "function") {
+        onDeepLink(targetUrl, entry.window);
+      }
+      return;
+    }
+    const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry);
     if (decision.allowed || decision.requiresPrivateNetworkApproval) return;
     event.preventDefault();
     emit(entry, "error", { error: decision.reason || "已阻止不安全的重定向。" });
@@ -1929,13 +3627,36 @@ function attachViewEvents(entry) {
     emit(entry, "updated");
   });
   webContents.on("did-finish-load", () => {
+    const currentUrl = webContents.getURL?.() || "";
+    const finishedGen = entry.navigationGeneration;
     entry.pageLoaded = true;
+    // W10DW3-04: Do not wipe a fresh loadError when Chromium's internal error page
+    // finishes loading for the same failed navigation generation.
+    if (!currentUrl.startsWith("chrome-error://") && entry.lastFailedNavigationGeneration !== finishedGen) {
+      entry.loadError = null;
+      entry.unresponsive = false;
+      entry.crashed = null;
+    }
   });
   webContents.on("did-navigate", (_event, url) => {
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
     entry.documentGrants.clear();
+    entry.loadError = null;
+    entry.unresponsive = false;
+    entry.crashed = null;
+    // W10DW3-08: Clear document-scoped saved comments & overlay sessions on main-frame
+    // cross-document navigation so site A annotations can never leak onto site B.
+    if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
+    if (entry.savedComments instanceof Map && entry.savedComments.size > 0) {
+      entry.savedComments.clear();
+      syncGuestCommentMarkers(entry);
+    }
+    if (entry.designOverlay?.changesets instanceof Map) {
+      entry.designOverlay.changesets.clear();
+      entry.designOverlay.activeSelector = null;
+    }
     const decision = assessNavigationTarget(url, entry.conversationId, entry);
     if (!decision.allowed) {
       try { webContents.stop(); } catch { /* renderer may already be gone */ }
@@ -1976,14 +3697,61 @@ function attachViewEvents(entry) {
   });
   webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
-    appendDesktopLog(`[desktop] embedded browser failed to load ${validatedURL || "unknown URL"}: ${errorDescription}`);
-    emit(entry, "error", { error: errorDescription || "页面加载失败。" });
+    const failedGen = entry.navigationGeneration;
+    if (entry.loadError && Number(entry.loadError.navigationGeneration) > failedGen) return;
+    const loadError = {
+      ...classifyLoadError(errorCode, errorDescription, validatedURL),
+      navigationGeneration: failedGen,
+    };
+    entry.lastFailedNavigationGeneration = failedGen;
+    entry.loadError = loadError;
+    appendDesktopLog(`[desktop] embedded browser failed to load ${validatedURL || "unknown URL"} (${loadError.category}/${loadError.errorCode}): ${errorDescription}`);
+    emit(entry, "error", {
+      error: errorDescription || loadError.message || "页面加载失败。",
+      loadError,
+    });
+  });
+  webContents.on("unresponsive", () => {
+    entry.unresponsive = true;
+    appendDesktopLog(`[desktop] embedded browser page became unresponsive: ${webContents.getURL() || entry.url || "unknown URL"}`);
+    emit(entry, "unresponsive", {
+      unresponsive: true,
+      navigationGeneration: entry.navigationGeneration,
+    });
+  });
+  webContents.on("responsive", () => {
+    if (!entry.unresponsive) return;
+    entry.unresponsive = false;
+    emit(entry, "responsive", {
+      unresponsive: false,
+      navigationGeneration: entry.navigationGeneration,
+    });
   });
   webContents.on("render-process-gone", (_event, details) => {
     dismissGuestPermissions(entry);
     entry.blobDownload = null;
-    appendDesktopLog(`[desktop] embedded browser renderer exited: ${details?.reason || "unknown"}`);
-    emit(entry, "error", { error: "页面进程已退出，请刷新后重试。" });
+    const reason = details?.reason || "unknown";
+    appendDesktopLog(`[desktop] embedded browser renderer exited: ${reason}`);
+    if (reason === "clean-exit") return;
+    const crashGen = entry.navigationGeneration;
+    entry.lastFailedNavigationGeneration = crashGen;
+    entry.crashed = {
+      reason,
+      exitCode: Number.isFinite(Number(details?.exitCode)) ? Number(details.exitCode) : null,
+      url: webContents.getURL() || entry.url || "",
+      navigationGeneration: crashGen,
+      timestamp: Date.now(),
+    };
+    entry.unresponsive = false;
+    // W10DW3-04: Emit type="error" (keeping full compatibility with existing
+    // BrowserPanel.tsx crash banner) while carrying structured `crashed` +
+    // `errorKind: "render-process-gone"` + `navigationGeneration` for Wave 3 UI.
+    emit(entry, "error", {
+      errorKind: "render-process-gone",
+      crashed: entry.crashed,
+      navigationGeneration: crashGen,
+      error: "页面进程已退出，请刷新后重试。",
+    });
   });
   webContents.on("destroyed", () => { dismissGuestPermissions(entry); closeBrowserDebugger(entry); });
   webContents.on("console-message", ({ level, message, lineNumber: line, sourceId }) => {
@@ -2009,10 +3777,15 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
   const entry = {
     id, key: viewKey(windowInstanceId, id), windowInstanceId, window: mainWindow,
     conversationId, view, url, title: "新标签页", faviconUrl: "", visitSource: "other",
-    consoleLogs: [], networkLogs: [], navigationVersion: 0, documentVersion: 0, documentGrants: new Map(),
+    consoleLogs: [], networkLogs: [], navigationVersion: 0, navigationGeneration: 0, lastFailedNavigationGeneration: -1, documentVersion: 0, documentGrants: new Map(),
     fileChoosers: new Map(), webMcpGeneration: 0, webMcpRegistrations: new Map(),
     permissionRequests: new Set(), permissionPrompt: null, agentControls: new Map(), activeBrowserRequests: new Map(), manualNavigation: false, allowedDownload: null,
     blobDownload: null, browserDebugger: null,
+    loadError: null, unresponsive: false, crashed: null,
+    aiCursor: { visible: false, x: 0, y: 0, moveSequence: 0, animateMovement: true, action: null, label: "" },
+    aiViewport: null,
+    commentOverlaySessions: new Map(), savedComments: new Map(),
+    designOverlay: { enabled: false, activeSelector: null, changesets: new Map() },
     lastUserActivationAt: 0, userActivationRemaining: 0, userActivationSeq: 0, pageLoaded: false,
     downloadBurstSeq: -1, downloadBurstCount: 0, downloadBurstOrigin: "", downloadBurstAt: 0,
     approvedPrivateOrigins: new Set(),
@@ -2031,6 +3804,169 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
   return entry;
 }
 
+function normalizeUrlForHandoffMatch(rawUrl) {
+  const text = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!text) return "";
+  try {
+    const parsed = new URL(text);
+    const normalizedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${normalizedPath}${parsed.search}`;
+  } catch {
+    return text;
+  }
+}
+
+function clearViewHandoffState(entry) {
+  if (!entry) return;
+  if (entry.handoffTimer) {
+    clearTimeout(entry.handoffTimer);
+    entry.handoffTimer = null;
+  }
+  entry.awaitingHandoff = false;
+  entry.handoffTargetWindowInstanceId = null;
+  entry.handoffExpectedConversationId = null;
+  entry.handoffExpectedUrl = "";
+}
+
+function getEffectiveViewUrl(entry) {
+  if (!entry) return "";
+  const liveUrl = typeof entry.view?.webContents?.getURL === "function" ? entry.view.webContents.getURL() : "";
+  if (typeof liveUrl === "string" && liveUrl.trim()) return liveUrl.trim();
+  if (typeof entry.handoffExpectedUrl === "string" && entry.handoffExpectedUrl.trim()) return entry.handoffExpectedUrl.trim();
+  return typeof entry.url === "string" ? entry.url.trim() : "";
+}
+
+function isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId = null } = {}) {
+  if (!entry || entry.awaitingHandoff !== true) return false;
+  if (!windowInstanceId || entry.windowInstanceId !== windowInstanceId) return false;
+  if (entry.handoffTargetWindowInstanceId && entry.handoffTargetWindowInstanceId !== windowInstanceId) return false;
+  const expectedOwner = entry.handoffExpectedConversationId || entry.conversationId || null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
+  if (expectedOwner) {
+    return normalizedOwner === expectedOwner;
+  }
+  return Boolean(normalizedOwner);
+}
+
+function claimTransferredView({ id = null, url = "", windowInstanceId, conversationId = null } = {}) {
+  if (!windowInstanceId) return null;
+  const requestedId = typeof id === "string" && id.trim() ? assertViewId(id) : null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
+  const targetUrlNorm = normalizeUrlForHandoffMatch(url);
+  const candidates = Array.from(views.values()).filter(
+    (entry) => isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId: normalizedOwner })
+      && !entry.view?.webContents?.isDestroyed?.(),
+  );
+  if (candidates.length === 0) return null;
+
+  let matched = null;
+  let idMatchRejectedByUrl = false;
+  if (requestedId) {
+    const byId = candidates.find((entry) => entry.id === requestedId || entry.originalViewId === requestedId) || null;
+    if (byId) {
+      if (targetUrlNorm) {
+        const effectiveNorm = normalizeUrlForHandoffMatch(getEffectiveViewUrl(byId));
+        if (effectiveNorm === targetUrlNorm) {
+          matched = byId;
+        } else {
+          // URL differs from live transferred view: do NOT bypass confirmNavigationUrl/loadURL.
+          idMatchRejectedByUrl = true;
+        }
+      } else {
+        matched = byId;
+      }
+    }
+  }
+  if (!matched && !idMatchRejectedByUrl && targetUrlNorm) {
+    matched = candidates.find((entry) => normalizeUrlForHandoffMatch(getEffectiveViewUrl(entry)) === targetUrlNorm) || null;
+  }
+  if (!matched) return null;
+
+  if (requestedId && matched.id !== requestedId) {
+    const nextKey = viewKey(windowInstanceId, requestedId);
+    const conflicting = views.get(nextKey);
+    if (conflicting && conflicting !== matched) {
+      if (conflicting.conversationId && conflicting.conversationId !== normalizedOwner) {
+        throw new Error("Embedded browser tab id belongs to another conversation.");
+      }
+      // Never silently close an existing tab to rename a URL-matched transferred view.
+      return null;
+    }
+    const conflictingPending = pendingNavigations.get(nextKey);
+    if (conflictingPending && conflictingPending.conversationId !== normalizedOwner) {
+      throw new Error("Embedded browser tab id belongs to another conversation.");
+    }
+    clearViewHandoffState(matched);
+    const prevKey = matched.key;
+    const prevId = matched.id;
+    views.delete(prevKey);
+    const pending = pendingNavigations.get(prevKey);
+    if (pending) {
+      pendingNavigations.delete(prevKey);
+      pendingNavigations.set(nextKey, pending);
+    }
+    matched.id = requestedId;
+    matched.key = nextKey;
+    views.set(nextKey, matched);
+    if (activeViewIds.get(windowInstanceId) === prevId) {
+      activeViewIds.set(windowInstanceId, requestedId);
+    }
+  } else {
+    clearViewHandoffState(matched);
+  }
+  if (normalizedOwner && !matched.conversationId) {
+    matched.conversationId = normalizedOwner;
+  }
+  activeViewIds.set(windowInstanceId, matched.id);
+  syncNativeBrowserTargets();
+  return matched;
+}
+
+function findTransferableViewForUrl({ windowInstanceId, url, conversationId = null } = {}) {
+  if (!windowInstanceId || !url) return null;
+  const normalized = normalizeUrlForHandoffMatch(url);
+  if (!normalized) return null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
+  const activeId = activeViewIds.get(windowInstanceId);
+  const matching = Array.from(views.values()).filter((entry) => {
+    if (entry.windowInstanceId !== windowInstanceId) return false;
+    if (entry.view?.webContents?.isDestroyed?.()) return false;
+    if (normalizedOwner && entry.conversationId !== normalizedOwner) return false;
+    const effectiveUrl = getEffectiveViewUrl(entry);
+    return normalizeUrlForHandoffMatch(effectiveUrl) === normalized;
+  });
+  if (matching.length === 0) return null;
+  const activeMatch = matching.find((entry) => entry.id === activeId);
+  return activeMatch || (matching.length === 1 ? matching[0] : null);
+}
+
+function getTransferableViewInfo({ id, windowInstanceId, conversationId = null } = {}) {
+  if (!windowInstanceId || typeof id !== "string" || !id.trim()) return null;
+  const requestedId = assertViewId(id);
+  const entry = views.get(viewKey(windowInstanceId, requestedId));
+  if (!entry || entry.view?.webContents?.isDestroyed?.()) return null;
+  const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
+    ? requireConversationId(conversationId)
+    : null;
+  if (normalizedOwner && entry.conversationId && entry.conversationId !== normalizedOwner) {
+    throw new Error("Embedded browser tab belongs to another conversation.");
+  }
+  const liveUrl = getEffectiveViewUrl(entry);
+  return {
+    id: entry.id,
+    conversationId: entry.conversationId || null,
+    url: entry.url || "",
+    liveUrl,
+    awaitingHandoff: Boolean(entry.awaitingHandoff),
+  };
+}
+
 async function create(payload = {}, control = {}) {
   control.signal?.throwIfAborted();
   control.assertOriginalDocument?.();
@@ -2040,10 +3976,28 @@ async function create(payload = {}, control = {}) {
   const mainWindow = requireWindow(windowInstanceId);
   const requestedId = assertViewId(id);
   const key = viewKey(windowInstanceId, requestedId);
+  // W10DW7-01: Enforce cross-conversation ownership BEFORE attempting any transferred-view handoff claim.
   let entry = views.get(key);
   const claimedOwner = entry?.conversationId || pendingNavigations.get(key)?.conversationId;
   if (claimedOwner && claimedOwner !== conversationId) {
     throw new Error("Embedded browser tab id belongs to another conversation.");
+  }
+  // DESKTOP-03 / W9FDR-05: Losslessly claim a transferred WebContentsView awaiting handoff
+  // on this window (matching conversation ownership + live URL) without reloading.
+  const claimedTransferred = claimTransferredView({
+    id: requestedId,
+    url,
+    windowInstanceId,
+    conversationId,
+  });
+  if (claimedTransferred) {
+    if (control.manualNavigation === true) claimedTransferred.manualNavigation = true;
+    claimAgentControl(claimedTransferred, control);
+    return {
+      ...navigationState(claimedTransferred, "updated"),
+      reusedTransferredView: true,
+      ...(claimedTransferred.originalViewId ? { originalViewId: claimedTransferred.originalViewId } : {}),
+    };
   }
   control = { ...control, window: mainWindow };
   const request = { conversationId, windowInstanceId, control };
@@ -2062,10 +4016,15 @@ async function create(payload = {}, control = {}) {
     if (!entry) {
       entry = createViewEntry({ id: requestedId, conversationId: request.conversationId, windowInstanceId, mainWindow, url: requestedUrl });
       control.onTargetCreated?.(entry);
+    } else if (entry.awaitingHandoff) {
+      clearViewHandoffState(entry);
     }
     if (navigation.privateNetworkApproved) {
       entry.approvedPrivateOrigins.add(normalizeOrigin(requestedUrl));
     }
+    const targetsSyncPromise = syncNativeBrowserTargets();
+    await awaitNativeBrowserProxyReady(entry.view.webContents.session, targetsSyncPromise);
+    assertCurrent();
     if (control.manualNavigation === true) entry.manualNavigation = true;
     claimAgentControl(entry, control);
     control.signal?.throwIfAborted();
@@ -2092,6 +4051,23 @@ function validateViewportPayload(payload) {
 }
 
 function applyBoundsAndViewport(entry, payload, bounds, zoomFactor) {
+  entry.lastRequestedBounds = { payload, bounds, zoomFactor };
+  if (entry.aiViewport?.locked) {
+    const hiding = bounds.width <= 0 || bounds.height <= 0;
+    if (hiding) {
+      entry.view.setBounds(bounds);
+      entry.layoutBound = false;
+    } else if (typeof entry.view.webContents.enableDeviceEmulation === "function") {
+      entry.view.setBounds(bounds);
+      entry.layoutBound = true;
+      applyBrowserUseViewportToPage(entry, bounds);
+    } else {
+      entry.view.setBounds({ x: bounds.x, y: bounds.y, width: entry.aiViewport.width, height: entry.aiViewport.height });
+      entry.layoutBound = true;
+    }
+    syncViewPresentation(entry);
+    return;
+  }
   entry.view.setBounds(bounds);
   entry.layoutBound = bounds.width > 0 && bounds.height > 0;
   if ("viewport" in payload) {
@@ -2126,8 +4102,13 @@ function setBounds(payload = {}) {
   const { id, x, y, width, height } = payload;
   const owner = conversationIdFrom(payload);
   requireWindow(payload.window_instance_id);
+  const requestedId = assertViewId(id);
+  const existing = views.get(viewKey(payload.window_instance_id, requestedId));
   // Layout messages can already be queued when the native Close command retires a page.
-  if (!views.has(viewKey(payload.window_instance_id, assertViewId(id)))) return false;
+  if (!existing) return false;
+  if (existing.awaitingHandoff && isAuthorizedHandoffClaim(existing, { windowInstanceId: payload.window_instance_id, conversationId: owner })) {
+    clearViewHandoffState(existing);
+  }
   const entry = selectEntry(id, owner, payload.window_instance_id);
   const mainWindow = entry.window;
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -2163,7 +4144,10 @@ async function clearSiteData(payload = {}) {
     storages: ["cookies", "filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage"],
   });
   removeSitePermissions({ origin });
-  if (entry.approvedPrivateOrigins instanceof Set) entry.approvedPrivateOrigins.delete(origin);
+  if (entry.approvedPrivateOrigins instanceof Set) {
+    entry.approvedPrivateOrigins.delete(origin);
+    syncNativeBrowserTargets();
+  }
   return true;
 }
 
@@ -2199,6 +4183,7 @@ async function getBrowsingDataSummary(timeRange = "lastHour") {
     historySites.add(host);
   }
   const browserSession = session.fromPartition(DEFAULT_PARTITION);
+  attachCookieChangeTracker(browserSession);
   let siteData = null;
   if (browserSession?.cookies?.get) {
     try {
@@ -2239,6 +4224,58 @@ async function getBrowsingDataSummary(timeRange = "lastHour") {
   };
 }
 
+function collectRecentBrowsingOrigins(cutoff) {
+  const origins = new Set();
+  if (browserHistory?.search) {
+    try {
+      const visits = browserHistory.search({ text: "", source: "all" }) || [];
+      for (const visit of visits) {
+        if (cutoff > 0 && Number(visit?.visitTime || 0) < cutoff) continue;
+        const origin = normalizeOrigin(visit?.url);
+        if (origin) origins.add(origin);
+      }
+    } catch {}
+  }
+  try {
+    for (const record of listDownloads()) {
+      if (cutoff > 0 && Number(record?.startedAt || 0) < cutoff) continue;
+      const origin = normalizeOrigin(record?.url);
+      if (origin) origins.add(origin);
+    }
+  } catch {}
+  for (const entry of views.values()) {
+    const navAt = Number(entry?.lastNavigatedAt || entry?.lastUserActivationAt || 0);
+    if (cutoff > 0 && navAt > 0 && navAt < cutoff) continue;
+    if (cutoff > 0 && navAt === 0) continue;
+    const origin = normalizeOrigin(entry?.url || entry?.view?.webContents?.getURL?.());
+    if (origin) origins.add(origin);
+  }
+  try {
+    const meta = effectiveSitePolicyMeta();
+    for (const [origin, ts] of Object.entries(meta.originUpdatedAt || {})) {
+      if (cutoff <= 0 || Number(ts || 0) >= cutoff) origins.add(origin);
+    }
+  } catch {}
+  return Array.from(origins);
+}
+
+function cookieMatchesHostnames(cookie, hostnames) {
+  const rawDomain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "").toLowerCase() : "";
+  if (!rawDomain || !hostnames.size) return false;
+  for (const host of hostnames) {
+    if (host === rawDomain || host.endsWith(`.${rawDomain}`)) return true;
+  }
+  return false;
+}
+
+function cookieRemovalUrl(cookie) {
+  const domain = typeof cookie?.domain === "string" ? cookie.domain.trim().replace(/^\./, "") : "";
+  if (!domain) return null;
+  const scheme = cookie?.secure ? "https" : "http";
+  const cookiePath = typeof cookie?.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${scheme}://${domain}${cookiePath}`;
+}
+
 async function clearBrowsingData(request = ["cookies", "siteData", "cache", "downloads", "history"]) {
   const normalized = Array.isArray(request)
     ? { dataTypes: request, timeRange: "allTime" }
@@ -2251,16 +4288,115 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
   }
   const cutoff = browsingDataCutoff(normalized.timeRange);
   const types = Array.from(new Set(normalized.dataTypes));
-  const storages = [];
-  if (types.includes("cookies")) storages.push("cookies");
-  if (types.includes("siteData")) storages.push("filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage");
-  if (storages.length || types.includes("cache")) {
+  const recentOrigins = cutoff > 0 ? collectRecentBrowsingOrigins(cutoff) : [];
+  const recentOriginSet = new Set(recentOrigins);
+  const recentHostnames = new Set(recentOrigins.map(origin => {
+    try { return new URL(origin).hostname.toLowerCase(); } catch { return ""; }
+  }).filter(Boolean));
+
+  const wantsCookies = types.includes("cookies");
+  const wantsSiteData = types.includes("siteData");
+  const wantsCache = types.includes("cache");
+  if (wantsCookies || wantsSiteData || wantsCache) {
     const browserSession = session.fromPartition(DEFAULT_PARTITION);
-    if (storages.length) await browserSession.clearStorageData({ storages });
-    if (types.includes("cache")) await browserSession.clearCache();
+    attachCookieChangeTracker(browserSession);
+    const hasNativeClearData = typeof browserSession?.clearData === "function";
+    if (cutoff === 0) {
+      if (hasNativeClearData) {
+        const clearDataTypes = [];
+        if (wantsCookies) clearDataTypes.push("cookies");
+        if (wantsSiteData) clearDataTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
+        if (wantsCache) clearDataTypes.push("cache");
+        if (clearDataTypes.length) {
+          await browserSession.clearData({ dataTypes: clearDataTypes });
+        }
+        if (wantsSiteData && typeof browserSession.clearStorageData === "function") {
+          await browserSession.clearStorageData({ storages: ["cachestorage"] });
+        }
+      } else {
+        const storages = [];
+        if (wantsCookies) storages.push("cookies");
+        if (wantsSiteData) storages.push("filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage");
+        if (storages.length) await browserSession.clearStorageData({ storages });
+        if (wantsCache) await browserSession.clearCache();
+      }
+      if (wantsCookies) {
+        const meta = effectiveSitePolicyMeta();
+        if (Object.keys(meta.cookieUpdatedAt).length > 0) {
+          meta.cookieUpdatedAt = {};
+          saveSitePolicyMeta(meta);
+        }
+      }
+    } else {
+      // Strictly honor bounded timeRange using only documented Electron APIs:
+      // 1) Never pass an unsupported `timeRange` property to session.clearData().
+      // 2) Never bundle "cookies" into origin-scoped session.clearData() which would
+      //    destroy older persistent login cookies on recently visited sites.
+      // 3) Remove cookies individually based on real sidecar timestamps captured via
+      //    session.cookies.on("changed") (plus untracked ephemeral session cookies on
+      //    recently visited hosts), preserving all older persistent cookies.
+      if (wantsCookies && browserSession?.cookies?.get && browserSession?.cookies?.remove) {
+        const meta = effectiveSitePolicyMeta();
+        const allCookies = await browserSession.cookies.get({});
+        let removedAny = false;
+        let metaChanged = false;
+        for (const cookie of allCookies || []) {
+          const key = cookieMetaKey(cookie);
+          const trackedTs = key ? Number(meta.cookieUpdatedAt[key] || 0) : 0;
+          const inRange = trackedTs > 0
+            ? trackedTs >= cutoff
+            : Boolean(cookie?.session === true && cookieMatchesHostnames(cookie, recentHostnames));
+          if (!inRange) continue;
+          const url = cookieRemovalUrl(cookie);
+          if (url && cookie.name) {
+            await browserSession.cookies.remove(url, cookie.name);
+            removedAny = true;
+            if (key && key in meta.cookieUpdatedAt) {
+              delete meta.cookieUpdatedAt[key];
+              metaChanged = true;
+            }
+          }
+        }
+        if (removedAny) await browserSession.cookies.flushStore?.();
+        if (metaChanged) saveSitePolicyMeta(meta);
+      }
+
+      if (hasNativeClearData) {
+        const siteAndCacheTypes = [];
+        if (wantsSiteData) siteAndCacheTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
+        if (wantsCache) siteAndCacheTypes.push("cache");
+        if (siteAndCacheTypes.length > 0 && recentOrigins.length > 0) {
+          await browserSession.clearData({
+            dataTypes: siteAndCacheTypes,
+            origins: recentOrigins,
+          });
+        }
+        if (wantsSiteData && recentOrigins.length > 0 && typeof browserSession.clearStorageData === "function") {
+          for (const origin of recentOrigins) {
+            await browserSession.clearStorageData({ origin, storages: ["cachestorage"] });
+          }
+        }
+      } else {
+        if (wantsSiteData && typeof browserSession?.clearStorageData === "function") {
+          for (const origin of recentOrigins) {
+            await browserSession.clearStorageData({
+              origin,
+              storages: ["filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage"],
+            });
+          }
+        }
+        // Note: without session.clearData({ origins }), Electron's clearCache() is
+        // globally unscoped and cannot honor bounded timeRange, so never call it here.
+      }
+    }
   }
   if (types.includes("history") && browserHistory) {
-    await browserHistory.clear(cutoff > 0 ? { since: cutoff } : undefined);
+    const clearOpts = cutoff > 0 ? { since: cutoff } : undefined;
+    if (typeof browserHistory.clearAsync === "function") {
+      await browserHistory.clearAsync(clearOpts);
+    } else {
+      await browserHistory.clear(clearOpts);
+    }
   }
   if (types.includes("downloads")) {
     listDownloads();
@@ -2275,26 +4411,87 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
     if (!browserPersonalData || typeof browserPersonalData.clearContacts !== "function") {
       throw new Error("Autofill form data storage is unavailable.");
     }
-    browserPersonalData.clearContacts();
+    browserPersonalData.clearContacts(cutoff > 0 ? { since: cutoff } : undefined);
   }
   if (types.includes("siteSettings")) {
     loadBrowserSettings();
-    const next = {
-      ...browserSettings,
-      sitePermissions: {},
-      alwaysOpenPdfExternally: false,
-      sitePolicy: {
-        defaults: Object.fromEntries(SITE_CATEGORIES.map(category => [category.id, category.defaultSetting])),
-        origins: {},
-        devices: [],
-      },
-    };
-    saveBrowserSettings(next);
-    sessionDeviceGrants.clear();
-    for (const entry of views.values()) {
-      entry.documentGrants.clear();
-      applyAudioPolicy(entry);
-      void presentGuestPermission(entry);
+    if (cutoff === 0) {
+      const next = {
+        ...browserSettings,
+        sitePermissions: {},
+        alwaysOpenPdfExternally: false,
+        sitePolicy: {
+          defaults: Object.fromEntries(SITE_CATEGORIES.map(category => [category.id, category.defaultSetting])),
+          origins: {},
+          devices: [],
+        },
+      };
+      saveBrowserSettings(next);
+      saveSitePolicyMeta({ originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {} });
+      sessionDeviceGrants.clear();
+      for (const entry of views.values()) {
+        entry.documentGrants.clear();
+        applyAudioPolicy(entry);
+        void presentGuestPermission(entry);
+      }
+    } else {
+      const policy = readSitePolicy();
+      const meta = effectiveSitePolicyMeta();
+      const nextDefaults = { ...policy.defaults };
+      const nextDefaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
+      for (const category of SITE_CATEGORIES) {
+        if (Number(nextDefaultsUpdatedAt[category.id] || 0) >= cutoff) {
+          nextDefaults[category.id] = category.defaultSetting;
+          delete nextDefaultsUpdatedAt[category.id];
+        }
+      }
+      const nextOrigins = { ...policy.origins };
+      const nextOriginUpdatedAt = { ...meta.originUpdatedAt };
+      const nextSitePermissions = { ...browserSettings.sitePermissions };
+      const clearedOrigins = new Set();
+      for (const origin of new Set([...Object.keys(nextOrigins), ...Object.keys(nextSitePermissions)])) {
+        const updatedAt = Number(nextOriginUpdatedAt[origin] || 0);
+        const shouldClear = updatedAt > 0 ? updatedAt >= cutoff : recentOriginSet.has(origin);
+        if (shouldClear) {
+          delete nextOrigins[origin];
+          delete nextOriginUpdatedAt[origin];
+          delete nextSitePermissions[origin];
+          clearedOrigins.add(origin);
+        }
+      }
+      const nextDeviceGrantedAt = { ...meta.deviceGrantedAt };
+      const nextDevices = policy.devices.filter(device => {
+        const grantedAt = Number(nextDeviceGrantedAt[device.id] ?? device?.grantedAt ?? 0);
+        const keep = grantedAt > 0 ? grantedAt < cutoff : !recentOriginSet.has(device.origin);
+        if (!keep) delete nextDeviceGrantedAt[device.id];
+        return keep;
+      });
+      for (const [id, grant] of sessionDeviceGrants) {
+        const grantedAt = Number(grant?.grantedAt || 0);
+        if ((grantedAt > 0 && grantedAt >= cutoff) || (grantedAt === 0 && recentOriginSet.has(grant.origin))) {
+          sessionDeviceGrants.delete(id);
+        }
+      }
+      saveBrowserSettings({
+        ...browserSettings,
+        sitePermissions: nextSitePermissions,
+        alwaysOpenPdfExternally: nextDefaults.pdfDocuments === "download",
+        sitePolicy: {
+          defaults: nextDefaults,
+          origins: nextOrigins,
+          devices: nextDevices,
+        },
+      });
+      saveSitePolicyMeta({
+        originUpdatedAt: nextOriginUpdatedAt,
+        defaultsUpdatedAt: nextDefaultsUpdatedAt,
+        deviceGrantedAt: nextDeviceGrantedAt,
+      });
+      for (const entry of views.values()) {
+        for (const origin of clearedOrigins) entry.documentGrants.delete(origin);
+        applyAudioPolicy(entry);
+        void presentGuestPermission(entry);
+      }
     }
   }
   return true;
@@ -2861,7 +5058,11 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     if (base64Size > API_IMAGE_MAX_BASE64_SIZE) {
       throw new Error("Embedded browser screenshot exceeds the 5 MiB API image limit.");
     }
-    return { ok: true, action, target: targetState(entry), mimeType: "image/png", data: png.toString("base64"), width: size.width, height: size.height };
+    const base64 = png.toString("base64");
+    if (control.agentControl) {
+      pushAgentFramePreviewIfAvailable(entry, `data:image/png;base64,${base64}`, size.width, size.height);
+    }
+    return { ok: true, action, target: targetState(entry), mimeType: "image/png", data: base64, width: size.width, height: size.height };
   }
   if (action === "get_url") return { ok: true, action, target: targetState(entry) };
   if (action === "get_text") return { ok: true, action, target: targetState(entry), value: await evaluateInEntry(entry, pageStringExpression("document.body ? document.body.innerText : ''", payload.max_chars), control) };
@@ -2886,16 +5087,66 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     const value = await evaluateInEntry(entry, action === "pick_element" ? ELEMENT_PICKER_SCRIPT : REGION_PICKER_SCRIPT, control);
     return { ok: true, action, target: targetState(entry), value };
   }
+  if (action === "set_viewport" || action === "resize") {
+    const res = setBrowserUseViewport({
+      id: entry.id,
+      conversation_id: conversationId,
+      window_instance_id: windowInstanceId,
+      width: payload.width,
+      height: payload.height,
+      captureWidth: payload.capture_width ?? payload.captureWidth,
+      captureHeight: payload.capture_height ?? payload.captureHeight,
+      locked: payload.locked !== false,
+    });
+    return { ok: true, action, target: targetState(entry), value: res.viewport };
+  }
+  if (action === "move_cursor") {
+    const cursorState = publishBrowserUseCursorState(entry, {
+      visible: payload.visible !== false,
+      x: payload.x,
+      y: payload.y,
+      action: payload.cursor_action ?? payload.cursorAction ?? "move",
+      label: typeof payload.label === "string" ? payload.label : "",
+      bumpSequence: true,
+    });
+    let arrival = { arrived: false, reason: "skipped" };
+    if (cursorState?.visible && cursorState.animateMovement && payload.wait_for_arrival !== false) {
+      arrival = await waitForBrowserUseCursorArrival(entry, cursorState.moveSequence, payload.arrival_timeout_ms ?? 180);
+    }
+    if (control.agentControl) pushAgentFramePreviewIfAvailable(entry);
+    return { ok: true, action, target: targetState(entry), value: { cursor: cursorState, arrival } };
+  }
   if (action === "click") {
     const selector = String(payload.selector || "").trim();
     if (selector) {
-      const result = await evaluateInEntry(entry, `(() => { const el = document.querySelector(${scriptValue(selector)}); if (!el) return { ok: false }; el.scrollIntoView({ block: 'center', inline: 'center' }); el.click(); return { ok: true }; })()`, control);
-      if (!result?.ok) throw new Error(`Element not found: ${selector}`);
-    } else {
+      // W10DW4-02: First locate target bounds, animate AI cursor & wait for arrival, THEN execute click.
+      const located = await evaluateInEntry(entry, `(() => { const el = document.querySelector(${scriptValue(selector)}); if (!el) return { ok: false }; el.scrollIntoView({ block: 'center', inline: 'center' }); const r = el.getBoundingClientRect(); return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`, control);
+      if (!located?.ok) throw new Error(`Element not found: ${selector}`);
+      if (control.agentControl && Number.isFinite(located.x) && Number.isFinite(located.y)) {
+        const cursorState = publishBrowserUseCursorState(entry, { visible: true, x: located.x, y: located.y, action: "click", bumpSequence: true });
+        if (cursorState?.animateMovement) {
+          await waitForBrowserUseCursorArrival(entry, cursorState.moveSequence, 180);
+        }
+        control.signal?.throwIfAborted();
+      }
       submit();
-      webContents.sendInputEvent({ type: "mouseDown", x: Number(payload.x), y: Number(payload.y), button: "left", clickCount: 1 });
-      webContents.sendInputEvent({ type: "mouseUp", x: Number(payload.x), y: Number(payload.y), button: "left", clickCount: 1 });
+      const clicked = await evaluateInEntry(entry, `(() => { const el = document.querySelector(${scriptValue(selector)}); if (!el) return { ok: false }; el.click(); return { ok: true }; })()`, control);
+      if (!clicked?.ok) throw new Error(`Element not found: ${selector}`);
+    } else {
+      const clickX = Number(payload.x);
+      const clickY = Number(payload.y);
+      if (control.agentControl && Number.isFinite(clickX) && Number.isFinite(clickY)) {
+        const cursorState = publishBrowserUseCursorState(entry, { visible: true, x: clickX, y: clickY, action: "click", bumpSequence: true });
+        if (cursorState?.animateMovement) {
+          await waitForBrowserUseCursorArrival(entry, cursorState.moveSequence, 180);
+        }
+        control.signal?.throwIfAborted();
+      }
+      submit();
+      webContents.sendInputEvent({ type: "mouseDown", x: clickX, y: clickY, button: "left", clickCount: 1 });
+      webContents.sendInputEvent({ type: "mouseUp", x: clickX, y: clickY, button: "left", clickCount: 1 });
     }
+    if (control.agentControl) pushAgentFramePreviewIfAvailable(entry);
     return { ok: true, action, target: targetState(entry), value: selector || `${payload.x},${payload.y}` };
   }
   if (action === "type") {
@@ -3003,12 +5254,16 @@ function runMenuCommand(window, focusedContents, action) {
       : action === "zoom-in" ? levels.find(value => value > current) ?? 500
         : levels.findLast(value => value < current) ?? 25;
     contents.setZoomFactor(percent / 100);
-    emit(entry, "updated", { zoomFactor: percent / 100 });
+    emit(entry, "zoom-changed", { zoomFactor: percent / 100, zoomPercent: percent });
   } else if (action === "back" || action === "forward") {
     entry.manualNavigation = true;
     const history = contents.navigationHistory;
     if (action === "back" && history.canGoBack()) history.goBack();
     if (action === "forward" && history.canGoForward()) history.goForward();
+  } else if (action === "copy-url") {
+    const currentUrl = typeof contents.getURL === "function" ? String(contents.getURL() || entry.url || "") : String(entry.url || "");
+    if (!currentUrl) return false;
+    clipboard?.writeText?.(currentUrl);
   } else {
     throw new Error(`Unsupported browser menu command: ${action}`);
   }
@@ -3018,18 +5273,498 @@ function runMenuCommand(window, focusedContents, action) {
 const DESIGN_CSS_PROPERTIES = new Set([
   "display",
   "position",
+  "top",
+  "right",
+  "bottom",
+  "left",
+  "zIndex",
+  "flexDirection",
+  "justifyContent",
+  "alignItems",
+  "flexWrap",
+  "gridTemplateColumns",
+  "gridTemplateRows",
   "width",
   "height",
+  "minWidth",
+  "maxWidth",
+  "minHeight",
+  "maxHeight",
+  "boxSizing",
+  "overflow",
+  "overflowX",
+  "overflowY",
   "margin",
+  "marginTop",
+  "marginRight",
+  "marginBottom",
+  "marginLeft",
   "padding",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
   "gap",
+  "rowGap",
+  "columnGap",
   "color",
   "backgroundColor",
+  "background",
+  "fontFamily",
   "fontSize",
   "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "textAlign",
+  "textDecoration",
+  "textTransform",
+  "border",
+  "borderWidth",
+  "borderStyle",
+  "borderColor",
+  "borderTop",
+  "borderRight",
+  "borderBottom",
+  "borderLeft",
   "borderRadius",
+  "borderTopLeftRadius",
+  "borderTopRightRadius",
+  "borderBottomRightRadius",
+  "borderBottomLeftRadius",
+  "boxShadow",
   "opacity",
+  "transform",
+  "cursor",
 ]);
+
+function camelToKebabCss(prop) {
+  return String(prop || "").replace(/[A-Z]/g, match => `-${match.toLowerCase()}`);
+}
+
+function serializeDesignOverlayState(entry) {
+  const overlay = entry.designOverlay || { enabled: false, activeSelector: null, changesets: new Map() };
+  const changesets = Array.from(overlay.changesets.values()).map(item => ({
+    selector: item.selector,
+    tagName: item.tagName || "",
+    className: item.className || "",
+    styles: { ...item.styles },
+    updatedAt: item.updatedAt,
+  }));
+  const cssSummary = changesets
+    .filter(item => Object.keys(item.styles).length > 0)
+    .map(item => {
+      const rules = Object.entries(item.styles)
+        .map(([prop, val]) => `  ${camelToKebabCss(prop)}: ${val};`)
+        .join("\n");
+      return `${item.selector} {\n${rules}\n}`;
+    })
+    .join("\n\n");
+  return {
+    enabled: Boolean(overlay.enabled),
+    activeSelector: overlay.activeSelector || null,
+    changesets,
+    count: changesets.length,
+    cssSummary,
+  };
+}
+
+function normalizeAnchorItem(anchor, fallbackIndex = 0) {
+  if (!anchor || typeof anchor !== "object") return null;
+  const selector = typeof anchor.selector === "string" ? anchor.selector.trim() : "";
+  const text = typeof anchor.text === "string" ? anchor.text.trim().slice(0, 500) : "";
+  const rect = anchor.rect && typeof anchor.rect === "object"
+    ? {
+        x: Number(anchor.rect.x) || 0,
+        y: Number(anchor.rect.y) || 0,
+        width: Math.max(0, Number(anchor.rect.width) || 0),
+        height: Math.max(0, Number(anchor.rect.height) || 0),
+      }
+    : null;
+  if (!selector && !rect && !text) return null;
+  return {
+    id: typeof anchor.id === "string" && anchor.id.trim() ? anchor.id.trim() : `anchor_${fallbackIndex}_${randomUUID().slice(0, 8)}`,
+    selector,
+    text,
+    rect,
+    source: anchor.source && typeof anchor.source === "object" ? { ...anchor.source } : undefined,
+  };
+}
+
+function serializeCommentSession(sessionRecord) {
+  if (!sessionRecord) return null;
+  return {
+    sessionId: sessionRecord.sessionId,
+    url: sessionRecord.url,
+    text: sessionRecord.text,
+    primaryAnchor: sessionRecord.primaryAnchor,
+    additionalAnchors: [...sessionRecord.additionalAnchors],
+    anchors: [sessionRecord.primaryAnchor, ...sessionRecord.additionalAnchors].filter(Boolean),
+    previewDataUrl: sessionRecord.previewDataUrl || null,
+    previewWidth: sessionRecord.previewWidth || 0,
+    previewHeight: sessionRecord.previewHeight || 0,
+    createdAt: sessionRecord.createdAt,
+    updatedAt: sessionRecord.updatedAt,
+  };
+}
+
+function syncGuestCommentMarkers(entry) {
+  const contents = entry?.view?.webContents;
+  if (!contents || contents.isDestroyed?.()) return;
+  const markers = Array.from(entry.savedComments.values()).map((item, idx) => ({
+    id: item.id,
+    index: idx + 1,
+    selector: item.primaryAnchor?.selector || "",
+    rect: item.primaryAnchor?.rect || null,
+    text: item.text,
+  }));
+  contents.send("minicode:browserAnnotation:command", {
+    type: "set-state",
+    markersVisible: markers.length > 0,
+    markers,
+  });
+}
+
+async function captureOverlayPreview(entry, rect, viewport) {
+  const contents = entry.view.webContents;
+  if (contents.isDestroyed?.()) return { previewDataUrl: null, width: 0, height: 0 };
+  try {
+    contents.send("minicode:browserAnnotation:command", { type: "prepare-comment-screenshot" });
+    let image = await contents.capturePage();
+    if (!image || image.isEmpty?.()) return { previewDataUrl: null, width: 0, height: 0 };
+    if (rect && Number(rect.width) > 0 && Number(rect.height) > 0) {
+      const size = image.getSize();
+      const vpW = Number(viewport?.width) > 0 ? Number(viewport.width) : size.width;
+      const vpH = Number(viewport?.height) > 0 ? Number(viewport.height) : size.height;
+      const pad = 12;
+      const x = Math.max(0, Math.floor((rect.x - pad) * size.width / vpW));
+      const y = Math.max(0, Math.floor((rect.y - pad) * size.height / vpH));
+      const right = Math.min(size.width, Math.ceil((rect.x + rect.width + pad) * size.width / vpW));
+      const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height + pad) * size.height / vpH));
+      if (right > x && bottom > y && typeof image.crop === "function") {
+        image = image.crop({ x, y, width: right - x, height: bottom - y });
+      }
+    }
+    const finalSize = image.getSize();
+    return {
+      previewDataUrl: `data:image/png;base64,${image.toPNG().toString("base64")}`,
+      width: finalSize.width,
+      height: finalSize.height,
+    };
+  } finally {
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-comment-screenshot" });
+    }
+  }
+}
+
+async function commentOverlay(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, destroyed: true };
+  }
+  const action = String(payload.action || "").trim().toLowerCase();
+
+  if (action === "list") {
+    return {
+      sessions: Array.from(entry.commentOverlaySessions.values()).map(serializeCommentSession),
+      comments: Array.from(entry.savedComments.values()),
+    };
+  }
+
+  if (action === "open" || action === "prepare") {
+    const startGen = entry.navigationGeneration;
+    const primaryAnchor = normalizeAnchorItem(payload.primaryAnchor ?? payload.anchor, 0);
+    if (!primaryAnchor) throw new Error("A primary anchor is required to open a comment overlay.");
+    const additionalAnchors = Array.isArray(payload.additionalAnchors)
+      ? payload.additionalAnchors.map((item, idx) => normalizeAnchorItem(item, idx + 1)).filter(Boolean)
+      : [];
+    const sessionId = typeof payload.sessionId === "string" && payload.sessionId.trim()
+      ? payload.sessionId.trim()
+      : `comment_${randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    let preview = { previewDataUrl: payload.previewDataUrl || null, width: 0, height: 0 };
+    if (payload.capturePreview !== false && !preview.previewDataUrl) {
+      preview = await captureOverlayPreview(entry, primaryAnchor.rect, payload.viewport);
+    }
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
+    }
+    const record = {
+      sessionId,
+      url: contents.getURL() || entry.url || "",
+      text: typeof payload.text === "string" ? payload.text : "",
+      primaryAnchor,
+      additionalAnchors,
+      previewDataUrl: preview.previewDataUrl,
+      previewWidth: preview.width,
+      previewHeight: preview.height,
+      createdAt: now,
+      updatedAt: now,
+    };
+    entry.commentOverlaySessions.set(sessionId, record);
+    const serialized = serializeCommentSession(record);
+    emit(entry, "comment-overlay-opened", { commentOverlay: serialized });
+    return serialized;
+  }
+
+  if (action === "hover-anchor") {
+    const anchor = payload.anchor ? normalizeAnchorItem(payload.anchor, 0) : null;
+    if (anchor) {
+      contents.send("minicode:browserAnnotation:command", {
+        type: "highlight-anchor",
+        selector: anchor.selector,
+        rect: anchor.rect,
+      });
+      return { highlighted: true, selector: anchor.selector };
+    }
+    contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    return { highlighted: false };
+  }
+
+  if (action === "clear-highlight") {
+    contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    return { highlighted: false };
+  }
+
+  if (action === "delete-comment") {
+    const commentId = String(payload.commentId || payload.sessionId || "").trim();
+    const deleted = entry.savedComments.delete(commentId);
+    if (deleted) {
+      syncGuestCommentMarkers(entry);
+      emit(entry, "comment-overlay-deleted", { commentId, comments: Array.from(entry.savedComments.values()) });
+    }
+    return { deleted, comments: Array.from(entry.savedComments.values()) };
+  }
+
+  const sessionId = String(payload.sessionId || "").trim();
+  const sessionRecord = entry.commentOverlaySessions.get(sessionId);
+  if (!sessionRecord) throw new Error(`Comment overlay session not found: ${sessionId || "(empty)"}`);
+
+  if (action === "add-anchor") {
+    const anchor = normalizeAnchorItem(payload.anchor, sessionRecord.additionalAnchors.length + 1);
+    if (!anchor) throw new Error("Valid anchor is required.");
+    const exists = sessionRecord.primaryAnchor?.selector && anchor.selector === sessionRecord.primaryAnchor.selector
+      || sessionRecord.additionalAnchors.some(item => item.id === anchor.id || (anchor.selector && item.selector === anchor.selector));
+    if (!exists) {
+      sessionRecord.additionalAnchors.push(anchor);
+      sessionRecord.updatedAt = Date.now();
+    }
+    const serialized = serializeCommentSession(sessionRecord);
+    emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
+    return serialized;
+  }
+
+  if (action === "remove-anchor") {
+    const targetId = String(payload.anchorId || "").trim();
+    const targetSelector = typeof payload.selector === "string" ? payload.selector.trim() : "";
+    const before = sessionRecord.additionalAnchors.length;
+    sessionRecord.additionalAnchors = sessionRecord.additionalAnchors.filter(item =>
+      (targetId ? item.id !== targetId : true) && (targetSelector ? item.selector !== targetSelector : true)
+    );
+    if (sessionRecord.additionalAnchors.length !== before) sessionRecord.updatedAt = Date.now();
+    const serialized = serializeCommentSession(sessionRecord);
+    emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
+    return serialized;
+  }
+
+  if (action === "update-text") {
+    sessionRecord.text = typeof payload.text === "string" ? payload.text : "";
+    sessionRecord.updatedAt = Date.now();
+    return serializeCommentSession(sessionRecord);
+  }
+
+  if (action === "capture-preview") {
+    const startGen = entry.navigationGeneration;
+    const preview = await captureOverlayPreview(entry, payload.rect || sessionRecord.primaryAnchor?.rect, payload.viewport);
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
+    }
+    sessionRecord.previewDataUrl = preview.previewDataUrl;
+    sessionRecord.previewWidth = preview.width;
+    sessionRecord.previewHeight = preview.height;
+    sessionRecord.updatedAt = Date.now();
+    return serializeCommentSession(sessionRecord);
+  }
+
+  if (action === "save" || action === "submit" || action === "submit-direct") {
+    const nextText = typeof payload.text === "string" ? payload.text : sessionRecord.text;
+    sessionRecord.text = nextText;
+    sessionRecord.updatedAt = Date.now();
+    const submitDirectly = action === "submit-direct" || payload.submitDirectly === true;
+    const comment = {
+      id: sessionRecord.sessionId,
+      url: sessionRecord.url,
+      text: sessionRecord.text,
+      primaryAnchor: sessionRecord.primaryAnchor,
+      additionalAnchors: [...sessionRecord.additionalAnchors],
+      anchors: [sessionRecord.primaryAnchor, ...sessionRecord.additionalAnchors].filter(Boolean),
+      previewDataUrl: sessionRecord.previewDataUrl || null,
+      previewWidth: sessionRecord.previewWidth || 0,
+      previewHeight: sessionRecord.previewHeight || 0,
+      createdAt: sessionRecord.createdAt,
+      updatedAt: sessionRecord.updatedAt,
+      submitDirectly,
+    };
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    }
+    entry.commentOverlaySessions.delete(sessionId);
+    if (submitDirectly) {
+      emit(entry, "comment-overlay-direct-submit", { comment });
+      return { submittedDirectly: true, comment, comments: Array.from(entry.savedComments.values()) };
+    }
+    entry.savedComments.set(comment.id, comment);
+    syncGuestCommentMarkers(entry);
+    const comments = Array.from(entry.savedComments.values());
+    emit(entry, "comment-overlay-saved", { comment, comments });
+    return { saved: true, submittedDirectly: false, comment, comments };
+  }
+
+  if (action === "close" || action === "cancel") {
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
+    }
+    entry.commentOverlaySessions.delete(sessionId);
+    emit(entry, "comment-overlay-closed", { sessionId });
+    return { closed: true, sessionId };
+  }
+
+  throw new Error(`Unsupported comment overlay action: ${action}`);
+}
+
+async function designOverlay(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, destroyed: true };
+  }
+  const action = String(payload.action || "").trim().toLowerCase();
+
+  if (action === "list" || action === "get-state" || action === "export-css") {
+    return serializeDesignOverlayState(entry);
+  }
+
+  if (action === "set-enabled") {
+    const enabled = Boolean(payload.enabled);
+    entry.designOverlay.enabled = enabled;
+    if (!contents.isDestroyed?.()) {
+      contents.send("minicode:browserAnnotation:command", {
+        type: "set-state",
+        mode: enabled ? "design" : "idle",
+      });
+    }
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return state;
+  }
+
+  if (action === "select" || action === "inspect") {
+    const startGen = entry.navigationGeneration;
+    const inspected = await runPageCommand({ ...payload, action: "design-inspect" });
+    if (contents.isDestroyed?.() || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, designOverlay: serializeDesignOverlayState(entry) };
+    }
+    if (inspected?.found) {
+      entry.designOverlay.activeSelector = inspected.selector;
+    }
+    return {
+      inspected,
+      designOverlay: serializeDesignOverlayState(entry),
+    };
+  }
+
+  if (action === "upsert" || action === "apply") {
+    const startGen = entry.navigationGeneration;
+    const result = await runPageCommand({ ...payload, action: "design-apply" });
+    if (contents.isDestroyed?.() || entry.navigationGeneration !== startGen) {
+      return { ok: false, stale: true, designOverlay: serializeDesignOverlayState(entry) };
+    }
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return {
+      ...result,
+      designOverlay: state,
+    };
+  }
+
+  if (action === "delete" || action === "reset-selector") {
+    const selector = typeof payload.selector === "string" ? payload.selector.trim() : "";
+    if (!selector) throw new Error("selector is required");
+    const result = await runPageCommand({ ...payload, action: "design-reset", selector });
+    entry.designOverlay.changesets.delete(selector);
+    if (entry.designOverlay.activeSelector === selector) entry.designOverlay.activeSelector = null;
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return { ...result, designOverlay: state };
+  }
+
+  if (action === "clear" || action === "reset-all") {
+    const result = await runPageCommand({ ...payload, action: "design-reset", selector: "" });
+    entry.designOverlay.changesets.clear();
+    entry.designOverlay.activeSelector = null;
+    const state = serializeDesignOverlayState(entry);
+    emit(entry, "design-overlay-changed", { designOverlay: state });
+    return { ...result, designOverlay: state };
+  }
+
+  throw new Error(`Unsupported design overlay action: ${action}`);
+}
+
+async function recover(payload = {}) {
+  const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed?.()) {
+    return { ok: false, reason: "destroyed" };
+  }
+  const expectedGen = payload.navigationGeneration !== undefined
+    ? Number(payload.navigationGeneration)
+    : null;
+  if (expectedGen !== null && Number.isFinite(expectedGen) && expectedGen !== entry.navigationGeneration) {
+    return { ok: false, reason: "stale_generation", navigationGeneration: entry.navigationGeneration };
+  }
+  const explicitUrl = typeof payload.url === "string" && payload.url.trim() ? payload.url.trim() : "";
+  const failedUrl = entry.loadError?.validatedURL || entry.crashed?.url || "";
+  const currentUrl = contents.getURL?.() || "";
+  const targetUrl = explicitUrl || failedUrl || currentUrl || entry.url || "";
+  const beforeGen = entry.navigationGeneration;
+  entry.loadError = null;
+  entry.unresponsive = false;
+  entry.crashed = null;
+  entry.lastFailedNavigationGeneration = -1;
+  entry.manualNavigation = true;
+  // W10DW3-04: When retrying a failed navigation or crashed URL that differs from
+  // the currently displayed page (or when sitting on about:blank / chrome-error://),
+  // load the actual failed URL instead of blindly reloading the previous page.
+  const mustLoadUrl = Boolean(
+    targetUrl
+    && targetUrl !== "about:blank"
+    && (
+      explicitUrl
+      || (failedUrl && failedUrl !== currentUrl)
+      || !currentUrl
+      || currentUrl === "about:blank"
+      || currentUrl.startsWith("chrome-error://")
+    ),
+  );
+  if (mustLoadUrl) {
+    const decision = assessNavigationTarget(targetUrl, entry.conversationId, entry, { manualNavigation: true });
+    if (!decision.allowed) throw new Error(decision.reason || "Blocked unsafe recovery URL.");
+    await contents.loadURL(targetUrl);
+    if (contents.isDestroyed?.() || views.get(entry.key) !== entry) {
+      return { ok: false, reason: "destroyed" };
+    }
+    // If a newer navigation superseded this recovery while loadURL was in flight,
+    // do not emit a stale "recovered" event.
+    if (entry.navigationGeneration > beforeGen + 1) {
+      return { ok: false, reason: "superseded", navigationGeneration: entry.navigationGeneration };
+    }
+  } else {
+    contents.reload();
+  }
+  emit(entry, "recovered", { navigationGeneration: entry.navigationGeneration, recoveredUrl: targetUrl });
+  return { ok: true, recoveredUrl: targetUrl, target: targetState(entry) };
+}
 
 function sanitizeDesignCssValue(value) {
   if (typeof value !== "string") return null;
@@ -3050,9 +5785,11 @@ async function runPageCommand(payload = {}) {
     if (payload.zoomFactor !== undefined) {
       if (!Number.isFinite(payload.zoomFactor) || payload.zoomFactor < .25 || payload.zoomFactor > 5) throw new Error("zoomFactor must be between .25 and 5");
       contents.setZoomFactor(payload.zoomFactor);
-      emit(entry, "updated", { zoomFactor: payload.zoomFactor });
+      const zoomPercent = Math.round(payload.zoomFactor * 100);
+      emit(entry, "zoom-changed", { zoomFactor: payload.zoomFactor, zoomPercent });
     }
-    return { zoomFactor: contents.getZoomFactor() };
+    const zoomFactor = contents.getZoomFactor();
+    return { zoomFactor, zoomPercent: Math.round(zoomFactor * 100) };
   }
   if (payload.action === "site-info") {
     const url = new URL(contents.getURL());
@@ -3067,6 +5804,38 @@ async function runPageCommand(payload = {}) {
     const result = await dialog.showSaveDialog(entry.window, { defaultPath: path.join(app.getPath("downloads"), "screenshot.png"), filters: [{ name: "PNG", extensions: ["png"] }] });
     if (!result.canceled) await fs.promises.writeFile(result.filePath, image.toPNG());
     return { saved: !result.canceled };
+  }
+  if (payload.action === "copy-screenshot") {
+    try {
+      let image = await contents.capturePage();
+      if (!image || image.isEmpty?.()) throw new Error("Captured screenshot is empty.");
+      if (payload.rect && Number(payload.rect.width) > 0 && Number(payload.rect.height) > 0) {
+        const size = image.getSize();
+        const vpW = Number(payload.viewport?.width) > 0 ? Number(payload.viewport.width) : size.width;
+        const vpH = Number(payload.viewport?.height) > 0 ? Number(payload.viewport.height) : size.height;
+        const x = Math.max(0, Math.floor(payload.rect.x * size.width / vpW));
+        const y = Math.max(0, Math.floor(payload.rect.y * size.height / vpH));
+        const right = Math.min(size.width, Math.ceil((payload.rect.x + payload.rect.width) * size.width / vpW));
+        const bottom = Math.min(size.height, Math.ceil((payload.rect.y + payload.rect.height) * size.height / vpH));
+        if (right > x && bottom > y && typeof image.crop === "function") {
+          image = image.crop({ x, y, width: right - x, height: bottom - y });
+        }
+      }
+      if (!clipboard || typeof clipboard.writeImage !== "function") {
+        throw new Error("Clipboard image API is unavailable.");
+      }
+      clipboard.writeImage(image);
+      const { width, height } = image.getSize();
+      emit(entry, "screenshot-copied", { width, height, url: contents.getURL() || entry.url || "" });
+      return { copied: true, width, height };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      emit(entry, "screenshot-copy-failed", { error: message });
+      return { copied: false, error: message };
+    }
+  }
+  if (payload.action === "recover") {
+    return recover(payload);
   }
   if (payload.action === "devtools") {
     const opened = Boolean(contents.isDevToolsOpened());
@@ -3101,6 +5870,21 @@ async function runPageCommand(payload = {}) {
         computed[prop] = cs[prop] ?? "";
         inline[prop] = el.style[prop] ?? "";
       }
+      const px = (val) => {
+        const n = parseFloat(val);
+        return Number.isFinite(n) ? n : 0;
+      };
+      const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+      const boxModel = {
+        margin: { top: px(cs.marginTop), right: px(cs.marginRight), bottom: px(cs.marginBottom), left: px(cs.marginLeft) },
+        border: { top: px(cs.borderTopWidth), right: px(cs.borderRightWidth), bottom: px(cs.borderBottomWidth), left: px(cs.borderLeftWidth) },
+        padding: { top: px(cs.paddingTop), right: px(cs.paddingRight), bottom: px(cs.paddingBottom), left: px(cs.paddingLeft) },
+        content: {
+          width: Math.max(0, (rect.width || 0) - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.borderLeftWidth) - px(cs.borderRightWidth)),
+          height: Math.max(0, (rect.height || 0) - px(cs.paddingTop) - px(cs.paddingBottom) - px(cs.borderTopWidth) - px(cs.borderBottomWidth)),
+        },
+        rect: { x: rect.x || 0, y: rect.y || 0, width: rect.width || 0, height: rect.height || 0 },
+      };
       return {
         found: true,
         selector: ${scriptValue(selector)},
@@ -3108,6 +5892,7 @@ async function runPageCommand(payload = {}) {
         className: typeof el.className === "string" ? el.className : "",
         computed,
         inline,
+        boxModel,
       };
     })()`);
   }
@@ -3124,7 +5909,7 @@ async function runPageCommand(payload = {}) {
       if (safeVal === null) continue;
       applied[prop] = safeVal;
     }
-    return evaluateInEntry(entry, `(() => {
+    const result = await evaluateInEntry(entry, `(() => {
       const el = document.querySelector(${scriptValue(selector)});
       if (!el) return { found: false, selector: ${scriptValue(selector)}, applied: {} };
       if (el.getAttribute("data-mc-design-orig-style") === null) {
@@ -3134,13 +5919,31 @@ async function runPageCommand(payload = {}) {
       for (const [prop, val] of Object.entries(next)) {
         el.style[prop] = val;
       }
-      return { found: true, selector: ${scriptValue(selector)}, applied: next };
+      return {
+        found: true,
+        selector: ${scriptValue(selector)},
+        tagName: el.tagName ? el.tagName.toLowerCase() : "",
+        className: typeof el.className === "string" ? el.className : "",
+        applied: next,
+      };
     })()`);
+    if (result?.found && Object.keys(applied).length > 0 && entry.designOverlay?.changesets instanceof Map) {
+      const existing = entry.designOverlay.changesets.get(selector);
+      entry.designOverlay.changesets.set(selector, {
+        selector,
+        tagName: result.tagName || existing?.tagName || "",
+        className: result.className || existing?.className || "",
+        styles: { ...(existing?.styles || {}), ...applied },
+        updatedAt: Date.now(),
+      });
+      entry.designOverlay.activeSelector = selector;
+    }
+    return result;
   }
   if (payload.action === "design-reset") {
     const selector = typeof payload.selector === "string" ? payload.selector.trim() : "";
     if (selector) {
-      return evaluateInEntry(entry, `(() => {
+      const res = await evaluateInEntry(entry, `(() => {
         const el = document.querySelector(${scriptValue(selector)});
         if (!el || el.getAttribute("data-mc-design-orig-style") === null) return { resetCount: 0 };
         const orig = el.getAttribute("data-mc-design-orig-style") || "";
@@ -3149,8 +5952,11 @@ async function runPageCommand(payload = {}) {
         el.removeAttribute("data-mc-design-orig-style");
         return { resetCount: 1 };
       })()`);
+      entry.designOverlay?.changesets?.delete(selector);
+      if (entry.designOverlay?.activeSelector === selector) entry.designOverlay.activeSelector = null;
+      return res;
     }
-    return evaluateInEntry(entry, `(() => {
+    const res = await evaluateInEntry(entry, `(() => {
       const nodes = Array.from(document.querySelectorAll("[data-mc-design-orig-style]"));
       for (const el of nodes) {
         const orig = el.getAttribute("data-mc-design-orig-style") || "";
@@ -3160,6 +5966,15 @@ async function runPageCommand(payload = {}) {
       }
       return { resetCount: nodes.length };
     })()`);
+    entry.designOverlay?.changesets?.clear();
+    if (entry.designOverlay) entry.designOverlay.activeSelector = null;
+    return res;
+  }
+  if (typeof payload.action === "string" && payload.action.startsWith("comment-overlay-")) {
+    return commentOverlay({ ...payload, action: payload.action.slice("comment-overlay-".length) });
+  }
+  if (typeof payload.action === "string" && payload.action.startsWith("design-overlay-")) {
+    return designOverlay({ ...payload, action: payload.action.slice("design-overlay-".length) });
   }
   if (payload.action === "annotation-set-state") {
     contents.send("minicode:browserAnnotation:command", {
@@ -3205,6 +6020,9 @@ async function runPageCommand(payload = {}) {
 
 function closeEntry(entry) {
   const requestedId = entry.id;
+  clearViewHandoffState(entry);
+  clearDraggedImagesForEntry(entry);
+  clearPendingCursorArrivalsForEntry(entry.key);
   dismissGuestPermissions(entry);
   entry.agentControls.clear();
   entry.allowedDownload = null;
@@ -3221,6 +6039,7 @@ function closeEntry(entry) {
     try { mainWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
   }
   views.delete(entry.key);
+  syncNativeBrowserTargets();
   if (entry.view?.webContents) entriesByWebContentsId.delete(entry.view.webContents.id);
   if (activeViewIds.get(entry.windowInstanceId) === requestedId) activeViewIds.delete(entry.windowInstanceId);
   if (entry.view?.webContents && !entry.view.webContents.isDestroyed()) entry.view.webContents.close();
@@ -3291,7 +6110,16 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   return transferred;
 }
 
-function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, toConversationId = null } = {}) {
+const DEFAULT_VIEW_HANDOFF_TTL_MS = 60_000;
+
+function transferViewToWindow({
+  id,
+  fromWindowInstanceId,
+  toWindowInstanceId,
+  fromConversationId = null,
+  toConversationId = null,
+  handoffTtlMs = DEFAULT_VIEW_HANDOFF_TTL_MS,
+} = {}) {
   if (!fromWindowInstanceId || !toWindowInstanceId || fromWindowInstanceId === toWindowInstanceId) {
     return null;
   }
@@ -3299,8 +6127,16 @@ function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, to
   const oldKey = viewKey(fromWindowInstanceId, requestedId);
   const entry = views.get(oldKey);
   if (!entry || entry.view.webContents.isDestroyed()) return null;
+  if (fromConversationId && entry.conversationId && entry.conversationId !== requireConversationId(fromConversationId)) {
+    return null;
+  }
   const targetWindow = requireWindow(toWindowInstanceId);
   const sourceWindow = entry.window;
+  const expectedConversationId = toConversationId
+    ? requireConversationId(toConversationId)
+    : (entry.conversationId ? requireConversationId(entry.conversationId) : null);
+  const liveUrl = getEffectiveViewUrl(entry);
+  clearViewHandoffState(entry);
   if (sourceWindow && !sourceWindow.isDestroyed()) {
     try { sourceWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
   }
@@ -3308,18 +6144,38 @@ function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, to
     activeViewIds.delete(fromWindowInstanceId);
   }
   views.delete(oldKey);
-  const nextKey = viewKey(toWindowInstanceId, entry.id);
+  let targetEntryId = entry.id;
+  let nextKey = viewKey(toWindowInstanceId, targetEntryId);
+  const existingTarget = views.get(nextKey);
+  if (existingTarget && existingTarget !== entry) {
+    if (existingTarget.conversationId && expectedConversationId && existingTarget.conversationId !== expectedConversationId) {
+      // Never destroy another conversation's legitimate view in the target window; allocate a unique handoff id.
+      const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
+      targetEntryId = `${entry.id.slice(0, 100)}_handoff_${suffix}`;
+      nextKey = viewKey(toWindowInstanceId, targetEntryId);
+    } else {
+      closeEntry(existingTarget);
+    }
+  }
   const pending = pendingNavigations.get(oldKey);
   if (pending) {
     pendingNavigations.delete(oldKey);
     pending.windowInstanceId = toWindowInstanceId;
-    if (toConversationId) pending.conversationId = requireConversationId(toConversationId);
+    if (expectedConversationId) pending.conversationId = expectedConversationId;
     pendingNavigations.set(nextKey, pending);
   }
+  entry.originalViewId = entry.originalViewId || entry.id;
+  entry.id = targetEntryId;
   entry.windowInstanceId = toWindowInstanceId;
   entry.window = targetWindow;
   entry.key = nextKey;
-  if (toConversationId) entry.conversationId = requireConversationId(toConversationId);
+  entry.transferredFromWindowInstanceId = fromWindowInstanceId;
+  entry.transferredAt = Date.now();
+  entry.awaitingHandoff = true;
+  entry.handoffTargetWindowInstanceId = toWindowInstanceId;
+  entry.handoffExpectedConversationId = expectedConversationId;
+  entry.handoffExpectedUrl = liveUrl;
+  if (expectedConversationId) entry.conversationId = expectedConversationId;
   entry.layoutBound = false;
   entry.presented = false;
   views.set(nextKey, entry);
@@ -3327,10 +6183,37 @@ function transferViewToWindow({ id, fromWindowInstanceId, toWindowInstanceId, to
   entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   entry.view.setVisible(false);
   activeViewIds.set(toWindowInstanceId, entry.id);
-  return targetState(entry);
+  const ttl = Number.isFinite(Number(handoffTtlMs)) ? Math.max(0, Number(handoffTtlMs)) : DEFAULT_VIEW_HANDOFF_TTL_MS;
+  if (ttl > 0) {
+    entry.handoffTimer = setTimeout(() => {
+      entry.handoffTimer = null;
+      if (entry.awaitingHandoff && views.get(entry.key) === entry) {
+        appendDesktopLog(`[desktop] cleaning up unclaimed transferred browser view ${entry.id} on window ${toWindowInstanceId}`);
+        closeEntry(entry);
+      }
+    }, ttl);
+    entry.handoffTimer.unref?.();
+  }
+  syncNativeBrowserTargets();
+  return {
+    ...targetState(entry),
+    awaitingHandoff: true,
+    transferredFromWindowInstanceId: fromWindowInstanceId,
+  };
 }
 
 function disposeAll() {
+  if (nativeBrowserProxy && typeof nativeBrowserProxy.release === "function") {
+    void Promise.resolve(nativeBrowserProxy.release()).catch(() => {});
+  }
+  if (downloadBroadcastTimer) {
+    clearTimeout(downloadBroadcastTimer);
+    downloadBroadcastTimer = null;
+  }
+  downloadFileExistsCache.clear();
+  flushSitePolicyMeta();
+  clearAllDraggedImages();
+  clearPendingCursorArrivalsForEntry();
   clearBrowserOwnerPermissions();
   pendingNavigations.clear();
   for (const entry of Array.from(views.values())) closeEntry(entry);
@@ -3338,6 +6221,7 @@ function disposeAll() {
 }
 
 function releaseWindow(windowInstanceId) {
+  clearDraggedImagesForWindow(windowInstanceId);
   clearBrowserOwnerPermissions(windowInstanceId);
   for (const [key, request] of pendingNavigations) {
     if (request.windowInstanceId === windowInstanceId) pendingNavigations.delete(key);
@@ -3359,14 +6243,37 @@ module.exports = {
   canReloadVisiblePage,
   runMenuCommand,
   runPageCommand,
+  commentOverlay,
+  designOverlay,
+  recover,
+  classifyLoadError,
+  fetchImagePayloadForAttach,
+  openContextLinkInNewWindow,
+  refreshDownloadFileExistsAsync,
   listDownloads,
   getActiveDownloadIds,
   runDownloadAction,
   releaseAgentControl,
+  publishBrowserUseCursorState,
+  waitForBrowserUseCursorArrival,
+  acknowledgeBrowserUseCursorArrived,
+  setBrowserUseCursorState,
+  setBrowserUseViewport,
+  validateExtensionDirectory,
+  restoreManagedExtensions,
+  listExtensions,
+  loadExtension,
+  removeExtension,
+  setExtensionEnabled,
+  setExtensionsToolbarVisible,
   close,
   closeConversation,
   transferOwner,
   transferViewToWindow,
+  claimTransferredView,
+  findTransferableViewForUrl,
+  getTransferableViewInfo,
+  normalizeUrlForHandoffMatch,
   clearSiteData,
   getBrowsingDataSummary,
   clearBrowsingData,
@@ -3393,9 +6300,11 @@ module.exports = {
   handleImageDragStarted,
   handleImageDragEnded,
   readDraggedImageForOwner,
+  readDraggedImageForOwnerAsync,
   getAnnotationPolicy,
   handleAnnotationEvent,
   getWebMcpPolicy,
+  handleWebMcpToolChange,
   listSitePermissions,
   removeSitePermissions,
   makeNetworkLogEntry,

@@ -1414,7 +1414,7 @@ def _responses_error_event_raw(
 class ResponsesStreamError(RuntimeError):
     """A failed Responses event with its provider-owned diagnostic fields."""
 
-    def __init__(self, event_type: str, error: Any, *, fallback: str):
+    def __init__(self, event_type: str, error: Any, *, fallback: str, headers: Any = None):
         message, self.raw = _responses_error_event_raw(event_type, error, fallback=fallback)
         self.body = dict(self.raw["provider_error"])
         original_message = _get_attr_or_item(error, "message", None) or (error if isinstance(error, str) else message)
@@ -1424,7 +1424,27 @@ class ResponsesStreamError(RuntimeError):
         self.body["message"] = diagnostic
         self.raw["provider_error"] = self.body
         self.status_code = self.raw.get("status_code")
-        self.request_id = self.body.get("request_id")
+        from backend.llm.response_debug_context import (
+            ResponseDebugContext,
+            extract_response_debug_context_from_headers,
+        )
+
+        header_debug = extract_response_debug_context_from_headers(headers)
+        body_request_id = str(self.body.get("request_id") or "").strip() or None
+        self.request_id = header_debug.request_id or body_request_id
+        self.response_debug_context = ResponseDebugContext(
+            request_id=self.request_id,
+            cf_ray=header_debug.cf_ray,
+            auth_error=header_debug.auth_error,
+            auth_error_code=header_debug.auth_error_code,
+        )
+        if not self.response_debug_context.is_empty():
+            debug_dict = self.response_debug_context.to_dict()
+            self.raw["response_debug_context"] = debug_dict
+            for key, value in debug_dict.items():
+                self.raw[key] = value
+            if self.response_debug_context.auth_error_code and not self.raw.get("provider_error_code"):
+                self.raw["provider_error_code"] = self.response_debug_context.auth_error_code
         prefix = "Responses API response failed" if event_type == "response.failed" else "Responses API error"
         super().__init__(f"{prefix}: {diagnostic}")
 
@@ -3112,8 +3132,18 @@ class OpenAIAdapter(LLMAdapter):
             dict(payload),
         )
         request_payload = dict(transformed_payload)
+        base_host = (
+            urlsplit(str(self._settings.base_url or "").strip()).hostname or ""
+        ).casefold()
+        is_official_openai_host = (
+            not base_host
+            or base_host in {"api.openai.com", "chatgpt.com"}
+            or base_host.endswith(".openai.com")
+        )
         if self._settings.wire_api == "responses" and "input" in request_payload and (
-            self._settings.provider != "openai" or self._settings.aws is not None
+            self._settings.provider != "openai"
+            or self._settings.aws is not None
+            or not is_official_openai_host
         ):
             request_payload["input"] = prepare_third_party_response_items(request_payload["input"])
         if "extra_body" in request_payload:
@@ -3181,6 +3211,7 @@ class OpenAIAdapter(LLMAdapter):
         size: str | None = None,
         quality: str | None = None,
         background: str | None = None,
+        gif: dict[str, Any] | None = None,
         input_images: list[tuple[str, bytes, str]] | None = None,
         metadata: dict[str, Any] | None = None,
         wire_payload_sink: dict[str, Any] | None = None,
@@ -3215,6 +3246,13 @@ class OpenAIAdapter(LLMAdapter):
             payload["quality"] = requested_quality
         if background:
             payload["background"] = background
+        if gif is not None:
+            payload["output_format"] = "gif"
+            if isinstance(gif, dict):
+                if gif.get("frame_count") is not None:
+                    payload["frame_count"] = int(gif["frame_count"])
+                if gif.get("frame_duration_ms") is not None:
+                    payload["frame_duration_ms"] = int(gif["frame_duration_ms"])
         if input_images:
             payload.pop("response_format")
             sent_payload, headers = await self._prepare_http_request(
@@ -3254,8 +3292,10 @@ class OpenAIAdapter(LLMAdapter):
         self, prompt: str, *, size: str | None = None, quality: str | None = None,
         input_images: list[tuple[str, bytes, str]] | None = None,
         background: str | None = None,
+        gif: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         wire_payload_sink: dict[str, Any] | None = None,
+        response_meta_sink: dict[str, Any] | None = None,
         turn_context: LLMTurnContext | None = None,
     ) -> list[tuple[str, str]]:
         """Generate images and account for this auxiliary request's actual usage."""
@@ -3267,9 +3307,24 @@ class OpenAIAdapter(LLMAdapter):
             self.annotate_side_call(context, provider=provider, model_id=image_model)
             response = await self._generate_images_response(
                 prompt, size=size, quality=quality, input_images=input_images, background=background,
+                gif=gif,
                 metadata={**(metadata or {}), **context.request_metadata()},
                 wire_payload_sink=sent_payload,
             )
+            if response_meta_sink is not None:
+                response_meta_sink.clear()
+                resp_bg = _get_attr_or_item(response, "background", None)
+                if isinstance(resp_bg, str) and resp_bg.strip():
+                    response_meta_sink["background"] = resp_bg.strip().lower()
+                raw_data = _get_attr_or_item(response, "data", None)
+                first_item = raw_data[0] if isinstance(raw_data, list) and raw_data else raw_data
+                if first_item is not None:
+                    rev_prompt = _get_attr_or_item(first_item, "revised_prompt", None)
+                    if isinstance(rev_prompt, str) and rev_prompt.strip():
+                        response_meta_sink["revised_prompt"] = rev_prompt.strip()
+                    gen_id = _get_attr_or_item(first_item, "generation_id", None)
+                    if isinstance(gen_id, str) and gen_id.strip():
+                        response_meta_sink["generation_id"] = gen_id.strip()
             model_id = str(sent_payload.get("model") or image_model)
             self.record_non_stream_usage(
                 _get_attr_or_item(response, "usage", None), provider=provider, model_id=model_id,
@@ -3444,7 +3499,17 @@ class OpenAIAdapter(LLMAdapter):
         if response.status_code < 400:
             return
         await response.aread()
-        response.raise_for_status()
+        from backend.llm.response_debug_context import extract_response_debug_context_from_headers
+
+        debug_ctx = extract_response_debug_context_from_headers(getattr(response, "headers", None))
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if not debug_ctx.is_empty():
+                setattr(exc, "response_debug_context", debug_ctx)
+                if debug_ctx.request_id and not getattr(exc, "request_id", None):
+                    setattr(exc, "request_id", debug_ctx.request_id)
+            raise
 
     async def _create_responses_http(
         self,
@@ -5805,6 +5870,12 @@ class OpenAIAdapter(LLMAdapter):
                 hosted_tool["filters"] = {
                     "allowed_domains": list(side_options.web_search_allowed_domains)
                 }
+            if side_options.web_search_context_size:
+                hosted_tool["search_context_size"] = side_options.web_search_context_size
+            if side_options.web_search_user_location:
+                hosted_tool["user_location"] = dict(side_options.web_search_user_location)
+            if side_options.web_search_content_types:
+                hosted_tool["search_content_types"] = list(side_options.web_search_content_types)
             responses_tools = [hosted_tool]
         if instructions and not explicit_prompt_cache:
             kwargs["instructions"] = instructions
@@ -5921,7 +5992,15 @@ class OpenAIAdapter(LLMAdapter):
             error = _get_attr_or_item(event, "error", None) or _get_attr_or_item(
                 response_obj, "error", None
             ) or event
-            return ResponsesStreamError(str(_get_attr_or_item(event, "type", "")), error, fallback=default)
+            stream_headers = getattr(stream, "headers", None) or getattr(
+                getattr(stream, "response", None), "headers", None
+            )
+            return ResponsesStreamError(
+                str(_get_attr_or_item(event, "type", "")),
+                error,
+                fallback=default,
+                headers=stream_headers,
+            )
 
         try:
             async for event in stream:

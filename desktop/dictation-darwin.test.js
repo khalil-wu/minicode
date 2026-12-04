@@ -271,3 +271,321 @@ test("setup window pushes updated application locale on reopen after hide and li
   assert.deepEqual(sent.at(-1), ["minicode:dictation:locale", "en-GB"]);
   windows[0].destroy();
 });
+
+test("NAT-12 & NAT-13: macOS side-specific modifiers, DOM->Electron accelerator translation, setup trafficLightPosition, and listener stopped auto-recovery", async t => {
+  const { toElectronMacAccelerator } = require("./dictation-hotkeys");
+
+  // 1) Side-specific macOS modifiers (LeftOption/RightOption/LeftCommand/RightCommand)
+  assert.deepEqual(parseDictationShortcut("RightOption", "darwin"), { keyCode: 61, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("RightCommand", "darwin"), { keyCode: 54, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("LeftOption", "darwin"), { keyCode: 58, modifiers: 0, bare: true, sideSpecific: true });
+  assert.equal(capturedMacShortcut({ keyCode: 61, modifiers: 0 }), "RightOption");
+  assert.equal(capturedMacShortcut({ keyCode: 54, modifiers: 0 }), "RightCommand");
+
+  // 2) Electron accelerator mapping fixes DOM key names and rejects bare modifiers / Fn chords
+  assert.equal(toElectronMacAccelerator("Cmd+Shift+Period"), "Command+Shift+.");
+  assert.equal(toElectronMacAccelerator("Cmd+ArrowLeft"), "Command+Left");
+  assert.equal(toElectronMacAccelerator("Ctrl+BracketLeft"), "Control+[");
+  assert.equal(toElectronMacAccelerator("RightOption"), null);
+  assert.equal(toElectronMacAccelerator("Fn"), null);
+  assert.equal(toElectronMacAccelerator("Cmd+Fn"), null);
+
+  // 3) Registering Cmd+Shift+Period registers "Command+Shift+." in Electron globalShortcut (no false conflict!)
+  const f = fixture(t);
+  await f.manager.configure({ holdHotkey: "Cmd+Shift+Period", toggleHotkey: "RightOption" });
+  assert.equal(f.registrations.has("Command+Shift+."), true);
+  assert.equal(f.registrations.has("RightOption"), false);
+
+  // 4) NAT-13: dictationSetup window configures macOS trafficLightPosition {x:10,y:10}, minimizable:false, fullscreenable:false
+  const createdOpts = [];
+  class SetupWin extends EventEmitter {
+    constructor(opts) {
+      super();
+      createdOpts.push(opts);
+      this.webContents = Object.assign(new EventEmitter(), { id: 77, setWindowOpenHandler() {}, send() {} });
+    }
+    isDestroyed() { return false; }
+    setBounds() {}
+    show() {}
+    focus() {}
+    async loadURL() {}
+    destroy() { this.emit("closed"); }
+  }
+  const setupWin = createDictationSetupWindow({
+    BrowserWindow: SetupWin,
+    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 900 } }) },
+    hotkeys: { setSetupWindow() {}, setSetupFocused: async () => {}, releaseWindow() {} },
+    getFrontendTarget: () => ({ type: "url", value: "http://127.0.0.1:5173/" }),
+    getLocale: () => "en-US",
+    onError: reason => { throw reason; },
+    nativeTheme: { shouldUseDarkColors: true },
+  });
+  await setupWin.open();
+  assert.deepEqual(createdOpts[0].trafficLightPosition, { x: 10, y: 10 });
+  assert.equal(createdOpts[0].minimizable, false);
+  assert.equal(createdOpts[0].fullscreenable, false);
+  assert.equal(createdOpts[0].backgroundColor, "#111317");
+  setupWin.dispose();
+});
+
+test("W10DW4-06: macOS dictation stopped auto-recovery uses exponential backoff, stops after maxRecoveryAttempts, and resets on external recheck", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw4-06-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const scheduledDelays = [];
+  let now = 1000;
+  let nextId = 0;
+  const pending = new Map();
+  const timers = {
+    setTimeout(fn, delay) {
+      const token = ++nextId;
+      scheduledDelays.push(delay);
+      pending.set(token, { fn, at: now + delay });
+      return token;
+    },
+    clearTimeout(token) { pending.delete(token); },
+  };
+  const advance = (ms) => {
+    now += ms;
+    for (const [token, item] of [...pending]) {
+      if (item.at <= now) {
+        pending.delete(token);
+        item.fn();
+      }
+    }
+  };
+  let worker;
+  let forceStoppedOnConfigure = false;
+  const spawnWorker = () => {
+    worker = new EventEmitter();
+    Object.assign(worker, {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      commands: [],
+      kill() { setImmediate(() => this.emit("exit", 0)); },
+    });
+    worker.stdin = new Writable({
+      write(chunk, _enc, cb) {
+        const cmd = JSON.parse(String(chunk));
+        worker.commands.push(cmd);
+        if (cmd.op === "permissions") {
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: { inputMonitoring: "granted", accessibility: true, listenerStatus: forceStoppedOnConfigure ? "stopped" : "ready" } }) + "\n");
+        } else if (cmd.op === "configure") {
+          const status = forceStoppedOnConfigure ? "stopped" : "ready";
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: { listenerStatus: status } }) + "\n");
+          if (forceStoppedOnConfigure) {
+            setImmediate(() => worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "Secure Event Input active" }) + "\n"));
+          }
+        } else {
+          worker.stdout.write(JSON.stringify({ id: cmd.id, ok: true, value: true }) + "\n");
+          if (cmd.op === "shutdown") setImmediate(() => worker.emit("exit", 0));
+        }
+        cb();
+      },
+    });
+    queueMicrotask(() => worker.stdout.write(JSON.stringify({ kind: "ready", listenerStatus: "disabled" }) + "\n"));
+    return worker;
+  };
+  const manager = createDictationHotkeys({
+    app: { isPackaged: false, getPath: () => directory },
+    platform: "darwin",
+    helperPath: "/fixture/dictation-macos",
+    ownerProcessId: 99,
+    globalShortcut: { register: () => true, unregister: () => {} },
+    systemPreferences: { getMediaAccessStatus: () => "granted", askForMediaAccess: async () => true },
+    shell: { openExternal: async () => {} },
+    getMainWindows: () => [],
+    getFocusedMainWindow: () => null,
+    getFocusedWebContents: () => null,
+    spawnWorker,
+    timers,
+    now: () => now,
+  });
+  t.after(async () => { await manager.dispose(); });
+
+  await manager.configure({ holdHotkey: "Fn", toggleHotkey: "" });
+  scheduledDelays.length = 0;
+
+  // Simulate persistent Secure Event Input stopping the listener repeatedly
+  forceStoppedOnConfigure = true;
+  worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "Secure Event Input active" }) + "\n");
+  await drain();
+
+  const expectedBackoff = [500, 1000, 2000, 4000, 8000, 15000];
+  for (const stepMs of expectedBackoff) {
+    advance(stepMs);
+    for (let i = 0; i < 6; i++) await drain();
+  }
+  const recoveryDelays = scheduledDelays.filter(d => d !== 5000);
+  assert.deepEqual(recoveryDelays, expectedBackoff, "auto-recovery must apply exponential backoff and cap at 6 attempts");
+
+  // One more stopped event after exhausting budget must NOT schedule another timer
+  worker.stdout.write(JSON.stringify({ kind: "listener", status: "stopped", error: "still blocked" }) + "\n");
+  await drain();
+  assert.equal(scheduledDelays.filter(d => d !== 5000).length, 6, "must not spin indefinitely after exhausting maxRecoveryAttempts");
+
+  // External recheck (e.g. app activate/focus) resets backoff budget cleanly
+  forceStoppedOnConfigure = false;
+  await manager.recheck();
+  assert.equal((await manager.get()).listenerStatus, "ready");
+});
+
+test("W11DESK-16: dictation-hotkeys syncs bidirectionally with preferences.shortcutKeymap, deduplicates colliding legacy pairs, and self-heals on macOS activate/focus", async (t) => {
+  const preferences = require("./preferences");
+  const { createDictationHotkeys } = require("./dictation-hotkeys");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough, Writable } = require("node:stream");
+
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-dictation-keymap-"));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  preferences.init(path.join(userData, "preferences.json"));
+  // Seed colliding legacy dictation-hotkeys.json (same chord for hold & toggle)
+  fs.writeFileSync(path.join(userData, "dictation-hotkeys.json"), JSON.stringify({ holdHotkey: "Alt+D", toggleHotkey: "Alt+D" }));
+
+  const appEmitter = Object.assign(new EventEmitter(), { isPackaged: false, getPath: () => userData });
+  let listenerState = "ready";
+  let permissionsCalls = 0;
+  const worker = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() { this.emit("exit", 0); } });
+  worker.stdin = new Writable({
+    write(chunk, _enc, done) {
+      const msg = JSON.parse(String(chunk));
+      if (msg.op === "configure") {
+        listenerState = "ready";
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: { listenerStatus: listenerState } }) + "\n");
+      } else if (msg.op === "permissions") {
+        permissionsCalls += 1;
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: { listenerStatus: listenerState, inputMonitoring: "granted", accessibility: true } }) + "\n");
+      } else if (msg.op === "shutdown") {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: {} }) + "\n");
+        queueMicrotask(() => worker.emit("exit", 0));
+      } else {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: {} }) + "\n");
+      }
+      done();
+    },
+  });
+  const manager = createDictationHotkeys({
+    app: appEmitter,
+    globalShortcut: { register: () => true, unregister: () => {} },
+    systemPreferences: { getMediaAccessStatus: () => "granted" },
+    shell: { openExternal: async () => {} },
+    getMainWindows: () => [],
+    getFocusedMainWindow: () => null,
+    getFocusedWebContents: () => null,
+    openSetupWindow: async () => {},
+    preferences,
+    platform: "darwin",
+    spawnWorker: () => {
+      queueMicrotask(() => worker.stdout.write(JSON.stringify({ kind: "ready", listenerStatus: "ready" }) + "\n"));
+      return worker;
+    },
+  });
+  t.after(() => manager.dispose());
+
+  const initial = await manager.get();
+  // Legacy colliding pair deduplicated cleanly and synced into preferences.shortcutKeymap
+  assert.equal(initial.holdHotkey, "Alt+D");
+  assert.equal(initial.toggleHotkey, "");
+  assert.equal(preferences.getShortcutKeymap().globalDictationHold, "Alt+D");
+
+  // Reverse sync from main shortcutKeymap updates dictation-hotkeys
+  const synced = await manager.syncFromKeymap({ globalDictationHold: "Alt+Shift+D", globalDictationSingleTap: "Alt+Shift+T" });
+  assert.equal(synced.holdHotkey, "Alt+Shift+D");
+  assert.equal(synced.toggleHotkey, "Alt+Shift+T");
+  assert.equal(preferences.getShortcutKeymap().globalDictationHold, "Alt+Shift+D");
+  assert.equal(preferences.getShortcutKeymap().globalDictationSingleTap, "Alt+Shift+T");
+
+  // macOS app activate triggers automatic recheck self-healing when listener stopped
+  listenerState = "stopped";
+  const beforeRechecks = permissionsCalls;
+  appEmitter.emit("activate");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.ok(permissionsCalls > beforeRechecks, "macOS app activate must trigger dictation listener recheck");
+  assert.equal((await manager.get()).listenerStatus, "ready");
+
+  await manager.dispose();
+  assert.equal(appEmitter.listenerCount("activate"), 0, "dispose must detach macOS activate listener");
+  assert.equal(appEmitter.listenerCount("browser-window-focus"), 0, "dispose must detach macOS focus listener");
+});
+
+test("W10DW7-07: syncFromKeymap unregisters old dictation hotkeys on empty reset, cleanly rebinds single-tap key to hold without false conflict, and supports swapping", async (t) => {
+  const preferences = require("./preferences");
+  const { createDictationHotkeys } = require("./dictation-hotkeys");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough, Writable } = require("node:stream");
+
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-dictation-w7c-"));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  preferences.init(path.join(userData, "preferences.json"));
+
+  const registered = new Set();
+  const configureCalls = [];
+  const worker = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() { this.emit("exit", 0); } });
+  worker.stdin = new Writable({
+    write(chunk, _enc, done) {
+      const msg = JSON.parse(String(chunk));
+      if (msg.op === "configure") {
+        configureCalls.push({ hold: msg.hold, toggle: msg.toggle });
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: { listenerStatus: "ready" } }) + "\n");
+      } else if (msg.op === "permissions") {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: { listenerStatus: "ready", inputMonitoring: "granted", accessibility: true } }) + "\n");
+      } else if (msg.op === "shutdown") {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: {} }) + "\n");
+        queueMicrotask(() => worker.emit("exit", 0));
+      } else {
+        worker.stdout.write(JSON.stringify({ id: msg.id, ok: true, value: {} }) + "\n");
+      }
+      done();
+    },
+  });
+
+  const manager = createDictationHotkeys({
+    app: Object.assign(new EventEmitter(), { isPackaged: false, getPath: () => userData }),
+    globalShortcut: {
+      register: (acc) => { registered.add(acc); return true; },
+      unregister: (acc) => { registered.delete(acc); },
+    },
+    systemPreferences: { getMediaAccessStatus: () => "granted" },
+    shell: { openExternal: async () => {} },
+    getMainWindows: () => [],
+    getFocusedMainWindow: () => null,
+    getFocusedWebContents: () => null,
+    openSetupWindow: async () => {},
+    preferences,
+    platform: "darwin",
+    spawnWorker: () => {
+      queueMicrotask(() => worker.stdout.write(JSON.stringify({ kind: "ready", listenerStatus: "ready" }) + "\n"));
+      return worker;
+    },
+  });
+  t.after(() => manager.dispose());
+
+  // 1) Set single-tap = Alt+Shift+T, then move Alt+Shift+T from single-tap to hold (omitting single-tap in replacement keymap)
+  await manager.syncFromKeymap({ globalDictationSingleTap: "Alt+Shift+T" });
+  assert.equal((await manager.get()).toggleHotkey, "Alt+Shift+T");
+  assert.equal((await manager.get()).holdHotkey, "");
+
+  const moved = await manager.syncFromKeymap({ globalDictationHold: "Alt+Shift+T" });
+  assert.equal(moved.holdHotkey, "Alt+Shift+T");
+  assert.equal(moved.toggleHotkey, "", "omitted single-tap key must be cleared before binding hold to avoid false shortcut-conflict");
+
+  // 2) Swapping hold and single-tap works cleanly; setting identical keys rejects with shortcut-conflict
+  await manager.syncFromKeymap({ globalDictationHold: "Alt+Shift+H", globalDictationSingleTap: "Alt+Shift+T" });
+  const swapped = await manager.syncFromKeymap({ globalDictationHold: "Alt+Shift+T", globalDictationSingleTap: "Alt+Shift+H" });
+  assert.equal(swapped.holdHotkey, "Alt+Shift+T");
+  assert.equal(swapped.toggleHotkey, "Alt+Shift+H");
+  await assert.rejects(
+    manager.syncFromKeymap({ globalDictationHold: "Alt+Shift+T", globalDictationSingleTap: "Alt+Shift+T" }),
+    (err) => err.code === "shortcut-conflict",
+  );
+
+  // 3) Resetting shortcutKeymap to {} unregisters both old dictation shortcuts cleanly
+  const beforeResetCalls = configureCalls.length;
+  const cleared = await manager.syncFromKeymap({});
+  assert.equal(cleared.holdHotkey, "");
+  assert.equal(cleared.toggleHotkey, "");
+  assert.equal(registered.size, 0, "empty keymap reset must unregister all previous macOS dictation globalShortcuts");
+  assert.equal(configureCalls.length, beforeResetCalls + 1);
+  // Second {} is a no-op (no redundant re-registration)
+  await manager.syncFromKeymap({});
+  assert.equal(configureCalls.length, beforeResetCalls + 1);
+});

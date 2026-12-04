@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from backend.workspace.executor_paths import ExecutorPath
 
+from backend.permissions.approval_store import ApprovalStore
 from backend.sandbox.policy import (
     AdditionalPermissionProfile, FileSystemAccessMode, FileSystemPath,
     FileSystemPermissions, FileSystemSandboxEntry, FileSystemSandboxPolicy,
@@ -324,6 +325,7 @@ class PermissionGrantStore:
     _session: dict[str, AdditionalPermissionProfile] = field(default_factory=dict)
     _turns: dict[str, dict[str, AdditionalPermissionProfile]] = field(default_factory=dict)
     _strict_turns: set[str] = field(default_factory=set)
+    approval_store: ApprovalStore = field(default_factory=ApprovalStore)
 
     def begin_turn(self, turn_id: str) -> None:
         self._turns.setdefault(turn_id, {})

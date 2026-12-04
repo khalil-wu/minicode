@@ -86,9 +86,13 @@ class RequestPluginInstallTool(BaseTool):
             "schema": {"type": "object", "properties": {}}, "mode": "form", "_meta": meta,
             "workspace_root": str(context.workspace_root or "")})
         response = await context.approval_handler(request_id)
-        confirmed = response.get("action") == "accept"
+        action = str(response.get("elicitation_action") or response.get("action") or "").strip().lower()
+        confirmed = action in {"accept", "approve"}
         completed = False
-        if response.get("action") == "decline" and response.get("_meta", response.get("meta", {})).get("persist") == "always":
+        response_meta = response.get("_meta") if isinstance(response.get("_meta"), dict) else (
+            response.get("meta") if isinstance(response.get("meta"), dict) else {}
+        )
+        if action in {"decline", "reject"} and response_meta.get("persist") == "always":
             await to_thread_cancel_safe(disable_install_suggestion, candidate.id)
             from backend.config import load_config_layer_stack
             context.run_context.plugin_capability_config = await to_thread_cancel_safe(load_config_layer_stack, cwd=context.workspace_root)

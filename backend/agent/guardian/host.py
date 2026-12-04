@@ -272,6 +272,8 @@ class GuardianHostState:
         return receipt
 
     def commit_manual_approval(self, receipt) -> None:
+        if self.builder is None:
+            raise ValueError("Guardian host is not bound to a conversation context")
         record = self.denied_action(receipt.review_id)
         if not record.get("manually_approved", False):
             self.builder.append_guardian_approval(receipt)
@@ -303,5 +305,15 @@ class GuardianHostState:
             trusted_skill_paths=owner.skills_for_turn(reconciled.latest_user_turn_id))
 
     async def aclose(self) -> None:
-        await self.async_service.aclose()
-        await self.service.pool.aclose()
+        from backend.async_cleanup import raise_collected_errors
+
+        errors: list[BaseException] = []
+        try:
+            await self.async_service.aclose()
+        except BaseException as exc:
+            errors.append(exc)
+        try:
+            await self.service.pool.aclose()
+        except BaseException as exc:
+            errors.append(exc)
+        raise_collected_errors("Failed while closing GuardianHostState", errors)

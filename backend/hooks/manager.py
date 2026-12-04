@@ -667,6 +667,7 @@ def load_hook_manager_for_workspace(
     plugin_sources: Any | None = None,
     session_id: str = "",
     owner_session_id: str = "",
+    verify_plugin_content: bool = False,
 ) -> "HookManager":
     """Load hooks exclusively from MiniCode's immutable config snapshot."""
     if config_layer_stack is None:
@@ -683,6 +684,7 @@ def load_hook_manager_for_workspace(
             workspace_root is None or is_workspace_trusted_for_hooks(workspace_root)
         ),
         plugin_sources=plugin_sources,
+        verify_plugin_content=verify_plugin_content,
     )
     previous = get_hook_manager_for_session(session_id, owner_session_id=owner_session_id)
     if previous is not None and previous.registry_fingerprint == snapshot.fingerprint:
@@ -777,6 +779,7 @@ class _HookEntry:
     source: str = "unknown"
     display_order: int = 0
     env: dict[str, str] = field(default_factory=dict)
+    plugin_trust: Any | None = field(default=None, repr=False)
     execution_environment: Any | None = field(default=None, repr=False)
 
 
@@ -972,6 +975,7 @@ class HookManager:
                     source=definition.source.value,
                     display_order=definition.display_order,
                     env=dict(definition.env),
+                    plugin_trust=getattr(definition, "plugin_trust", None),
                 )
             )
         return mgr

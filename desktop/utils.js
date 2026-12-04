@@ -217,6 +217,66 @@ async function findAvailablePort(startPort, host = BACKEND_HOST) {
 // ---------------------------------------------------------------------------
 
 const DESKTOP_LOG_MAX_BYTES = 8 * 1024 * 1024;
+const DESKTOP_LOG_FLUSH_INTERVAL_MS = 250;
+const DESKTOP_LOG_FLUSH_BATCH_SIZE = 50;
+const DESKTOP_LOG_FLUSH_BATCH_BYTES = 64 * 1024;
+const DESKTOP_LOG_MAX_BUFFER_BYTES = 1024 * 1024;
+const DESKTOP_LOG_RING_MAX_BYTES = 4 * 1024 * 1024;
+
+let desktopLogQueue = [];
+let desktopLogQueuedBytes = 0;
+let desktopLogRing = [];
+let desktopLogRingBytes = 0;
+let desktopLogFlushTimer = null;
+let desktopLogFlushChain = Promise.resolve();
+let desktopLogEnsuredDir = "";
+
+function pushDesktopLogRingLine(line) {
+  const text = String(line || "");
+  if (!text) return;
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes >= DESKTOP_LOG_RING_MAX_BYTES) {
+    const truncated = Buffer.from(text, "utf8").subarray(bytes - DESKTOP_LOG_RING_MAX_BYTES).toString("utf8");
+    desktopLogRing = [truncated];
+    desktopLogRingBytes = Buffer.byteLength(truncated, "utf8");
+    return;
+  }
+  while (desktopLogRing.length > 0 && desktopLogRingBytes + bytes > DESKTOP_LOG_RING_MAX_BYTES) {
+    const dropped = desktopLogRing.shift();
+    desktopLogRingBytes -= Buffer.byteLength(dropped, "utf8");
+  }
+  desktopLogRing.push(text);
+  desktopLogRingBytes += bytes;
+}
+
+function getDesktopLogRingText(maxBytes = DESKTOP_LOG_RING_MAX_BYTES) {
+  const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+    ? Math.min(DESKTOP_LOG_RING_MAX_BYTES, Math.floor(Number(maxBytes)))
+    : DESKTOP_LOG_RING_MAX_BYTES;
+  if (desktopLogRing.length === 0) return "";
+  if (desktopLogRingBytes <= limit) return desktopLogRing.join("");
+  const selected = [];
+  let total = 0;
+  for (let i = desktopLogRing.length - 1; i >= 0; i -= 1) {
+    const entry = desktopLogRing[i];
+    const size = Buffer.byteLength(entry, "utf8");
+    if (total + size > limit) {
+      if (selected.length === 0) {
+        selected.push(Buffer.from(entry, "utf8").subarray(size - limit).toString("utf8"));
+      }
+      break;
+    }
+    selected.push(entry);
+    total += size;
+  }
+  selected.reverse();
+  return selected.join("");
+}
+
+function clearDesktopLogRing() {
+  desktopLogRing = [];
+  desktopLogRingBytes = 0;
+}
 
 function getDesktopLogPath() {
   return path.join(app.getPath("userData"), "desktop.log");
@@ -238,13 +298,95 @@ function rotateDesktopLogIfOversized(logPath, maxBytes = DESKTOP_LOG_MAX_BYTES) 
   return true;
 }
 
-function appendDesktopLog(message) {
+async function rotateDesktopLogIfOversizedAsync(logPath, maxBytes = DESKTOP_LOG_MAX_BYTES) {
+  let size = 0;
   try {
-    const line = `[${new Date().toISOString()}] ${String(message)}\n`;
+    size = (await fs.promises.stat(logPath)).size;
+  } catch {
+    return false;
+  }
+  if (size < maxBytes) return false;
+  const rotated = `${logPath}.1`;
+  await fs.promises.rm(rotated, { force: true });
+  await fs.promises.rename(logPath, rotated);
+  return true;
+}
+
+function drainDesktopLogBatch() {
+  if (desktopLogFlushTimer) {
+    clearTimeout(desktopLogFlushTimer);
+    desktopLogFlushTimer = null;
+  }
+  if (desktopLogQueue.length === 0) return "";
+  const chunk = desktopLogQueue.join("");
+  desktopLogQueue = [];
+  desktopLogQueuedBytes = 0;
+  return chunk;
+}
+
+function flushDesktopLog() {
+  const chunk = drainDesktopLogBatch();
+  if (!chunk) return desktopLogFlushChain;
+  let logPath = "";
+  try {
+    logPath = getDesktopLogPath();
+  } catch {
+    return desktopLogFlushChain;
+  }
+  const writeStep = async () => {
+    try {
+      const dir = path.dirname(logPath);
+      if (desktopLogEnsuredDir !== dir) {
+        await fs.promises.mkdir(dir, { recursive: true });
+        desktopLogEnsuredDir = dir;
+      }
+      await rotateDesktopLogIfOversizedAsync(logPath);
+      await fs.promises.appendFile(logPath, chunk, "utf8");
+    } catch {
+      desktopLogEnsuredDir = "";
+      // Best-effort logging only.
+    }
+  };
+  const next = desktopLogFlushChain.then(writeStep, writeStep);
+  desktopLogFlushChain = next.catch(() => {});
+  return next;
+}
+
+function flushDesktopLogSync() {
+  const chunk = drainDesktopLogBatch();
+  if (!chunk) return;
+  try {
     const logPath = getDesktopLogPath();
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     rotateDesktopLogIfOversized(logPath);
-    fs.appendFileSync(logPath, line, "utf8");
+    fs.appendFileSync(logPath, chunk, "utf8");
+  } catch {
+    // Best-effort shutdown flush only.
+  }
+}
+
+function appendDesktopLog(message) {
+  try {
+    const line = `[${new Date().toISOString()}] ${String(message)}\n`;
+    pushDesktopLogRingLine(line);
+    const bytes = Buffer.byteLength(line, "utf8");
+    while (desktopLogQueue.length > 0 && desktopLogQueuedBytes + bytes > DESKTOP_LOG_MAX_BUFFER_BYTES) {
+      const dropped = desktopLogQueue.shift();
+      desktopLogQueuedBytes -= Buffer.byteLength(dropped, "utf8");
+    }
+    desktopLogQueue.push(line);
+    desktopLogQueuedBytes += bytes;
+    if (desktopLogQueue.length >= DESKTOP_LOG_FLUSH_BATCH_SIZE || desktopLogQueuedBytes >= DESKTOP_LOG_FLUSH_BATCH_BYTES) {
+      void flushDesktopLog();
+      return;
+    }
+    if (!desktopLogFlushTimer) {
+      desktopLogFlushTimer = setTimeout(() => {
+        desktopLogFlushTimer = null;
+        void flushDesktopLog();
+      }, DESKTOP_LOG_FLUSH_INTERVAL_MS);
+      desktopLogFlushTimer.unref?.();
+    }
   } catch {
     // Best-effort logging only.
   }
@@ -292,6 +434,7 @@ module.exports = {
   BACKEND_HOST,
   BINARY_READ_DENY_EXTENSIONS,
   DESKTOP_LOG_MAX_BYTES,
+  DESKTOP_LOG_RING_MAX_BYTES,
 
   // Path / URL
   normalizeWithTrailingSeparator,
@@ -319,5 +462,10 @@ module.exports = {
   // Logging
   getDesktopLogPath,
   rotateDesktopLogIfOversized,
+  rotateDesktopLogIfOversizedAsync,
   appendDesktopLog,
+  getDesktopLogRingText,
+  clearDesktopLogRing,
+  flushDesktopLog,
+  flushDesktopLogSync,
 };

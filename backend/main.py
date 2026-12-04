@@ -194,6 +194,9 @@ async def _broadcast_mcp_oauth_login_completed(manager: Any, payload: dict[str, 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifecycle - delegates to AppBootstrap."""
+    from backend.security.process_hardening import pre_main_hardening
+
+    pre_main_hardening()
 
     bootstrap = AppBootstrap(
         build_tool_registry=build_tool_registry,
@@ -210,6 +213,17 @@ async def lifespan(app: FastAPI):
         await start_import_sync()
         warmup_task: asyncio.Task[None] | None = None
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from backend.artifact.store import ArtifactStore
+                from backend.services.tool_registry_factory import get_attachment_store
+
+                await asyncio.to_thread(
+                    get_attachment_store().prune_unreferenced_drafts,
+                    max_age_seconds=86_400.0,
+                    artifact_store=ArtifactStore(),
+                )
+            except Exception as exc:
+                logger.debug("Startup draft attachment prune skipped: %s", exc)
             from backend.services.official_agents_service import get_official_agents_service
             warmup_task = asyncio.create_task(
                 get_official_agents_service().warm_enabled_connections(),
@@ -306,8 +320,7 @@ def _build_cors_origins() -> list[str]:
 def _build_cors_origin_regex() -> str | None:
     if os.environ.get("MINICODE_DISABLE_DEV_CORS") == "1":
         return None
-    is_source_checkout = (PROJECT_ROOT / "frontend" / "vite.config.ts").is_file()
-    if IS_PRODUCTION and not is_source_checkout:
+    if IS_PRODUCTION:
         return None
     return r"https?://(localhost|127\.0\.0\.1):(5[1-2][0-9]{2}|80[0-9]{2})"
 
@@ -338,7 +351,7 @@ def _websocket_origin_allowed(websocket: WebSocket) -> bool:
         # Chromium uses this Origin for the unpackaged Electron renderer on
         # Windows. Keep it behind the same runtime-token check as packaged
         # Electron instead of rejecting an otherwise authenticated desktop.
-        return _is_websocket_authorized(websocket)
+        return _runtime_token_configured() and _is_websocket_authorized(websocket)
     # The HTTP server also serves the production UI. Its own loopback origin
     # remains valid when the backend uses a port outside the dev-server range.
     scheme = "https" if websocket.url.scheme == "wss" else "http"

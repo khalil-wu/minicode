@@ -42,7 +42,7 @@ import { MarkdownRenderer } from "./messages/MarkdownRenderer";
 import { Button } from "../components/Button";
 import { parseUnifiedDiffLines, type UnifiedDiffLine } from "../lib/unified-diff";
 import { safeJsonParse } from "../lib/safe-parse";
-import { clearDiffReviewApprovalPolicy, getDiffReviewApprovalPolicy } from "./controlEvents";
+import { clearConversationAttentionTarget, clearDiffReviewApprovalPolicy, getDiffReviewApprovalPolicy } from "./controlEvents";
 import "./InlineAgentPrompt.css";
 import { RequestUserInputCard } from "./RequestUserInputCard";
 import { McpUrlElicitationCard } from "./McpUrlElicitationCard";
@@ -50,8 +50,18 @@ import { ComputerUseApprovalCard, isComputerUseApproval } from "./ComputerUseApp
 import { permissionRequestDetails } from "./permissionRequest";
 import { useApprovalShortcuts } from "./useApprovalShortcuts";
 
+export interface InlinePromptFocusDetail {
+  conversationId?: string;
+  requestId?: string;
+  approvalId?: string;
+  turnId?: string;
+}
+
 export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string } = {}) => {
   const { t: tr } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [focusedRequestId, setFocusedRequestId] = useState<string | null>(null);
+  const [highlightedRequestId, setHighlightedRequestId] = useState<string | null>(null);
   const pendingApproval = useAppStore((s) => s.pendingApproval);
   const approvalQueue = useAppStore((s) => s.approvalQueue);
   const pendingDiffReview = useAppStore((s) => s.pendingDiffReview);
@@ -60,21 +70,30 @@ export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string 
   const askUserQueue = useAppStore((s) => s.askUserQueue);
   const selectedConversationId = useAppStore((s) => s.conversationId);
   const activeConversationId = conversationId ?? selectedConversationId;
-  const primaryVisibleApproval = pendingPromptTargetsConversation(pendingApproval, activeConversationId)
-    ? pendingApproval
-    : null;
-  const visibleDiffReview = [pendingDiffReview, ...diffReviewQueue].find((item) =>
-    pendingPromptTargetsConversation(item, activeConversationId),
-  ) ?? null;
-  const visibleAskUser = [pendingAskUser, ...askUserQueue].find((item) =>
-    pendingPromptTargetsConversation(item, activeConversationId),
-  ) ?? null;
-  const visibleApprovalQueue = approvalQueue.filter((item) =>
+  const allVisibleDiffs = [pendingDiffReview, ...diffReviewQueue].filter((item): item is PendingDiffReview =>
     pendingPromptTargetsConversation(item, activeConversationId),
   );
+  const allVisibleAskUsers = [pendingAskUser, ...askUserQueue].filter((item): item is PendingAskUser =>
+    pendingPromptTargetsConversation(item, activeConversationId),
+  );
+  const allVisibleApprovals = [pendingApproval, ...approvalQueue].filter((item): item is PendingApproval =>
+    pendingPromptTargetsConversation(item, activeConversationId),
+  );
+  const visibleDiffReview = (focusedRequestId
+    ? allVisibleDiffs.find((item) => item.requestId === focusedRequestId)
+    : undefined) ?? allVisibleDiffs[0] ?? null;
+  const visibleAskUser = (focusedRequestId
+    ? allVisibleAskUsers.find((item) => item.requestId === focusedRequestId)
+    : undefined) ?? allVisibleAskUsers[0] ?? null;
+  const focusedApproval = focusedRequestId
+    ? allVisibleApprovals.find((item) => item.requestId === focusedRequestId) ?? null
+    : null;
+  const primaryVisibleApproval = focusedApproval
+    ?? (pendingPromptTargetsConversation(pendingApproval, activeConversationId) ? pendingApproval : null);
+  const visibleApprovalQueue = allVisibleApprovals.filter((item) => item.requestId !== primaryVisibleApproval?.requestId);
   const visibleApproval = primaryVisibleApproval ?? visibleApprovalQueue[0] ?? null;
   const queuedApprovals = visibleApproval
-    ? visibleApprovalQueue.filter((item) => item.requestId !== visibleApproval.requestId)
+    ? allVisibleApprovals.filter((item) => item.requestId !== visibleApproval.requestId)
     : [];
   const visiblePlanApproval = visibleApproval && isExitPlanModeApproval(visibleApproval)
     ? visibleApproval
@@ -86,10 +105,66 @@ export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string 
     item.requestId !== visiblePlanApproval?.requestId && !isExitPlanModeApproval(item),
   );
 
+  useEffect(() => {
+    if (!focusedRequestId) return;
+    const stillPresent = allVisibleApprovals.some((item) => item.requestId === focusedRequestId)
+      || allVisibleDiffs.some((item) => item.requestId === focusedRequestId)
+      || allVisibleAskUsers.some((item) => item.requestId === focusedRequestId);
+    if (!stillPresent) setFocusedRequestId(null);
+  }, [focusedRequestId, allVisibleApprovals, allVisibleDiffs, allVisibleAskUsers]);
+
+  useEffect(() => {
+    let highlightTimer: number | undefined;
+    let frameId: number | undefined;
+    const focusPromptCard = (detail: InlinePromptFocusDetail | undefined) => {
+      if (detail?.conversationId && activeConversationId && detail.conversationId !== activeConversationId) return;
+      const targetReqId = String(detail?.requestId || detail?.approvalId || "").trim() || null;
+      const targetTurnId = String(detail?.turnId || "").trim() || null;
+      if (targetReqId) setFocusedRequestId(targetReqId);
+      const applyDomFocus = () => {
+        const root = containerRef.current;
+        if (!root) return;
+        const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-request-id]"));
+        const match = (targetReqId ? cards.find((el) => el.dataset.requestId === targetReqId) : undefined)
+          ?? (targetTurnId ? cards.find((el) => el.dataset.turnId === targetTurnId) : undefined)
+          ?? cards[0]
+          ?? root.querySelector<HTMLElement>(".inline-prompt-card, .inline-approval-bar");
+        if (!match) return;
+        match.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        const focusTarget = match.querySelector<HTMLElement>(
+          'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)',
+        ) ?? match;
+        focusTarget.focus?.({ preventScroll: true });
+        const resolvedId = match.dataset.requestId || targetReqId;
+        if (resolvedId) {
+          setHighlightedRequestId(resolvedId);
+          if (highlightTimer !== undefined) window.clearTimeout(highlightTimer);
+          highlightTimer = window.setTimeout(() => setHighlightedRequestId(null), 2000);
+        }
+      };
+      applyDomFocus();
+      frameId = window.requestAnimationFrame(applyDomFocus);
+    };
+    const onFocusEvent = (event: Event) => {
+      focusPromptCard((event as CustomEvent<InlinePromptFocusDetail>).detail);
+    };
+    window.addEventListener("inline-prompt:focus", onFocusEvent);
+    return () => {
+      window.removeEventListener("inline-prompt:focus", onFocusEvent);
+      if (highlightTimer !== undefined) window.clearTimeout(highlightTimer);
+      if (frameId !== undefined) window.cancelAnimationFrame(frameId);
+    };
+  }, [activeConversationId]);
+
   if (!visibleApproval && !visibleDiffReview && !visibleAskUser) return null;
 
   return (
-    <div className="inline-agent-prompt" aria-label={tr("Agent 正在等待输入")}>
+    <div
+      ref={containerRef}
+      className="inline-agent-prompt"
+      aria-label={tr("Agent 正在等待输入")}
+      data-highlighted-request-id={highlightedRequestId || undefined}
+    >
       {visibleDiffReview && <DiffApprovalCard key={pendingPromptKey(visibleDiffReview)} request={visibleDiffReview} />}
       {visiblePlanApproval && <PlanApprovalCard key={pendingPromptKey(visiblePlanApproval)} request={visiblePlanApproval} />}
       {visibleGenericApproval && (visibleGenericApproval.permissionRequest
@@ -98,14 +173,14 @@ export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string 
         : <ToolApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} queue={queuedGenericApprovals} />)}
       {visibleAskUser && (visibleAskUser.planReview
         ? <SubagentPlanReviewCard key={pendingPromptKey(visibleAskUser)} request={visibleAskUser} review={visibleAskUser.planReview} />
-        : visibleAskUser.requestUserInput ? <RequestUserInputCard key={JSON.stringify([visibleAskUser.conversationId, visibleAskUser.requestId,
+        : visibleAskUser.requestUserInput ? <div data-request-id={visibleAskUser.requestId} data-turn-id={visibleAskUser.turnId || undefined} tabIndex={-1}><RequestUserInputCard key={JSON.stringify([visibleAskUser.conversationId, visibleAskUser.requestId,
             visibleAskUser.turnId, visibleAskUser.messageId, visibleAskUser.taskId])}
-            request={{ ...visibleAskUser, requestUserInput: visibleAskUser.requestUserInput }} />
-        : isPluginInstallRequest(visibleAskUser) ? <PluginInstallRequestCard key={pendingPromptKey(visibleAskUser)} request={visibleAskUser} />
-        : isComputerUseApproval(visibleAskUser) ? <ComputerUseApprovalCard key={JSON.stringify([visibleAskUser.conversationId,
-            visibleAskUser.requestId, visibleAskUser.turnId, visibleAskUser.messageId, visibleAskUser.taskId])} request={visibleAskUser} />
-        : visibleAskUser.elicitation?.mode === "url" ? <McpUrlElicitationCard key={pendingPromptKey(visibleAskUser)}
-            request={{ ...visibleAskUser, elicitation: visibleAskUser.elicitation }} />
+            request={{ ...visibleAskUser, requestUserInput: visibleAskUser.requestUserInput }} /></div>
+        : isPluginInstallRequest(visibleAskUser) ? <div data-request-id={visibleAskUser.requestId} data-turn-id={visibleAskUser.turnId || undefined} tabIndex={-1}><PluginInstallRequestCard key={pendingPromptKey(visibleAskUser)} request={visibleAskUser} /></div>
+        : isComputerUseApproval(visibleAskUser) ? <div data-request-id={visibleAskUser.requestId} data-turn-id={visibleAskUser.turnId || undefined} tabIndex={-1}><ComputerUseApprovalCard key={JSON.stringify([visibleAskUser.conversationId,
+            visibleAskUser.requestId, visibleAskUser.turnId, visibleAskUser.messageId, visibleAskUser.taskId])} request={visibleAskUser} /></div>
+        : visibleAskUser.elicitation?.mode === "url" ? <div data-request-id={visibleAskUser.requestId} data-turn-id={visibleAskUser.turnId || undefined} tabIndex={-1}><McpUrlElicitationCard key={pendingPromptKey(visibleAskUser)}
+            request={{ ...visibleAskUser, elicitation: visibleAskUser.elicitation }} /></div>
         : <AskUserCard key={pendingPromptKey(visibleAskUser)} request={visibleAskUser} />)}
     </div>
   );
@@ -148,7 +223,7 @@ const PermissionsApprovalCard = ({ request }: { request: PendingApproval }) => {
       setResponding(false);
     }
   };
-  return <section className="inline-approval-bar" aria-label="Agent is waiting for input" aria-busy={responding}>
+  return <section className="inline-approval-bar" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
     <div className="inline-approval-heading"><Hand size={18} aria-hidden="true" /><span>{fileSystem ? tr("权限") : tr("互联网访问")}</span></div>
     <div className="inline-approval-main">
       <div className="inline-prompt-title">{tr("允许 {v0}", { v0: actor })} {conjunction(actions)}{locale === "en-US" ? "?" : "？"}</div>
@@ -185,7 +260,7 @@ const NetworkApprovalCard = ({ request }: { request: PendingApproval }) => {
       setResponding(false);
     }
   };
-  return <section className="inline-approval-bar inline-native-network-approval" aria-label="Agent is waiting for input" aria-busy={responding}>
+  return <section className="inline-approval-bar inline-native-network-approval" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
     <div className="inline-approval-heading"><NativeApprovalSourceIcon kind="hand" /><span>{tr("互联网访问")}</span></div>
     <div className="inline-approval-main" role="alert" aria-atomic="true">
       <div className="inline-prompt-title">{titleBefore}{url
@@ -281,7 +356,7 @@ const ToolApprovalCard = ({ request, queue }: { request: PendingApproval; queue:
     } => typeof choice === "object" && "approved_execpolicy_amendment" in choice);
     const prefixLabel = prefixDecision
       ? sourceApprovalPrefix(prefixDecision.approved_execpolicy_amendment.proposed_execpolicy_amendment) : null;
-    return <section className="inline-approval-bar inline-native-command-approval" aria-label="Agent is waiting for input" aria-busy={responding}>
+    return <section className="inline-approval-bar inline-native-command-approval" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
       <div className="inline-approval-heading"><NativeApprovalSourceIcon kind="terminal" /><span>{tr("终端")}</span></div>
       <div className="inline-approval-main" role="alert" aria-atomic="true">
         <div className="inline-prompt-title">{title}</div>
@@ -301,6 +376,9 @@ const ToolApprovalCard = ({ request, queue }: { request: PendingApproval; queue:
       className="inline-approval-bar"
       aria-label="Agent is waiting for input"
       aria-busy={responding}
+      data-request-id={request.requestId}
+      data-turn-id={request.turnId || undefined}
+      tabIndex={-1}
     >
       <div className="inline-approval-heading">
         <Hand size={18} aria-hidden="true" />
@@ -565,7 +643,7 @@ const PlanApprovalCard = ({ request }: { request: PendingApproval }) => {
   };
 
   return (
-    <section className="inline-prompt-card inline-prompt-plan-card" aria-label={tr("计划审批")} aria-busy={responding}>
+    <section className="inline-prompt-card inline-prompt-plan-card" aria-label={tr("计划审批")} aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
       <div className="inline-prompt-header">
         <ShieldCheck size={16} color="var(--accent-primary)" />
         <div className="inline-prompt-header-copy">
@@ -706,7 +784,7 @@ export const SubagentPlanReviewCard = (
   };
 
   return (
-    <section className="inline-prompt-card inline-prompt-plan-card" aria-label={tr("子智能体计划审批")} aria-busy={responding}>
+    <section className="inline-prompt-card inline-prompt-plan-card" aria-label={tr("子智能体计划审批")} aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
       <div className="inline-prompt-header">
         <ShieldCheck size={16} color="var(--accent-primary)" />
         <div className="inline-prompt-header-copy">
@@ -806,15 +884,22 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
     setError("");
     useAppStore.getState().updateDiffReviewStatus(request.requestId, { status: "submitted", error: undefined }, request);
     try {
+      const policy = getDiffReviewApprovalPolicy(request.requestId);
+      const reqDigest = (request as PendingDiffReview & { requestDigest?: string }).requestDigest ?? policy?.requestDigest;
       const command = buildApprovalResponseCommand(
         request.requestId,
         allowed ? "approve" : "reject",
-        { rememberForSession, owner: request },
+        {
+          rememberForSession,
+          ...(reqDigest ? { requestDigest: reqDigest } : {}),
+          owner: request,
+        },
       );
       const result = await sendPromptResponseCommand(command);
       if (!commandResultSucceeded(result)) throw new Error(result.message || tr("审批未被后端接受"));
       useAppStore.getState().updateDiffReviewStatus(request.requestId, { status: allowed ? "approved" : "rejected", error: undefined }, request);
       clearDiffReviewApprovalPolicy(request.requestId);
+      clearConversationAttentionTarget(request.conversationId, request.requestId);
       useAppStore.getState().clearDiffReview(request.requestId, request);
     } catch (error) {
       setError(error instanceof Error ? error.message : tr("审批提交失败"));
@@ -834,7 +919,13 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
   };
 
   return (
-    <section className="inline-prompt-card inline-approval-bar" aria-busy={responding}>
+    <section
+      className="inline-prompt-card inline-approval-bar"
+      aria-busy={responding}
+      data-request-id={request.requestId}
+      data-turn-id={request.turnId || undefined}
+      tabIndex={-1}
+    >
       <div className="inline-approval-heading"><Hand size={18} aria-hidden="true" /><span>{tr("权限")}</span></div>
       <div className="inline-prompt-header">
         <div className="inline-prompt-header-copy">
@@ -871,6 +962,10 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
           const reqExt = request as PendingDiffReview & {
             strictAutoReview?: boolean;
             strict_auto_review?: boolean;
+            requiresHumanApproval?: boolean;
+            requires_human_approval?: boolean;
+            isRetry?: boolean;
+            is_retry?: boolean;
             availableDecisions?: unknown[];
             available_decisions?: unknown[];
             mcpApproval?: { allow_session_remember?: boolean };
@@ -878,9 +973,17 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
           const strictAutoReview = Boolean(
             reqExt.strictAutoReview ?? reqExt.strict_auto_review ?? policy?.strictAutoReview,
           );
+          const requiresHumanApproval = Boolean(
+            reqExt.requiresHumanApproval ?? reqExt.requires_human_approval ?? policy?.requiresHumanApproval,
+          );
+          const isRetry = Boolean(
+            reqExt.isRetry ?? reqExt.is_retry ?? policy?.isRetry,
+          );
           const availableDecisions = reqExt.availableDecisions ?? reqExt.available_decisions ?? policy?.availableDecisions;
           const allowSessionRemember = reqExt.mcpApproval?.allow_session_remember ?? policy?.allowSessionRemember;
           const allowsSessionApproval = !strictAutoReview
+            && !requiresHumanApproval
+            && !isRetry
             && allowSessionRemember !== false
             && (
               !Array.isArray(availableDecisions)
@@ -1034,6 +1137,9 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
     <form
       className="inline-prompt-card inline-prompt-question-card"
       aria-busy={responding}
+      data-request-id={request.requestId}
+      data-turn-id={request.turnId || undefined}
+      tabIndex={-1}
       onSubmit={(event) => {
         event.preventDefault();
         if (canSubmit) void respond(selectedOption === null ? answer : request.options![selectedOption].value);

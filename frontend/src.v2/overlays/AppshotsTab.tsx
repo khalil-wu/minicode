@@ -3,19 +3,85 @@ import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useAppshotsAvailability, useAppshotsState } from "../desktop/appshots";
-import { desktop, type AppshotHotkey } from "../desktop/runtime";
+import { desktop, type AppshotHotkey, type AppshotState } from "../desktop/runtime";
 import "./AppshotsTab.css";
+
+type PlatformAppshotHotkey = AppshotHotkey | "DoubleAlt";
+
+interface AppshotHotkeyCatalogEntry {
+  id: PlatformAppshotHotkey;
+  label: string;
+  descriptionKey?: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+type ExtendedAppshotState = AppshotState & {
+  platform?: string;
+  supportedHotkeys?: PlatformAppshotHotkey[];
+  hotkeyCatalog?: AppshotHotkeyCatalogEntry[];
+  configuredHotkey: PlatformAppshotHotkey | null;
+};
+
+function resolveAppshotHotkeyOptions(
+  state: ExtendedAppshotState,
+  platform: string,
+  t: ReturnType<typeof useI18n>["t"],
+  locale: ReturnType<typeof useI18n>["locale"],
+): Array<{ id: PlatformAppshotHotkey; label: string; description: string }> {
+  const isEn = locale === "en-US";
+  const isMac = platform === "darwin";
+  const describeHotkey = (id: string, fallback?: string): string => {
+    if (id === "DoubleCommand") return t("同时按下两个 ⌘ 键");
+    if (id === "DoubleOption") return t("同时按下两个 ⌥ 键");
+    if (id === "DoubleAlt") return isEn ? "Press both Alt keys simultaneously" : "同时按下两个 Alt 键";
+    if (id === "DoubleShift") {
+      return isMac
+        ? t("同时按下两个 ⇧ 键")
+        : (isEn ? "Press both Shift keys simultaneously" : "同时按下两个 Shift 键");
+    }
+    return fallback || "";
+  };
+  const labelHotkey = (id: string, fallback?: string): string => {
+    if (fallback?.trim()) return fallback;
+    if (id === "DoubleCommand") return "⌘ + ⌘";
+    if (id === "DoubleOption") return "⌥ + ⌥";
+    if (id === "DoubleAlt") return "Alt + Alt";
+    if (id === "DoubleShift") return isMac ? "⇧ + ⇧" : "Shift + Shift";
+    return id;
+  };
+  if (Array.isArray(state.hotkeyCatalog) && state.hotkeyCatalog.length > 0) {
+    return state.hotkeyCatalog.map((entry) => ({
+      id: entry.id,
+      label: labelHotkey(entry.id, entry.label),
+      description: describeHotkey(entry.id, entry.description),
+    }));
+  }
+  const supported = Array.isArray(state.supportedHotkeys) && state.supportedHotkeys.length > 0
+    ? state.supportedHotkeys
+    : (isMac
+      ? (["DoubleCommand", "DoubleOption", "DoubleShift"] as const)
+      : (["DoubleAlt", "DoubleShift"] as const));
+  return supported.map((id) => ({
+    id,
+    label: labelHotkey(id),
+    description: describeHotkey(id),
+  }));
+}
 
 export function AppshotsTab({ active = true }: { active?: boolean }) {
   const { t, locale } = useI18n();
   const { preferences, update } = useDesktopPreferences();
-  const { state } = useAppshotsState();
+  const { state: rawState } = useAppshotsState();
+  const state = rawState as ExtendedAppshotState | null;
   const availability = useAppshotsAvailability(active);
   const [savingHotkey, setSavingHotkey] = useState(false);
   const [hotkeyError, setHotkeyError] = useState("");
   if (availability.allowed === false) return null;
   if (!preferences || !state?.supported || availability.allowed !== true) return null;
   const miniSupported = state?.quickChatEnabled === true;
+  const effectivePlatform = state.platform || desktop()?.platformInfo?.platform || "darwin";
+  const hotkeyOptions = resolveAppshotHotkeyOptions(state, effectivePlatform, t, locale);
   const setHotkey = async (value: string) => {
     const nextHotkey = value === "none" ? null : value as AppshotHotkey;
     setHotkeyError("");
@@ -27,10 +93,11 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
     } catch (reason) { setHotkeyError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setSavingHotkey(false); }
   };
-  const hotkey = state.configuredHotkey ?? "none";
-  const hotkeyDescription = hotkey === "DoubleCommand" ? t("同时按下两个 ⌘ 键")
-    : hotkey === "DoubleOption" ? t("同时按下两个 ⌥ 键")
-    : hotkey === "DoubleShift" ? t("同时按下两个 ⇧ 键") : "";
+  const configured = state.configuredHotkey ?? "none";
+  const hotkey = configured !== "none" && hotkeyOptions.some(option => option.id === configured)
+    ? configured
+    : "none";
+  const hotkeyDescription = hotkeyOptions.find(option => option.id === hotkey)?.description ?? "";
   const destinationDescriptions = {
     automatic: miniSupported
       ? t("如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。在 Mini 中始终开始新聊天。")
@@ -55,8 +122,10 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
           </div>}</div>
           <div className="settings-row-control"><SelectMenu value={hotkey} ariaLabel={t("应用快照快捷键")} onValueChange={value => void setHotkey(value)}
             disabled={!active || savingHotkey} className="settings-select settings-select-regular" align="end">
-            <option value="DoubleCommand">⌘ + ⌘</option><option value="DoubleOption">⌥ + ⌥</option>
-            <option value="DoubleShift">⇧ + ⇧</option><option value="none">{t("无")}</option>
+            {hotkeyOptions.map(option => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+            <option value="none">{t("无")}</option>
           </SelectMenu></div>
         </div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("应用快照目标位置")}</div>

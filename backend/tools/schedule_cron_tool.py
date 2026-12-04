@@ -65,6 +65,12 @@ class ScheduleCronTool(_SchedulerTool):
         )
 
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Scheduled updates cannot be created in a side conversation. Open the main chat or start a new chat to schedule recurring tasks."
+            )
         name = str(args.get("name") or "").strip()
         prompt = str(args.get("prompt") or "").strip()
         cron = str(args.get("cron") or "").strip()
@@ -184,6 +190,12 @@ class ScheduleCronDeleteTool(_SchedulerTool):
         )
 
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Scheduled updates cannot be modified in a side conversation. Open the main chat to manage scheduled tasks."
+            )
         job_id = str(args.get("job_id") or "").strip()
         if not job_id:
             return self._error_result("job_id is required")

@@ -13,3 +13,5 @@
 .mc-pinned-drop-line::after { content: ""; position: absolute; top: -4px; left: 4px; width: 8px; height: 8px; border: 2px solid var(--sidebar-pin-drop-info); border-radius: 50%; background: var(--surface-sidebar); }
 .mc-pinned-drop-line-end { top: auto; bottom: 0; }
 .mc-pinned-drag-overlay { pointer-events: none; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-sidebar); opacity: .7; box-shadow: var(--shadow-strong); }
+.mc-sidebar-custom-section[data-section-drop-target="true"] { border-radius: 8px; outline: 1.5px solid var(--sidebar-pin-drop-info); outline-offset: -1px; background: var(--surface-hover); }
+.mc-sidebar-section-drop-zone { min-height: 8px; }

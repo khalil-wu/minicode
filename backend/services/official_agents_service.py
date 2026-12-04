@@ -24,6 +24,7 @@ import uuid
 
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import STATE_ROOT
+from backend.runtime_env import _NON_INHERITABLE_ENV_NAMES
 from backend.secret_redaction import redact_secrets
 
 
@@ -64,8 +65,46 @@ _BLOCKED_SECRET_ENV_NAMES = {
     "PYTHONPATH", "PYTHONSTARTUP", "CODEX_HOME", "GEMINI_HOME",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "LLM_PROXY_URL", "MINICODE_LLM_PROXY_URL",
+    *_NON_INHERITABLE_ENV_NAMES,
 }
 _BLOCKED_SECRET_ENV_PREFIXES = ("LD_", "DYLD_")
+
+_ALWAYS_STRIPPED_HOST_ENV_NAMES = frozenset(_NON_INHERITABLE_ENV_NAMES) | frozenset(
+    {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CUSTOM_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "OLLAMA_API_KEY",
+        "LMSTUDIO_API_KEY",
+    }
+)
+_ALWAYS_STRIPPED_HOST_ENV_PREFIXES = (
+    "MINICODE_PROFILE_",
+    "MINICODE_OPENAI_API_KEY",
+    "MINICODE_ANTHROPIC_API_KEY",
+    "MINICODE_CUSTOM_API_KEY",
+    "MINICODE_OPENAI_IMAGE_API_KEY",
+    "MINICODE_ANTHROPIC_IMAGE_API_KEY",
+    "MINICODE_CUSTOM_IMAGE_API_KEY",
+    "MINICODE_PROVIDER_CREDENTIAL_",
+    "MINICODE_PROVIDER_HEADERS_",
+    "OPENAI_API_KEY_",
+    "ANTHROPIC_API_KEY_",
+    "CUSTOM_API_KEY_",
+)
+
+
+def _is_stripped_host_env_key(key: str, provider_removed: set[str]) -> bool:
+    upper = key.upper()
+    return (
+        upper in _ALWAYS_STRIPPED_HOST_ENV_NAMES
+        or upper in provider_removed
+        or upper.startswith(_ALWAYS_STRIPPED_HOST_ENV_PREFIXES)
+    )
 
 
 def _is_native_acp(provider: str) -> bool:
@@ -243,13 +282,17 @@ class OfficialAgentsService:
     def _write_env_secrets(self, connection_id: str, secrets: dict[str, str]) -> None:
         path = self._secret_file(connection_id)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(path.parent, 0o700)
         with file_mutation_locks([path]):
             if not secrets:
                 path.unlink(missing_ok=True)
                 return
-            atomic_write_text(path, json.dumps(secrets, ensure_ascii=False, indent=2) + "\n")
-            with contextlib.suppress(OSError):
-                os.chmod(path, 0o600)
+            atomic_write_text(
+                path,
+                json.dumps(secrets, ensure_ascii=False, indent=2) + "\n",
+                mode=0o600,
+            )
 
     def _allowed_secret_env_names(self, connection_id: str, row: dict) -> set[str]:
         methods = self._snapshots.get(connection_id, {}).get("auth_methods") or []
@@ -897,9 +940,14 @@ class OfficialAgentsService:
         profile = self.state_dir / "official-agents" / row["provider"] / connection_id
         profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         removed = _REMOVED_ENV if row["provider"] in {"codex", "antigravity"} else ({"META_API_KEY"} if row["provider"] == "muse" else set())
-        environment = {key: value for key, value in os.environ.items() if key.upper() not in removed}
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not _is_stripped_host_env_key(key, removed)
+        }
         for secret_key, secret_value in self._read_env_secrets(connection_id).items():
-            if secret_key.upper() not in removed:
+            upper_secret = secret_key.upper()
+            if upper_secret not in removed and upper_secret not in _NON_INHERITABLE_ENV_NAMES:
                 environment[secret_key] = secret_value
         _apply_official_agent_proxy_env(environment)
         if row["provider"] == "codex":

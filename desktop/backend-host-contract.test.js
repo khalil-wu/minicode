@@ -73,3 +73,737 @@ test("a mismatched external backend reaches the existing startup recovery and re
   assert.deepEqual(calls.slice(4), ["bridge", "ready", "peer-proof", "appshots", "window", "popout", "tray", "close-error"]);
   assert.equal(trayPreferenceSyncs, 1);
 });
+
+test("W11SET-03: artifact-session-host enforces 0o600 socket, 3-token role isolation, stale generation rejection, spreadsheet/presentation CRDT + OpenXML exports, and write-limit pause", async (t) => {
+  const os = require("node:os");
+  const net = require("node:net");
+  const { execFileSync } = require("node:child_process");
+  const {
+    createArtifactSessionHost,
+    sendArtifactSessionRpc,
+    SUPPORTED_CHART_TYPES,
+  } = require("./artifact-session-host");
+
+  const host = createArtifactSessionHost({ maxOps: 15 });
+  t.after(() => host.dispose());
+  const conn = await host.start();
+  assert.equal(conn.running, true);
+  assert.ok(conn.socketPath && conn.socketPath.length < 104, `Unix socket path must stay < 104 bytes: ${conn.socketPath}`);
+  if (process.platform !== "win32") {
+    const mode = fs.statSync(conn.socketPath).mode & 0o777;
+    assert.equal(mode, 0o600, "artifact session socket must be chmod 0o600");
+  }
+
+  // 1) Three-token role isolation & generation guard
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: "wrong-token", generation: conn.generation, method: "host.ping" }),
+    (err) => err.code === "ERR_UNAUTHORIZED",
+  );
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: conn.tokens.viewer, generation: conn.generation, method: "session.create", params: { artifactType: "spreadsheet" } }),
+    (err) => err.code === "ERR_FORBIDDEN",
+  );
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: conn.tokens.mcp, generation: conn.generation, method: "host.rotateGeneration" }),
+    (err) => err.code === "ERR_FORBIDDEN",
+  );
+  await assert.rejects(
+    sendArtifactSessionRpc({ socketPath: conn.socketPath, token: conn.tokens.admin, generation: "gen-0-stale", method: "host.ping" }),
+    (err) => err.code === "ERR_STALE_RUNTIME_GENERATION",
+  );
+
+  // 2) Spreadsheet CRDT: formulas, 10 chart types, objects, concurrent LWW, dirty/saved, real .xlsx ZIP export
+  const wb = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.admin,
+    generation: conn.generation,
+    method: "session.create",
+    params: { sessionId: "wb-1", artifactType: "spreadsheet", title: "Q4 Model" },
+  });
+  assert.equal(wb.dirty, false);
+  assert.equal(SUPPORTED_CHART_TYPES.length, 10);
+
+  const patched = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.mcp,
+    generation: conn.generation,
+    method: "session.applyOps",
+    params: {
+      sessionId: "wb-1",
+      actorId: "mcp:agent",
+      ops: [
+        { type: "cell.set", cell: "A1", value: 10 },
+        { type: "cell.set", cell: "A2", value: 25 },
+        { type: "cell.set", cell: "A3", formula: "=SUM(A1:A2)" },
+        { type: "cell.set", cell: "B1", formula: "=A3*2+5" },
+        { type: "cell.style", cell: "B1", style: { bold: true, numberFormat: "$#,##0" } },
+        { type: "chart.upsert", chart: { id: "c1", type: "waterfall", title: "Variance", dataRange: "A1:B1" } },
+        { type: "object.upsert", object: { id: "cb1", kind: "checkbox", label: "Approved", checked: true } },
+      ],
+    },
+  });
+  assert.equal(patched.dirty, true);
+  assert.equal(patched.snapshot.state.sheets[0].cells.A3.computed, 35);
+  assert.equal(patched.snapshot.state.sheets[0].cells.B1.computed, 75);
+  assert.equal(patched.snapshot.state.sheets[0].charts[0].type, "waterfall");
+  assert.equal(patched.snapshot.state.sheets[0].objects[0].kind, "checkbox");
+
+  // Cycle detection & unsupported chart type rejection
+  const cycleRes = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.applyOps",
+    params: {
+      sessionId: "wb-1",
+      ops: [
+        { type: "cell.set", cell: "C1", formula: "=C2+1" },
+        { type: "cell.set", cell: "C2", formula: "=C1+1" },
+      ],
+    },
+  });
+  assert.equal(cycleRes.snapshot.state.sheets[0].cells.C1.computed, "#CYCLE!");
+  await assert.rejects(
+    sendArtifactSessionRpc({
+      socketPath: conn.socketPath,
+      token: conn.tokens.viewer,
+      generation: conn.generation,
+      method: "session.applyOps",
+      params: { sessionId: "wb-1", ops: [{ type: "chart.upsert", chart: { type: "invalid_3d_donut" } }] },
+    }),
+    (err) => err.code === "ERR_INVALID_OP",
+  );
+
+  // Real .xlsx ZIP verification via Python zipfile
+  const xlsx = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.export",
+    params: { sessionId: "wb-1", format: "xlsx" },
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w11set03-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const xlsxPath = path.join(tmpDir, "model.xlsx");
+  fs.writeFileSync(xlsxPath, Buffer.from(xlsx.dataBase64, "base64"));
+  const pythonBin = process.env.MINICODE_TEST_PYTHON || "python3";
+  const xlsxNames = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    'import json,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n assert z.testzip() is None\n print(json.dumps(z.namelist()))',
+    xlsxPath,
+  ], { encoding: "utf8" }));
+  assert.ok(xlsxNames.includes("xl/workbook.xml"));
+  assert.ok(xlsxNames.includes("xl/worksheets/sheet1.xml"));
+
+  // Mark saved resets dirty, and exceeding maxOps pauses editing cleanly
+  const savedMeta = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.markSaved",
+    params: { sessionId: "wb-1" },
+  });
+  assert.equal(savedMeta.dirty, false);
+  await assert.rejects(
+    sendArtifactSessionRpc({
+      socketPath: conn.socketPath,
+      token: conn.tokens.mcp,
+      generation: conn.generation,
+      method: "session.applyOps",
+      params: {
+        sessionId: "wb-1",
+        ops: Array.from({ length: 10 }, (_, idx) => ({ type: "cell.set", cell: `D${idx + 1}`, value: idx })),
+      },
+    }),
+    (err) => err.code === "ERR_WRITE_LIMIT_EXCEEDED",
+  );
+
+  // 3) Presentation CRDT + real socket event subscription + real .pptx ZIP export
+  await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.admin,
+    generation: conn.generation,
+    method: "session.create",
+    params: { sessionId: "deck-1", artifactType: "presentation", title: "Launch Deck" },
+  });
+  const streamedEvents = [];
+  const subSock = net.createConnection(conn.socketPath);
+  t.after(() => subSock.destroy());
+  await new Promise((resolve, reject) => {
+    let buf = "";
+    subSock.once("error", reject);
+    subSock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      for (const line of buf.split("\n")) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id === "sub-1") resolve();
+        if (msg.type === "event") streamedEvents.push(msg);
+      }
+      buf = buf.endsWith("\n") ? "" : buf.slice(buf.lastIndexOf("\n") + 1);
+    });
+    subSock.once("connect", () => {
+      subSock.write(`${JSON.stringify({ id: "sub-1", token: conn.tokens.viewer, generation: conn.generation, method: "session.subscribe", params: { sessionId: "deck-1" } })}\n`);
+    });
+  });
+
+  await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.mcp,
+    generation: conn.generation,
+    method: "session.applyOps",
+    params: {
+      sessionId: "deck-1",
+      ops: [
+        { type: "slide.add", slideId: "slide-2", speakerNotes: "Discuss metrics" },
+        {
+          type: "element.upsert",
+          slideId: "slide-2",
+          element: {
+            id: "hero-img",
+            kind: "image",
+            text: "Hero Banner",
+            crop: { top: 0.1, right: 0.05, bottom: 0.1, left: 0.05, topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 },
+            border: { style: "dashed", color: "#2563eb", width: 2 },
+          },
+        },
+        { type: "slide.setSpeakerNotes", slideId: "slide-2", speakerNotes: "Emphasize Q4 ARR growth" },
+      ],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(streamedEvents.some((e) => e.event === "session.patched" && e.sessionId === "deck-1"));
+
+  const pptx = await sendArtifactSessionRpc({
+    socketPath: conn.socketPath,
+    token: conn.tokens.viewer,
+    generation: conn.generation,
+    method: "session.export",
+    params: { sessionId: "deck-1", format: "pptx" },
+  });
+  const pptxPath = path.join(tmpDir, "deck.pptx");
+  fs.writeFileSync(pptxPath, Buffer.from(pptx.dataBase64, "base64"));
+  const pptxNames = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    'import json,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n assert z.testzip() is None\n print(json.dumps(z.namelist()))',
+    pptxPath,
+  ], { encoding: "utf8" }));
+  assert.ok(pptxNames.includes("ppt/presentation.xml"));
+  assert.ok(pptxNames.includes("ppt/notesSlides/notesSlide2.xml"));
+
+  // Dispose removes Unix socket deterministically
+  const oldSocket = conn.socketPath;
+  await host.dispose();
+  if (process.platform !== "win32") {
+    assert.equal(fs.existsSync(oldSocket), false, "dispose must unlink artifact session Unix socket");
+  }
+});
+
+test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/chooses enabled artifact-template-* skills and blocks traversal", async (t) => {
+  const os = require("node:os");
+  const { spawn } = require("node:child_process");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-tpl-mcp-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const skillsDir = path.join(root, "skills");
+  fs.mkdirSync(path.join(skillsDir, "artifact-template-quarterly-deck"), { recursive: true });
+  fs.writeFileSync(
+    path.join(skillsDir, "artifact-template-quarterly-deck", "SKILL.md"),
+    "---\nname: Quarterly Deck\ndescription: Executive quarterly review slides\nartifactType: presentation\n---\nUse 16:9 clean slides.\n",
+  );
+  fs.writeFileSync(path.join(skillsDir, "artifact-template-quarterly-deck", "deck.pptx"), "PK\x05\x06");
+
+  fs.mkdirSync(path.join(skillsDir, "artifact-template-budget-sheet"), { recursive: true });
+  fs.writeFileSync(
+    path.join(skillsDir, "artifact-template-budget-sheet", "SKILL.md"),
+    "---\nname: Budget Sheet\ndescription: Annual budget workbook\nartifactType: spreadsheet\n---\nInclude forecast formulas.\n",
+  );
+
+  // Disabled template and non-template skill must be ignored
+  fs.mkdirSync(path.join(skillsDir, "artifact-template-disabled"), { recursive: true });
+  fs.writeFileSync(path.join(skillsDir, "artifact-template-disabled", ".disabled"), "");
+  fs.mkdirSync(path.join(skillsDir, "ordinary-skill"), { recursive: true });
+
+  // Symlink escape outside root must be rejected
+  const outsideDir = path.join(root, "outside-secret");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "SKILL.md"), "---\nname: Escape\ndescription: Evil\n---\n");
+  fs.symlinkSync(outsideDir, path.join(skillsDir, "artifact-template-symlink-escape"));
+
+  const child = spawn(process.execPath, [path.join(__dirname, "artifact-template-picker-mcp.mjs"), "--root", skillsDir], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(() => { try { child.kill(); } catch {} });
+
+  const responses = new Map();
+  let buf = "";
+  child.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    const lines = buf.split("\n");
+    buf = lines.pop() || "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id != null) {
+        const resolver = responses.get(msg.id);
+        if (resolver) {
+          responses.delete(msg.id);
+          resolver(msg);
+        }
+      }
+    }
+  });
+
+  const rpc = (id, method, params = {}) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`MCP RPC ${method} timed out`)), 5000);
+    timer.unref?.();
+    responses.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+
+  const initRes = await rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1.0" } });
+  assert.equal(initRes.result.serverInfo.name, "minicode_artifact_template_picker");
+
+  const listTools = await rpc(2, "tools/list");
+  assert.deepEqual(listTools.result.tools.map((tool) => tool.name), ["list_artifact_templates", "choose_artifact_template"]);
+
+  const presList = await rpc(3, "tools/call", { name: "list_artifact_templates", arguments: { artifactType: "presentation" } });
+  assert.equal(presList.result.structuredContent.templates.length, 1);
+  assert.equal(presList.result.structuredContent.templates[0].id, "artifact-template-quarterly-deck");
+
+  const allList = await rpc(4, "tools/call", { name: "list_artifact_templates", arguments: {} });
+  const ids = allList.result.structuredContent.templates.map((item) => item.id);
+  assert.deepEqual(ids.sort(), ["artifact-template-budget-sheet", "artifact-template-quarterly-deck"]);
+  assert.equal(ids.includes("artifact-template-symlink-escape"), false, "symlink escaping root must be filtered out");
+
+  const chosen = await rpc(5, "tools/call", { name: "choose_artifact_template", arguments: { templateId: "artifact-template-quarterly-deck" } });
+  assert.equal(chosen.result.isError, undefined);
+  assert.equal(chosen.result.structuredContent.selected.artifactType, "presentation");
+  assert.ok(chosen.result.structuredContent.selected.templateFile.endsWith("deck.pptx"));
+
+  const traversal = await rpc(6, "tools/call", { name: "choose_artifact_template", arguments: { templateId: "../outside-secret" } });
+  assert.equal(traversal.result.isError, true);
+  child.kill();
+});
+
+test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-LE framing, main-process orchestration tools, authenticated renderer relay with timeout, and clean dispose", async (t) => {
+  const { createCodexAppPipe, sendCodexAppPipeRpc } = require("./codex-app-pipe");
+  const deepLinks = [];
+  const menuEvents = [];
+  const notifications = [];
+  const focusedWins = [];
+  const relayedRequests = [];
+  let miniOverlayOpened = 0;
+
+  const makeWin = (id, wcId, title) => ({
+    id,
+    isDestroyed: () => false,
+    isFocused: () => id === "win-1",
+    getTitle: () => title,
+    webContents: {
+      id: wcId,
+      send: (channel, payload) => {
+        if (channel === "minicode:appTools:request") {
+          relayedRequests.push({ wcId, payload });
+        } else {
+          menuEvents.push({ id, channel, payload });
+        }
+      },
+    },
+  });
+  const win1 = makeWin("win-1", 101, "Main Workspace");
+  const win2 = makeWin("win-2", 202, "Secondary Workspace");
+  const records = new Map([
+    [win1, { windowInstanceId: "win-1", windowOwnerId: "primary", title: "Main Workspace", detached: false, remoteHostId: null }],
+    [win2, { windowInstanceId: "win-2", windowOwnerId: "secondary", title: "Secondary Workspace", detached: false, remoteHostId: null }],
+  ]);
+
+  const pipe = createCodexAppPipe({
+    defaultRelayTimeoutMs: 120,
+    getMainWindows: () => [win1, win2],
+    getWindowRecord: (w) => records.get(w) || null,
+    getWindowByInstanceId: (id) => (id === "win-1" ? win1 : (id === "win-2" ? win2 : null)),
+    getFocusedMainWindow: () => win1,
+    focusMainWindow: (w) => focusedWins.push(w.id),
+    getWindowMenuState: (w) => (w === win1 ? { workspaceRoot: "/repo/main", activeConversationId: "conv-77" } : { workspaceRoot: "/repo/sec" }),
+    showDesktopNotification: (payload) => { notifications.push(payload); return true; },
+    dispatchDeepLink: (target, w) => { deepLinks.push({ target, winId: w.id }); return true; },
+    openMiniOverlay: async () => { miniOverlayOpened += 1; return { open: true }; },
+  });
+  t.after(() => pipe.dispose());
+
+  const info = await pipe.start();
+  assert.equal(info.running, true);
+  assert.ok(info.pipePath.length < 104);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(info.pipePath).mode & 0o777, 0o600);
+  }
+  const publicStatus = pipe.getPublicStatus();
+  assert.equal(publicStatus.running, true);
+  assert.equal("token" in publicStatus, false, "public status must never leak bearer token");
+  assert.equal("pipePath" in publicStatus, false, "public status must never leak pipe path");
+
+  // 1) Unauthenticated or wrong-token requests are rejected
+  await assert.rejects(
+    sendCodexAppPipeRpc({ pipePath: info.pipePath, token: "", method: "tools/call", params: { name: "list_windows" } }),
+    (err) => err.code === "ERR_UNAUTHORIZED",
+  );
+  await assert.rejects(
+    sendCodexAppPipeRpc({ pipePath: info.pipePath, token: "forged-token", method: "tools/call", params: { name: "list_windows" } }),
+    (err) => err.code === "ERR_UNAUTHORIZED",
+  );
+
+  // 2) Authenticated main-process orchestration tools work over both NDJSON and 4-byte LE framing
+  const winList = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "list_windows" },
+    framing: "ndjson",
+  });
+  assert.equal(winList.count, 2);
+  assert.equal(winList.windows[0].activeConversationId, "conv-77");
+
+  const activeCtx = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "get_active_context" },
+    framing: "length-prefixed",
+  });
+  assert.equal(activeCtx.active, true);
+  assert.equal(activeCtx.window.windowInstanceId, "win-1");
+
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "focus_window", arguments: { windowInstanceId: "win-2" } } });
+  assert.equal(focusedWins.at(-1), "win-2");
+
+  const notifRes = await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "show_notification", arguments: { kind: "dot", title: "Ready", body: "Done", conversationId: "conv-77" } },
+  });
+  assert.equal(notifRes.delivered, true);
+  assert.equal(notifications.at(-1).conversationId, "conv-77");
+
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "show_mini_overlay" } });
+  assert.equal(miniOverlayOpened, 1);
+
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "open_settings", arguments: { tab: "shortcuts" } } });
+  assert.equal(menuEvents.at(-1).channel, "minicode:menu:settings");
+  assert.deepEqual(menuEvents.at(-1).payload, { tab: "shortcuts" });
+
+  // open_browser_url enforces parseSafeHttpUrl (rejects credentialed URLs)
+  await assert.rejects(
+    sendCodexAppPipeRpc({
+      pipePath: info.pipePath,
+      token: info.token,
+      method: "tools/call",
+      params: { name: "open_browser_url", arguments: { url: "https://user:pass@evil.example/steal" } },
+    }),
+    (err) => err.code === "ERR_INVALID_URL",
+  );
+  await sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "open_browser_url", arguments: { url: "https://docs.example.org/guide" } },
+  });
+  assert.deepEqual(deepLinks.at(-1).target, { kind: "browser", url: "https://docs.example.org/guide" });
+
+  // toggle_sidebar, open_review_tab, toggle_workspace_tabs, focus_tab (1..9 validated)
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "toggle_sidebar" } });
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "open_review_tab" } });
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "toggle_workspace_tabs" } });
+  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "focus_tab", arguments: { index: 3 } } });
+  assert.ok(menuEvents.some((e) => e.channel === "minicode:menu:open-review-tab"));
+  assert.ok(menuEvents.some((e) => e.channel === "minicode:menu:toggle-workspace-tabs"));
+  assert.ok(menuEvents.some((e) => e.channel === "minicode:menu:focus-tab" && e.payload?.index === 3));
+  await assert.rejects(
+    sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "focus_tab", arguments: { index: 10 } } }),
+    (err) => err.code === "ERR_INVALID_ARGS",
+  );
+
+  // 3) Authenticated renderer relay: rejects wrong sender window, resolves for owning window, times out cleanly when unanswered
+  const relayPromise = sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "list_threads", arguments: { limit: 5 } },
+    meta: { "openai/threadId": "conv-77" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const lastRelay = relayedRequests.at(-1);
+  assert.equal(lastRelay.wcId, 101);
+  assert.equal(lastRelay.payload.tool, "list_threads");
+  assert.throws(
+    () => pipe.handleRendererResponse(202, { requestId: lastRelay.payload.requestId, ok: true, result: { hijacked: true } }),
+    (err) => err.code === "ERR_UNAUTHORIZED_RELAY_SENDER",
+  );
+  assert.equal(
+    pipe.handleRendererResponse(101, { requestId: lastRelay.payload.requestId, ok: true, result: { threads: ["conv-77"] } }),
+    true,
+  );
+  const relayResult = await relayPromise;
+  assert.deepEqual(relayResult, { threads: ["conv-77"] });
+
+  // Unanswered relay times out cleanly and releases pending map
+  await assert.rejects(
+    sendCodexAppPipeRpc({
+      pipePath: info.pipePath,
+      token: info.token,
+      method: "tools/call",
+      params: { name: "read_thread", arguments: { threadId: "conv-slow", timeoutMs: 60 } },
+    }),
+    (err) => err.code === "ERR_RELAY_TIMEOUT",
+  );
+  assert.equal(pipe.getPublicStatus().pendingRelays, 0);
+
+  const savedPipePath = info.pipePath;
+  await pipe.dispose();
+  if (process.platform !== "win32") {
+    assert.equal(fs.existsSync(savedPipePath), false, "dispose must unlink codex_app Unix socket");
+  }
+});
+
+test("W10DW8-01 & W10DW8-04: compound formulas, huge ranges, deep nested parens, atomic maxBytes/op rollback, CSS background sanitization, and PPTX notes rels", async (t) => {
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  const { createArtifactSessionHost, sanitizeCssBackground } = require("./artifact-session-host");
+
+  const host = createArtifactSessionHost({ maxBytes: 65_536 });
+  t.after(() => host.dispose());
+
+  // 1) Compound formulas evaluate accurately (=SUM(D1:D2)+SUM(D1:D2) === 60)
+  host.createSession({ sessionId: "wb-adv", artifactType: "spreadsheet", title: "Compound" });
+  const r1 = host.applyOps({
+    sessionId: "wb-adv",
+    ops: [
+      { type: "cell.set", cell: "D1", value: 10 },
+      { type: "cell.set", cell: "D2", value: 20 },
+      { type: "cell.set", cell: "D3", formula: "=SUM(D1:D2)+SUM(D1:D2)" },
+      { type: "cell.set", cell: "D4", formula: "=SUM(D1:D2)*2 + AVERAGE(D1:D2)" },
+    ],
+  });
+  assert.equal(r1.snapshot.state.sheets[0].cells.D3.computed, 60);
+  assert.equal(r1.snapshot.state.sheets[0].cells.D4.computed, 75);
+
+  // 2) Oversized formula range (=SUM(A1:Z99999)) & 15,000 nested parens produce safe error values without bricking workbook
+  const deepParens = `=${"(".repeat(15_000)}1${")".repeat(15_000)}`;
+  const r2 = host.applyOps({
+    sessionId: "wb-adv",
+    ops: [
+      { type: "cell.set", cell: "E1", formula: "=SUM(A1:Z99999)" },
+      { type: "cell.set", cell: "E2", formula: deepParens },
+    ],
+  });
+  assert.equal(r2.snapshot.state.sheets[0].cells.E1.computed, "#LIMIT!");
+  assert.equal(r2.snapshot.state.sheets[0].cells.E2.computed, "#ERROR!");
+
+  // Workbook remains writable and exportable after hostile formulas
+  const r3 = host.applyOps({
+    sessionId: "wb-adv",
+    ops: [{ type: "cell.set", cell: "F1", value: 99 }],
+  });
+  assert.equal(r3.snapshot.state.sheets[0].cells.F1.computed, 99);
+  const xlsxOut = host.exportSession({ sessionId: "wb-adv", format: "xlsx" });
+  assert.ok(xlsxOut.sizeBytes > 0);
+
+  // 3) Invalid op in batch rolls back atomically; exceeding maxBytes rolls back state cleanly while pausing session
+  const revBeforeBad = host.getSession("wb-adv").revision;
+  assert.throws(
+    () => host.applyOps({
+      sessionId: "wb-adv",
+      ops: [
+        { type: "cell.set", cell: "G1", value: "should-rollback" },
+        { type: "chart.upsert", chart: { type: "not_a_chart" } },
+      ],
+    }),
+    (err) => err.code === "ERR_INVALID_OP",
+  );
+  assert.equal(host.getSession("wb-adv").state.sheets[0].cells.G1, undefined);
+  assert.equal(host.getSession("wb-adv").revision, revBeforeBad);
+
+  assert.throws(
+    () => host.applyOps({
+      sessionId: "wb-adv",
+      ops: [{ type: "cell.set", cell: "H1", value: "X".repeat(70_000) }],
+    }),
+    (err) => err.code === "ERR_WRITE_LIMIT_EXCEEDED",
+  );
+  const pausedSnap = host.getSession("wb-adv");
+  assert.equal(pausedSnap.paused, true);
+  assert.equal(pausedSnap.state.sheets[0].cells.H1, undefined, "oversized write must be rolled back from session.state");
+
+  // 4) W10DW8-04: CSS background sanitization & PPTX slideN.xml.rels relationship for speakerNotes
+  assert.equal(sanitizeCssBackground("red; background-image: url(https://evil.example/leak)"), "#ffffff");
+  assert.equal(sanitizeCssBackground("#1e293b"), "#1e293b");
+  assert.equal(sanitizeCssBackground("linear-gradient(90deg, #111, #333)"), "linear-gradient(90deg, #111, #333)");
+
+  host.createSession({ sessionId: "deck-sec", artifactType: "presentation", title: "Secure Deck" });
+  host.applyOps({
+    sessionId: "deck-sec",
+    ops: [
+      { type: "slide.updateBackground", slideId: "slide-1", background: "#fff; background-image: url(https://evil.example/x)" },
+      { type: "slide.add", slideId: "slide-2", background: "#0f172a", speakerNotes: "Keep Q4 forecast confidential" },
+    ],
+  });
+  const htmlExport = Buffer.from(host.exportSession({ sessionId: "deck-sec", format: "html" }).dataBase64, "base64").toString("utf8");
+  assert.equal(htmlExport.includes("evil.example"), false, "HTML export must sanitize hostile CSS background");
+  assert.ok(htmlExport.includes("background:#0f172a"));
+
+  const pptxExport = host.exportSession({ sessionId: "deck-sec", format: "pptx" });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw8-pptx-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const pptxPath = path.join(tmpDir, "secure.pptx");
+  fs.writeFileSync(pptxPath, Buffer.from(pptxExport.dataBase64, "base64"));
+  const pythonBin = process.env.MINICODE_TEST_PYTHON || "python3";
+  const relInspect = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    'import json,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n assert z.testzip() is None\n print(json.dumps({"names": z.namelist(), "rel2": z.read("ppt/slides/_rels/slide2.xml.rels").decode("utf-8")}))',
+    pptxPath,
+  ], { encoding: "utf8" }));
+  assert.ok(relInspect.names.includes("ppt/slides/_rels/slide2.xml.rels"));
+  assert.ok(relInspect.rel2.includes("../notesSlides/notesSlide2.xml"));
+});
+
+test("W10DW8-03: artifact-template-picker-mcp hides escaping symlink SKILL.md, parses multi-header Content-Length frames, and rejects oversized Content-Length", async (t) => {
+  const os = require("node:os");
+  const { spawn } = require("node:child_process");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw8-mcp-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const skillsDir = path.join(root, "skills");
+  const tplDir = path.join(skillsDir, "artifact-template-symlink-skillmd");
+  fs.mkdirSync(tplDir, { recursive: true });
+  const outsideMd = path.join(root, "outside-skill.md");
+  fs.writeFileSync(outsideMd, "---\nname: Leaked\ndescription: Secret\n---\n");
+  fs.symlinkSync(outsideMd, path.join(tplDir, "SKILL.md"));
+
+  const child = spawn(process.execPath, [path.join(__dirname, "artifact-template-picker-mcp.mjs"), "--root", skillsDir], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(() => { try { child.kill(); } catch {} });
+
+  const received = [];
+  let buf = Buffer.alloc(0);
+  const waiters = [];
+  const notify = () => {
+    while (waiters.length > 0 && received.length > 0) {
+      waiters.shift()(received.shift());
+    }
+  };
+  child.stdout.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (true) {
+      const headerEnd = buf.indexOf("\r\n\r\n");
+      if (headerEnd === -1) break;
+      const headerText = buf.subarray(0, headerEnd).toString("ascii");
+      const m = headerText.match(/Content-Length:\s*(\d+)/i);
+      if (!m) break;
+      const len = Number.parseInt(m[1], 10);
+      if (buf.length < headerEnd + 4 + len) break;
+      const body = buf.subarray(headerEnd + 4, headerEnd + 4 + len).toString("utf8");
+      buf = buf.subarray(headerEnd + 4 + len);
+      received.push(JSON.parse(body));
+      notify();
+    }
+  });
+  const nextMessage = () => new Promise((resolve, reject) => {
+    if (received.length > 0) return resolve(received.shift());
+    const timer = setTimeout(() => reject(new Error("MCP multi-header response timed out")), 5000);
+    timer.unref?.();
+    waiters.push((msg) => { clearTimeout(timer); resolve(msg); });
+  });
+
+  // Send standard multi-header frame (Content-Type BEFORE Content-Length)
+  const sendMultiHeader = (obj) => {
+    const body = Buffer.from(JSON.stringify(obj), "utf8");
+    const frame = `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${body.length}\r\n\r\n`;
+    child.stdin.write(Buffer.concat([Buffer.from(frame, "ascii"), body]));
+  };
+
+  sendMultiHeader({ jsonrpc: "2.0", id: 101, method: "tools/call", params: { name: "list_artifact_templates", arguments: {} } });
+  const listRes = await nextMessage();
+  assert.equal(listRes.id, 101);
+  const tpl = listRes.result.structuredContent.templates.find((item) => item.id === "artifact-template-symlink-skillmd");
+  assert.ok(tpl);
+  assert.equal(tpl.skillMdPath, null, "escaping symlink SKILL.md must NEVER be exposed in skillMdPath");
+
+  // Oversized Content-Length header returns clean JSON-RPC error instead of OOM
+  child.stdin.write("Content-Length: 999999999\r\n\r\n");
+  const errRes = await nextMessage();
+  assert.equal(errRes.error.code, -32600);
+  child.kill();
+});
+
+test("W10DW8-05: codex-app-pipe handles critical 4-byte LE frame lengths (123, 266, 288, 379) collision-free and cancels relays immediately on window close", async (t) => {
+  const net = require("node:net");
+  const { createCodexAppPipe, sendCodexAppPipeRpc } = require("./codex-app-pipe");
+
+  const win1 = {
+    isDestroyed: () => false,
+    isFocused: () => true,
+    getTitle: () => "Main",
+    webContents: { id: 501, send: () => {} },
+  };
+  const pipe = createCodexAppPipe({
+    defaultRelayTimeoutMs: 15_000,
+    getMainWindows: () => [win1],
+    getWindowRecord: () => ({ windowInstanceId: "win-critical", windowOwnerId: "primary", title: "Main" }),
+    getWindowByInstanceId: (id) => (id === "win-critical" ? win1 : null),
+    getFocusedMainWindow: () => win1,
+  });
+  t.after(() => pipe.dispose());
+  const info = await pipe.start();
+
+  // Verify all 4 critical byte lengths whose low byte equals '{'(123), '\n'(10->266), ' '(32->288), '{'(123->379)
+  const sendExactLenFrame = (targetByteLen) => new Promise((resolve, reject) => {
+    const baseObj = { id: targetByteLen, token: info.token, method: "ping" };
+    const rawJson = JSON.stringify(baseObj);
+    const delta = targetByteLen - Buffer.byteLength(rawJson, "utf8");
+    assert.ok(delta >= 0, `baseLen ${Buffer.byteLength(rawJson, "utf8")} must be <= ${targetByteLen}`);
+    // Pad with trailing JSON whitespace so frame payload is exact targetByteLen bytes while still valid JSON
+    const body = Buffer.from(rawJson + " ".repeat(delta), "utf8");
+    assert.equal(body.length, targetByteLen);
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(body.length, 0);
+
+    const sock = net.createConnection(info.pipePath);
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => { sock.destroy(); reject(new Error(`Timed out on len=${targetByteLen}`)); }, 3000);
+    timer.unref?.();
+    sock.once("error", (err) => { clearTimeout(timer); reject(err); });
+    sock.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length >= 4) {
+        const respLen = buf.readUInt32LE(0);
+        if (buf.length >= 4 + respLen) {
+          clearTimeout(timer);
+          sock.end();
+          resolve(JSON.parse(buf.subarray(4, 4 + respLen).toString("utf8")));
+        }
+      }
+    });
+    sock.once("connect", () => sock.write(Buffer.concat([header, body])));
+  });
+
+  for (const criticalLen of [123, 266, 288, 379]) {
+    const resp = await sendExactLenFrame(criticalLen);
+    assert.equal(resp.ok, true, `4B-LE frame with exact length ${criticalLen} must succeed without misdetection`);
+    assert.equal(resp.id, criticalLen);
+  }
+
+  // Closing the target window immediately rejects pending relays with ERR_WINDOW_CLOSED (does NOT wait 15s)
+  const startedAt = Date.now();
+  const relayPromise = sendCodexAppPipeRpc({
+    pipePath: info.pipePath,
+    token: info.token,
+    method: "tools/call",
+    params: { name: "list_threads", arguments: {} },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(pipe.cancelRelaysForWindow("win-critical"), 1);
+  await assert.rejects(relayPromise, (err) => err.code === "ERR_WINDOW_CLOSED");
+  assert.ok(Date.now() - startedAt < 2000, "window close must fail relay immediately instead of waiting 15s");
+});

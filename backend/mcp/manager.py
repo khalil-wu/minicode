@@ -20,7 +20,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Awaitable, Callable
 
 from backend.config import DATA_ROOT, PROJECT_ROOT
-from backend.mcp.client import MCPClient, MCPToolDef, MCPTransport
+from backend.mcp.client import (
+    CODEX_MCP_PROTOCOL_VERSION,
+    MCPClient,
+    MCPProtocolMode,
+    MCPToolDef,
+    MCPTransport,
+)
 from backend.mcp.oauth import MCPTokenStoreError, MCPOAuthLoginFlow
 from backend.mcp.project_settings import (
     PROJECT_MCP_APPROVED,
@@ -36,7 +42,7 @@ from backend.mcp.policy import (
 from backend.mcp.transport import mcp_transport_from_mapping, normalize_mcp_remote_url, normalize_mcp_transport
 from backend.mcp.value_utils import has_nonempty_value as _has_nonempty_config_value
 from backend.mcp.value_utils import resolve_env_placeholders as _resolve_env_placeholders
-from backend.plugins.layout import plugin_manifest_path
+from backend.plugins.layout import find_plugin_manifest_path, is_safe_plugin_manifest_path, plugin_manifest_path
 from backend.feature_flags import FeatureFlags, feature_enabled
 from backend.mcp.connections import MCPToolCatalog, TOOL_CATALOG_CACHE
 from backend.workspace.state import get_explicit_active_workspace_root
@@ -689,9 +695,15 @@ class MCPServerManager:
             ann = tool.annotations if isinstance(tool.annotations, Mapping) else {}
             destructive = ann.get("destructiveHint") if isinstance(ann.get("destructiveHint"), bool) else None
             open_world = ann.get("openWorldHint") if isinstance(ann.get("openWorldHint"), bool) else None
+            tool_title = (
+                ann.get("title")
+                if isinstance(ann.get("title"), str) and ann.get("title").strip()
+                else (tool.title if isinstance(getattr(tool, "title", None), str) else None)
+            )
             if evaluator.policy(
                 connector_id=connector_id,
                 tool_name=tool.name,
+                tool_title=tool_title,
                 destructive_hint=destructive,
                 open_world_hint=open_world,
             ).enabled:
@@ -781,10 +793,32 @@ class MCPServerManager:
             if view is not None:
                 self._handle_tool_list_changed(name, view.client)
 
-        return runtime.connection_pool.acquire(name=config.name, identity=key, catalog_identity=catalog_key,
-            capture=capture, on_disconnect=on_disconnect, on_tools_changed=on_tools_changed,
+        share_key = None
+        if (
+            config.transport == "stdio"
+            and config.environment_id == "local"
+            and not self._is_companion(config)
+            and oauth_login is None
+            and (
+                config.env.get("CODEX_MCP_PROTOCOL_VERSION") == CODEX_MCP_PROTOCOL_VERSION
+                or self._feature_flags.enabled("mcp_discover_local_stdio")
+            )
+        ):
+            # Process-wide sharing key excludes per-runtime weakref environment objects
+            # while preserving cwd fallback + full normalized config/capability fingerprint.
+            share_key = (config.name, key[1], key[2])
+
+        return runtime.connection_pool.acquire(
+            name=config.name,
+            identity=key,
+            catalog_identity=catalog_key,
+            capture=capture,
+            on_disconnect=on_disconnect,
+            on_tools_changed=on_tools_changed,
             refresh_tool_list=self._tool_list_notifications_enabled(config),
-            refresh_timeout=_mcp_connection_timeout_seconds(config))
+            refresh_timeout=_mcp_connection_timeout_seconds(config),
+            share_key=share_key,
+        )
 
     @property
     def workspace_root(self) -> Path | None:
@@ -971,9 +1005,10 @@ class MCPServerManager:
             plugin_id = str(plugin.get("id") or plugin_name)
             manifest_paths = [Path(str(path)) for path in plugin.get("manifest_paths", [])]
             if not manifest_paths:
-                manifest_paths = [plugin_manifest_path(plugin_root)]
+                discovered_manifest = find_plugin_manifest_path(plugin_root)
+                manifest_paths = [discovered_manifest] if discovered_manifest is not None else []
             for manifest_path in manifest_paths:
-                if not manifest_path.is_file():
+                if not is_safe_plugin_manifest_path(manifest_path):
                     continue
                 try:
                     from backend.plugins.manifest import _load_plugin_manifest
@@ -2918,6 +2953,11 @@ class MCPServerManager:
             execution_binding=execution_binding, bearer_token_env_var=config.bearer_token_env_var,
             oauth_credential_name=config.oauth_credential_name(),
             feature_flags=self._feature_flags, requires_read_only_tools=self._requires_read_only_tools,
+            protocol_mode=(
+                MCPProtocolMode.DISCOVER_LOCAL_STDIO
+                if self._feature_flags.enabled("mcp_discover_local_stdio")
+                else MCPProtocolMode.V20260728
+            ),
         )
         if connection_events is None:
             self._standalone_tool_catalogs[config.name] = MCPToolCatalog(client)

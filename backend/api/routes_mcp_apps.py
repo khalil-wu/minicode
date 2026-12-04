@@ -14,11 +14,13 @@ from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api import _state
+from backend.mcp.app_runtime import validate_host_resource_path
 from backend.mcp.app_ui import MCPAppError, registered_app_declaration, resource_csp
 from backend.mcp.viewer_catalog import discover_plugin_viewers
 
 router = APIRouter()
 _LEGACY_BRIDGE = Path(__file__).parents[1] / "mcp/app_legacy_bridge.js"
+_HEAD_OR_COMMENT_RE = re.compile(r"<!--.*?-->|<head\b[^>]*>", re.IGNORECASE | re.DOTALL)
 
 
 class AppScope(BaseModel):
@@ -105,9 +107,221 @@ async def read_file_type_handlers_catalog(
     return discover_plugin_viewers(manager, host_id=host_id or "local")
 
 
+async def _authorize_viewer_open(
+    body: OpenViewerAppRequest,
+    *,
+    manager: Any,
+    config: Any,
+    tool_def: Any,
+    runtime: Any,
+) -> tuple[str, bool]:
+    """Enforce server tool allow/deny lists, managed policies, conversation ownership, and PermissionChecker."""
+    from backend.mcp.policy import load_mcp_policy
+    from backend.mcp.registry import MCPToolProxy
+    from backend.permissions.checker import PermissionChecker, PermissionSettings
+    from backend.plugins.app_connectors import AppToolPolicyEvaluator
+    from backend.tools.base import PermissionLevel
+    from backend.ws.utils import normalize_permission_overrides, normalize_tool_patterns
+
+    if config is not None:
+        enabled_tools = getattr(config, "enabled_tools", None)
+        disabled_tools = {str(item) for item in (getattr(config, "disabled_tools", None) or ())}
+        if body.tool in disabled_tools or (
+            enabled_tools is not None and body.tool not in {str(item) for item in enabled_tools}
+        ):
+            raise MCPAppError(
+                f"Viewer tool '{body.server}/{body.tool}' is disabled by server configuration",
+                code="tool_disabled",
+                status=403,
+            )
+
+    bootstrap = _state.bootstrap
+    config_stack = getattr(manager, "_last_config_stack", None)
+    if config_stack is None and bootstrap is not None:
+        config_stack = getattr(getattr(bootstrap, "config", None), "config_layer_stack", None)
+
+    if (
+        config is not None
+        and config_stack is not None
+        and all(hasattr(config, attr) for attr in ("name", "command", "args", "transport", "url", "source"))
+    ):
+        mcp_policy = load_mcp_policy(config_stack=config_stack)
+        disabled_reason = mcp_policy.disabled_reason(config)
+        if not mcp_policy.allows(config) or disabled_reason:
+            raise MCPAppError(
+                disabled_reason or f"Viewer server '{body.server}' is blocked by MCP policy",
+                code="tool_denied",
+                status=403,
+            )
+
+    meta = getattr(tool_def, "meta", None)
+    meta = meta if isinstance(meta, dict) else {}
+    ann = getattr(tool_def, "annotations", None)
+    ann = ann if isinstance(ann, dict) else {}
+    raw_connector_id = meta.get("connector_id")
+    connector_id = (
+        raw_connector_id.strip()
+        if isinstance(raw_connector_id, str) and raw_connector_id.strip()
+        else None
+    )
+    explicit_app_approval: str | None = None
+    if config_stack is not None and (body.server == "codex_apps" or connector_id is not None):
+        raw_link_id = meta.get("link_id") or meta.get("linkId")
+        link_id = raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
+        tool_title = ann.get("title") if isinstance(ann.get("title"), str) else getattr(tool_def, "title", None)
+        app_policy = AppToolPolicyEvaluator(config_stack).policy(
+            connector_id=connector_id,
+            tool_name=body.tool,
+            destructive_hint=ann.get("destructiveHint"),
+            open_world_hint=ann.get("openWorldHint"),
+            link_id=link_id,
+            tool_title=tool_title if isinstance(tool_title, str) and tool_title.strip() else None,
+        )
+        if not app_policy.enabled:
+            raise MCPAppError(
+                f"Viewer tool '{body.server}/{body.tool}' is disabled by app policy",
+                code="tool_denied",
+                status=403,
+            )
+        explicit_app_approval = app_policy.approval
+
+    tool_modes = getattr(config, "tool_approval_modes", None) if config is not None else None
+    tool_modes = tool_modes if isinstance(tool_modes, dict) else {}
+    approval_mode = (
+        explicit_app_approval
+        or tool_modes.get(body.tool)
+        or (getattr(config, "default_tools_approval_mode", None) if config is not None else None)
+    )
+    read_only_hint = ann.get("readOnlyHint") is True
+    destructive_hint = ann.get("destructiveHint") is True
+    requires_explicit_approval = (
+        approval_mode == "prompt"
+        or (approval_mode == "writes" and not read_only_hint)
+        or destructive_hint
+    )
+
+    repo = None
+    resolver = getattr(runtime, "_repository_resolver", None)
+    if callable(resolver):
+        try:
+            repo = resolver(body.conversation_id)
+        except Exception:
+            repo = None
+
+    conversation = None
+    effective_workspace_root = str(body.workspace_root or "").strip()
+    read_only = False
+    if repo is not None:
+        getter = getattr(repo, "get_conversation", None) or getattr(repo, "get_conversation_summary", None)
+        if callable(getter):
+            conversation = await asyncio.to_thread(getter, body.conversation_id)
+        if conversation is None:
+            raise MCPAppError(
+                f"Conversation '{body.conversation_id}' not found",
+                code="conversation_not_found",
+                status=404,
+            )
+        if getattr(conversation, "archived", False):
+            raise MCPAppError(
+                "Archived conversations cannot open viewer apps",
+                code="conversation_archived",
+                status=409,
+            )
+        conv_roots: list[Path] = []
+        for raw_candidate in (
+            getattr(conversation, "worktree_path", ""),
+            getattr(conversation, "workspace_root", ""),
+            getattr(conversation, "execution_cwd", ""),
+        ):
+            cleaned = str(raw_candidate or "").strip()
+            if not cleaned or cleaned.startswith("file:"):
+                continue
+            try:
+                conv_roots.append(Path(cleaned).expanduser().resolve(strict=False))
+            except OSError:
+                continue
+        if effective_workspace_root:
+            requested_root = Path(effective_workspace_root).expanduser().resolve(strict=False)
+            if conv_roots and not any(
+                requested_root == root or requested_root.is_relative_to(root)
+                for root in conv_roots
+            ):
+                raise MCPAppError(
+                    "workspace_root does not belong to the target conversation",
+                    code="workspace_mismatch",
+                    status=403,
+                )
+        elif conv_roots:
+            effective_workspace_root = str(conv_roots[0])
+
+        conv_mode = str(getattr(conversation, "permission_mode", "confirm") or "confirm").strip().lower()
+        snapshot = getattr(conversation, "context_snapshot", None)
+        stored_policy = snapshot.get("app_server_policy") if isinstance(snapshot, dict) else None
+        stored_sandbox = (
+            str(stored_policy.get("sandbox_mode") or "").strip().lower()
+            if isinstance(stored_policy, dict)
+            else ""
+        )
+        read_only = conv_mode == "plan" or stored_sandbox == "read-only"
+
+        create_checker = getattr(bootstrap, "create_permission_checker", None) if bootstrap is not None else None
+        if callable(create_checker):
+            checker = create_checker(
+                workspace_root=effective_workspace_root or None,
+                config=getattr(bootstrap, "config", None),
+            )
+        else:
+            perm_settings = getattr(getattr(bootstrap, "config", None), "permissions", None)
+            checker = PermissionChecker(
+                perm_settings if perm_settings is not None else PermissionSettings(),
+                workspace_root=effective_workspace_root or None,
+            )
+
+        proxy_tool = None
+        if hasattr(tool_def, "description") and hasattr(tool_def, "input_schema"):
+            try:
+                proxy_tool = MCPToolProxy(body.server, tool_def, manager)
+            except Exception:
+                proxy_tool = None
+        tool_name = proxy_tool.name if proxy_tool is not None else f"mcp__{body.server}__{body.tool}"
+        perm_ctx = checker.build_context(
+            mode=conv_mode,
+            session_overrides=normalize_permission_overrides(
+                getattr(conversation, "permission_overrides", {})
+            ),
+            tool_deny_rules=normalize_tool_patterns(
+                getattr(conversation, "permission_deny_rules", [])
+            ),
+            source="mcp.viewer.open",
+            sandbox_mode=stored_sandbox or None,
+        )
+        decision = checker.check(tool_name, body.arguments, context=perm_ctx, tool=proxy_tool)
+        if decision == PermissionLevel.ALWAYS_DENY:
+            raise MCPAppError(
+                f"Viewer tool '{body.server}/{body.tool}' is denied by permission policy",
+                code="permission_denied",
+                status=403,
+            )
+        if requires_explicit_approval and decision != PermissionLevel.AUTO:
+            raise MCPAppError(
+                f"Viewer tool '{body.server}/{body.tool}' requires interactive approval",
+                code="approval_required",
+                status=403,
+            )
+    elif requires_explicit_approval:
+        raise MCPAppError(
+            f"Viewer tool '{body.server}/{body.tool}' requires interactive approval",
+            code="approval_required",
+            status=403,
+        )
+
+    return effective_workspace_root, read_only
+
+
 @router.post("/api/mcp/apps/viewer/open")
 async def open_viewer_app(body: OpenViewerAppRequest):
     async with _app_operation():
+        runtime = _runtime()
         manager = await _resolve_mcp_manager(body.workspace_root)
         if manager is None:
             raise MCPAppError("MCP manager is unavailable", code="source_unavailable", status=503)
@@ -137,6 +351,29 @@ async def open_viewer_app(body: OpenViewerAppRequest):
                 code="viewer_unavailable",
                 status=409,
             )
+        effective_workspace_root, read_only = await _authorize_viewer_open(
+            body,
+            manager=manager,
+            config=config,
+            tool_def=tool_def,
+            runtime=runtime,
+        )
+        validated_host_resource: dict[str, Any] | None = None
+        if body.host_resource is not None:
+            if not body.host_resource.resource_uri.startswith("codex-resource://"):
+                raise MCPAppError(
+                    "host_resource.resource_uri must use the codex-resource:// scheme",
+                    code="invalid_host_resource",
+                    status=400,
+                )
+            resolved_root, resolved_target = validate_host_resource_path(
+                body.host_resource.path,
+                effective_workspace_root,
+            )
+            validated_host_resource = body.host_resource.model_dump(exclude_none=True)
+            validated_host_resource["path"] = str(resolved_target)
+            validated_host_resource["workspace_root"] = str(resolved_root)
+            effective_workspace_root = str(resolved_root)
         client = manager.get_client(body.server)
         if client is None:
             prepare = getattr(manager, "prepare_server_call", None)
@@ -149,19 +386,6 @@ async def open_viewer_app(body: OpenViewerAppRequest):
                 code="source_unavailable",
                 status=502,
             )
-        if body.host_resource is not None:
-            if not body.host_resource.resource_uri.startswith("codex-resource://"):
-                raise MCPAppError(
-                    "host_resource.resource_uri must use the codex-resource:// scheme",
-                    code="invalid_host_resource",
-                    status=400,
-                )
-            if not body.host_resource.path.strip() or "\x00" in body.host_resource.path:
-                raise MCPAppError(
-                    "host_resource.path must be a valid file path",
-                    code="invalid_host_resource",
-                    status=400,
-                )
         result = await client.call_tool(body.tool, body.arguments)
         wire_error = (
             bool(result.wire_result.get("isError"))
@@ -177,7 +401,7 @@ async def open_viewer_app(body: OpenViewerAppRequest):
                 code="viewer_tool_error",
                 status=502,
             )
-        receipt = _runtime().capture_viewer_invocation(
+        receipt = runtime.capture_viewer_invocation(
             conversation_id=body.conversation_id,
             manager=manager,
             server_name=body.server,
@@ -186,12 +410,9 @@ async def open_viewer_app(body: OpenViewerAppRequest):
             client=client,
             arguments=body.arguments,
             result=result,
-            workspace_root=body.workspace_root or "",
-            host_resource=(
-                body.host_resource.model_dump(exclude_none=True)
-                if body.host_resource is not None
-                else None
-            ),
+            workspace_root=effective_workspace_root,
+            host_resource=validated_host_resource,
+            read_only=read_only,
         )
         return receipt.public_fields()["mcp_app"]
 
@@ -231,11 +452,14 @@ async def app_events(
     conversation_id: str = Query(..., min_length=1),
     view_id: str = Query(..., min_length=1),
 ):
+    runtime = _runtime()
     async with _app_operation():
-        queue, cleanup = _runtime().open_view_event_stream(invocation_id, conversation_id, view_id)
+        runtime.validate_view_scope(invocation_id, conversation_id, view_id)
 
     async def _stream():
+        cleanup = None
         try:
+            queue, cleanup = runtime.open_view_event_stream(invocation_id, conversation_id, view_id)
             yield ": connected\n\n"
             while True:
                 if await request.is_disconnected():
@@ -249,8 +473,11 @@ async def app_events(
                     break
                 payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
                 yield f"event: notification\ndata: {payload}\n\n"
+        except MCPAppError:
+            return
         finally:
-            cleanup()
+            if cleanup is not None:
+                cleanup()
 
     return StreamingResponse(
         _stream(),
@@ -282,7 +509,14 @@ async def app_frame(token: str, request: Request):
         html = resource.html
         if resource.mime_type == "text/html+skybridge":
             script = f'<script src="/mcp-app/frame/{token}/legacy.js"></script>'
-            head = re.search(r"<head\b[^>]*>", html, re.IGNORECASE)
+            head = next(
+                (
+                    match
+                    for match in _HEAD_OR_COMMENT_RE.finditer(html)
+                    if not match.group(0).startswith("<!--")
+                ),
+                None,
+            )
             html = (html[:head.end()] + script + html[head.end():] if head is not None else
                 "<!doctype html><html><head>" + script + "</head><body>" + html + "</body></html>")
         return HTMLResponse(html, headers={"Content-Security-Policy": resource_csp(resource),
@@ -294,10 +528,12 @@ async def app_frame(token: str, request: Request):
 async def app_legacy_bridge(token: str, request: Request):
     async with _app_operation():
         invocation, _ = _frame(request, token)
-        globals = {"toolInput": invocation.tool_input,
+        globals_payload = {"toolInput": invocation.tool_input,
             "toolOutput": invocation.tool_result.get("structuredContent"),
             "toolResponseMetadata": invocation.tool_result.get("_meta", {}),
             "widgetState": invocation.widget_state, "displayMode": invocation.receipt.declaration.preferred_model_display_mode or "inline"}
-        source = "const initialGlobals = " + json.dumps(globals, ensure_ascii=False) + ";\n" + _LEGACY_BRIDGE.read_text(encoding="utf-8")
+        bridge_text = await asyncio.to_thread(_LEGACY_BRIDGE.read_text, encoding="utf-8")
+        serialized_globals = json.dumps(globals_payload, ensure_ascii=False).replace("</", "<\\/")
+        source = "const initialGlobals = " + serialized_globals + ";\n" + bridge_text
         return Response(source, media_type="text/javascript", headers={"Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff"})

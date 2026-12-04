@@ -21,11 +21,11 @@ logger = logging.getLogger(__name__)
 
 def _normalize_provider_value(value: str) -> str:
     normalized = str(value or "").strip().lower()
-    if normalized in {"openai", "anthropic", "custom", "ollama", "lmstudio"}:
+    if normalized in {"openai", "anthropic", "custom", "gcp", "ollama", "lmstudio"}:
         return normalized
     raise ValueError(
         f"Unknown LLM provider '{str(value or '').strip() or '<empty>'}'. "
-        "Choose one of: openai, anthropic, custom, ollama, lmstudio."
+        "Choose one of: openai, anthropic, custom, gcp, ollama, lmstudio."
     )
 
 

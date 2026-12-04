@@ -8,7 +8,12 @@ from pathlib import Path
 
 from backend.atomic_io import canonical_file_path_key
 from backend.config import STATE_ROOT
-from backend.plugins.layout import PLUGIN_MANIFEST_DIRECTORIES, plugin_manifest_path
+from backend.plugins.layout import (
+    PLUGIN_MANIFEST_DIRECTORIES,
+    find_plugin_manifest_path,
+    is_safe_plugin_manifest_path,
+    plugin_manifest_path,
+)
 from backend.plugins.manifest import plugin_directory_for_manifest
 
 
@@ -47,25 +52,39 @@ def _iter_plugin_manifests(plugin_roots: Iterable[Path]) -> list[Path]:
     for raw_root in plugin_roots:
         root = Path(raw_root).expanduser()
         candidates: list[Path] = []
-        if root.is_file() and root.name == "plugin.json" and (root.parent.name in PLUGIN_MANIFEST_DIRECTORIES or plugin_manifest_path(root.parent) == root):
+        if is_safe_plugin_manifest_path(root) and root.name == "plugin.json" and (
+            root.parent.name in PLUGIN_MANIFEST_DIRECTORIES or find_plugin_manifest_path(root.parent) == root
+        ):
             candidates.append(root)
         elif root.is_dir():
             if root.name in PLUGIN_MANIFEST_DIRECTORIES:
-                candidates.append(root / "plugin.json")
+                parent_manifest = find_plugin_manifest_path(root.parent)
+                if parent_manifest is not None:
+                    candidates.append(parent_manifest)
             else:
-                candidates.extend(plugin_manifest_path(child) for child in root.iterdir() if child.is_dir())
-                candidates.append(plugin_manifest_path(root))
+                for child in root.iterdir():
+                    if child.is_dir():
+                        found = find_plugin_manifest_path(child)
+                        if found is not None:
+                            candidates.append(found)
+                root_found = find_plugin_manifest_path(root)
+                if root_found is not None:
+                    candidates.append(root_found)
                 candidates.extend(_active_versioned_manifests(root))
-                candidates.extend(plugin_manifest_path(child) for child in root.glob("cache/*/*/*") if child.is_dir())
+                for child in root.glob("cache/*/*/*"):
+                    if child.is_dir():
+                        found = find_plugin_manifest_path(child)
+                        if found is not None:
+                            candidates.append(found)
         for candidate in candidates:
-            candidate = plugin_manifest_path(plugin_directory_for_manifest(candidate))
-            if not candidate.is_file():
+            resolved_manifest = find_plugin_manifest_path(plugin_directory_for_manifest(candidate))
+            if resolved_manifest is None:
                 continue
-            key = canonical_file_path_key(candidate)
+            key = canonical_file_path_key(resolved_manifest)
             if key in seen:
                 continue
             seen.add(key)
-            manifests.append(candidate)
+            manifests.append(resolved_manifest)
     return sorted(manifests, key=lambda path: str(path).casefold())
 
 
@@ -86,8 +105,8 @@ def _active_versioned_manifests(root: Path) -> list[Path]:
         for record in records:
             if not record.active:
                 continue
-            manifest = plugin_manifest_path(record.path)
-            if manifest.is_file():
+            manifest = find_plugin_manifest_path(record.path)
+            if manifest is not None:
                 result.append(manifest)
         return result
     result: list[Path] = []
@@ -106,8 +125,8 @@ def _active_versioned_manifests(root: Path) -> list[Path]:
                 selected = max(versions, key=lambda path: _version_key(path.name))
             else:
                 selected = plugin / selected
-            manifest = plugin_manifest_path(selected)
-            if manifest.is_file():
+            manifest = find_plugin_manifest_path(selected)
+            if manifest is not None:
                 result.append(manifest)
     return result
 

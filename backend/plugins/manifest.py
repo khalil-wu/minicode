@@ -18,18 +18,28 @@ from backend.plugins.identity import (
     parse_plugin_id_strict,
     plugin_id,
 )
-from backend.plugins.layout import PLUGIN_MANIFEST_DIRECTORIES, plugin_install_root, plugin_manifest_path
+from backend.plugins.layout import (
+    PLUGIN_MANIFEST_DIRECTORIES,
+    find_plugin_manifest_path,
+    is_safe_plugin_manifest_path,
+    plugin_install_root,
+    plugin_manifest_path,
+)
 from backend.plugins.source_agent_manifest import resolve_agent_manifest
 
 def plugin_name_from_directory(plugin_dir: Path) -> str:
     plugin_dir = Path(plugin_dir)
-    name = plugin_name_from_manifest(plugin_manifest_path(plugin_dir))
-    if name:
-        return name
+    manifest = find_plugin_manifest_path(plugin_dir)
+    if manifest is not None:
+        name = plugin_name_from_manifest(manifest)
+        if name:
+            return name
     return plugin_dir.name
 
 def plugin_name_from_manifest(manifest_path: Path) -> str:
     manifest_path = Path(manifest_path)
+    if not is_safe_plugin_manifest_path(manifest_path):
+        return ""
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
@@ -72,8 +82,11 @@ def _resolve_plugin_manifest(payload: Mapping[str, Any], manifest_path: Path) ->
 
 
 def _load_plugin_manifest(manifest_path: Path) -> LoadedPluginManifest | None:
+    manifest_path = Path(manifest_path)
+    if not is_safe_plugin_manifest_path(manifest_path):
+        return None
     try:
-        contents = Path(manifest_path).read_text(encoding="utf-8")
+        contents = manifest_path.read_text(encoding="utf-8")
         payload = json.loads(contents)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
@@ -86,12 +99,9 @@ def _read_plugin_manifest(manifest_path: Path) -> Mapping[str, Any] | None:
     return loaded.payload if loaded is not None else None
 
 def _primary_plugin_manifest(plugin_dir: Path) -> Path | None:
-    """Return the canonical MiniCode plugin manifest."""
+    """Return the canonical MiniCode plugin manifest without following symlinks."""
 
-    for manifest in _plugin_manifest_paths(Path(plugin_dir)):
-        if manifest.is_file():
-            return manifest
-    return None
+    return find_plugin_manifest_path(Path(plugin_dir))
 
 
 def _bundled_plugin_asset_manifest(entry: Mapping[str, Any]) -> Path | None:
@@ -397,8 +407,8 @@ def _count_plugin_skills(plugin_dir: Path, manifest_paths: Iterable[Path] | None
     return len(paths)
 
 def _plugin_manifest_paths(plugin_dir: Path) -> list[Path]:
-    manifest = plugin_manifest_path(plugin_dir)
-    return [manifest] if manifest.is_file() else []
+    manifest = find_plugin_manifest_path(Path(plugin_dir))
+    return [manifest] if manifest is not None else []
 
 def _plugin_metadata(plugin_dir: Path, manifest_paths: list[Path]) -> dict[str, str]:
     metadata = {

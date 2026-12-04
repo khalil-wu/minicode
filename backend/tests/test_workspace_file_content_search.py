@@ -179,7 +179,7 @@ async def test_actual_http_outside_directory_search_preview_raw_tree_keep_owner_
 
     monkeypatch.setattr("backend.services.workspace_api_service.capture_workspace_execution", deny_selected_read)
     denied = await server.client.get("/api/workspace/browser-file-search-directory", params={**server.params, "path": str(outside)})
-    assert denied.status_code == (403 if server.host.kind == "local" else 502), denied.text
+    assert denied.status_code == 403, denied.text
     for endpoint in ("browser-preview", "browser-raw"):
         denied = await server.client.get(f"/api/workspace/{endpoint}", params={**browser, "path": filename})
         assert denied.status_code == 403, denied.text
@@ -355,13 +355,21 @@ async def test_incomplete_glob_fails_without_a_process_and_cleanup_failure_remai
 
 
 @pytest.mark.asyncio
-async def test_ownerless_local_search_resolves_selected_roots_without_changing_execution_cwd(tmp_path):
-    original, selected = tmp_path / "original", tmp_path / "selected"
-    original.mkdir(); selected.mkdir()
+async def test_ownerless_local_search_resolves_selected_roots_without_changing_execution_cwd(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    original = tmp_path / "original"
+    selected = original / "selected"
+    outside = tmp_path / "outside"
+    original.mkdir(); selected.mkdir(); outside.mkdir()
+    monkeypatch.setattr("backend.workspace.file_content_search.is_workspace_trusted", lambda _root: True)
     service = WorkspaceService(get_workspace_root=lambda: original)
     roots = await resolve_file_search_roots(service, [str(selected)])
     assert roots[0].uri == selected.as_uri()
     assert service.workspace_root_path() == original
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_file_search_roots(service, [str(outside)])
+    assert exc_info.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -471,3 +479,35 @@ async def test_shared_installer_outlives_one_cancelled_query_and_closes_its_orig
         release.set(); first.cancel(); second.cancel()
         await asyncio.gather(first, second, return_exceptions=True)
         await resolver.aclose()
+
+
+@pytest.mark.asyncio
+async def test_remote_executor_canonicalize_rpc_error_fails_closed():
+    from fastapi import HTTPException
+    from backend.environments.errors import ExecutorRpcError
+    from backend.workspace.executor_editor import ExecutorEditorService
+
+    root = ExecutorPath.parse("file:///remote/repo")
+    service = object.__new__(ExecutorEditorService)
+    service.cwd = root
+    service.sandbox = {"mode": "restricted"}
+    service.scope = SimpleNamespace(
+        resolve_access=lambda _p: SimpleNamespace(can_read=True),
+        platform_os="linux",
+    )
+    service.resolve = lambda value: ExecutorPath.resolve(value, cwd_uri=root.uri, platform_os="linux")
+
+    async def fail_rpc(uri, *, sandbox=None):
+        raise ExecutorRpcError(-32001, "Permission denied / ELOOP")
+
+    service.filesystem = SimpleNamespace(canonicalize=fail_rpc)
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_file_search_roots(service, ["/remote/repo/link"])
+    assert exc_info.value.status_code == 403
+
+    async def missing_rpc(uri, *, sandbox=None):
+        raise ExecutorRpcError(-32004, "Not found")
+
+    service.filesystem = SimpleNamespace(canonicalize=missing_rpc)
+    resolved = await resolve_file_search_roots(service, ["/remote/repo/missing"])
+    assert resolved == [ExecutorPath.parse("file:///remote/repo/missing")]

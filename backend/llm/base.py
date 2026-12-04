@@ -570,6 +570,9 @@ class SideQueryOptions:
     web_search_indexed_web_access: bool | None = None
     web_search_allowed_domains: tuple[str, ...] = ()
     web_search_blocked_domains: tuple[str, ...] = ()
+    web_search_context_size: str | None = None
+    web_search_user_location: dict[str, Any] | None = None
+    web_search_content_types: tuple[str, ...] = ()
     output_schema: dict[str, Any] | None = None
     output_schema_name: str = "minicode_output_schema"
     # Per-attempt liveness bound. None uses the module default; 0 disables it.

@@ -441,3 +441,29 @@ async def test_refresh_holds_the_original_export_cache_and_failure_never_republi
     assert first.refresher.generation == (1 if outcome == "export_failure" else 0)
     output.write_text(json.dumps({"AccessKeyId": "TESTNEW", "SecretAccessKey": "new-secret"}))
     assert (await overlapping.exporter.get()).access_key == "TESTNEW"
+
+
+def test_discover_bedrock_api_enforces_allowed_login_methods(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException, Response
+    from backend.api import routes_llm
+    from backend.config_requirements import ConfigRequirements
+    from backend.services import bedrock_service
+
+    Path(os.environ["AWS_CONFIG_FILE"]).write_text("[default]\nregion=us-east-1\n")
+    blocked_cfg = SimpleNamespace(
+        config_layer_stack=SimpleNamespace(requirements=ConfigRequirements(raw={"allowed_login_methods": ["chatgpt"]}))
+    )
+    allowed_cfg = SimpleNamespace(
+        config_layer_stack=SimpleNamespace(requirements=ConfigRequirements(raw={"allowed_login_methods": ["api"]}))
+    )
+
+    monkeypatch.setattr(bedrock_service, "load_config", lambda **_kwargs: blocked_cfg)
+    with pytest.raises(HTTPException) as exc:
+        routes_llm.discover_bedrock_api(Response())
+    assert exc.value.status_code == 400
+    assert "Amazon Bedrock login is disabled" in str(exc.value.detail)
+
+    monkeypatch.setattr(bedrock_service, "load_config", lambda **_kwargs: allowed_cfg)
+    payload = routes_llm.discover_bedrock_api(Response())
+    assert {item["name"] for item in payload["profiles"]} == {"default"}

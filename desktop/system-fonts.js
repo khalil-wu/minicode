@@ -9,14 +9,21 @@ const macFontFacesScript = `
 ObjC.import("AppKit")
 const manager = $.NSFontManager.sharedFontManager
 const faces = []
-for (const family of ObjC.deepUnwrap(manager.availableFontFamilies)) {
-  for (const member of ObjC.deepUnwrap(manager.availableMembersOfFontFamily(family))) {
+const rawFamilies = manager && manager.availableFontFamilies ? ObjC.deepUnwrap(manager.availableFontFamilies) : []
+for (const family of rawFamilies || []) {
+  const rawMembers = manager.availableMembersOfFontFamily(family)
+  const members = rawMembers ? ObjC.deepUnwrap(rawMembers) : []
+  for (const member of members || []) {
+    if (!member || !member[0]) continue
     const font = $.NSFont.fontWithNameSize(member[0], 0)
+    if (!font) continue
+    const displayName = font.displayName ? ObjC.unwrap(font.displayName) : String(member[0])
+    const fontName = font.fontName ? ObjC.unwrap(font.fontName) : String(member[0])
     faces.push({
       family,
-      fullName: ObjC.unwrap(font.displayName),
-      postscriptName: ObjC.unwrap(font.fontName),
-      styleName: member[1],
+      fullName: displayName,
+      postscriptName: fontName,
+      styleName: member[1] || "Regular",
       weight: member[2],
       style: member[3] & $.NSItalicFontMask ? "italic" : "normal",
       isMonospaced: Boolean(member[3] & $.NSFixedPitchFontMask)
@@ -186,26 +193,104 @@ function groupFontFamilies(faces, regularWeight = 400) {
   return [...grouped.values()].sort((left, right) => left.family.localeCompare(right.family));
 }
 
-async function listFontFamilies() {
+let cachedFontFamilies = null;
+
+function clearFontCache() {
+  cachedFontFamilies = null;
+}
+
+function cloneFontFamilies(families) {
+  if (!Array.isArray(families)) return families;
+  return families.map(family => ({
+    family: family.family,
+    faces: family.faces.map(face => ({ ...face })),
+  }));
+}
+
+function parseLinuxFcListOutput(stdout) {
+  const faces = [];
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split("\t");
+    if (parts.length < 2) continue;
+    const family = String(parts[0] || "").split(",")[0].trim();
+    if (!family) continue;
+    const styleName = String(parts[1] || "").split(",")[0].trim() || "Regular";
+    const fullName = String(parts[2] || "").split(",")[0].trim() || `${family} ${styleName}`.trim();
+    const postscriptName = String(parts[3] || "").split(",")[0].trim()
+      || `${family}-${styleName}`.replace(/\s+/g, "");
+    const rawWeight = Number(parts[4]);
+    // Fontconfig weight (0-210, 80=Regular, 200=Bold) mapped to CSS/OS2 weight (100-900).
+    const weight = Number.isFinite(rawWeight)
+      ? Math.max(100, Math.min(900, Math.round((rawWeight / 80) * 400 / 50) * 50))
+      : 400;
+    const rawSlant = Number(parts[5]);
+    const style = rawSlant >= 110 ? "oblique" : rawSlant >= 100 ? "italic" : "normal";
+    const rawSpacing = Number(parts[6]);
+    const isMonospaced = rawSpacing >= 100;
+    faces.push({ family, fullName, postscriptName, styleName, weight, style, isMonospaced });
+  }
+  return faces;
+}
+
+async function listFontFamilies({ forceRefresh = false } = {}) {
+  if (!forceRefresh && cachedFontFamilies !== null) {
+    return cloneFontFamilies(cachedFontFamilies);
+  }
   if (process.platform === "darwin") {
     const faces = await readNativeCatalog("/usr/bin/osascript", ["-l", "JavaScript", "-e", macFontFacesScript],
-      { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+      { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 15_000 });
     // NSFontManager's registered weight scale uses 5 for regular, while SFNT
     // OS/2 tables use 400. Both catalogs retain their native numeric metadata.
-    return groupFontFamilies(faces, 5);
+    cachedFontFamilies = groupFontFamilies(faces, 5);
+    return cloneFontFamilies(cachedFontFamilies);
+  }
+  if (process.platform === "linux") {
+    try {
+      const stdout = await execFileText("fc-list", [
+        ":",
+        "--format=%{family}\t%{style}\t%{fullname}\t%{postscriptname}\t%{weight}\t%{slant}\t%{spacing}\n",
+      ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 8_000 });
+      const faces = parseLinuxFcListOutput(stdout);
+      if (faces.length === 0) return null;
+      cachedFontFamilies = groupFontFamilies(faces, 400);
+      return cloneFontFamilies(cachedFontFamilies);
+    } catch {
+      return null;
+    }
   }
   if (process.platform !== "win32") return null;
   const files = await readNativeCatalog("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", registeredFilesScript],
-    { windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    { windowsHide: true, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 15_000 });
   const faces = [];
-  for (const file of files) faces.push(...await readFontFaces(file));
-  return groupFontFamilies(faces);
+  for (const file of Array.isArray(files) ? files : []) {
+    try {
+      faces.push(...await readFontFaces(file));
+    } catch {
+      // DTX-10: isolate unreadable, locked, truncated, or malformed font files so
+      // a single bad Windows registry entry never breaks the entire font catalog.
+    }
+  }
+  cachedFontFamilies = groupFontFamilies(faces);
+  return cloneFontFamilies(cachedFontFamilies);
+}
+
+function execFileText(command, args, options) {
+  return new Promise((resolve, reject) => childProcess.execFile(command, args, options,
+    (error, stdout) => error ? reject(error) : resolve(stdout)));
 }
 
 async function readNativeCatalog(command, args, options) {
-  const output = await new Promise((resolve, reject) => childProcess.execFile(command, args, options,
-    (error, stdout) => error ? reject(error) : resolve(stdout)));
+  const output = await execFileText(command, args, options);
   return JSON.parse(output);
 }
 
-module.exports = { listFontFamilies, parseFontFaces, groupFontFamilies, readFontFaces };
+module.exports = {
+  listFontFamilies,
+  parseFontFaces,
+  groupFontFamilies,
+  readFontFaces,
+  parseLinuxFcListOutput,
+  clearFontCache,
+};

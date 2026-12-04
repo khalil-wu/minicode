@@ -128,40 +128,66 @@ async def run_agent_loop(
             lifecycle_runtime=run_context.lifecycle_runtime,
         )
     bootstrap = None
-    async with aclosing(bootstrap_agent_loop(
-        AgentLoopBootstrapRequest(
-            user_message=user_message,
-            llm=llm,
-            tool_registry=tool_registry,
-            artifact_store=artifact_store,
-            permission_checker=permission_checker,
-            agent_settings=agent_settings,
-            token_budget=token_budget,
-            context_builder=context_builder,
-            state=state,
-            approval_handler=approval_handler,
-            skill_manager=skill_manager,
-            permission_context=permission_context,
-            session_id=session_id,
-            task_id=task_id,
-            task_manager=task_manager,
-            background_manager=background_manager,
-            stream_callback=stream_callback,
-            emit_event=emit_event,
-            metadata=metadata,
-            run_context=run_context,
-            session_context=session_context,
-            turn_kernel=turn_kernel,
-            state_prepared=state_prepared,
-            initial_max_iterations_limit=initial_max_iterations_limit,
-            turn_budget_controller=turn_budget_controller,
+    turn_kernel_created_locally = turn_kernel is None
+    try:
+        async with aclosing(bootstrap_agent_loop(
+            AgentLoopBootstrapRequest(
+                user_message=user_message,
+                llm=llm,
+                tool_registry=tool_registry,
+                artifact_store=artifact_store,
+                permission_checker=permission_checker,
+                agent_settings=agent_settings,
+                token_budget=token_budget,
+                context_builder=context_builder,
+                state=state,
+                approval_handler=approval_handler,
+                skill_manager=skill_manager,
+                permission_context=permission_context,
+                session_id=session_id,
+                task_id=task_id,
+                task_manager=task_manager,
+                background_manager=background_manager,
+                stream_callback=stream_callback,
+                emit_event=emit_event,
+                metadata=metadata,
+                run_context=run_context,
+                session_context=session_context,
+                turn_kernel=turn_kernel,
+                state_prepared=state_prepared,
+                initial_max_iterations_limit=initial_max_iterations_limit,
+                turn_budget_controller=turn_budget_controller,
+            )
+        )) as owned_events:
+            async for bootstrap_update in owned_events:
+                if isinstance(bootstrap_update, AgentLoopBootstrap):
+                    bootstrap = bootstrap_update
+                else:
+                    yield bootstrap_update
+    except BaseException:
+        # Clean up any resources partially acquired during bootstrap (e.g.,
+        # background policy_task in lifecycle_cleanup_tasks, permission_grants
+        # turn lease, or locally created running TurnKernel record) so failing
+        # or cancelled bootstrap never deadlocks session reuse.
+        bound_tool_ctx = (
+            getattr(context_builder, "_tool_execution_context", None)
+            if context_builder is not None
+            else None
         )
-    )) as owned_events:
-        async for bootstrap_update in owned_events:
-            if isinstance(bootstrap_update, AgentLoopBootstrap):
-                bootstrap = bootstrap_update
-            else:
-                yield bootstrap_update
+        if bound_tool_ctx is not None and getattr(bound_tool_ctx, "permission_grants", None) is not None:
+            try:
+                bound_tool_ctx.permission_grants.end_turn(getattr(bound_tool_ctx, "turn_id", ""))
+            except Exception:
+                pass
+        if run_context is not None:
+            pending_tasks = list(run_context.lifecycle_cleanup_tasks)
+            for pending in pending_tasks:
+                if not pending.done():
+                    pending.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await finish_loop_resources(state, run_context)
+        raise
     if bootstrap is None:
         raise RuntimeError("agent loop bootstrap returned without a result")
     user_message = bootstrap.user_message
@@ -213,115 +239,115 @@ async def run_agent_loop(
     )
 
     try:
-        for event in apply_hook_results(
-            context=ctx,
-            user_message=user_message,
-            hook_results=(
-                bootstrap.session_hook_result,
-                bootstrap.prompt_hook_result,
-            ),
-        ):
-            yield event
-        if bootstrap.preflight_blocked:
-            message = bootstrap.preflight_block_message or "User prompt blocked by hook"
-            _set_terminal_reason(state, "blocked", status="failed")
-            yield AgentEvent.error(
-                message,
-                recoverable=True,
-                error_type="hook",
-                error_code="user_prompt_blocked",
-            )
-            for event in await terminal_boundary_events(
-                turn_kernel=turn_kernel,
-                session_id=session_id,
-                user_message=user_message,
-                state=state,
-                context_builder=ctx,
-                usage=turn_usage,
-                terminal_projection=terminal_projection,
-                status="failed",
-                reason="blocked",
-            ):
-                yield event
-            return
-
-        if cancel_event is not None and cancel_event.is_set():
-            raise asyncio.CancelledError
-
-        # Do not start more preflight work after references or hooks consumed
-        # the absolute turn allowance. The loop boundary below owns the normal
-        # terminal fallback decision for that exhausted turn.
-        turn_trace_shared(f"turn[{getattr(ctx, 'conversation_id', '') or session_id}]").mark("agent.loop.enter")
-        components = build_agent_loop_components(
-            bootstrap=bootstrap,
-            tool_registry=tool_registry,
-            permission_checker=permission_checker,
-            usage=lambda: turn_usage,
-            skill_manager=(skill_manager if not preflight_deadline_reached else None),
-        )
-        pending_turn_context = components.pending_turn_context
-        turn_tool_schema_state = components.turn_tool_schema_state
-        iteration_runtime = components.iteration_runtime
-        turn_start_tool_call_count = components.turn_start_tool_call_count
-        turn_budget_controller = components.turn_budget_controller
-        budget_runtime = components.budget_runtime
-        answer_committer = components.answer_committer
-        llm_request_metadata = components.llm_request_metadata
-        provider_completion = components.provider_completion
-        iteration_admission = TurnIterationAdmission(
-            context=ctx,
-            state=state,
-            llm=llm,
-            iteration_runtime=iteration_runtime,
-            deadline_controller=deadline_controller,
-            turn_budget_controller=turn_budget_controller,
-            budget_runtime=budget_runtime,
-            turn_start_tool_call_count=turn_start_tool_call_count,
-            chain=chain,
-            tool_context=tool_ctx,
-            token_budget=budget,
-            metadata=metadata,
-            external_metadata=external_metadata,
-            emit_event=emit_event,
-            runtime=runtime,
-            run_record=run_record,
-            llm_request_metadata=llm_request_metadata,
-            turn_kernel=turn_kernel,
-        )
-
-        # Phase 2: Main loop (the kernel)
-        error_controller = ErrorWithholdingController()
-        iteration_executor = TurnIterationExecutor(
-            llm=llm,
-            llm_request_metadata=llm_request_metadata,
-            provider_completion=provider_completion,
-            state=state,
-            context_builder=ctx,
-            turn_kernel=turn_kernel,
-            budget_runtime=budget_runtime,
-            settings=settings,
-            tool_registry=tool_registry,
-            permission_checker=permission_checker,
-            effective_permission_context=effective_permission_context,
-            tool_context=tool_ctx,
-            turn_start_tool_call_count=turn_start_tool_call_count,
-            turn_started_at=turn_started_at,
-            stream_retry_policy=stream_retry_policy,
-            error_controller=error_controller,
-            user_message=user_message,
-            chain=chain,
-            approval_handler=approval_handler,
-            skill_manager=skill_manager,
-            runtime=runtime,
-            run_record=run_record,
-            metadata=metadata,
-            deadline_controller=deadline_controller,
-            answer_committer=answer_committer,
-            emit_event=emit_event,
-            turn_budget_controller=turn_budget_controller,
-        )
         deferred_cancel: asyncio.CancelledError | None = None
         try:
+            for event in apply_hook_results(
+                context=ctx,
+                user_message=user_message,
+                hook_results=(
+                    bootstrap.session_hook_result,
+                    bootstrap.prompt_hook_result,
+                ),
+            ):
+                yield event
+            if bootstrap.preflight_blocked:
+                message = bootstrap.preflight_block_message or "User prompt blocked by hook"
+                _set_terminal_reason(state, "blocked", status="failed")
+                yield AgentEvent.error(
+                    message,
+                    recoverable=True,
+                    error_type="hook",
+                    error_code="user_prompt_blocked",
+                )
+                for event in await terminal_boundary_events(
+                    turn_kernel=turn_kernel,
+                    session_id=session_id,
+                    user_message=user_message,
+                    state=state,
+                    context_builder=ctx,
+                    usage=turn_usage,
+                    terminal_projection=terminal_projection,
+                    status="failed",
+                    reason="blocked",
+                ):
+                    yield event
+                return
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError
+
+            # Do not start more preflight work after references or hooks consumed
+            # the absolute turn allowance. The loop boundary below owns the normal
+            # terminal fallback decision for that exhausted turn.
+            turn_trace_shared(f"turn[{getattr(ctx, 'conversation_id', '') or session_id}]").mark("agent.loop.enter")
+            components = build_agent_loop_components(
+                bootstrap=bootstrap,
+                tool_registry=tool_registry,
+                permission_checker=permission_checker,
+                usage=lambda: turn_usage,
+                skill_manager=(skill_manager if not preflight_deadline_reached else None),
+            )
+            pending_turn_context = components.pending_turn_context
+            turn_tool_schema_state = components.turn_tool_schema_state
+            iteration_runtime = components.iteration_runtime
+            turn_start_tool_call_count = components.turn_start_tool_call_count
+            turn_budget_controller = components.turn_budget_controller
+            budget_runtime = components.budget_runtime
+            answer_committer = components.answer_committer
+            llm_request_metadata = components.llm_request_metadata
+            provider_completion = components.provider_completion
+            iteration_admission = TurnIterationAdmission(
+                context=ctx,
+                state=state,
+                llm=llm,
+                iteration_runtime=iteration_runtime,
+                deadline_controller=deadline_controller,
+                turn_budget_controller=turn_budget_controller,
+                budget_runtime=budget_runtime,
+                turn_start_tool_call_count=turn_start_tool_call_count,
+                chain=chain,
+                tool_context=tool_ctx,
+                token_budget=budget,
+                metadata=metadata,
+                external_metadata=external_metadata,
+                emit_event=emit_event,
+                runtime=runtime,
+                run_record=run_record,
+                llm_request_metadata=llm_request_metadata,
+                turn_kernel=turn_kernel,
+            )
+
+            # Phase 2: Main loop (the kernel)
+            error_controller = ErrorWithholdingController()
+            iteration_executor = TurnIterationExecutor(
+                llm=llm,
+                llm_request_metadata=llm_request_metadata,
+                provider_completion=provider_completion,
+                state=state,
+                context_builder=ctx,
+                turn_kernel=turn_kernel,
+                budget_runtime=budget_runtime,
+                settings=settings,
+                tool_registry=tool_registry,
+                permission_checker=permission_checker,
+                effective_permission_context=effective_permission_context,
+                tool_context=tool_ctx,
+                turn_start_tool_call_count=turn_start_tool_call_count,
+                turn_started_at=turn_started_at,
+                stream_retry_policy=stream_retry_policy,
+                error_controller=error_controller,
+                user_message=user_message,
+                chain=chain,
+                approval_handler=approval_handler,
+                skill_manager=skill_manager,
+                runtime=runtime,
+                run_record=run_record,
+                metadata=metadata,
+                deadline_controller=deadline_controller,
+                answer_committer=answer_committer,
+                emit_event=emit_event,
+                turn_budget_controller=turn_budget_controller,
+            )
             while True:
                 # Admission awaits hooks, compaction, mailbox delivery and
                 # context construction. Cancelling there must not reuse the
@@ -348,6 +374,29 @@ async def run_agent_loop(
                 iteration_executor.llm = active_llm
                 iteration_admission.llm = active_llm
                 iteration_executor.tool_registry = iteration_runtime.tool_registry
+                if getattr(tool_ctx, "permission", None) is not None:
+                    iteration_executor.effective_permission_context = tool_ctx.permission
+                if getattr(run_context, "skill_manager", None) is not None:
+                    iteration_executor.skill_manager = run_context.skill_manager
+                if (
+                    run_context.code_execution is None
+                    and iteration_runtime.tool_registry.get_tool("tool_exec") is not None
+                ):
+                    from backend.agent.code_execution import CodeExecutionRuntime
+                    from backend.agent.tool_execution_gate import ToolExecutionGate
+
+                    run_context.tool_execution_gate = ToolExecutionGate(
+                        limit=settings.max_tool_calls,
+                        initial_completed=len(state.tool_calls),
+                    )
+                    run_context.code_execution = CodeExecutionRuntime(
+                        context=ctx,
+                        state=state,
+                        tool_context=tool_ctx,
+                        permission_checker=permission_checker,
+                        skill_manager=iteration_executor.skill_manager,
+                        turn_kernel=turn_kernel,
+                    )
                 turn_tool_schema_state = iteration_admission_result.tool_schema_state
                 initial_user_turn_pending = (
                     iteration_admission_result.initial_turn_pending
@@ -440,17 +489,24 @@ async def run_agent_loop(
             state=state,
             terminal_projection=terminal_projection,
         )
-        for event in await terminal_boundary_events(
-            turn_kernel=turn_kernel,
-            session_id=session_id,
-            user_message=user_message,
-            state=state,
-            context_builder=ctx,
-            usage=turn_usage,
-            terminal_projection=terminal_projection,
-            status=terminal_status,
-            reason=terminal_reason,
-        ):
+        from backend.atomic_io import await_task_despite_cancellation
+
+        boundary_events = await await_task_despite_cancellation(
+            asyncio.create_task(
+                terminal_boundary_events(
+                    turn_kernel=turn_kernel,
+                    session_id=session_id,
+                    user_message=user_message,
+                    state=state,
+                    context_builder=ctx,
+                    usage=turn_usage,
+                    terminal_projection=terminal_projection,
+                    status=terminal_status,
+                    reason=terminal_reason,
+                )
+            )
+        )
+        for event in boundary_events:
             yield event
 
         if deferred_cancel is not None:

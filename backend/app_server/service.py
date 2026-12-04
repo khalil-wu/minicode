@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     resource = None  # type: ignore[assignment]
 import shlex
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -76,7 +77,19 @@ from backend.skills.manager import SkillManager
 from backend.skills.runtime_roots import RuntimeSkillRoots
 from backend.workspace.executor_fs_native import remove_file
 from .extended_handlers import AppServerExtendedHandlersMixin
-from .protocol import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JsonRpcError, JsonRpcSession, METHOD_NOT_FOUND
+from .protocol import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    MAX_USER_INPUT_TEXT_CHARS,
+    METHOD_NOT_FOUND,
+    OVERLOADED_ERROR_CODE,
+    JsonRpcError,
+    JsonRpcSession,
+    input_too_large_error,
+    overloaded_error,
+    server_draining_error,
+)
 from .turn_bridge import (
     ActiveTurn,
     _format_turn_input,
@@ -84,12 +97,21 @@ from .turn_bridge import (
     _parse_turn_input,
     build_restored_context_builder,
     build_v2_tool_item,
+    normalize_collaboration_mode,
     normalize_dynamic_tools,
+    normalize_sandbox_policy,
     resolve_model_override_params,
     resolve_thread_instruction_overrides,
     resolve_thread_policy,
     resolve_thread_sandbox_policy,
     run_thread_turn,
+    validate_and_normalize_additional_context,
+    validate_and_normalize_environments,
+    validate_and_normalize_output_schema,
+    validate_and_normalize_permissions_profile,
+    validate_and_normalize_runtime_workspace_roots,
+    validate_and_normalize_tool_output,
+    validate_turn_settings_fields,
 )
 
 _THREAD_TURNS_DEFAULT_LIMIT = 25
@@ -812,6 +834,8 @@ def _serialize_thread(
     include_turns: bool = False,
     active_turn_ids: tuple[str, ...] | set[str] = (),
     preview_override: str | None = None,
+    section: Mapping[str, Any] | None = None,
+    section_entered_at: int | None = None,
 ) -> dict[str, Any]:
     selection = dict(getattr(summary_or_record, "model_selection", {}) or {})
     provider = str(selection.get("provider") or "").strip()
@@ -850,6 +874,26 @@ def _serialize_thread(
         payload["daybreakEnabled"] = snapshot["daybreak_enabled"]
     if bool(getattr(summary_or_record, "ephemeral", False)):
         payload["ephemeral"] = True
+    if isinstance(section, Mapping):
+        raw_app = section.get("appearance")
+        serialized_app: dict[str, str | None] | None = None
+        if isinstance(raw_app, Mapping):
+            serialized_app = {
+                "icon": str(raw_app["icon"]) if isinstance(raw_app.get("icon"), str) else None,
+                "color": str(raw_app["color"]) if isinstance(raw_app.get("color"), str) else None,
+            }
+        payload["section"] = {
+            "id": str(section.get("id") or ""),
+            "name": str(section.get("name") or ""),
+            "appearance": serialized_app,
+        }
+    else:
+        payload["section"] = None
+    payload["sectionEnteredAt"] = (
+        int(section_entered_at)
+        if isinstance(section_entered_at, (int, float)) and not isinstance(section_entered_at, bool)
+        else None
+    )
     attached_parent = str(getattr(summary_or_record, "attached_to_thread_id", "") or "").strip()
     if attached_parent:
         payload["attachedToThreadId"] = attached_parent
@@ -1328,6 +1372,11 @@ def _extract_transcript_turns(
                 raw_cmd_cwd = (
                     str(call.get("cwd") or (raw_cmd_pres.get("cwd") if raw_cmd_pres else "") or "").strip() or None
                 )
+                raw_image_generation = (
+                    call.get("imageGeneration")
+                    if isinstance(call.get("imageGeneration"), Mapping)
+                    else (call.get("image_generation") if isinstance(call.get("image_generation"), Mapping) else None)
+                )
                 _append_item(
                     turn,
                     build_v2_tool_item(
@@ -1346,6 +1395,7 @@ def _extract_transcript_turns(
                         mcp_app=raw_mcp_app,
                         mcp_app_ui=raw_mcp_app_ui,
                         mcp_app_resource_uri=raw_mcp_app_resource_uri,
+                        image_generation=raw_image_generation,
                     ),
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
@@ -2223,6 +2273,8 @@ async def stop_app_server_turns_for_conversation(
         active.termination_reason = operation
         active.accepting_steer = False
         active.turn_input_queue.seal_and_drain_commands()
+        if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+            active.run_context.cancel_reason = f"conversation_{operation}"
         active.cancel_event.set()
         if active.task is not None and not active.task.done():
             tasks.append(active.task)
@@ -2246,6 +2298,426 @@ def _marketplace_identity(item: Mapping[str, Any]) -> tuple[Any, ...]:
     if isinstance(raw_path, str) and raw_path.strip():
         return ("path", str(Path(raw_path).expanduser().resolve()), name)
     return ("other", name, json.dumps(dict(source), sort_keys=True, ensure_ascii=False))
+
+
+def _resolve_cwds_param(params: Any) -> list[Path]:
+    raw_cwds = params.get("cwds") if isinstance(params, Mapping) else None
+    if raw_cwds is None:
+        return []
+    if not isinstance(raw_cwds, list):
+        raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of paths")
+    resolved_cwds: list[Path] = []
+    seen_cwds: set[Path] = set()
+    for raw_entry in raw_cwds:
+        if not isinstance(raw_entry, str) or not raw_entry.strip():
+            raise JsonRpcError(INVALID_PARAMS, "cwds entries must be non-empty strings")
+        candidate = Path(raw_entry).expanduser().resolve()
+        if candidate not in seen_cwds:
+            seen_cwds.add(candidate)
+            resolved_cwds.append(candidate)
+    return resolved_cwds
+
+
+def _normalize_plugin_source_for_rpc(
+    raw_source: Any,
+    *,
+    resolved_path: str | None = None,
+) -> dict[str, Any]:
+    source = raw_source if isinstance(raw_source, Mapping) else {}
+    kind = str(source.get("source") or source.get("type") or "").strip().casefold()
+    if kind in {"git", "github", "git-subdir"}:
+        url = str(source.get("url") or "").strip()
+        if not url and kind == "github" and source.get("repo"):
+            url = f"https://github.com/{str(source['repo']).strip()}.git"
+        return {
+            "type": "git",
+            "url": url,
+            "path": str(source.get("path")).strip() if source.get("path") else None,
+            "refName": str(source.get("ref") or source.get("refName") or "").strip() or None,
+            "sha": str(source.get("sha") or "").strip() or None,
+        }
+    if kind == "npm":
+        return {
+            "type": "npm",
+            "package": str(source.get("package") or "").strip(),
+            "version": str(source.get("version") or "").strip() or None,
+            "registry": str(source.get("registry") or "").strip() or None,
+        }
+    if kind == "remote":
+        return {"type": "remote"}
+    local_path = str(resolved_path or source.get("path") or "").strip()
+    if local_path:
+        return {"type": "local", "path": local_path}
+    return {"type": "remote"}
+
+
+def _normalize_plugin_interface_for_rpc(raw_interface: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_interface, Mapping) or not raw_interface:
+        return None
+    capabilities_raw = raw_interface.get("capabilities")
+    capabilities = (
+        [str(item) for item in capabilities_raw if isinstance(item, str) and item.strip()]
+        if isinstance(capabilities_raw, list)
+        else []
+    )
+    default_prompt_raw = raw_interface.get("defaultPrompt", raw_interface.get("default_prompt"))
+    default_prompt = (
+        [str(item) for item in default_prompt_raw if isinstance(item, str)][:3]
+        if isinstance(default_prompt_raw, list)
+        else None
+    )
+    screenshots_raw = raw_interface.get("screenshots")
+    screenshots = (
+        [str(item) for item in screenshots_raw if isinstance(item, str) and item.strip()]
+        if isinstance(screenshots_raw, list)
+        else []
+    )
+    screenshot_urls_raw = raw_interface.get("screenshotUrls", raw_interface.get("screenshot_urls"))
+    screenshot_urls = (
+        [str(item) for item in screenshot_urls_raw if isinstance(item, str) and item.strip()]
+        if isinstance(screenshot_urls_raw, list)
+        else []
+    )
+    return {
+        "displayName": raw_interface.get("displayName", raw_interface.get("display_name")),
+        "shortDescription": raw_interface.get("shortDescription", raw_interface.get("short_description")),
+        "longDescription": raw_interface.get("longDescription", raw_interface.get("long_description")),
+        "developerName": raw_interface.get("developerName", raw_interface.get("developer_name")),
+        "category": raw_interface.get("category"),
+        "capabilities": capabilities,
+        "websiteUrl": raw_interface.get("websiteUrl", raw_interface.get("website_url")),
+        "privacyPolicyUrl": raw_interface.get("privacyPolicyUrl", raw_interface.get("privacy_policy_url")),
+        "termsOfServiceUrl": raw_interface.get("termsOfServiceUrl", raw_interface.get("terms_of_service_url")),
+        "defaultPrompt": default_prompt,
+        "brandColor": raw_interface.get("brandColor", raw_interface.get("brand_color")),
+        "composerIcon": raw_interface.get("composerIcon", raw_interface.get("composer_icon")),
+        "composerIconUrl": raw_interface.get("composerIconUrl", raw_interface.get("composer_icon_url")),
+        "logo": raw_interface.get("logo"),
+        "logoDark": raw_interface.get("logoDark", raw_interface.get("logo_dark")),
+        "logoUrl": raw_interface.get("logoUrl", raw_interface.get("logo_url")),
+        "logoUrlDark": raw_interface.get("logoUrlDark", raw_interface.get("logo_url_dark")),
+        "screenshots": screenshots,
+        "screenshotUrls": screenshot_urls,
+    }
+
+
+def _extract_plugin_auth_policy(raw_plugin: Mapping[str, Any] | None) -> str:
+    if not isinstance(raw_plugin, Mapping):
+        return "ON_INSTALL"
+    policy = raw_plugin.get("policy")
+    if isinstance(policy, Mapping):
+        auth = str(policy.get("authentication") or "").strip().upper()
+        if auth in {"ON_INSTALL", "ON_USE"}:
+            return auth
+    direct = str(raw_plugin.get("authPolicy") or raw_plugin.get("auth_policy") or "").strip().upper()
+    if direct in {"ON_INSTALL", "ON_USE"}:
+        return direct
+    return "ON_INSTALL"
+
+
+def _extract_plugin_install_policy(raw_plugin: Mapping[str, Any] | None) -> str:
+    if not isinstance(raw_plugin, Mapping):
+        return "AVAILABLE"
+    policy = raw_plugin.get("policy")
+    if isinstance(policy, Mapping):
+        inst = str(policy.get("installation") or "").strip().upper()
+        if inst in {"NOT_AVAILABLE", "AVAILABLE", "INSTALLED_BY_DEFAULT"}:
+            return inst
+    direct = str(raw_plugin.get("installPolicy") or raw_plugin.get("install_policy") or "").strip().upper()
+    if direct in {"NOT_AVAILABLE", "AVAILABLE", "INSTALLED_BY_DEFAULT"}:
+        return direct
+    return "AVAILABLE"
+
+
+def _build_plugin_summary_for_rpc(
+    raw_plugin: Mapping[str, Any],
+    *,
+    marketplace_name: str,
+    installed_record: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    name = str(
+        raw_plugin.get("name")
+        or (installed_record.get("name") if isinstance(installed_record, Mapping) else "")
+        or ""
+    ).strip()
+    pid = str(
+        (installed_record.get("id") if isinstance(installed_record, Mapping) else "")
+        or raw_plugin.get("id")
+        or (f"{name}@{marketplace_name}" if name and marketplace_name else name)
+    ).strip()
+    is_installed = installed_record is not None or bool(raw_plugin.get("installed"))
+    is_enabled = (
+        bool(installed_record.get("enabled", False))
+        if isinstance(installed_record, Mapping)
+        else bool(raw_plugin.get("enabled", False))
+    )
+    resolved_path = str(
+        (installed_record.get("path") if isinstance(installed_record, Mapping) else "")
+        or raw_plugin.get("resolved_path")
+        or raw_plugin.get("path")
+        or ""
+    ).strip() or None
+    source_descriptor = (
+        raw_plugin.get("source")
+        if isinstance(raw_plugin.get("source"), Mapping)
+        else (installed_record.get("source_descriptor") if isinstance(installed_record, Mapping) else None)
+    )
+    raw_version = str(raw_plugin.get("version") or "").strip() or None
+    local_version = (
+        str(installed_record.get("version") or "").strip() or None
+        if isinstance(installed_record, Mapping)
+        else (raw_version if is_installed else None)
+    )
+    keywords_raw = (
+        raw_plugin.get("keywords")
+        if isinstance(raw_plugin.get("keywords"), list)
+        else (installed_record.get("keywords") if isinstance(installed_record, Mapping) else None)
+    )
+    keywords = (
+        [str(item).strip() for item in keywords_raw if isinstance(item, str) and item.strip()]
+        if isinstance(keywords_raw, list)
+        else []
+    )
+    raw_interface = (
+        raw_plugin.get("interface")
+        if isinstance(raw_plugin.get("interface"), Mapping) and raw_plugin.get("interface")
+        else (installed_record.get("interface") if isinstance(installed_record, Mapping) else None)
+    )
+    installed_at_raw = (
+        installed_record.get("installed_at")
+        if isinstance(installed_record, Mapping)
+        else raw_plugin.get("installedAt")
+    )
+    installed_at = int(installed_at_raw) if isinstance(installed_at_raw, (int, float)) else None
+    return {
+        "id": pid,
+        "remotePluginId": raw_plugin.get("remotePluginId") or raw_plugin.get("remote_plugin_id"),
+        "version": raw_version or local_version,
+        "localVersion": local_version,
+        "name": name,
+        "shareContext": None,
+        "source": _normalize_plugin_source_for_rpc(source_descriptor, resolved_path=resolved_path),
+        "installed": is_installed,
+        "installedAt": installed_at,
+        "enabled": is_enabled,
+        "installPolicy": _extract_plugin_install_policy(raw_plugin),
+        "installPolicySource": None,
+        "mustShowInstallationInterstitial": None,
+        "authPolicy": _extract_plugin_auth_policy(raw_plugin),
+        "availability": "AVAILABLE",
+        "disabledReason": None,
+        "eligiblePlanTypes": None,
+        "interface": _normalize_plugin_interface_for_rpc(raw_interface),
+        "keywords": keywords,
+    }
+
+
+def _collect_plugin_apps_for_rpc(
+    plugin_root: Path | None,
+    *,
+    only_needing_auth: bool = False,
+) -> list[dict[str, Any]]:
+    if plugin_root is None or not plugin_root.is_dir():
+        return []
+    from backend.plugins.app_connectors import CODEX_CONNECTORS_TOKEN_ENV_VAR
+    from backend.plugins.layout import find_plugin_manifest_path
+    from backend.plugins.manifest import _manifest_app_declarations
+
+    manifest_path = find_plugin_manifest_path(plugin_root)
+    if manifest_path is None:
+        return []
+    declarations = _manifest_app_declarations(manifest_path)
+    if not declarations:
+        return []
+    has_connector_token = bool(str(os.environ.get(CODEX_CONNECTORS_TOKEN_ENV_VAR) or "").strip())
+    apps: list[dict[str, Any]] = []
+    for decl in declarations:
+        if only_needing_auth and has_connector_token:
+            continue
+        apps.append({
+            "id": str(decl.get("connector_id") or ""),
+            "name": str(decl.get("name") or ""),
+            "description": None,
+            "installUrl": None,
+            "category": decl.get("category"),
+        })
+    return apps
+
+
+def _collect_plugin_hooks_for_rpc(plugin_root: Path | None) -> list[dict[str, Any]]:
+    if plugin_root is None or not plugin_root.is_dir():
+        return []
+    from backend.plugins.layout import find_plugin_manifest_path
+    from backend.plugins.manifest import _declared_component_payload, _iter_hook_maps, _load_plugin_manifest
+
+    manifest_path = find_plugin_manifest_path(plugin_root)
+    if manifest_path is None:
+        return []
+    loaded = _load_plugin_manifest(manifest_path)
+    if loaded is None or loaded.format == "agent_plugin":
+        return []
+    raw_hooks = _declared_component_payload(plugin_root, loaded.payload.get("hooks"), "hooks/hooks.json", "hooks")
+    summaries: list[dict[str, Any]] = []
+    idx = 0
+    for hook_map in _iter_hook_maps(raw_hooks):
+        for event_name, entries in hook_map.items():
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, Mapping):
+                    continue
+                handlers = entry.get("hooks")
+                count = len(handlers) if isinstance(handlers, list) else int(bool(entry.get("command")))
+                for _ in range(max(count, 0)):
+                    summaries.append({
+                        "key": f"{event_name}:{idx}",
+                        "eventName": str(event_name),
+                    })
+                    idx += 1
+    return summaries
+
+
+def _collect_plugin_skills_for_rpc(
+    plugin_root: Path | None,
+    raw_plugin: Mapping[str, Any],
+    *,
+    plugin_enabled: bool,
+) -> list[dict[str, Any]]:
+    if plugin_root is not None and plugin_root.is_dir():
+        from backend.plugins.layout import find_plugin_manifest_path
+        from backend.plugins.manifest import plugin_skill_sources
+        from backend.skills.loader import SkillLoader
+
+        manifest_path = find_plugin_manifest_path(plugin_root)
+        if manifest_path is not None:
+            skill_roots, direct_children = plugin_skill_sources(plugin_root, [manifest_path])
+            loader = SkillLoader()
+            results: list[dict[str, Any]] = []
+            for skill_root in skill_roots:
+                if not skill_root.is_dir():
+                    continue
+                for skill_file in loader.skill_files_for_root(skill_root, direct_children=direct_children):
+                    meta = loader._parse_frontmatter(skill_file, "plugin")
+                    if meta is None or (meta.products and "codex" not in meta.products):
+                        continue
+                    results.append({
+                        "name": meta.name,
+                        "description": meta.description or meta.short_description or "",
+                        "shortDescription": meta.short_description or None,
+                        "interface": None,
+                        "path": str(meta.source_path),
+                        "enabled": bool(plugin_enabled),
+                    })
+            return results
+    raw_summaries = raw_plugin.get("skill_summaries")
+    if isinstance(raw_summaries, list):
+        return [
+            {
+                "name": str(item.get("name") or ""),
+                "description": str(item.get("description") or ""),
+                "shortDescription": str(item.get("description") or "") or None,
+                "interface": None,
+                "path": None,
+                "enabled": bool(plugin_enabled),
+            }
+            for item in raw_summaries
+            if isinstance(item, Mapping) and str(item.get("name") or "").strip()
+        ]
+    return []
+
+
+def _build_plugin_detail_for_rpc(
+    raw_plugin: Mapping[str, Any],
+    installed_record: Mapping[str, Any] | None,
+    *,
+    marketplace_name: str,
+    marketplace_path: str | None,
+) -> dict[str, Any]:
+    summary = _build_plugin_summary_for_rpc(
+        raw_plugin,
+        marketplace_name=marketplace_name,
+        installed_record=installed_record,
+    )
+    resolved_dir_str = str(
+        (installed_record.get("path") if isinstance(installed_record, Mapping) else "")
+        or raw_plugin.get("resolved_path")
+        or raw_plugin.get("path")
+        or ""
+    ).strip()
+    plugin_root = Path(resolved_dir_str).expanduser() if resolved_dir_str else None
+    mcp_servers: list[str] = []
+    if plugin_root is not None and plugin_root.is_dir():
+        from backend.plugins.layout import find_plugin_manifest_path
+        from backend.plugins.manifest import _manifest_mcp_server_names
+
+        manifest_path = find_plugin_manifest_path(plugin_root)
+        if manifest_path is not None:
+            mcp_servers = _manifest_mcp_server_names(manifest_path, plugin_id=summary["id"])
+    if not mcp_servers and isinstance(raw_plugin.get("mcp_server_names"), list):
+        mcp_servers = [str(name) for name in raw_plugin["mcp_server_names"] if str(name).strip()]
+    description = str(
+        raw_plugin.get("description")
+        or (installed_record.get("description") if isinstance(installed_record, Mapping) else "")
+        or ""
+    ).strip() or None
+    skills = _collect_plugin_skills_for_rpc(plugin_root, raw_plugin, plugin_enabled=summary["enabled"])
+    hooks = _collect_plugin_hooks_for_rpc(plugin_root)
+    apps = _collect_plugin_apps_for_rpc(plugin_root, only_needing_auth=False)
+    detail: dict[str, Any] = {}
+    if isinstance(installed_record, Mapping):
+        detail.update(dict(installed_record))
+    detail.update({
+        # Backward-compatible flat fields for existing MiniCode callers
+        "id": summary["id"],
+        "name": summary["name"],
+        "marketplace": marketplace_name,
+        "version": summary["localVersion"] or summary["version"] or "",
+        "enabled": summary["enabled"],
+        "installed": summary["installed"],
+        # Codex PluginDetail v2 fields (protocol/v2/plugin.rs:763-778)
+        "marketplaceName": marketplace_name,
+        "marketplacePath": marketplace_path,
+        "summary": summary,
+        "shareUrl": None,
+        "description": description,
+        "skills": skills,
+        "onboardingSkill": None,
+        "hooks": hooks,
+        "apps": apps,
+        "appTemplates": [],
+        "mcpServers": mcp_servers,
+        "scheduledTasks": None,
+    })
+    if resolved_dir_str and not detail.get("path"):
+        detail["path"] = resolved_dir_str
+    return detail
+
+
+def _load_local_marketplace_at_path(
+    raw_marketplace_path: str,
+) -> tuple[Path, Path, dict[str, Any], list[dict[str, Any]]]:
+    """Load a local marketplace directory or `marketplace.json` manifest path."""
+    from backend.plugins.manager import (
+        _marketplace_root_for_manifest,
+        _read_marketplace_manifest,
+        _read_marketplace_plugins,
+    )
+
+    candidate = Path(raw_marketplace_path).expanduser().resolve()
+    if candidate.is_file():
+        if candidate.name.casefold().endswith(".json"):
+            root = _marketplace_root_for_manifest(candidate, candidate.parent)
+            manifest_path, manifest = _read_marketplace_manifest(root)
+            mkt_name = str(manifest["name"]).strip()
+            plugins = _read_marketplace_plugins(root, mkt_name)
+            return root, manifest_path, manifest, plugins
+        raise ValueError(f"marketplacePath must be a marketplace directory or marketplace.json file: {candidate}")
+    if candidate.is_dir():
+        manifest_path, manifest = _read_marketplace_manifest(candidate)
+        mkt_name = str(manifest["name"]).strip()
+        plugins = _read_marketplace_plugins(candidate, mkt_name)
+        return candidate, manifest_path, manifest, plugins
+    raise ValueError(f"marketplacePath does not exist: {candidate}")
 
 
 def _resolve_model_list_params(params: Any) -> tuple[str | None, str | None, bool, int, int | None]:
@@ -2580,6 +3052,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         background_manager: Any | None = None,
         cloud_skills_snapshot: Path | str | None = None,
         cloud_skill_provider: Any | None = None,
+        project_store: Any | None = None,
+        time_provider: Any | None = None,
     ) -> None:
         self.repository = repository or ConversationRepository()
         self.mcp_manager = mcp_manager
@@ -2603,6 +3077,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self.cloud_skill_provider = None
         self._thread_cloud_skill_states: dict[str, Any] = {}
         self._thread_skill_aliases: dict[str, Any] = {}
+        self._thread_persistence_locks: dict[str, asyncio.Lock] = {}
+        self._thread_suspend_locks: dict[str, asyncio.Lock] = {}
         if background_manager is None:
             self._background_manager = BackgroundCommandManager(
                 session_id=f"app-server-{uuid.uuid4().hex[:8]}",
@@ -2618,13 +3094,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._command_finalize_locks: dict[str, asyncio.Lock] = {}
         self._active_turns: dict[tuple[str, str], ActiveTurn] = {}
         self._loaded_threads: set[str] = set()
+        self._session_end_fired: set[str] = set()
         self._extra_skill_roots: list[str] = []
         self._owns_skill_roots = False
         self._fs_watches: dict[str, tuple[Any, Path, Path | None]] = {}
         self._fuzzy_sessions: dict[str, list[Path]] = {}
-        self._exec_processes: dict[str, dict[str, Any]] = {}
+        self._exec_processes: dict[tuple[int, str], dict[str, Any]] = {}
         self._spawned_processes: dict[str, dict[str, Any]] = {}
         self._spawned_tasks: set[asyncio.Task[Any]] = set()
+        self._import_tasks: set[asyncio.Task[Any]] = set()
         self._sessions: set[JsonRpcSession] = set()
         self._thread_subscribers: dict[str, set[JsonRpcSession]] = {}
         self._thread_status_cache: dict[str, dict[str, Any]] = {}
@@ -2635,7 +3113,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._realtime_sessions: dict[str, dict[str, Any]] = {}
         self._environments: dict[str, dict[str, Any]] = {}
         self._import_histories: list[dict[str, Any]] = []
-        self._project_store_cache: Any | None = None
+        self._project_store_cache: Any | None = project_store
+        self.time_provider: Any | None = time_provider
+        self._draining: bool = False
+        self._explicit_gateway_oauth: bool = False
+        from backend.mcp.event_stream import ACTIVATION_TIMEOUT_SECONDS, McpEventStreamManager
+
+        self._mcp_event_stream_manager = McpEventStreamManager()
+        self._mcp_event_stream_dispatcher_task: asyncio.Task[None] | None = None
+        self._mcp_event_stream_activation_timeout: float = ACTIVATION_TIMEOUT_SECONDS
         self._mcp_event_streams: dict[str, dict[str, Any]] = {}
         self._sample_tasks: dict[str, asyncio.Task[Any]] = {}
         self._skills_list_cache: dict[str, dict[str, Any]] = {}
@@ -2684,6 +3170,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "failureReason": failure_reason,
             },
         )
+        if v2_status in {"failed", "cancelled"}:
+            await self._mcp_event_stream_manager.cancel_server(server_name)
+            for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("server") == server_name]:
+                self._mcp_event_streams.pop(sid, None)
 
     async def _on_mcp_tool_progress(self, _server_name: str, payload: dict[str, Any]) -> None:
         message = str(payload.get("message") or "").strip()
@@ -2714,36 +3204,203 @@ class AppServerService(AppServerExtendedHandlersMixin):
             },
         )
 
+    def _ensure_mcp_event_stream_dispatcher(self) -> None:
+        if self._mcp_event_stream_dispatcher_task is not None and not self._mcp_event_stream_dispatcher_task.done():
+            return
+        self._mcp_event_stream_dispatcher_task = asyncio.create_task(
+            self._run_mcp_event_stream_dispatcher(),
+            name="app-server-mcp-event-stream-dispatcher",
+        )
+
+    async def _run_mcp_event_stream_dispatcher(self) -> None:
+        from backend.mcp.event_stream import (
+            EVENT_TERMINATED_NOTIFICATION,
+            McpEventStreamEndedUpdate,
+            McpEventStreamNotificationUpdate,
+        )
+
+        queue = self._mcp_event_stream_manager.updates
+        while True:
+            try:
+                update = await queue.get()
+            except asyncio.CancelledError:
+                break
+            if isinstance(update, McpEventStreamNotificationUpdate):
+                entry = self._mcp_event_streams.get(update.subscription_id)
+                target_session = entry.get("_session") if isinstance(entry, Mapping) else None
+                payload = {
+                    "subscriptionId": update.subscription_id,
+                    "notification": {
+                        "method": update.notification.method,
+                        "params": copy.deepcopy(update.notification.params),
+                    },
+                }
+                if update.notification.method == EVENT_TERMINATED_NOTIFICATION and isinstance(entry, dict):
+                    entry["_terminated_sent"] = True
+                if update.thread_id:
+                    await self._notify_thread_subscribers(
+                        update.thread_id,
+                        "mcpServer/event/stream/notification",
+                        payload,
+                        trigger_session=target_session,
+                    )
+                elif target_session is not None:
+                    try:
+                        await target_session.notify("mcpServer/event/stream/notification", payload)
+                    except Exception:
+                        pass
+            elif isinstance(update, McpEventStreamEndedUpdate):
+                entry = self._mcp_event_streams.pop(update.subscription_id, None)
+                if isinstance(entry, Mapping) and entry.get("_active") and not entry.get("_terminated_sent"):
+                    target_session = entry.get("_session")
+                    terminated_payload = {
+                        "subscriptionId": update.subscription_id,
+                        "notification": {
+                            "method": EVENT_TERMINATED_NOTIFICATION,
+                            "params": {},
+                        },
+                    }
+                    if update.thread_id:
+                        await self._notify_thread_subscribers(
+                            update.thread_id,
+                            "mcpServer/event/stream/notification",
+                            terminated_payload,
+                            trigger_session=target_session,
+                        )
+                    elif target_session is not None:
+                        try:
+                            await target_session.notify(
+                                "mcpServer/event/stream/notification",
+                                terminated_payload,
+                            )
+                        except Exception:
+                            pass
+
     async def _on_mcp_server_notification(
         self,
         server_name: str,
         method: str,
         params: dict[str, Any],
     ) -> None:
-        for sub_id, entry in list(self._mcp_event_streams.items()):
-            if entry.get("server") != server_name:
-                continue
-            target_tid = str(entry.get("threadId") or "").strip()
-            target_session = entry.get("_session")
-            payload = {
-                "subscriptionId": sub_id,
-                "notification": {
-                    "method": method,
-                    "params": copy.deepcopy(params),
-                },
-            }
-            if target_tid:
-                await self._notify_thread_subscribers(
-                    target_tid,
-                    "mcpServer/event/stream/notification",
-                    payload,
-                    trigger_session=target_session,
+        self._mcp_event_stream_manager.dispatch_server_notification(server_name, method, params)
+
+    def begin_drain(self) -> None:
+        """Enter server draining state; new thread/turn admissions return serverShuttingDown."""
+        self._draining = True
+
+    @property
+    def is_draining(self) -> bool:
+        return self._draining
+
+    def _ensure_not_draining(self) -> None:
+        if self._draining:
+            raise server_draining_error()
+
+    async def request_current_time(
+        self,
+        thread_id: str,
+        *,
+        timeout: float = 10.0,
+        fallback_session: JsonRpcSession | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> datetime:
+        """Issue bidirectional Codex `ServerRequest::CurrentTimeRead` (`"currentTime/read"`)."""
+        subscribers = list(self._thread_subscribers.get(thread_id, ()))
+        if not subscribers and fallback_session is not None:
+            subscribers = [fallback_session]
+        # Codex parity (`current_time.rs:142-151`): external clocks are not interchangeable.
+        if len(subscribers) != 1:
+            raise RuntimeError(
+                f"expected exactly one client subscribed to the thread, found {len(subscribers)}"
+            )
+        target_session = subscribers[0]
+        req_id = (
+            target_session.next_request_id()
+            if hasattr(target_session, "next_request_id")
+            else f"srv_time_{uuid.uuid4().hex[:8]}"
+        )
+        req_task = asyncio.create_task(
+            target_session.send_request(
+                "currentTime/read",
+                {"threadId": thread_id},
+                timeout=timeout,
+                request_id=req_id,
+            )
+        )
+        cancel_task = (
+            asyncio.create_task(cancel_event.wait())
+            if cancel_event is not None
+            else None
+        )
+        try:
+            if cancel_task is None:
+                result = await req_task
+            else:
+                done, _ = await asyncio.wait(
+                    {req_task, cancel_task},
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            elif target_session is not None:
-                try:
-                    await target_session.notify("mcpServer/event/stream/notification", payload)
-                except Exception:
-                    pass
+                if req_task in done:
+                    result = req_task.result()
+                else:
+                    req_task.cancel()
+                    await asyncio.gather(req_task, return_exceptions=True)
+                    raise RuntimeError("current-time request was canceled")
+        finally:
+            if cancel_task is not None and not cancel_task.done():
+                cancel_task.cancel()
+                await asyncio.gather(cancel_task, return_exceptions=True)
+            try:
+                await target_session.notify(
+                    "serverRequest/resolved",
+                    {"threadId": thread_id, "requestId": req_id},
+                )
+            except Exception:
+                pass
+
+        if not isinstance(result, Mapping):
+            raise ValueError("invalid current-time response: expected JSON object")
+        raw_ts = result.get("currentTimeAt")
+        if isinstance(raw_ts, bool) or not isinstance(raw_ts, int):
+            raise ValueError("invalid current-time response: currentTimeAt must be an integer Unix timestamp")
+        try:
+            return datetime.fromtimestamp(raw_ts, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError) as exc:
+            raise ValueError("current-time response is outside the supported range") from exc
+
+    def make_app_server_time_provider(
+        self,
+        *,
+        fallback_session: JsonRpcSession | None = None,
+        cancel_event: asyncio.Event | None = None,
+        timeout: float = 10.0,
+        poll_interval: float = 1.0,
+    ) -> Any:
+        """Create a Codex `AppServerTimeProvider` backed by `currentTime/read`."""
+        service = self
+
+        class _AppServerTimeProvider:
+            async def current_time(self, thread_id: str) -> datetime:
+                return await service.request_current_time(
+                    thread_id,
+                    timeout=timeout,
+                    fallback_session=fallback_session,
+                    cancel_event=cancel_event,
+                )
+
+            async def sleep(self, thread_id: str, duration_seconds: float) -> None:
+                from datetime import timedelta
+
+                started_at = await self.current_time(thread_id)
+                wake_at = started_at + timedelta(seconds=float(duration_seconds))
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    await asyncio.sleep(max(0.01, float(poll_interval)))
+                    if await self.current_time(thread_id) >= wake_at:
+                        return
+
+        return _AppServerTimeProvider()
 
     async def _handle_mcp_elicitation(self, params: dict[str, Any]) -> dict[str, Any]:
         """Bridge MCP server `elicitation/create` requests to Codex `mcpServer/elicitation/request`."""
@@ -2883,6 +3540,78 @@ class AppServerService(AppServerExtendedHandlersMixin):
             aliases = SkillCatalogAliases()
             self._thread_skill_aliases[thread_id] = aliases
         return state, aliases
+
+    def get_selected_plugin_snapshot(
+        self,
+        thread_id: str,
+        *,
+        workspace_root: Path | None = None,
+        config_stack: Any | None = None,
+    ) -> Any:
+        """Build the current ``SelectedPluginSnapshot`` for cloud/executor skill filtering."""
+        from backend.plugins.manager import PluginManager
+        from backend.skills.cloud_catalog import SelectedPluginInfo, SelectedPluginSnapshot
+
+        resolved_workspace = workspace_root if workspace_root is not None else self.default_workspace
+        manager = PluginManager(
+            workspace_root=resolved_workspace,
+            config_stack=config_stack,
+        )
+        snap = manager.snapshot(force_refresh=False)
+        selected: list[SelectedPluginInfo] = []
+        disabled_ids: set[str] = set()
+        seen: set[tuple[str, str | None]] = set()
+
+        plugins_globally_enabled = snap.get("plugins_enabled") is not False
+        env_ids: list[str] = ["local"]
+        try:
+            store_id = self.repository.store_instance_id()
+        except Exception:
+            store_id = ""
+        rt = self._thread_runtimes.get((store_id, thread_id)) if store_id else None
+        thread_envs = getattr(rt, "thread_environments", None) if rt is not None else None
+        if thread_envs is not None:
+            for sel in thread_envs.selections():
+                eid = str(getattr(sel, "environment_id", "") or "").strip()
+                if eid and eid not in env_ids:
+                    env_ids.append(eid)
+
+        for item in snap.plugins:
+            pid = str(item.get("id") or item.get("name") or "").strip()
+            rpid = str(item.get("remote_plugin_id") or item.get("remotePluginId") or "").strip()
+            enabled = plugins_globally_enabled and bool(item.get("enabled"))
+            if not enabled:
+                if pid:
+                    disabled_ids.add(pid)
+                if rpid:
+                    disabled_ids.add(rpid)
+                continue
+            if pid:
+                for eid in env_ids:
+                    exec_root_id = f"{eid}:{pid}"
+                    if (pid, exec_root_id) not in seen:
+                        seen.add((pid, exec_root_id))
+                        selected.append(SelectedPluginInfo(plugin_id=pid, selected_root_id=exec_root_id))
+                if (pid, None) not in seen:
+                    seen.add((pid, None))
+                    selected.append(SelectedPluginInfo(plugin_id=pid, selected_root_id=None))
+            if rpid and (rpid, None) not in seen:
+                seen.add((rpid, None))
+                selected.append(SelectedPluginInfo(plugin_id=rpid, selected_root_id=None))
+
+        if config_stack is not None:
+            requirements = getattr(config_stack, "requirements", None)
+            req_enabled = getattr(requirements, "enabled_plugins", None)
+            if isinstance(req_enabled, Mapping):
+                for raw_pid, raw_flag in req_enabled.items():
+                    clean_pid = str(raw_pid or "").strip()
+                    if clean_pid and raw_flag is False:
+                        disabled_ids.add(clean_pid)
+
+        return SelectedPluginSnapshot(
+            plugins=tuple(selected),
+            disabled_plugin_ids=frozenset(disabled_ids),
+        )
 
     def environment_manager(self) -> Any:
         if self._environment_manager is None:
@@ -3361,6 +4090,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "turn/start": self.handle_turn_start,
             "turn/steer": self.handle_turn_steer,
             "turn/interrupt": self.handle_turn_interrupt,
+            "turn/suspendAndShutdown": self.handle_turn_suspend_and_shutdown,
+            "turn/recover": self.handle_turn_recover,
+            "thread/dynamicTools/replace": self.handle_thread_replace_dynamic_tools,
+            "approval/cancelPatch": self.handle_cancel_patch_approval,
             "plugin/list": self.handle_plugin_list,
             "plugin/installed": self.handle_plugin_installed,
             "plugin/read": self.handle_plugin_read,
@@ -3489,12 +4222,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
     def unbind(self, session: JsonRpcSession) -> None:
         """Detach a disconnected client session without closing shared server state."""
         self._sessions.discard(session)
+        session_key = id(session)
+        for proc_key in [k for k in self._exec_processes if k[0] == session_key]:
+            entry = self._exec_processes.pop(proc_key, None)
+            if entry is not None:
+                self._terminate_exec_entry(entry)
+                self._close_exec_entry_fds(entry)
         for tid in list(self._thread_subscribers):
             subscribers = self._thread_subscribers.get(tid)
             if subscribers is not None:
                 subscribers.discard(session)
                 if not subscribers:
                     self._thread_subscribers.pop(tid, None)
+        for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("_session") is session]:
+            self._mcp_event_streams.pop(sid, None)
+        try:
+            loop = asyncio.get_running_loop()
+            if not loop.is_closed():
+                task = loop.create_task(self._mcp_event_stream_manager.cancel_owner(session_key))
+                self._spawned_tasks.add(task)
+                task.add_done_callback(self._spawned_tasks.discard)
+        except RuntimeError:
+            pass
 
     def _subscribe_thread(self, tid: str, session: JsonRpcSession | None) -> None:
         if session is not None and tid:
@@ -3593,9 +4342,196 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
+    def _resolve_thread_section(
+        self,
+        summary_or_record: Any,
+        *,
+        section_map: Mapping[str, tuple[dict[str, Any], int | None]] | None = None,
+    ) -> tuple[dict[str, Any] | None, int | None]:
+        from backend.conversations.thread_sections import (
+            BUILTIN_PINNED_SECTION_ID,
+            BUILTIN_PINNED_SECTION_NAME,
+        )
+
+        tid = str(getattr(summary_or_record, "id", "") or "").strip()
+        if not tid:
+            return None, None
+        pinned = bool(getattr(summary_or_record, "pinned", False))
+        pinned_ts = _to_unix_sec(getattr(summary_or_record, "updated_at", None)) or None
+        if section_map is not None:
+            hit = section_map.get(tid)
+            if hit is not None:
+                return hit
+            if pinned:
+                return (
+                    {
+                        "id": BUILTIN_PINNED_SECTION_ID,
+                        "name": BUILTIN_PINNED_SECTION_NAME,
+                        "appearance": None,
+                    },
+                    pinned_ts,
+                )
+            return None, None
+        thread_sections = getattr(self.repository, "thread_sections", None)
+        if thread_sections is not None and callable(getattr(thread_sections, "thread_section_for", None)):
+            return thread_sections.thread_section_for(tid, pinned=pinned, pinned_entered_at=pinned_ts)
+        return None, None
+
+    def _serialize_thread_for_service(
+        self,
+        summary_or_record: Any,
+        *,
+        include_turns: bool = False,
+        active_turn_ids: tuple[str, ...] | set[str] = (),
+        preview_override: str | None = None,
+        section_map: Mapping[str, tuple[dict[str, Any], int | None]] | None = None,
+    ) -> dict[str, Any]:
+        section, section_entered_at = self._resolve_thread_section(
+            summary_or_record,
+            section_map=section_map,
+        )
+        return _serialize_thread(
+            summary_or_record,
+            include_turns=include_turns,
+            active_turn_ids=active_turn_ids,
+            preview_override=preview_override,
+            section=section,
+            section_entered_at=section_entered_at,
+        )
+
+    async def _run_thread_session_end_hooks(
+        self,
+        tid: str,
+        *,
+        session: JsonRpcSession | None = None,
+        cwd: Path | None = None,
+        reason: str = "other",
+    ) -> None:
+        """Run Codex-aligned SessionEnd hooks (1s default / 3s cap) once per thread lifecycle."""
+        clean_tid = str(tid or "").strip()
+        if not clean_tid or clean_tid in self._session_end_fired:
+            return
+        self._session_end_fired.add(clean_tid)
+        try:
+            from dataclasses import replace as _dc_replace
+
+            from backend.hooks.manager import (
+                HookEvent,
+                _release_hook_manager_for_owner,
+                _session_hook_managers,
+                get_hook_manager_for_session,
+                load_hook_manager_for_workspace,
+            )
+            from backend.permissions.context import PermissionContext, ToolExecutionContext
+
+            hook_mgr = get_hook_manager_for_session(clean_tid, owner_session_id=clean_tid)
+            owner_key = clean_tid
+            if hook_mgr is None:
+                for (own_id, scope_id), candidate in tuple(_session_hook_managers.items()):
+                    if scope_id == clean_tid or own_id == clean_tid:
+                        hook_mgr = candidate
+                        owner_key = own_id
+                        break
+
+            resolved_cwd = cwd
+            if resolved_cwd is None:
+                rt = self._thread_runtimes.get((self._store_id(), clean_tid))
+                if rt is not None and getattr(rt, "workspace_root", None):
+                    resolved_cwd = Path(str(rt.workspace_root)).expanduser()
+            if resolved_cwd is None:
+                try:
+                    summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, clean_tid)
+                except Exception:
+                    summary = None
+                if summary is not None:
+                    raw_cwd = str(getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or "").strip()
+                    if raw_cwd:
+                        resolved_cwd = Path(raw_cwd).expanduser()
+            if resolved_cwd is None:
+                resolved_cwd = self.default_workspace
+
+            if hook_mgr is None:
+                hook_mgr = await to_thread_cancel_safe(
+                    load_hook_manager_for_workspace,
+                    resolved_cwd,
+                    session_id=clean_tid,
+                    owner_session_id=clean_tid,
+                )
+
+            if hook_mgr is None:
+                return
+
+            async def _emit_session_end_hook(event_type: str, event_data: Mapping[str, Any]) -> None:
+                if event_type not in {"hook.started", "hook.completed"}:
+                    return
+                run_obj = event_data.get("run")
+                if not isinstance(run_obj, Mapping):
+                    return
+                wire_method = "hook/started" if event_type == "hook.started" else "hook/completed"
+                await self._notify_thread_subscribers(
+                    clean_tid,
+                    wire_method,
+                    {
+                        "threadId": clean_tid,
+                        "turnId": None,
+                        "run": copy.deepcopy(dict(run_obj)),
+                    },
+                    trigger_session=session,
+                )
+
+            existing_ctx = getattr(hook_mgr, "_tool_context", None)
+            if existing_ctx is not None:
+                td_meta = dict(getattr(existing_ctx, "metadata", {}) or {})
+                td_meta["emit_hook_lifecycle_events"] = True
+                td_meta.setdefault("hook_session_id", clean_tid)
+                td_meta.setdefault("conversation_id", clean_tid)
+                teardown_ctx = _dc_replace(
+                    existing_ctx,
+                    cancel_event=None,
+                    deadline_monotonic=None,
+                    emit_event=_emit_session_end_hook,
+                    metadata=td_meta,
+                )
+            else:
+                teardown_ctx = ToolExecutionContext(
+                    permission=PermissionContext(workspace_root=resolved_cwd),
+                    session_id=clean_tid,
+                    conversation_id=clean_tid,
+                    workspace_root=resolved_cwd,
+                    emit_event=_emit_session_end_hook,
+                    metadata={
+                        "emit_hook_lifecycle_events": True,
+                        "hook_session_id": clean_tid,
+                        "conversation_id": clean_tid,
+                    },
+                )
+            hook_mgr.bind_runtime(
+                llm=getattr(hook_mgr, "_llm", None),
+                tool_registry=getattr(hook_mgr, "_tool_registry", None),
+                tool_context=teardown_ctx,
+                mcp_executor=getattr(hook_mgr, "_mcp_executor", None),
+            )
+            try:
+                if hook_mgr.has_hooks(HookEvent.SESSION_END):
+                    await asyncio.wait_for(
+                        hook_mgr.run_session_end(session_id=clean_tid, reason=reason),
+                        timeout=3.5,
+                    )
+            finally:
+                try:
+                    await hook_mgr.finalize_async_hooks()
+                finally:
+                    _release_hook_manager_for_owner(owner_key, hook_mgr)
+        except Exception:
+            logger.debug("AppServer SessionEnd hook teardown failed for %s", clean_tid, exc_info=True)
+
     async def shutdown(self) -> None:
         """Cancel any active turn tasks owned by this service session."""
+        self._draining = True
         for active in list(self._active_turns.values()):
+            active.termination_reason = active.termination_reason or "shutdown"
+            if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+                active.run_context.cancel_reason = "app_shutdown"
             active.cancel_event.set()
             if (
                 active.task is not None
@@ -3609,6 +4545,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._active_turns.clear()
+        for loaded_tid in list(self._loaded_threads):
+            await self._run_thread_session_end_hooks(loaded_tid, reason="shutdown")
+        self._loaded_threads.clear()
         self._close_shared_ws_queues()
         if self.mcp_manager is not None:
             for unreg_name, cb in (
@@ -3677,6 +4616,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await asyncio.gather(*spawned_tasks, return_exceptions=True)
         self._spawned_tasks.clear()
         self._spawned_processes.clear()
+        import_tasks = list(self._import_tasks)
+        for t in import_tasks:
+            if not t.done():
+                t.cancel()
+        if import_tasks:
+            await asyncio.gather(*import_tasks, return_exceptions=True)
+        self._import_tasks.clear()
         await self._save_persisted_queues_async()
         self._queued_messages.clear()
         self._elicitation_counts.clear()
@@ -3684,6 +4630,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._environments.clear()
         self._import_histories.clear()
         self._mcp_event_streams.clear()
+        await self._mcp_event_stream_manager.shutdown()
+        if self._mcp_event_stream_dispatcher_task is not None:
+            if not self._mcp_event_stream_dispatcher_task.done():
+                self._mcp_event_stream_dispatcher_task.cancel()
+            await asyncio.gather(self._mcp_event_stream_dispatcher_task, return_exceptions=True)
+            self._mcp_event_stream_dispatcher_task = None
         sample_tasks = list(self._sample_tasks.values())
         for task in sample_tasks:
             if not task.done():
@@ -3693,10 +4645,114 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._sample_tasks.clear()
 
     async def handle_initialize(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        del params
+        from backend.config import STATE_ROOT
+
+        raw_params = params if isinstance(params, Mapping) else {}
+        client_info_raw = raw_params.get("clientInfo")
+        client_info: dict[str, Any] = {}
+        client_name = ""
+        client_version = ""
+        if client_info_raw is not None:
+            if not isinstance(client_info_raw, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "clientInfo must be an object")
+            raw_name = client_info_raw.get("name")
+            if raw_name is not None:
+                if not isinstance(raw_name, str) or not raw_name or any(
+                    ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_name
+                ):
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        f"Invalid clientInfo.name: '{raw_name}'. Must be a valid HTTP header value.",
+                    )
+                client_name = raw_name
+            raw_version = client_info_raw.get("version")
+            if raw_version is not None:
+                if not isinstance(raw_version, str):
+                    raise JsonRpcError(INVALID_PARAMS, "clientInfo.version must be a string")
+                client_version = raw_version
+            raw_title = client_info_raw.get("title")
+            if raw_title is not None and not isinstance(raw_title, str):
+                raise JsonRpcError(INVALID_PARAMS, "clientInfo.title must be a string or null")
+            client_info = copy.deepcopy(dict(client_info_raw))
+
+        capabilities_raw = raw_params.get("capabilities")
+        capabilities: dict[str, Any] = {}
+        experimental_api = False
+        required_human_approval = False
+        explicit_gateway_oauth = False
+        request_attestation = False
+        mcp_form_elicitation = False
+        opt_out_methods: list[str] = []
+        extensions: dict[str, Any] = {}
+        if capabilities_raw is not None:
+            if not isinstance(capabilities_raw, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "capabilities must be an object")
+            for bool_key in (
+                "experimentalApi",
+                "requiredHumanApproval",
+                "explicitGatewayOauth",
+                "requestAttestation",
+                "mcpServerOpenaiFormElicitation",
+            ):
+                if bool_key in capabilities_raw and capabilities_raw[bool_key] is not None:
+                    if not isinstance(capabilities_raw[bool_key], bool):
+                        raise JsonRpcError(INVALID_PARAMS, f"capabilities.{bool_key} must be a boolean")
+            experimental_api = bool(capabilities_raw.get("experimentalApi", False))
+            required_human_approval = bool(capabilities_raw.get("requiredHumanApproval", False))
+            explicit_gateway_oauth = bool(capabilities_raw.get("explicitGatewayOauth", False))
+            request_attestation = bool(capabilities_raw.get("requestAttestation", False))
+            mcp_form_elicitation = bool(capabilities_raw.get("mcpServerOpenaiFormElicitation", False))
+            raw_opt_out = capabilities_raw.get("optOutNotificationMethods")
+            if raw_opt_out is not None:
+                if not isinstance(raw_opt_out, list) or any(not isinstance(m, str) for m in raw_opt_out):
+                    raise JsonRpcError(
+                        INVALID_PARAMS,
+                        "capabilities.optOutNotificationMethods must be an array of strings",
+                    )
+                opt_out_methods = [m for m in raw_opt_out if m.strip()]
+            raw_ext = capabilities_raw.get("extensions")
+            if raw_ext is not None:
+                if not isinstance(raw_ext, Mapping):
+                    raise JsonRpcError(INVALID_PARAMS, "capabilities.extensions must be an object")
+                extensions = copy.deepcopy(dict(raw_ext))
+            capabilities = copy.deepcopy(dict(capabilities_raw))
+
+        if explicit_gateway_oauth:
+            self._explicit_gateway_oauth = True
+
+        configure = getattr(_session, "configure_initialize_state", None)
+        if callable(configure):
+            configure(
+                client_info=client_info,
+                capabilities=capabilities,
+                experimental_api=experimental_api,
+                required_human_approval=required_human_approval,
+                explicit_gateway_oauth=explicit_gateway_oauth,
+                request_attestation=request_attestation,
+                mcp_server_openai_form_elicitation=mcp_form_elicitation,
+                opt_out_notification_methods=opt_out_methods,
+                extensions=extensions,
+            )
+        elif client_info:
+            setattr(_session, "client_info", client_info)
+
+        platform_family = "windows" if os.name == "nt" else "unix"
+        if sys.platform == "darwin":
+            platform_os = "macos"
+        elif sys.platform == "win32":
+            platform_os = "windows"
+        else:
+            platform_os = "linux"
+        user_agent = (
+            f"minicode-app-server/0.1.0 ({client_name}; {client_version or '0.0.0'})"
+            if client_name
+            else "minicode-app-server/0.1.0"
+        )
         return {
-            "userAgent": "minicode-app-server/0.1.0",
-            "capabilities": {"experimentalApi": True},
+            "userAgent": user_agent,
+            "codexHome": str(STATE_ROOT.expanduser().resolve()),
+            "platformFamily": platform_family,
+            "platformOs": platform_os,
         }
 
     async def handle_model_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -3818,29 +4874,297 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"enablement": applied}
 
     async def handle_permission_profile_list(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        profiles = [
+        from backend.permissions.profiles import (
+            PermissionProfileResolutionError,
+            apply_network_toml_mitm,
+            extract_named_permission_profiles,
+            resolve_permission_profile_toml,
+        )
+
+        profiles: list[dict[str, Any]] = [
             {"id": "plan", "mode": "plan", "label": "Read-only plan mode"},
             {"id": "confirm", "mode": "confirm", "label": "Workspace write with approval"},
             {"id": "auto_edit", "mode": "auto_edit", "label": "Auto-approve edits"},
             {"id": "bypass", "mode": "bypass", "label": "Full access without confirmation"},
         ]
+        try:
+            stack = load_config_layer_stack()
+            effective = stack.effective_config()
+            named = extract_named_permission_profiles(effective.get("permissions"))
+            for profile_id in sorted(named):
+                try:
+                    resolved = resolve_permission_profile_toml(named, profile_id)
+                except PermissionProfileResolutionError:
+                    continue
+                if isinstance(resolved.get("network"), Mapping):
+                    try:
+                        resolved["network"] = apply_network_toml_mitm(resolved["network"])
+                    except PermissionProfileResolutionError:
+                        pass
+                entry: dict[str, Any] = {
+                    "id": profile_id,
+                    "label": str(resolved.get("description") or profile_id),
+                }
+                if isinstance(resolved.get("description"), str):
+                    entry["description"] = resolved["description"]
+                if isinstance(resolved.get("extends"), str):
+                    entry["extends"] = resolved["extends"]
+                if isinstance(resolved.get("mode"), str):
+                    entry["mode"] = resolved["mode"]
+                if isinstance(resolved.get("filesystem"), Mapping):
+                    entry["filesystem"] = copy.deepcopy(dict(resolved["filesystem"]))
+                if isinstance(resolved.get("network"), Mapping):
+                    entry["network"] = copy.deepcopy(dict(resolved["network"]))
+                profiles.append(entry)
+        except Exception:
+            pass
         return {"profiles": profiles}
 
-    async def handle_hooks_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        cwd = Path(params.get("cwd") or self.default_workspace)
-        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
-        snap = await to_thread_cancel_safe(
-            discover_hook_snapshot,
-            config_stack=stack,
-            workspace_root=cwd,
-            workspace_trusted=True,
-        )
-        return {
-            "hooks": [
-                {"event": getattr(entry, "event", ""), "matcher": getattr(entry, "matcher", ""), "source": getattr(entry, "source", "")}
-                for entry in getattr(snap, "executable_entries", ())
-            ]
+    @staticmethod
+    def _hook_event_name_v2(raw_event: Any) -> str:
+        token = str(getattr(raw_event, "value", raw_event) or "").strip()
+        if not token:
+            return ""
+        if "_" not in token and "-" not in token:
+            return token[:1].lower() + token[1:]
+        parts = [p for p in token.replace("-", "_").split("_") if p]
+        if not parts:
+            return token
+        return parts[0].lower() + "".join(p[:1].upper() + p[1:].lower() for p in parts[1:])
+
+    @staticmethod
+    def _hook_source_v2(raw_source: Any) -> str:
+        token = str(getattr(raw_source, "value", raw_source) or "unknown").strip().lower()
+        mapping = {
+            "system": "system",
+            "user": "user",
+            "project": "project",
+            "mdm": "mdm",
+            "session_flags": "sessionFlags",
+            "plugin": "plugin",
+            "managed_requirements": "cloudRequirements",
+            "policy": "cloudManagedConfig",
+            "enterprise_managed": "cloudManagedConfig",
+            "legacy_managed_config_file": "legacyManagedConfigFile",
+            "legacy_managed_config_mdm": "legacyManagedConfigMdm",
+            "unknown": "unknown",
         }
+        return mapping.get(token, "unknown")
+
+    @staticmethod
+    def _hook_trust_status_v2(raw_trust: Any) -> str:
+        token = str(getattr(raw_trust, "value", raw_trust) or "untrusted").strip().lower()
+        if token in {"managed", "untrusted", "trusted", "modified"}:
+            return token
+        return "untrusted"
+
+    @classmethod
+    def _serialize_hook_metadata(
+        cls,
+        entry: Any,
+        *,
+        disabled_reason: str = "",
+        environment_id: str | None = None,
+    ) -> dict[str, Any]:
+        from backend.hooks.runners import _entry_timeout_seconds
+
+        raw_htype = str(getattr(entry, "handler_type", "command") or "command").strip().lower()
+        raw_timeout = getattr(entry, "timeout_seconds", None)
+        if raw_timeout is not None:
+            timeout_sec = max(0, int(round(float(raw_timeout))))
+        else:
+            try:
+                timeout_sec = max(0, int(round(float(_entry_timeout_seconds(entry, getattr(entry, "event", ""))))))
+            except Exception:
+                timeout_sec = 600
+        is_managed = bool(getattr(entry, "is_managed", False))
+        effective_enabled = bool(getattr(entry, "enabled", True)) and (not disabled_reason or is_managed)
+        metadata: dict[str, Any] = {
+            "key": str(getattr(entry, "key", "") or ""),
+            "eventName": cls._hook_event_name_v2(getattr(entry, "event", "")),
+        }
+        if raw_htype in {"mcp_tool", "mcptool"}:
+            metadata["handlerType"] = "mcpTool"
+            metadata["server"] = str(getattr(entry, "server", "") or "")
+            metadata["tool"] = str(getattr(entry, "tool", "") or "")
+        elif raw_htype == "prompt":
+            metadata["handlerType"] = "prompt"
+        elif raw_htype == "agent":
+            metadata["handlerType"] = "agent"
+        elif raw_htype == "http":
+            metadata["handlerType"] = "http"
+            metadata["url"] = str(getattr(entry, "url", "") or "")
+        else:
+            metadata["handlerType"] = "command"
+            metadata["command"] = str(getattr(entry, "command", "") or "")
+            metadata["async"] = bool(getattr(entry, "run_async", False))
+        matcher = getattr(entry, "matcher", None)
+        status_message = getattr(entry, "status_message", None)
+        plugin_id = getattr(entry, "plugin_id", None)
+        resolved_env_id = environment_id or getattr(entry, "environment_id", None) or None
+        metadata.update({
+            "matcher": str(matcher) if matcher is not None else None,
+            "timeoutSec": timeout_sec,
+            "statusMessage": str(status_message) if status_message else None,
+            "additionalContextLimit": getattr(entry, "additional_context_limit", None),
+            "sourcePath": str(getattr(entry, "source_path", "") or ""),
+            "source": cls._hook_source_v2(getattr(entry, "source", "unknown")),
+            "pluginId": str(plugin_id) if plugin_id else None,
+            "environmentId": str(resolved_env_id) if resolved_env_id else None,
+            "displayOrder": int(getattr(entry, "display_order", 0) or 0),
+            "enabled": effective_enabled,
+            "isManaged": is_managed,
+            "currentHash": str(getattr(entry, "current_hash", "") or ""),
+            "trustStatus": cls._hook_trust_status_v2(getattr(entry, "trust_status", "untrusted")),
+        })
+        return metadata
+
+    def _collect_hooks_list_entry(
+        self,
+        cwd: Path,
+        *,
+        thread_runtime: Any | None = None,
+    ) -> dict[str, Any]:
+        from backend.workspace.trust import is_workspace_trusted
+
+        try:
+            trusted = bool(is_workspace_trusted(cwd))
+            stack = load_config_layer_stack(cwd=cwd)
+            snap = discover_hook_snapshot(
+                config_stack=stack,
+                workspace_root=cwd,
+                workspace_trusted=trusted,
+                verify_plugin_content=True,
+            )
+        except Exception as exc:
+            return {
+                "cwd": str(cwd),
+                "hooks": [],
+                "warnings": [],
+                "errors": [{"path": str(cwd), "message": str(exc)}],
+            }
+        disabled_reason = str(getattr(snap, "disabled_reason", "") or "")
+        hooks_out: list[dict[str, Any]] = [
+            self._serialize_hook_metadata(entry, disabled_reason=disabled_reason)
+            for entry in getattr(snap, "entries", ())
+        ]
+        # When querying a loaded thread, also include hooks bound to its active environments.
+        thread_envs = getattr(thread_runtime, "thread_environments", None) if thread_runtime is not None else None
+        if thread_envs is not None:
+            from backend.hooks.models import HookDefinition, HookSource, HookTrustStatus, normalized_hook_hash
+
+            attached = getattr(thread_envs, "attached", None)
+            env_items = list(attached.values()) if isinstance(attached, Mapping) else []
+            next_order = len(hooks_out)
+            for env_obj in env_items:
+                env_cfg = getattr(env_obj, "config", None)
+                env_hooks = getattr(env_cfg, "environment_hooks", None)
+                if not isinstance(env_hooks, Mapping) or not env_hooks:
+                    continue
+                sel = getattr(env_obj, "selection", None)
+                env_id = str(getattr(sel, "environment_id", "") or "") or None
+                for raw_event, groups in env_hooks.items():
+                    if not isinstance(groups, list):
+                        continue
+                    for group_idx, group in enumerate(groups):
+                        if not isinstance(group, Mapping):
+                            continue
+                        matcher = group.get("matcher")
+                        handlers = group.get("hooks") if isinstance(group.get("hooks"), list) else []
+                        for handler_idx, h in enumerate(handlers):
+                            if not isinstance(h, Mapping):
+                                continue
+                            h_type = str(h.get("type") or "command").strip().lower()
+                            cmd = str(h.get("command") or "").strip()
+                            srv = str(h.get("server") or "").strip()
+                            tl = str(h.get("tool") or "").strip()
+                            if h_type == "command" and not cmd:
+                                continue
+                            if h_type == "mcp_tool" and (not srv or not tl):
+                                continue
+                            h_hash = normalized_hook_hash(
+                                event=str(raw_event),
+                                matcher=str(matcher) if matcher is not None else None,
+                                handler=h,
+                            )
+                            defn = HookDefinition(
+                                key=f"environment:{env_id or 'default'}:{raw_event}:{group_idx}:{handler_idx}",
+                                event=str(raw_event),
+                                handler_type=h_type,
+                                matcher=str(matcher) if matcher is not None else None,
+                                source_path=f"<environment:{env_id or 'default'}>",
+                                source=HookSource.MANAGED_REQUIREMENTS,
+                                display_order=next_order,
+                                command=cmd,
+                                server=srv,
+                                tool=tl,
+                                run_async=bool(h.get("async", False)),
+                                status_message=str(h.get("statusMessage") or h.get("status_message") or ""),
+                                is_managed=True,
+                                enabled=True,
+                                current_hash=h_hash,
+                                trust_status=HookTrustStatus.MANAGED,
+                            )
+                            hooks_out.append(
+                                self._serialize_hook_metadata(defn, environment_id=env_id)
+                            )
+                            next_order += 1
+        return {
+            "cwd": str(cwd),
+            "hooks": hooks_out,
+            "warnings": [str(w) for w in getattr(snap, "warnings", ())],
+            "errors": [
+                {"path": str(getattr(err, "path", "") or ""), "message": str(getattr(err, "message", "") or "")}
+                for err in getattr(snap, "errors", ())
+            ],
+        }
+
+    async def handle_hooks_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        raw_cwds = params.get("cwds")
+        parsed_cwds: list[Path] = []
+        if raw_cwds is not None:
+            if not isinstance(raw_cwds, list) or not all(isinstance(item, str) and item.strip() for item in raw_cwds):
+                raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of non-empty path strings")
+            parsed_cwds = [Path(item.strip()).expanduser().resolve() for item in raw_cwds]
+
+        raw_thread_id = params.get("threadId")
+        thread_id: str | None = None
+        if raw_thread_id is not None:
+            if not isinstance(raw_thread_id, str) or not raw_thread_id.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must be a non-empty string")
+            thread_id = raw_thread_id.strip()
+
+        if thread_id is not None and parsed_cwds:
+            raise JsonRpcError(INVALID_REQUEST, "specify either threadId or cwds")
+
+        if thread_id is not None:
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, thread_id)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
+            if record is None:
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {thread_id}")
+            thread_cwd = Path(record.workspace_root or self.default_workspace).expanduser().resolve()
+            thread_runtime = self._thread_runtimes.get((self._store_id(), thread_id))
+            entry = await to_thread_cancel_safe(
+                self._collect_hooks_list_entry,
+                thread_cwd,
+                thread_runtime=thread_runtime,
+            )
+            return {"data": [entry]}
+
+        if not parsed_cwds:
+            raw_legacy_cwd = params.get("cwd")
+            if isinstance(raw_legacy_cwd, str) and raw_legacy_cwd.strip():
+                parsed_cwds = [Path(raw_legacy_cwd.strip()).expanduser().resolve()]
+            else:
+                parsed_cwds = [self.default_workspace.resolve()]
+
+        entries: list[dict[str, Any]] = []
+        for cwd in parsed_cwds:
+            entry = await to_thread_cancel_safe(self._collect_hooks_list_entry, cwd)
+            entries.append(entry)
+        return {"data": entries}
 
     @staticmethod
     def _config_layer_source_payload(source: Any) -> dict[str, Any]:
@@ -4218,6 +5542,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     except OSError:
                         pass
 
+        def _split_combined_hook_trust_hashes(container: Any) -> None:
+            hooks_tbl = container.get("hooks") if isinstance(container, Mapping) else None
+            states_tbl = hooks_tbl.get("state") if isinstance(hooks_tbl, Mapping) else None
+            if not isinstance(states_tbl, Mapping):
+                return
+            for _hook_key, raw_state in list(states_tbl.items()):
+                if not isinstance(raw_state, Mapping):
+                    continue
+                raw_hash = raw_state.get("trusted_hash")
+                if isinstance(raw_hash, str) and "/" in raw_hash:
+                    decl_hash, content_hash = raw_hash.split("/", 1)
+                    if decl_hash and content_hash:
+                        raw_state["trusted_hash"] = decl_hash
+                        raw_state["trusted_content_hash"] = content_hash
+
         def _mutate_json(settings_data: dict[str, Any]) -> None:
             _check_version_under_lock(settings_data)
             for segments, value, strategy in parsed_edits:
@@ -4235,6 +5574,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     cursor[leaf] = _deep_merge(cursor[leaf], value)
                 else:
                     cursor[leaf] = copy.deepcopy(value)
+            _split_combined_hook_trust_hashes(settings_data)
 
         def _write_toml_atomic() -> None:
             with file_mutation_locks([target_path]):
@@ -4260,6 +5600,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         cursor[leaf] = tomlkit.item(merged)
                     else:
                         cursor[leaf] = tomlkit.item(_strip_none_for_toml(value))
+                _split_combined_hook_trust_hashes(doc)
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(target_path, tomlkit.dumps(doc))
 
@@ -4388,6 +5729,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return tuple(sorted(local_ids | shared_ids))
 
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         cwd = str(params.get("cwd") or self.default_workspace)
         try:
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params)
@@ -4485,13 +5827,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 has_local_environment=has_local_env,
             )
         self._loaded_threads.add(record.id)
+        self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
-        thread = _serialize_thread(record, include_turns=True)
+        thread = self._serialize_thread_for_service(record, include_turns=True)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record)
-        await session.notify("thread/started", {"thread": thread})
+        await self._broadcast_notification("thread/started", {"thread": thread}, trigger_session=session)
         return response
 
     async def handle_thread_resume(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -4539,13 +5883,47 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation_for_resume, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
+        has_dynamic_tools_param = "dynamicTools" in params and params["dynamicTools"] is not None
+        dynamic_tools_override: list[dict[str, Any]] | None = None
         try:
+            if has_dynamic_tools_param:
+                dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
+            permissions_override = validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            environments_override = validate_and_normalize_environments(params.get("environments"))
+            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_fields = validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if "cannot both be set" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        if permissions_override is not None:
+            settings_updates["active_permission_profile"] = copy.deepcopy(permissions_override)
+        if environments_override is not None:
+            settings_updates["environments"] = copy.deepcopy(environments_override)
+        if runtime_ws_roots_override is not None:
+            settings_updates["runtime_workspace_roots"] = list(runtime_ws_roots_override)
+        if "summary" in validated_fields:
+            settings_updates["summary"] = validated_fields["summary"]
+        if validated_fields.get("has_service_tier"):
+            settings_updates["service_tier"] = validated_fields["service_tier"]
+        if "approvals_reviewer" in validated_fields:
+            settings_updates["approvals_reviewer"] = validated_fields["approvals_reviewer"]
+        if "personality" in validated_fields:
+            settings_updates["personality"] = validated_fields["personality"]
+        if "disabled_plugin_ids" in validated_fields:
+            settings_updates["disabled_plugin_ids"] = list(validated_fields["disabled_plugin_ids"])
         raw_cwd = str(params.get("cwd") or "").strip()
         effective_cwd = Path(
             raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace
@@ -4576,7 +5954,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if model_updates
             else None
         )
-        if raw_cwd or model_updates or has_policy_change or settings_updates or history_override is not None:
+        if (
+            raw_cwd
+            or model_updates
+            or has_policy_change
+            or settings_updates
+            or history_override is not None
+            or dynamic_tools_override is not None
+        ):
             resume_policy: dict[str, Any] = {
                 "approval_policy": approval_policy,
                 "sandbox_mode": sandbox_mode,
@@ -4584,21 +5969,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
             }
             if sandbox_policy is not None:
                 resume_policy["sandbox_policy"] = sandbox_policy
-            updated = await to_thread_cancel_safe(
-                self.repository.update_thread_overrides,
-                tid,
-                cwd=raw_cwd or None,
-                permission_mode=mode,
-                app_server_policy=resume_policy if (raw_cwd or has_policy_change) else None,
-                app_server_settings_updates=settings_updates or None,
-                history_override=history_override,
-                model_selection=merged_selection,
-            )
+            async with self._thread_persistence_lock(tid):
+                updated = await to_thread_cancel_safe(
+                    self.repository.update_thread_overrides,
+                    tid,
+                    cwd=raw_cwd or None,
+                    permission_mode=mode,
+                    app_server_policy=resume_policy if (raw_cwd or has_policy_change) else None,
+                    app_server_settings_updates=settings_updates or None,
+                    app_server_dynamic_tools=dynamic_tools_override,
+                    history_override=history_override,
+                    model_selection=merged_selection,
+                )
             if updated is not None:
                 record = updated
+            if dynamic_tools_override is not None:
+                for live_active in self._all_active_turns_for(tid):
+                    if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
+                        try:
+                            live_active.apply_dynamic_tools(copy.deepcopy(dynamic_tools_override))
+                        except Exception:
+                            logger.debug("Live dynamic tools refresh skipped on resume for %s", tid, exc_info=True)
         record = await self._reconcile_thread_command_executions(record) or record
         self._loaded_threads.add(record.id)
+        self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
+        recovered_turn_payload: dict[str, Any] | None = None
+        if params.get("recoverTurn") is True and not self._active_turn_ids_for(record.id):
+            recovery_result = await self.recover_turn(record.id, session=session)
+            if recovery_result.get("status") == "started":
+                recovered_turn_payload = copy.deepcopy(recovery_result.get("turn"))
         active_ids = self._active_turn_ids_for(record.id)
         turns, entries = _transcript_to_turns_with_entries(
             record.transcript,
@@ -4621,12 +6021,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cursor_anchor=cursor_anchor,
             )
         instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
-        thread = _serialize_thread(
+        thread = self._serialize_thread_for_service(
             record,
             include_turns=not exclude_turns,
             active_turn_ids=active_ids,
         )
-        return _build_thread_lifecycle_response(
+        response = _build_thread_lifecycle_response(
             thread,
             config=cfg,
             record=record,
@@ -4636,8 +6036,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             include_cursors=True,
             initial_turns_page=initial_turns_page,
         )
+        if recovered_turn_payload is not None:
+            response["recoveredTurn"] = recovered_turn_payload
+        return response
 
     async def handle_thread_fork(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -4677,7 +6081,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if source is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
 
+        fork_dynamic_tools_override: list[dict[str, Any]] | None = None
         try:
+            if "dynamicTools" in params and params["dynamicTools"] is not None:
+                fork_dynamic_tools_override = normalize_dynamic_tools(params.get("dynamicTools"))
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=source)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=source)
@@ -4762,16 +6169,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             permission_mode_override=mode,
             app_server_policy_override=fork_policy,
             app_server_settings_override=fork_settings_updates or None,
+            app_server_dynamic_tools_override=fork_dynamic_tools_override,
             model_selection_override=merged_selection,
         )
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         self._loaded_threads.add(cloned.id)
+        self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
         turns, entries = _transcript_to_turns_with_entries(cloned.transcript, active_turn_ids=())
         turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
         instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
-        thread = _serialize_thread(cloned, include_turns=not exclude_turns)
+        thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
         response = _build_thread_lifecycle_response(
             thread,
             config=cfg,
@@ -4877,10 +6286,52 @@ class AppServerService(AppServerExtendedHandlersMixin):
             updated,
             read_receipt_update=receipt_update,
         )
+        # Prune stale file-rewind checkpoints from rolled-back / reverted turns
+        # so subsequent rewind calls cannot resurrect discarded edits (UNCOV-09).
+        try:
+            from backend.checkpoint import CheckpointManager
+
+            dropped_tool_call_ids: set[str] = set()
+            for msg in dropped_transcript:
+                if not isinstance(msg, dict):
+                    continue
+                direct_tcid = str(msg.get("tool_call_id") or "").strip()
+                if direct_tcid:
+                    dropped_tool_call_ids.add(direct_tcid)
+                for tc in msg.get("tool_calls") or ():
+                    if isinstance(tc, dict):
+                        tc_id = str(tc.get("id") or tc.get("call_id") or "").strip()
+                        if tc_id:
+                            dropped_tool_call_ids.add(tc_id)
+                for block in msg.get("content_blocks") or ():
+                    if isinstance(block, dict):
+                        tc_id = str(block.get("tool_call_id") or block.get("call_id") or "").strip()
+                        if tc_id:
+                            dropped_tool_call_ids.add(tc_id)
+            cutoff_ts = ""
+            for msg in reversed(kept_transcript):
+                if isinstance(msg, dict):
+                    ts = str(msg.get("timestamp") or msg.get("created_at") or "").strip()
+                    if ts:
+                        cutoff_ts = ts
+                        break
+            checkpoint_mgr = CheckpointManager()
+            if not kept_transcript:
+                await to_thread_cancel_safe(checkpoint_mgr.delete_for_conversation, tid)
+            elif dropped_tool_call_ids or cutoff_ts:
+                await to_thread_cancel_safe(
+                    checkpoint_mgr.delete_matching_for_conversation,
+                    tid,
+                    tool_call_ids=dropped_tool_call_ids,
+                    after_timestamp=cutoff_ts or None,
+                )
+        except Exception:
+            logger.debug("Failed to prune rolled-back checkpoints for thread %s", tid, exc_info=True)
         await self._close_and_drop_thread_runtime(tid)
         return saved
 
     async def handle_thread_rollback(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -4892,11 +6343,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if bool(getattr(record, "ephemeral", False)):
-            raise JsonRpcError(INVALID_REQUEST, f"Cannot rollback an ephemeral thread: {tid}")
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"Cannot rollback an ephemeral thread: {tid}",
+                data={"codexErrorInfo": "threadRollbackFailed"},
+            )
 
         active_turn_ids = self._active_turn_ids_for(tid)
         if active_turn_ids:
-            raise JsonRpcError(INVALID_REQUEST, f"Cannot rollback thread while a turn is active: {tid}")
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"Cannot rollback thread while a turn is active: {tid}",
+                data={"codexErrorInfo": "threadRollbackFailed"},
+            )
 
         slices, slice_messages = _build_turn_slices(
             record.transcript,
@@ -4906,9 +6365,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(
                 INVALID_PARAMS,
                 f"Cannot rollback {raw_num} turn(s); thread only has {len(slices)} turn(s)",
+                data={"codexErrorInfo": "threadRollbackFailed"},
             )
         if any(turn.get("status") == "inProgress" for turn in slices[len(slices) - raw_num :]):
-            raise JsonRpcError(INVALID_REQUEST, "Cannot rollback an in-progress turn")
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "Cannot rollback an in-progress turn",
+                data={"codexErrorInfo": "threadRollbackFailed"},
+            )
 
         saved = await self._truncate_thread_at_cut(
             tid,
@@ -4918,7 +6382,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             cut_idx=len(slices) - raw_num,
         )
         return {
-            "thread": _serialize_thread(
+            "thread": self._serialize_thread_for_service(
                 saved,
                 include_turns=True,
                 active_turn_ids=(),
@@ -4958,7 +6422,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns, entries = _transcript_to_turns_with_entries(saved.transcript, active_turn_ids=())
         turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries)
         await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
-        thread_payload = _serialize_thread(saved, include_turns=False, active_turn_ids=())
+        thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
         thread_payload["turns"] = []
         return {
             "thread": thread_payload,
@@ -5203,10 +6667,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     }
                 )
 
+            section_map = (
+                self.repository.thread_sections.thread_section_map()
+                if getattr(self.repository, "thread_sections", None) is not None
+                and callable(getattr(self.repository.thread_sections, "thread_section_map", None))
+                else {}
+            )
             result: list[dict[str, Any]] = []
             read_states: dict[str, dict[str, Any]] = {}
             for _val, rid, row in page_entries:
-                result.append(_serialize_thread(row, preview_override=_preview_for_row(row)))
+                result.append(
+                    self._serialize_thread_for_service(
+                        row,
+                        preview_override=_preview_for_row(row),
+                        section_map=section_map,
+                    )
+                )
                 if not bool(getattr(row, "archived", False)):
                     snap = _thread_read_state_snapshot(row)
                     if snap is not None:
@@ -5249,7 +6725,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if include_turns:
             record = await self._reconcile_thread_command_executions(record) or record
         response: dict[str, Any] = {
-            "thread": _serialize_thread(
+            "thread": self._serialize_thread_for_service(
                 record,
                 include_turns=include_turns,
                 active_turn_ids=self._active_turn_ids_for(record.id),
@@ -6167,13 +7643,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
 
     async def handle_thread_name_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        from backend.agent.side_conversation import is_temporary_side_chat_record
+
         tid = str(params.get("threadId") or "").strip()
         name = str(params.get("name") or "").strip()
+        existing = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid) if tid else None
+        if is_temporary_side_chat_record(existing):
+            raise JsonRpcError(INVALID_REQUEST, f"Cannot rename a temporary side conversation: {tid}")
         updated = await to_thread_cancel_safe(self.repository.rename_conversation, tid, name)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        await session.notify("thread/name/updated", {"threadId": tid, "threadName": name})
-        return {"thread": _serialize_thread(updated)}
+        await self._broadcast_notification(
+            "thread/name/updated",
+            {"threadId": tid, "threadName": name},
+            trigger_session=session,
+        )
+        return {"thread": self._serialize_thread_for_service(updated)}
 
     async def _begin_thread_closing_fence(self, store_id: str, tid: str, operation: str, deadline: float) -> None:
         while True:
@@ -6415,7 +7900,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     ctx = ws_manager.execution_contexts.context_for(tid)
                     if ctx is not None and ctx.thread_runtime.store_identity == store_id:
                         await ws_manager.unload_conversation_execution(tid, reason="conversation_archived")
-                await session.notify("thread/archived", {"threadId": tid})
+                await self._mcp_event_stream_manager.cancel_thread(tid)
+                for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
+                    self._mcp_event_streams.pop(sid, None)
+                await self._broadcast_notification(
+                    "thread/archived",
+                    {"threadId": tid},
+                    trigger_session=session,
+                )
                 return {}
             else:
                 self._cancel_post_turn_dispatch(tid)
@@ -6435,6 +7927,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     )
                 except Exception:
                     logger.debug("AppServer failed to clean goal attachments on delete for %s", tid, exc_info=True)
+                prior_cwd_raw = (
+                    str(getattr(prior_record, "execution_cwd", "") or getattr(prior_record, "workspace_root", "") or "").strip()
+                    if prior_record is not None
+                    else ""
+                )
+                prior_cwd = Path(prior_cwd_raw).expanduser() if prior_cwd_raw else None
+                await self._run_thread_session_end_hooks(
+                    tid,
+                    session=session,
+                    cwd=prior_cwd,
+                    reason="other",
+                )
                 self._loaded_threads.discard(tid)
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
@@ -6458,13 +7962,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await self._sync_thread_queue_to_shared_durable_async(tid)
                 self._elicitation_counts.pop(tid, None)
                 self._realtime_sessions.pop(tid, None)
-                for sid in [k for k, v in self._mcp_event_streams.items() if v.get("threadId") == tid]:
+                await self._mcp_event_stream_manager.cancel_thread(tid)
+                for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
                     self._mcp_event_streams.pop(sid, None)
                 if ws_manager is not None:
                     ctx = ws_manager.execution_contexts.context_for(tid)
                     if ctx is not None and ctx.thread_runtime.store_identity == store_id:
                         await ws_manager.unload_conversation_execution(tid, reason="conversation_deleted")
-                await session.notify("thread/deleted", {"threadId": tid})
+                await self._broadcast_notification(
+                    "thread/deleted",
+                    {"threadId": tid},
+                    trigger_session=session,
+                )
                 return {}
         finally:
             if claim is not None:
@@ -6483,7 +7992,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         updated = await to_thread_cancel_safe(self.repository.set_archived, tid, False)
         if updated is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        await session.notify("thread/unarchived", {"threadId": tid})
+        await self._broadcast_notification(
+            "thread/unarchived",
+            {"threadId": tid},
+            trigger_session=session,
+        )
         return {}
 
     async def handle_thread_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -6495,6 +8008,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         subscribers = self._thread_subscribers.get(tid)
         will_unload = not subscribers or subscribers == {session}
         if will_unload:
+            if tid in self._loaded_threads or bool(subscribers):
+                await self._run_thread_session_end_hooks(
+                    tid,
+                    session=session,
+                    reason="other",
+                )
             rt = self._thread_runtimes.get((self._store_id(), tid))
             realtime_rt = getattr(rt, "realtime_runtime", None) if rt is not None else None
             if realtime_rt is not None:
@@ -7024,7 +8543,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
         finally:
             guards.end(claim)
 
+    @staticmethod
+    def _validate_turn_input_size(raw_input: Any, parsed_text: str) -> None:
+        total_chars = len(parsed_text)
+        if isinstance(raw_input, list):
+            item_chars = 0
+            for item in raw_input:
+                if isinstance(item, Mapping) and isinstance(item.get("text"), str):
+                    item_chars += len(item["text"])
+            total_chars = max(total_chars, item_chars)
+        elif isinstance(raw_input, str):
+            total_chars = max(total_chars, len(raw_input))
+        if total_chars > MAX_USER_INPUT_TEXT_CHARS:
+            raise input_too_large_error(total_chars, max_chars=MAX_USER_INPUT_TEXT_CHARS)
+
     async def handle_turn_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -7038,14 +8572,95 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
         turn_cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
         try:
-            _parse_turn_input(params.get("input"), cwd=turn_cwd)
+            prompt_text, prompt_attachments, prompt_skills = _parse_turn_input(params.get("input"), cwd=turn_cwd)
+            self._validate_turn_input_size(params.get("input"), prompt_text)
+            has_non_empty_input = bool(prompt_text.strip() or prompt_attachments or prompt_skills)
+            tool_output_spec = validate_and_normalize_tool_output(
+                params.get("toolOutput"),
+                has_non_empty_input=has_non_empty_input,
+            )
+            output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
+            additional_context = validate_and_normalize_additional_context(params.get("additionalContext"))
+            validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            validate_and_normalize_environments(params.get("environments"))
+            validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_turn_settings = validate_turn_settings_fields(params)
+            if isinstance(params.get("collaborationMode"), Mapping):
+                normalize_collaboration_mode(params["collaborationMode"])
             resolve_thread_policy(params, existing_record=record)
             resolve_thread_sandbox_policy(params, existing_record=record)
             resolve_model_override_params(params)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if (
+                "Remote image URLs" in msg
+                or "cannot both be set" in msg
+                or "cannot be combined with non-empty input" in msg
+            ):
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+
+        existing_active = next(
+            (active for (k_tid, _), active in list(self._active_turns.items()) if k_tid == tid),
+            None,
+        )
+        if existing_active is None:
+            existing_active = next(iter(_THREAD_COORDINATOR.active_turns_for(store_id, tid)), None)
+
         guards = conversation_query_guards()
+        if existing_active is not None:
+            # Codex start_or_steer_turn parity (turn_processor.rs:687-738):
+            # When the thread already has a steerable active turn, turn/start steers it
+            # rather than rejecting with "Thread already has an active turn".
+            can_steer = (
+                existing_active.accepting_steer
+                and not existing_active.finalizing
+                and not existing_active.cancel_event.is_set()
+                and not existing_active.turn_input_queue.sealed
+                and tool_output_spec is None
+                and has_non_empty_input
+                and (output_schema is None or output_schema == existing_active.output_schema)
+            )
+            if can_steer:
+                client_msg_id = str(params.get("clientUserMessageId") or "").strip()
+                cmd_data: dict[str, Any] = {
+                    "content": prompt_text,
+                    "attachments": prompt_attachments,
+                    "user_message_id": client_msg_id or f"usr_{uuid.uuid4().hex}",
+                }
+                if client_msg_id:
+                    cmd_data["client_user_message_id"] = client_msg_id
+                if prompt_skills:
+                    cmd_data["skills"] = prompt_skills
+                if additional_context:
+                    cmd_data["additional_context"] = additional_context
+                raw_resp_meta = params.get("responsesapiClientMetadata")
+                if isinstance(raw_resp_meta, Mapping) and raw_resp_meta:
+                    cmd_data["responsesapi_client_metadata"] = {str(k): str(v) for k, v in raw_resp_meta.items()}
+                enqueued = existing_active.turn_input_queue.enqueue_command(
+                    UserCommand(type="user_message", data=cmd_data),
+                    expected_turn_id=existing_active.turn_id,
+                )
+                if enqueued is not None:
+                    existing_active.steer_queue.append(prompt_text)
+                    if validated_turn_settings:
+                        existing_active.pending_settings_updates.append(dict(validated_turn_settings))
+                    return {"turn": {"id": existing_active.turn_id, "status": "inProgress", "items": []}}
+            active_kind = str(getattr(existing_active, "task_kind", "") or "").strip().lower()
+            err_data = (
+                {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}}}
+                if active_kind in {"review", "compact"}
+                else None
+            )
+            raise JsonRpcError(INVALID_REQUEST, f"Thread already has an active turn: {tid}", data=err_data)
         if guards.active_claim(tid) is not None or guards.has_transition(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
 
@@ -7077,10 +8692,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     active_turn=active,
                 )
             finally:
+                active.completed_event.set()
                 self._active_turns.pop(key, None)
                 _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
                 if (
-                    active.termination_reason not in {"deleted", "archived", "cancelled"}
+                    active.termination_reason not in {"deleted", "archived", "cancelled", "suspended"}
                     and not active.cancel_event.is_set()
                     and _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
                 ):
@@ -7090,6 +8706,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"turn": {"id": turn_id, "status": "inProgress", "items": []}}
 
     async def handle_turn_steer(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         turn_id = str(params.get("expectedTurnId") or params.get("turnId") or "").strip()
         active = self._active_turns.get((tid, turn_id))
@@ -7101,23 +8718,61 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if active is None:
             raise JsonRpcError(INVALID_PARAMS, f"Active turn not found: {tid}/{turn_id}")
         if not active.accepting_steer or active.cancel_event.is_set() or active.turn_input_queue.sealed:
-            raise JsonRpcError(INVALID_PARAMS, f"Turn can no longer accept steer: {tid}/{turn_id}")
+            active_kind = str(getattr(active, "task_kind", "") or "").strip().lower()
+            err_data = (
+                {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}}}
+                if active_kind in {"review", "compact"}
+                else None
+            )
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"Turn can no longer accept steer: {tid}/{turn_id}",
+                data=err_data,
+            )
         try:
             steer_text, steer_attachments, steer_skills = _parse_turn_input(
                 params.get("input"),
                 cwd=active.cwd or self.default_workspace,
             )
+            self._validate_turn_input_size(params.get("input"), steer_text)
+            steer_additional = validate_and_normalize_additional_context(params.get("additionalContext"))
+            steer_settings = validate_turn_settings_fields(params)
+            if isinstance(params.get("collaborationMode"), Mapping):
+                normalize_collaboration_mode(params["collaborationMode"])
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        if not steer_text.strip() and not steer_attachments and not steer_skills:
+            msg = str(exc)
+            if "Remote image URLs" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        if not steer_text.strip() and not steer_attachments and not steer_skills and not steer_additional:
             raise JsonRpcError(INVALID_PARAMS, "Steer input cannot be empty")
+        client_msg_id = str(params.get("clientUserMessageId") or "").strip()
         cmd_data: dict[str, Any] = {
             "content": steer_text,
             "attachments": steer_attachments,
-            "user_message_id": f"usr_{uuid.uuid4().hex}",
+            "user_message_id": client_msg_id or f"usr_{uuid.uuid4().hex}",
         }
+        if client_msg_id:
+            cmd_data["client_user_message_id"] = client_msg_id
         if steer_skills:
             cmd_data["skills"] = steer_skills
+        if steer_additional:
+            cmd_data["additional_context"] = steer_additional
+        raw_resp_meta = params.get("responsesapiClientMetadata")
+        if raw_resp_meta is not None:
+            if not isinstance(raw_resp_meta, Mapping) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in raw_resp_meta.items()
+            ):
+                raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadata must be a string map")
+            cmd_data["responsesapi_client_metadata"] = dict(raw_resp_meta)
+        raw_resp_patch = params.get("responsesapiClientMetadataPatch")
+        if raw_resp_patch is not None:
+            if not isinstance(raw_resp_patch, Mapping) or any(
+                not isinstance(k, str) or (v is not None and not isinstance(v, str))
+                for k, v in raw_resp_patch.items()
+            ):
+                raise JsonRpcError(INVALID_PARAMS, "responsesapiClientMetadataPatch must be a map of strings or nulls")
+            cmd_data["responsesapi_client_metadata_patch"] = dict(raw_resp_patch)
         cmd = UserCommand(
             type="user_message",
             data=cmd_data,
@@ -7126,23 +8781,39 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if enqueued is None:
             raise JsonRpcError(INVALID_PARAMS, f"Turn rejected steer: {tid}/{turn_id}")
         active.steer_queue.append(steer_text)
+        if steer_settings:
+            active.pending_settings_updates.append(dict(steer_settings))
         return {"turnId": turn_id}
 
     async def handle_turn_interrupt(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         turn_id = str(params.get("turnId") or "").strip()
-        if tid:
-            self._cancel_post_turn_dispatch(tid)
+        is_startup_interrupt = not turn_id
+        self._cancel_post_turn_dispatch(tid)
         by_id: dict[str, ActiveTurn] = {}
         for (k_tid, k_turn), active in list(self._active_turns.items()):
-            if k_tid == tid and (not turn_id or k_turn == turn_id):
+            if k_tid == tid and (is_startup_interrupt or k_turn == turn_id):
                 by_id[k_turn] = active
         for active in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid):
-            if not turn_id or active.turn_id == turn_id:
+            if is_startup_interrupt or active.turn_id == turn_id:
                 by_id.setdefault(active.turn_id, active)
+        if not is_startup_interrupt and not by_id:
+            raise JsonRpcError(INVALID_REQUEST, f"Active turn not found: {tid}/{turn_id}")
+        awaited_turns: list[ActiveTurn] = []
         for active in by_id.values():
+            active.interrupt_requested = True
             active.accepting_steer = False
-            active.turn_input_queue.seal_and_drain_commands()
+            drained = active.turn_input_queue.seal_and_drain_commands()
+            if drained:
+                seen_drained = {id(item) for item in active.drained_pending_inputs}
+                for item in drained:
+                    if id(item) not in seen_drained:
+                        active.drained_pending_inputs.append(item)
+                        seen_drained.add(id(item))
+            if active.run_context is not None:
+                active.run_context.cancel_reason = "user_interrupted"
             active.cancel_event.set()
             if (
                 active.task is not None
@@ -7152,24 +8823,519 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ):
                 active.interrupt_dispatched = True
                 active.task.cancel()
+            awaited_turns.append(active)
+        # Codex turn_processor.rs:1475-1527 parity: await TurnAborted (turn/completed)
+        # completion before acknowledging turn/interrupt.
+        for active in awaited_turns:
+            if not active.completed_event.is_set() and active.task is not None and not active.task.done():
+                try:
+                    await asyncio.wait_for(active.completed_event.wait(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    pass
         return {}
 
-    async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        raw_cwds = params.get("cwds") if isinstance(params, Mapping) else None
-        if raw_cwds is None:
-            resolved_cwds: list[Path] = []
-        elif not isinstance(raw_cwds, list):
-            raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of paths")
+    def _thread_persistence_lock(self, thread_id: str) -> asyncio.Lock:
+        lock = self._thread_persistence_locks.get(thread_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_persistence_locks[thread_id] = lock
+        return lock
+
+    def _thread_suspend_lock(self, thread_id: str) -> asyncio.Lock:
+        lock = self._thread_suspend_locks.get(thread_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_suspend_locks[thread_id] = lock
+        return lock
+
+    def _all_active_turns_for(self, thread_id: str) -> list[ActiveTurn]:
+        found: list[ActiveTurn] = []
+        seen: set[int] = set()
+        for (k_tid, _), active in list(self._active_turns.items()):
+            if k_tid == thread_id and id(active) not in seen:
+                seen.add(id(active))
+                found.append(active)
+        for active in _THREAD_COORDINATOR.active_turns_for(self._store_id(), thread_id):
+            if id(active) not in seen:
+                seen.add(id(active))
+                found.append(active)
+        return found
+
+    async def replace_dynamic_tools(
+        self,
+        thread_id: str,
+        tools: Any,
+        *,
+        allow_persistent_updates: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Atomically replace a thread's dynamic tool catalog (persist before publish).
+
+        Matches Codex `Session::replace_dynamic_tools` (`thread_settings.rs:25-57`):
+        validates tools, persists under a per-thread lock before publishing to live
+        running turns so a write failure never mutates the running catalog, preserves
+        in-flight tool calls, and accepts an empty list `[]` to clear all dynamic tools.
+        """
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("threadId is required")
+        normalized = normalize_dynamic_tools(tools)
+        async with self._thread_persistence_lock(tid):
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise LookupError(f"Thread not found: {tid}")
+            is_persistent = not bool(getattr(record, "ephemeral", False))
+            if is_persistent and not allow_persistent_updates:
+                raise PermissionError(
+                    "The host has disabled dynamic tool updates for persistent threads."
+                )
+            updated = await to_thread_cancel_safe(
+                self.repository.update_thread_overrides,
+                tid,
+                app_server_dynamic_tools=normalized,
+            )
+            if updated is None:
+                raise LookupError(f"Thread not found: {tid}")
+            for live_active in self._all_active_turns_for(tid):
+                if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
+                    live_active.apply_dynamic_tools(copy.deepcopy(normalized))
+        return normalized
+
+    async def handle_thread_replace_dynamic_tools(
+        self,
+        params: dict[str, Any],
+        _session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if "tools" in params:
+            raw_tools = params.get("tools")
+        elif "dynamicTools" in params:
+            raw_tools = params.get("dynamicTools")
         else:
-            resolved_cwds = []
-            seen_cwds: set[Path] = set()
-            for raw_entry in raw_cwds:
-                if not isinstance(raw_entry, str) or not raw_entry.strip():
-                    raise JsonRpcError(INVALID_PARAMS, "cwds entries must be non-empty strings")
-                candidate = Path(raw_entry).expanduser().resolve()
-                if candidate not in seen_cwds:
-                    seen_cwds.add(candidate)
-                    resolved_cwds.append(candidate)
+            raise JsonRpcError(INVALID_PARAMS, "tools (or dynamicTools) is required")
+        if raw_tools is None or not isinstance(raw_tools, list):
+            raise JsonRpcError(INVALID_PARAMS, "tools must be an array")
+        allow_persistent = bool(params.get("allowPersistentUpdates", True))
+        try:
+            replaced = await self.replace_dynamic_tools(
+                tid,
+                raw_tools,
+                allow_persistent_updates=allow_persistent,
+            )
+        except LookupError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except PermissionError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        return {"dynamicTools": replaced}
+
+    def cancel_patch_approval(
+        self,
+        thread_id: str,
+        approval_id: str,
+        *,
+        expected_turn_id: str | None = None,
+    ) -> bool:
+        """Turn-bound file-change approval cancel (`Op::CancelPatchApproval`).
+
+        Matches Codex `handlers.rs:228-239`: atomically takes the pending patch
+        approval only if `(approval_id, expected_turn_id)` matches the currently
+        active turn, aborts that exact turn, and resolves the approval waiter with
+        `ReviewDecision::Abort`. A stale cancel for an older turn is a safe no-op.
+        """
+        tid = str(thread_id or "").strip()
+        aid = str(approval_id or "").strip()
+        exp_tid = str(expected_turn_id).strip() if expected_turn_id is not None else None
+        if not tid or not aid:
+            return False
+        for active in self._all_active_turns_for(tid):
+            if exp_tid is not None and active.turn_id != exp_tid:
+                continue
+            pending = active.pending_patch_approvals.get(aid)
+            if pending is None:
+                continue
+            pending_turn_id, fut, req_task = pending
+            if exp_tid is not None and pending_turn_id != exp_tid:
+                continue
+            active.pending_patch_approvals.pop(aid, None)
+            abort_decision = {"action": "reject", "decision": "abort", "abort_turn": True}
+            if not fut.done():
+                fut.set_result(abort_decision)
+            active.termination_reason = active.termination_reason or "cancelled"
+            if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+                active.run_context.cancel_reason = "user_interrupted"
+            active.cancel_event.set()
+            if req_task is not None and not req_task.done():
+                req_task.cancel()
+            return True
+        return False
+
+    async def handle_cancel_patch_approval(
+        self,
+        params: dict[str, Any],
+        _session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        aid = str(params.get("id") or params.get("approvalId") or params.get("itemId") or "").strip()
+        raw_turn = params.get("turnId")
+        exp_turn = str(raw_turn).strip() if raw_turn is not None and str(raw_turn).strip() else None
+        if not tid or not aid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId and id are required")
+        cancelled = self.cancel_patch_approval(tid, aid, expected_turn_id=exp_turn)
+        return {"cancelled": cancelled}
+
+    async def suspend_turn_and_shutdown(
+        self,
+        thread_id: str,
+        *,
+        session: JsonRpcSession | None = None,
+        graceful_timeout: float = 5.0,
+    ) -> dict[str, Any]:
+        """Gracefully suspend an active root turn without emitting terminal TurnAborted.
+
+        Matches Codex `turn_suspension.rs:13-122`:
+        1. Reject non-root subagent threads.
+        2. Verify an active Regular task exists (else `notActive` / `unsupportedTask`).
+        3. Flush live thread persistence BEFORE cancelling execution (flush failure leaves turn running).
+        4. Recheck under per-thread suspension lock.
+        5. Suppress terminal outcome, cancel task and wait up to `graceful_timeout`.
+        6. Persist unclaimed initial input (`abort_reason=None`) and suspension state under original `turn_id`.
+        7. Stop local subagents owned by this root turn/thread.
+        8. Second flush + close runtime writers.
+        9. Emit `thread/shutdownComplete` and return `{"status": "suspended", "turnId": turn_id}`.
+        """
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("threadId is required")
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None:
+            raise LookupError(f"Thread not found: {tid}")
+        conv_type = str(getattr(record, "conversation_type", "main") or "main").strip().lower()
+        thread_src = str(getattr(record, "thread_source", "") or "").strip().lower()
+        if conv_type == "subagent" or thread_src == "subagent" or bool(getattr(record, "is_subagent", False)):
+            raise PermissionError("turn suspension requires the owning root thread")
+
+        def _pick_active_turn() -> tuple[ActiveTurn | None, str | None]:
+            turns = self._all_active_turns_for(tid)
+            for candidate in turns:
+                if candidate.finalizing or (candidate.task is not None and candidate.task.done()):
+                    continue
+                if candidate.task_kind != "regular":
+                    return None, "unsupportedTask"
+                return candidate, None
+            claim = conversation_query_guards().active_claim(tid)
+            if claim is not None:
+                owner_id = str(getattr(claim, "owner_id", "") or "")
+                if owner_id and "compact" in owner_id:
+                    return None, "unsupportedTask"
+            return None, "notActive"
+
+        active, early_status = _pick_active_turn()
+        if early_status is not None or active is None:
+            return {"status": early_status or "notActive"}
+
+        # Step 1: Pre-cancel flush. A flush failure leaves the running turn untouched.
+        if callable(active.flush_persistence):
+            await active.flush_persistence()
+
+        # Step 2: Recheck under per-thread suspension lock after flush yield.
+        async with self._thread_suspend_lock(tid):
+            rechecked, recheck_status = _pick_active_turn()
+            if recheck_status is not None or rechecked is None:
+                return {"status": recheck_status or "notActive"}
+            active = rechecked
+            turn_id = active.turn_id
+            self._cancel_post_turn_dispatch(tid)
+
+            # Step 3: Suppress terminal outcome and cancel execution gracefully.
+            active.suspended = True
+            active.suppress_terminal_events = True
+            active.accepting_steer = False
+            active.termination_reason = "suspended"
+            if active.run_context is not None:
+                active.run_context.cancel_reason = "turn_suspended"
+            active.turn_input_queue.seal_and_drain_commands()
+            active.cancel_event.set()
+            task = active.task
+            if task is not None and not task.done():
+                active.interrupt_dispatched = True
+                task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=max(0.1, float(graceful_timeout)))
+                except (asyncio.CancelledError, Exception):
+                    pass
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+            # Step 4: Stop local subagents owned by this root turn/thread.
+            # Recovered turns allocate a fresh runtime `run_id`, so check both
+            # `active.run_id` and `turn_id` to handle re-suspension cleanly.
+            runtime_obj = (
+                getattr(active.run_context, "agent_runtime", None)
+                if active.run_context is not None
+                else None
+            ) or getattr(self, "runtime", None)
+            if runtime_obj is not None:
+                target_run_ids = tuple(
+                    dict.fromkeys(
+                        rid for rid in (str(getattr(active, "run_id", "") or "").strip(), turn_id) if rid
+                    )
+                )
+                target_run_id_set = set(target_run_ids)
+                suspend_run_fn = getattr(runtime_obj, "suspend_run", None)
+                if callable(suspend_run_fn):
+                    for target_rid in target_run_ids:
+                        try:
+                            await to_thread_cancel_safe(suspend_run_fn, target_rid, reason="turn_suspended")
+                        except Exception:
+                            logger.debug("Runtime suspend_run skipped during turn suspension %s/%s", tid, target_rid, exc_info=True)
+                cancel_children_fn = getattr(runtime_obj, "cancel_child_subagent_tasks", None)
+                if callable(cancel_children_fn):
+                    for target_rid in target_run_ids:
+                        try:
+                            cancel_children_fn(target_rid, reason="turn_suspended", force=False)
+                        except Exception:
+                            pass
+                subagent_tasks = getattr(runtime_obj, "_subagent_tasks", None)
+                subagent_parents = getattr(runtime_obj, "_subagent_parent_run_ids", None)
+                close_sub_fn = getattr(runtime_obj, "close_subagent_session", None)
+                if isinstance(subagent_tasks, dict) and isinstance(subagent_parents, dict) and callable(close_sub_fn):
+                    for sub_id, parent_rid in list(subagent_parents.items()):
+                        if parent_rid in target_run_id_set:
+                            try:
+                                await close_sub_fn(sub_id, reason="turn_suspended")
+                            except Exception:
+                                pass
+
+            # Step 5: Second flush verification — ensure durable suspension state exists before closing writers.
+            verified_rec = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if verified_rec is None:
+                raise RuntimeError(f"Thread disappeared during suspension flush: {tid}")
+            snap = copy.deepcopy(dict(getattr(verified_rec, "context_snapshot", None) or {}))
+            existing_suspended = snap.get("app_server_suspended_turn")
+            if not isinstance(existing_suspended, Mapping) or str(existing_suspended.get("turn_id") or "") != turn_id:
+                init_state = dict(active.initial_input_state or {})
+                snap["app_server_suspended_turn"] = {
+                    "turn_id": turn_id,
+                    "root_turn_id": turn_id,
+                    "assistant_msg_id": str(init_state.get("assistant_msg_id") or f"ast_{turn_id}"),
+                    "cwd": str(init_state.get("cwd") or (active.cwd or "")),
+                    "pending_initial_input": {
+                        "prompt": str(init_state.get("prompt") or ""),
+                        "attachments": copy.deepcopy(init_state.get("attachments") or []),
+                        "selected_skills": copy.deepcopy(init_state.get("selected_skills") or []),
+                        "additional_context": copy.deepcopy(init_state.get("additional_context") or []),
+                        "tool_output": copy.deepcopy(init_state.get("tool_output")),
+                        "client_user_message_id": str(init_state.get("client_user_message_id") or ""),
+                        "responsesapi_client_metadata": copy.deepcopy(init_state.get("responsesapi_client_metadata")),
+                        "already_recorded": bool(init_state.get("already_recorded", False)),
+                        "transcript_recorded": bool(init_state.get("transcript_recorded", False)),
+                    },
+                    "params": copy.deepcopy(init_state.get("params") or {}),
+                    "suspended_at_ms": int(time.time() * 1000),
+                    "abort_reason": None,
+                }
+                await to_thread_cancel_safe(self.repository.save_context_snapshot, tid, snap)
+
+            # Close runtime writers and release thread ownership.
+            self._active_turns.pop((tid, turn_id), None)
+            _THREAD_COORDINATOR.unregister_turn(self._store_id(), tid, turn_id)
+            await self._close_and_drop_thread_runtime(tid)
+            self._loaded_threads.discard(tid)
+
+            # Step 6: Announce ShutdownComplete only after cleanup & writer closure.
+            shutdown_payload = {"threadId": tid, "turnId": turn_id, "reason": "suspended"}
+            if session is not None:
+                await self._broadcast_notification("thread/shutdownComplete", shutdown_payload, trigger_session=session)
+            else:
+                await self._broadcast_notification("thread/shutdownComplete", shutdown_payload)
+            return {"status": "suspended", "turnId": turn_id}
+
+    async def handle_turn_suspend_and_shutdown(
+        self,
+        params: dict[str, Any],
+        session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        try:
+            return await self.suspend_turn_and_shutdown(tid, session=session)
+        except LookupError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except PermissionError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+
+    async def recover_turn(
+        self,
+        thread_id: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        session: JsonRpcSession | None = None,
+    ) -> dict[str, Any]:
+        """Recover a suspended/unfinished turn on an idle thread (`Op::RecoverTurn`).
+
+        Matches Codex `turn_input.rs:338-366,650-682`: starts recovery only when the
+        thread is idle, preserves the original `turn_id` and context continuity without
+        duplicating already-recorded user input, and replays unclaimed initial input if
+        suspension happened before admission.
+        """
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("threadId is required")
+        store_id = self._store_id()
+        closing = _THREAD_COORDINATOR.closing_operation(store_id, tid)
+        if closing is not None:
+            return {"status": "notSubmitted", "reason": f"closing:{closing}"}
+        if self._all_active_turns_for(tid):
+            return {"status": "notSubmitted", "reason": "activeTurn"}
+        guards = conversation_query_guards()
+        if guards.active_claim(tid) is not None or guards.has_transition(tid):
+            return {"status": "notSubmitted", "reason": "activeTurn"}
+
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None:
+            raise LookupError(f"Thread not found: {tid}")
+        if getattr(record, "archived", False):
+            raise ValueError(f"Thread is archived: {tid}")
+
+        snap = getattr(record, "context_snapshot", None)
+        suspended = (
+            copy.deepcopy(dict(snap["app_server_suspended_turn"]))
+            if isinstance(snap, Mapping) and isinstance(snap.get("app_server_suspended_turn"), Mapping)
+            else None
+        )
+        if suspended is None:
+            # Fallback: detect an unfinished non-terminal in-progress assistant turn from transcript.
+            for msg in reversed(getattr(record, "transcript", None) or []):
+                if not isinstance(msg, Mapping):
+                    continue
+                if str(msg.get("role") or "") == "assistant":
+                    term_st = str(msg.get("terminal_status") or "").strip().lower()
+                    msg_turn_id = str(msg.get("turn_id") or "").strip()
+                    if term_st == "in_progress" and msg_turn_id:
+                        suspended = {
+                            "turn_id": msg_turn_id,
+                            "root_turn_id": msg_turn_id,
+                            "assistant_msg_id": str(msg.get("id") or f"ast_{msg_turn_id}"),
+                            "cwd": str(record.execution_cwd or record.workspace_root or self.default_workspace),
+                            "pending_initial_input": {
+                                "prompt": "",
+                                "attachments": [],
+                                "selected_skills": [],
+                                "additional_context": [],
+                                "tool_output": None,
+                                "already_recorded": True,
+                                "transcript_recorded": True,
+                            },
+                            "params": {},
+                            "abort_reason": None,
+                        }
+                    break
+        if suspended is None:
+            return {"status": "notSubmitted", "reason": "noSuspendedTurn"}
+
+        turn_id = str(suspended.get("turn_id") or "").strip()
+        if not turn_id:
+            return {"status": "notSubmitted", "reason": "noSuspendedTurn"}
+        root_turn_id = str(suspended.get("root_turn_id") or turn_id)
+
+        merged_params: dict[str, Any] = copy.deepcopy(dict(suspended.get("params") or {}))
+        if isinstance(params, Mapping):
+            for k, v in params.items():
+                if k not in {"threadId", "input", "_recovery_turn", "_recovery_state"}:
+                    merged_params[k] = copy.deepcopy(v)
+        merged_params["threadId"] = tid
+        merged_params["_recovery_turn"] = True
+        merged_params["_recovery_state"] = suspended
+
+        turn_cwd = Path(
+            merged_params.get("cwd")
+            or suspended.get("cwd")
+            or record.execution_cwd
+            or record.workspace_root
+            or self.default_workspace
+        )
+        cancel_event = asyncio.Event()
+        active = ActiveTurn(thread_id=tid, turn_id=turn_id, cancel_event=cancel_event, cwd=turn_cwd)
+        active.turn_input_queue.begin_turn(turn_id)
+        conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
+        if conflict is not None:
+            return {"status": "notSubmitted", "reason": str(conflict)}
+
+        key = (tid, turn_id)
+        self._active_turns[key] = active
+        self._loaded_threads.add(tid)
+        self._session_end_fired.discard(tid)
+        effective_session = session or next(iter(self._thread_subscribers.get(tid) or ()), None)
+        if effective_session is None:
+            service_ref = self
+
+            class _HeadlessRecoverySession:
+                initialized = True
+                client_info: dict[str, Any] = {}
+
+                async def notify(self, method: str, payload: dict[str, Any] | None = None) -> None:
+                    await service_ref._broadcast_notification(method, payload or {})
+
+                async def send_request(self, _method: str, _payload: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+                    return {"decision": "decline"}
+
+            effective_session = _HeadlessRecoverySession()  # type: ignore[assignment]
+        else:
+            self._subscribe_thread(tid, effective_session)
+
+        async def _runner() -> None:
+            try:
+                await run_thread_turn(
+                    session=effective_session,
+                    service=self,
+                    thread_id=tid,
+                    turn_id=turn_id,
+                    params=merged_params,
+                    active_turn=active,
+                )
+            finally:
+                active.completed_event.set()
+                self._active_turns.pop(key, None)
+                _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                if (
+                    active.termination_reason not in {"deleted", "archived", "cancelled", "suspended"}
+                    and not active.cancel_event.is_set()
+                    and _THREAD_COORDINATOR.closing_operation(store_id, tid) is None
+                ):
+                    self._schedule_post_turn_dispatch(tid, session=effective_session)
+
+        active.task = asyncio.create_task(_runner())
+        return {
+            "status": "started",
+            "turnId": turn_id,
+            "rootTurnId": root_turn_id,
+            "turn": {"id": turn_id, "status": "inProgress", "items": []},
+        }
+
+    async def handle_turn_recover(
+        self,
+        params: dict[str, Any],
+        session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        if not tid:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        try:
+            return await self.recover_turn(tid, params=params, session=session)
+        except LookupError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+    async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        resolved_cwds = _resolve_cwds_param(params)
 
         async def _list_for_cwd(target_cwd: Path | None) -> list[dict[str, Any]]:
             stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
@@ -7196,27 +9362,471 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 aggregated.append(item)
         return {"marketplaces": aggregated}
 
-    async def handle_plugin_installed(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_plugin_installed(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        resolved_cwds = _resolve_cwds_param(params)
+        raw_suggestions = (
+            params.get("installSuggestionPluginNames")
+            if isinstance(params, Mapping)
+            else None
+        )
+        if raw_suggestions is None:
+            suggestion_names: set[str] = set()
+        elif isinstance(raw_suggestions, list) and all(isinstance(x, str) for x in raw_suggestions):
+            suggestion_names = {x.strip() for x in raw_suggestions if x.strip()}
+        else:
+            raise JsonRpcError(INVALID_PARAMS, "installSuggestionPluginNames must be an array of strings")
+
         snapshot = await to_thread_cancel_safe(get_plugin_settings)
-        return {"plugins": list(snapshot.get("plugins") or [])}
+        installed_plugins = list(snapshot.get("plugins") or [])
+        installed_by_id: dict[str, dict[str, Any]] = {}
+        for item in installed_plugins:
+            if not isinstance(item, Mapping):
+                continue
+            item_id = str(item.get("id") or "").strip().casefold()
+            if item_id:
+                installed_by_id[item_id] = dict(item)
+
+        async def _list_for_cwd(target_cwd: Path | None) -> list[dict[str, Any]]:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
+            return await to_thread_cancel_safe(
+                lambda: MarketplaceRegistry(
+                    config_stack=stack,
+                    workspace_root=target_cwd,
+                    include_bundled=True,
+                ).list()
+            )
+
+        if not resolved_cwds:
+            discovered_markets = await _list_for_cwd(None)
+        else:
+            discovered_markets = []
+            seen_identities: set[tuple[Any, ...]] = set()
+            for target_cwd in resolved_cwds:
+                for item in await _list_for_cwd(target_cwd):
+                    identity = _marketplace_identity(item)
+                    if identity in seen_identities:
+                        continue
+                    seen_identities.add(identity)
+                    discovered_markets.append(item)
+
+        marketplace_entries: list[dict[str, Any]] = []
+        load_errors: list[dict[str, Any]] = []
+        covered_installed_ids: set[str] = set()
+
+        for mkt in discovered_markets:
+            if not isinstance(mkt, Mapping):
+                continue
+            mkt_name = str(mkt.get("name") or "").strip()
+            mkt_path = str(mkt.get("materialized_path") or "").strip() or None
+            if str(mkt.get("status") or "").strip().lower() == "error" and mkt.get("error"):
+                load_errors.append({
+                    "marketplacePath": mkt_path or mkt_name,
+                    "message": str(mkt.get("error") or ""),
+                })
+                continue
+            raw_iface = mkt.get("interface") if isinstance(mkt.get("interface"), Mapping) else {}
+            display_name = raw_iface.get("displayName", raw_iface.get("display_name"))
+            mkt_interface = {"displayName": display_name} if display_name is not None else (
+                {"displayName": None} if raw_iface else None
+            )
+            matched_summaries: list[dict[str, Any]] = []
+            for raw_plugin in mkt.get("plugins") or ():
+                if not isinstance(raw_plugin, Mapping):
+                    continue
+                pname = str(raw_plugin.get("name") or "").strip()
+                pid = str(raw_plugin.get("id") or (f"{pname}@{mkt_name}" if pname and mkt_name else pname)).strip()
+                inst = installed_by_id.get(pid.casefold())
+                if inst is None and pname not in suggestion_names:
+                    continue
+                if inst is not None:
+                    covered_installed_ids.add(pid.casefold())
+                matched_summaries.append(
+                    _build_plugin_summary_for_rpc(
+                        raw_plugin,
+                        marketplace_name=mkt_name,
+                        installed_record=inst,
+                    )
+                )
+            if matched_summaries:
+                marketplace_entries.append({
+                    "name": mkt_name,
+                    "path": mkt_path,
+                    "interface": mkt_interface,
+                    "plugins": matched_summaries,
+                })
+
+        # Ensure installed plugins whose marketplace is local/unregistered remain visible
+        # in `marketplaces` as well as in the legacy flat `plugins` list.
+        orphans_by_market: dict[str, list[dict[str, Any]]] = {}
+        for item_id_cf, inst in installed_by_id.items():
+            if item_id_cf in covered_installed_ids:
+                continue
+            mkt_name = str(inst.get("marketplace") or "local").strip() or "local"
+            orphans_by_market.setdefault(mkt_name, []).append(
+                _build_plugin_summary_for_rpc(
+                    inst,
+                    marketplace_name=mkt_name,
+                    installed_record=inst,
+                )
+            )
+        for mkt_name, summaries in orphans_by_market.items():
+            marketplace_entries.append({
+                "name": mkt_name,
+                "path": None,
+                "interface": None,
+                "plugins": summaries,
+            })
+
+        return {
+            "marketplaces": marketplace_entries,
+            "marketplaceLoadErrors": load_errors,
+            "plugins": installed_plugins,
+        }
 
     async def handle_plugin_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        pid = str(params.get("pluginId") or params.get("name") or "").strip()
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
+        plugin_name = str(params.get("pluginName") or "").strip()
+        legacy_pid = str(params.get("pluginId") or params.get("name") or "").strip()
+        raw_marketplace_path = params.get("marketplacePath")
+        raw_remote_mkt = params.get("remoteMarketplaceName")
+        remote_marketplace_name = (
+            str(raw_remote_mkt).strip()
+            if isinstance(raw_remote_mkt, str) and raw_remote_mkt.strip()
+            else None
+        )
+        if raw_marketplace_path is not None and remote_marketplace_name is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "plugin/read requires at most one of marketplacePath or remoteMarketplaceName",
+            )
+        if raw_marketplace_path is not None and (
+            not isinstance(raw_marketplace_path, str) or not raw_marketplace_path.strip()
+        ):
+            raise JsonRpcError(INVALID_PARAMS, "marketplacePath must be a non-empty string")
+        if raw_remote_mkt is not None and remote_marketplace_name is None:
+            raise JsonRpcError(INVALID_PARAMS, "remoteMarketplaceName must be a non-empty string")
+
+        query_name = plugin_name or legacy_pid
+        if not query_name:
+            raise JsonRpcError(INVALID_PARAMS, "pluginName is required")
+
         manager = PluginManager(workspace_root=self.default_workspace)
-        plugin = await to_thread_cancel_safe(manager.resolve, pid, require_enabled=False)
-        if plugin is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {pid}")
-        return {"plugin": dict(plugin)}
+
+        # Path 1: Codex standard `marketplacePath` + `pluginName`
+        if isinstance(raw_marketplace_path, str):
+            try:
+                mkt_root, _manifest_path, mkt_manifest, mkt_plugins = await to_thread_cancel_safe(
+                    _load_local_marketplace_at_path,
+                    raw_marketplace_path.strip(),
+                )
+            except (OSError, ValueError) as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            mkt_name = str(mkt_manifest.get("name") or mkt_root.name).strip()
+            matched = next(
+                (
+                    p
+                    for p in mkt_plugins
+                    if str(p.get("name") or "").strip().casefold() == query_name.casefold()
+                    or str(p.get("id") or "").strip().casefold() == query_name.casefold()
+                ),
+                None,
+            )
+            if matched is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {query_name}")
+            expected_id = str(matched.get("id") or f"{matched['name']}@{mkt_name}")
+            installed_record = await to_thread_cancel_safe(manager.resolve, expected_id, require_enabled=False)
+            detail = await to_thread_cancel_safe(
+                _build_plugin_detail_for_rpc,
+                matched,
+                installed_record,
+                marketplace_name=mkt_name,
+                marketplace_path=str(mkt_root),
+            )
+            return {"plugin": detail}
+
+        # Path 2: Codex standard `remoteMarketplaceName` + `pluginName`
+        if remote_marketplace_name is not None:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            mkt_record = await to_thread_cancel_safe(registry.get, remote_marketplace_name)
+            if mkt_record is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Marketplace not found: {remote_marketplace_name}")
+            mkt_name = str(mkt_record.get("name") or remote_marketplace_name).strip()
+            mkt_path = str(mkt_record.get("materialized_path") or "").strip() or None
+            matched = next(
+                (
+                    p
+                    for p in mkt_record.get("plugins") or ()
+                    if isinstance(p, Mapping)
+                    and (
+                        str(p.get("name") or "").strip().casefold() == query_name.casefold()
+                        or str(p.get("id") or "").strip().casefold() == query_name.casefold()
+                    )
+                ),
+                None,
+            )
+            if matched is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {query_name}")
+            expected_id = str(matched.get("id") or f"{matched['name']}@{mkt_name}")
+            installed_record = await to_thread_cancel_safe(manager.resolve, expected_id, require_enabled=False)
+            detail = await to_thread_cancel_safe(
+                _build_plugin_detail_for_rpc,
+                matched,
+                installed_record,
+                marketplace_name=mkt_name,
+                marketplace_path=mkt_path,
+            )
+            return {"plugin": detail}
+
+        # Path 3: Installed plugin lookup (`pluginId`/`name`/`pluginName`)
+        installed_record = await to_thread_cancel_safe(manager.resolve, query_name, require_enabled=False)
+        if installed_record is not None:
+            mkt_name = str(installed_record.get("marketplace") or "local").strip() or "local"
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            mkt_record = await to_thread_cancel_safe(registry.get, mkt_name)
+            mkt_path = str(mkt_record.get("materialized_path") or "").strip() or None if isinstance(mkt_record, Mapping) else None
+            detail = await to_thread_cancel_safe(
+                _build_plugin_detail_for_rpc,
+                installed_record,
+                installed_record,
+                marketplace_name=mkt_name,
+                marketplace_path=mkt_path,
+            )
+            return {"plugin": detail}
+
+        # Fallback when Codex `pluginName` was passed without marketplace qualifier:
+        # search discovered marketplaces for an exact or unambiguous match.
+        if plugin_name:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            matches: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+            for mkt_record in await to_thread_cancel_safe(registry.list):
+                if not isinstance(mkt_record, Mapping):
+                    continue
+                for p in mkt_record.get("plugins") or ():
+                    if not isinstance(p, Mapping):
+                        continue
+                    if (
+                        str(p.get("name") or "").strip().casefold() == plugin_name.casefold()
+                        or str(p.get("id") or "").strip().casefold() == plugin_name.casefold()
+                    ):
+                        matches.append((mkt_record, p))
+            if len(matches) == 1:
+                mkt_record, matched = matches[0]
+                mkt_name = str(mkt_record.get("name") or "local").strip() or "local"
+                mkt_path = str(mkt_record.get("materialized_path") or "").strip() or None
+                detail = await to_thread_cancel_safe(
+                    _build_plugin_detail_for_rpc,
+                    matched,
+                    None,
+                    marketplace_name=mkt_name,
+                    marketplace_path=mkt_path,
+                )
+                return {"plugin": detail}
+
+        raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {query_name}")
 
     async def handle_plugin_install(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        marketplace = str(params.get("marketplace") or "openai-api-curated").strip()
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
         plugin_name = str(params.get("pluginName") or params.get("name") or "").strip()
         if not plugin_name:
             raise JsonRpcError(INVALID_PARAMS, "pluginName is required")
-        manager = PluginManager(workspace_root=self.default_workspace)
-        result = await manager.install_marketplace_plugin(marketplace, plugin_name)
+        raw_marketplace_path = params.get("marketplacePath")
+        raw_remote_mkt = params.get("remoteMarketplaceName")
+        remote_marketplace_name = (
+            str(raw_remote_mkt).strip()
+            if isinstance(raw_remote_mkt, str) and raw_remote_mkt.strip()
+            else None
+        )
+        legacy_marketplace = str(params.get("marketplace") or "").strip() or None
+        raw_attempt_id = params.get("installAttemptId")
+        install_attempt_id = (
+            str(raw_attempt_id).strip()
+            if isinstance(raw_attempt_id, str) and raw_attempt_id.strip()
+            else None
+        )
+
+        if raw_marketplace_path is not None and remote_marketplace_name is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "plugin/install requires at most one of marketplacePath or remoteMarketplaceName",
+            )
+        if raw_marketplace_path is not None and (
+            not isinstance(raw_marketplace_path, str) or not raw_marketplace_path.strip()
+        ):
+            raise JsonRpcError(INVALID_PARAMS, "marketplacePath must be a non-empty string")
+        if raw_remote_mkt is not None and remote_marketplace_name is None:
+            raise JsonRpcError(INVALID_PARAMS, "remoteMarketplaceName must be a non-empty string")
+
+        from backend import config as backend_config
+        from backend.hooks.runtime import run_config_change_hook
+        from backend.plugins.materializer import MaterializationError, materialize_source, parse_marketplace_source
+        from backend.plugins.policy import PluginSettingsError, _plugin_policy_from_stack
+
+        auth_policy = "ON_INSTALL"
+        installed_path: Path | None = None
+
+        if isinstance(raw_marketplace_path, str):
+            try:
+                mkt_root, _manifest_path, mkt_manifest, mkt_plugins = await to_thread_cancel_safe(
+                    _load_local_marketplace_at_path,
+                    raw_marketplace_path.strip(),
+                )
+            except (OSError, ValueError) as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            mkt_name = str(mkt_manifest.get("name") or mkt_root.name).strip()
+            matched = next(
+                (
+                    p
+                    for p in mkt_plugins
+                    if str(p.get("name") or "").strip().casefold() == plugin_name.casefold()
+                    or str(p.get("id") or "").strip().casefold() == plugin_name.casefold()
+                ),
+                None,
+            )
+            if matched is None:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Plugin '{plugin_name}' was not found in marketplace '{mkt_name}'",
+                )
+            if matched.get("load_error"):
+                raise JsonRpcError(INVALID_REQUEST, str(matched["load_error"]))
+            auth_policy = _extract_plugin_auth_policy(matched)
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=mkt_root)
+            try:
+                policy = await to_thread_cancel_safe(_plugin_policy_from_stack, stack)
+                from backend.plugins.manager import _assert_marketplace_plugin_installable, _current_product
+                from backend.services.plugin_settings_service import import_plugin_from_path
+
+                _assert_marketplace_plugin_installable(matched, product=_current_product())
+                raw_local = str(matched.get("resolved_path") or matched.get("path") or "").strip()
+                if raw_local:
+                    source_dir = Path(raw_local).expanduser().resolve()
+                else:
+                    src = matched.get("source") if isinstance(matched.get("source"), Mapping) else {}
+                    parsed_src = parse_marketplace_source(src, base_dir=mkt_root)
+                    registry = MarketplaceRegistry(config_stack=stack, workspace_root=mkt_root, include_bundled=True)
+                    dest_root = registry._plugin_materialized_root(mkt_name, str(matched["name"]))
+                    source_dir = (await to_thread_cancel_safe(materialize_source, parsed_src, dest_root)).path
+                result = await import_plugin_from_path(
+                    source_dir,
+                    marketplace=mkt_name,
+                    settings_file=backend_config.SETTINGS_FILE,
+                    config_change_hook=run_config_change_hook,
+                    _policy=policy,
+                    _trusted_marketplace=True,
+                    _expected_plugin_id=str(matched.get("id") or f"{matched['name']}@{mkt_name}"),
+                    _marketplace_source_descriptor={"source": "directory", "path": str(mkt_root)},
+                )
+            except PluginSettingsError as exc:
+                code = INVALID_PARAMS if exc.status_code in {400, 404} else INVALID_REQUEST
+                raise JsonRpcError(code, str(exc), data={"statusCode": exc.status_code}) from exc
+            except (MaterializationError, ValueError) as exc:
+                raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+            if isinstance(result, Mapping):
+                imported_obj = result.get("imported") if isinstance(result.get("imported"), Mapping) else None
+                plugin_obj = (
+                    imported_obj
+                    or (result.get("plugin") if isinstance(result.get("plugin"), Mapping) else None)
+                    or next(
+                        (
+                            item
+                            for item in result.get("plugins") or ()
+                            if isinstance(item, Mapping)
+                            and str(item.get("id") or "").casefold() == f"{matched['name']}@{mkt_name}".casefold()
+                        ),
+                        None,
+                    )
+                    or result
+                )
+                raw_inst_path = str(plugin_obj.get("path") or "").strip()
+                installed_path = Path(raw_inst_path) if raw_inst_path else source_dir
+        else:
+            marketplace = remote_marketplace_name or legacy_marketplace or "openai-api-curated"
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            manager = PluginManager(config_stack=stack, workspace_root=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            try:
+                mkt_record = await to_thread_cancel_safe(registry.get, marketplace)
+                if isinstance(mkt_record, Mapping):
+                    matched_mkt_plugin = next(
+                        (
+                            p
+                            for p in mkt_record.get("plugins") or ()
+                            if isinstance(p, Mapping)
+                            and (
+                                str(p.get("name") or "").strip().casefold() == plugin_name.casefold()
+                                or str(p.get("id") or "").strip().casefold() == plugin_name.casefold()
+                            )
+                        ),
+                        None,
+                    )
+                    if matched_mkt_plugin is not None:
+                        auth_policy = _extract_plugin_auth_policy(matched_mkt_plugin)
+                result = await manager.install_marketplace_plugin(marketplace, plugin_name)
+            except KeyError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            except PluginSettingsError as exc:
+                code = INVALID_PARAMS if exc.status_code in {400, 404} else INVALID_REQUEST
+                raise JsonRpcError(code, str(exc), data={"statusCode": exc.status_code}) from exc
+            except (MaterializationError, ValueError) as exc:
+                raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+            if isinstance(result, Mapping):
+                imported_obj = result.get("imported") if isinstance(result.get("imported"), Mapping) else None
+                plugin_obj = (
+                    imported_obj
+                    or (result.get("plugin") if isinstance(result.get("plugin"), Mapping) else None)
+                    or next(
+                        (
+                            item
+                            for item in result.get("plugins") or ()
+                            if isinstance(item, Mapping)
+                            and (
+                                str(item.get("id") or "").casefold() == f"{plugin_name}@{marketplace}".casefold()
+                                or str(item.get("name") or "").casefold() == plugin_name.casefold()
+                            )
+                        ),
+                        None,
+                    )
+                    or result
+                )
+                raw_inst_path = str(plugin_obj.get("path") or "").strip()
+                if raw_inst_path:
+                    installed_path = Path(raw_inst_path)
+
+        apps_needing_auth = await to_thread_cancel_safe(
+            _collect_plugin_apps_for_rpc,
+            installed_path,
+            only_needing_auth=True,
+        )
         self._invalidate_skills_cache()
-        return {"result": result}
+        response: dict[str, Any] = {
+            "authPolicy": auth_policy,
+            "appsNeedingAuth": apps_needing_auth,
+            "result": result,
+        }
+        if install_attempt_id is not None:
+            response["installAttemptId"] = install_attempt_id
+        return response
 
     async def handle_plugin_uninstall(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         pid = str(params.get("pluginId") or "").strip()
@@ -7349,8 +9959,29 @@ class AppServerService(AppServerExtendedHandlersMixin):
         content = await to_thread_cancel_safe(skill_path.read_text, encoding="utf-8")
         return {"path": str(skill_path), "content": content, "contents": content}
 
-    async def handle_app_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def _resolve_apps_snapshot(
+        self,
+        params: Mapping[str, Any],
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], Any, Path]:
         cwd = Path(params.get("cwd") or self.default_workspace)
+        raw_tid = str(params.get("threadId") or "").strip()
+        if raw_tid:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, raw_tid)
+            if record is not None:
+                rec_cwd = str(getattr(record, "execution_cwd", "") or getattr(record, "workspace_root", "") or "").strip()
+                if rec_cwd:
+                    cwd = Path(rec_cwd)
+        if force_refresh and self.mcp_manager is not None:
+            refresh = getattr(self.mcp_manager, "refresh_server_tools", None) or getattr(self.mcp_manager, "refresh_tools", None)
+            if callable(refresh):
+                try:
+                    res = refresh("codex_apps") if "server" in str(inspect.signature(refresh)) else refresh()
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception:
+                    logger.debug("Best-effort codex_apps tool refresh skipped", exc_info=True)
         stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
         snap = await to_thread_cancel_safe(
             list_apps_runtime_snapshot,
@@ -7358,19 +9989,198 @@ class AppServerService(AppServerExtendedHandlersMixin):
             mcp_manager=self.mcp_manager,
             workspace_root=cwd,
         )
-        return {"data": snap["apps"], "nextCursor": None, **snap}
+        return snap, stack, cwd
 
-    async def handle_app_installed(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        data = await self.handle_app_list(params, session)
-        return {"apps": [app for app in data["apps"] if app.get("enabled")], "installedIds": data["installed_ids"]}
+    @staticmethod
+    def _serialize_app_info(item: Mapping[str, Any]) -> dict[str, Any]:
+        """Serialize one connector row into Codex v2 camelCase `AppInfo` (`v2/apps.rs:118-143`)."""
+        category = item.get("category")
+        branding = (
+            {
+                "category": str(category),
+                "developer": None,
+                "website": None,
+                "privacyPolicy": None,
+                "termsOfService": None,
+                "isDiscoverableApp": False,
+            }
+            if isinstance(category, str) and category.strip()
+            else None
+        )
+        plugin_names = [
+            str(n) for n in (item.get("plugin_names") or item.get("pluginDisplayNames") or []) if str(n).strip()
+        ]
+        is_enabled = bool(item.get("enabled", True))
+        is_accessible = bool(item.get("callable", False))
+        return {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("name") or item.get("runtime_name") or item.get("id") or ""),
+            "description": item.get("description") if isinstance(item.get("description"), str) else None,
+            "logoUrl": item.get("logoUrl") if isinstance(item.get("logoUrl"), str) else None,
+            "logoUrlDark": item.get("logoUrlDark") if isinstance(item.get("logoUrlDark"), str) else None,
+            "iconAssets": copy.deepcopy(dict(item["iconAssets"])) if isinstance(item.get("iconAssets"), Mapping) else None,
+            "iconDarkAssets": copy.deepcopy(dict(item["iconDarkAssets"])) if isinstance(item.get("iconDarkAssets"), Mapping) else None,
+            "distributionChannel": item.get("distributionChannel") if isinstance(item.get("distributionChannel"), str) else None,
+            "branding": branding,
+            "appMetadata": copy.deepcopy(dict(item["appMetadata"])) if isinstance(item.get("appMetadata"), Mapping) else None,
+            "labels": copy.deepcopy(dict(item["labels"])) if isinstance(item.get("labels"), Mapping) else None,
+            "installUrl": item.get("installUrl") if isinstance(item.get("installUrl"), str) else None,
+            "isAccessible": is_accessible,
+            "isEnabled": is_enabled,
+            "pluginDisplayNames": plugin_names,
+        }
 
-    async def handle_app_read(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        app_id = str(params.get("id") or params.get("appId") or "").strip()
-        data = await self.handle_app_list(params, session)
-        match = next((app for app in data["apps"] if app["id"] == app_id), None)
-        if match is None:
-            raise JsonRpcError(INVALID_PARAMS, f"App connector not found: {app_id}")
-        return {"app": match}
+    def _serialize_connector_metadata(
+        self,
+        item: Mapping[str, Any],
+        *,
+        include_tools: bool,
+        config_stack: Any,
+    ) -> dict[str, Any]:
+        """Serialize one connector row into Codex v2 `ConnectorMetadata` (`v2/apps.rs:207-218`)."""
+        cid = str(item.get("id") or "")
+        plugin_names = [
+            str(n) for n in (item.get("plugin_names") or item.get("pluginDisplayNames") or []) if str(n).strip()
+        ]
+        tool_summaries: list[dict[str, Any]] | None = None
+        if include_tools:
+            from backend.plugins.app_connectors import (
+                AppToolPolicyEvaluator,
+                CODEX_APPS_MCP_SERVER_NAME,
+                connector_tool_is_synthetic,
+            )
+
+            evaluator = AppToolPolicyEvaluator(config_stack)
+            all_tools: list[Any] = []
+            if self.mcp_manager is not None and callable(getattr(self.mcp_manager, "get_all_tools", None)):
+                all_tools = list((self.mcp_manager.get_all_tools() or {}).get(CODEX_APPS_MCP_SERVER_NAME) or ())
+            summaries: list[dict[str, Any]] = []
+            for tool in all_tools:
+                meta = tool.get("meta") if isinstance(tool, Mapping) else getattr(tool, "meta", None)
+                if not isinstance(meta, Mapping) or connector_tool_is_synthetic(meta):
+                    continue
+                if str(meta.get("connector_id") or "").strip() != cid:
+                    continue
+                t_name = str(tool.get("name") if isinstance(tool, Mapping) else getattr(tool, "name", "") or "")
+                ann = (tool.get("annotations") if isinstance(tool, Mapping) else getattr(tool, "annotations", None)) or {}
+                t_title = ann.get("title") if isinstance(ann, Mapping) and isinstance(ann.get("title"), str) else None
+                t_desc = str(tool.get("description") if isinstance(tool, Mapping) else getattr(tool, "description", "") or "")
+                d_hint = ann.get("destructiveHint") if isinstance(ann, Mapping) and isinstance(ann.get("destructiveHint"), bool) else None
+                o_hint = ann.get("openWorldHint") if isinstance(ann, Mapping) and isinstance(ann.get("openWorldHint"), bool) else None
+                r_hint = ann.get("readOnlyHint") if isinstance(ann, Mapping) and isinstance(ann.get("readOnlyHint"), bool) else False
+                raw_link_id = meta.get("link_id") if "link_id" in meta else meta.get("linkId")
+                pol = evaluator.policy(
+                    connector_id=cid,
+                    tool_name=t_name,
+                    destructive_hint=d_hint,
+                    open_world_hint=o_hint,
+                    tool_title=t_title,
+                    link_id=str(raw_link_id).strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None,
+                )
+                summaries.append({
+                    "name": t_name,
+                    "title": t_title,
+                    "description": t_desc,
+                    "isEnabled": bool(pol.enabled),
+                    "disabledReason": None if pol.enabled else "disabled_by_policy",
+                    "isReadOnly": bool(r_hint),
+                })
+            tool_summaries = summaries
+        return {
+            "id": cid,
+            "name": str(item.get("name") or item.get("runtime_name") or cid),
+            "description": item.get("description") if isinstance(item.get("description"), str) else None,
+            "iconUrl": item.get("iconUrl") if isinstance(item.get("iconUrl"), str) else None,
+            "iconUrlDark": item.get("iconUrlDark") if isinstance(item.get("iconUrlDark"), str) else None,
+            "distributionChannel": item.get("distributionChannel") if isinstance(item.get("distributionChannel"), str) else None,
+            "installUrl": item.get("installUrl") if isinstance(item.get("installUrl"), str) else None,
+            "pluginDisplayNames": plugin_names,
+            "toolSummaries": tool_summaries,
+        }
+
+    async def handle_app_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """List available apps/connectors with pagination (`v2/apps.rs::AppsListResponse`)."""
+        from .extended_handlers import _paginate_slice, _parse_offset_cursor
+
+        raw_force = params.get("forceRefetch", False)
+        if not isinstance(raw_force, bool):
+            raise JsonRpcError(INVALID_PARAMS, "forceRefetch must be a boolean")
+        start = _parse_offset_cursor(params.get("cursor"))
+        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
+        snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
+        serialized = [self._serialize_app_info(item) for item in snap.get("apps", ())]
+        page, next_cursor = _paginate_slice(serialized, start=start, limit=limit)
+        return {
+            "data": page,
+            "nextCursor": next_cursor,
+        }
+
+    async def handle_app_installed(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Return installed connector runtime snapshot including disabled apps (`v2/apps.rs::AppsInstalledResponse`)."""
+        raw_force = params.get("forceRefresh", False)
+        if not isinstance(raw_force, bool):
+            raise JsonRpcError(INVALID_PARAMS, "forceRefresh must be a boolean")
+        snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
+        installed_apps = [
+            {
+                "id": str(item.get("id") or ""),
+                "runtimeName": (
+                    str(item["runtime_name"])
+                    if isinstance(item.get("runtime_name"), str) and item["runtime_name"].strip()
+                    else (
+                        str(item["name"])
+                        if isinstance(item.get("name"), str) and item["name"].strip()
+                        else None
+                    )
+                ),
+                "enabled": bool(item.get("enabled", True)),
+                "callable": bool(item.get("callable", False)),
+            }
+            for item in snap.get("apps", ())
+        ]
+        return {"apps": installed_apps}
+
+    async def handle_app_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Read batch connector metadata by `appIds[]` (`v2/apps.rs::AppsReadResponse`)."""
+        raw_include_tools = params.get("includeTools", False)
+        if not isinstance(raw_include_tools, bool):
+            raise JsonRpcError(INVALID_PARAMS, "includeTools must be a boolean")
+
+        has_batch = "appIds" in params and params["appIds"] is not None
+        if has_batch:
+            raw_ids = params["appIds"]
+            if not isinstance(raw_ids, list) or any(not isinstance(item, str) or not item.strip() for item in raw_ids):
+                raise JsonRpcError(INVALID_PARAMS, "appIds must be an array of non-empty strings")
+            if len(raw_ids) > 100:
+                raise JsonRpcError(INVALID_PARAMS, "appIds accepts at most 100 app ids")
+            requested_ids = list(dict.fromkeys(item.strip() for item in raw_ids))
+        else:
+            single_id = str(params.get("id") or params.get("appId") or "").strip()
+            if not single_id:
+                raise JsonRpcError(INVALID_PARAMS, "appIds is required")
+            requested_ids = [single_id]
+
+        snap, stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=False)
+        by_id = {str(item.get("id") or ""): item for item in snap.get("apps", ())}
+        found: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for aid in requested_ids:
+            row = by_id.get(aid)
+            if row is None:
+                missing.append(aid)
+            else:
+                found.append(
+                    self._serialize_connector_metadata(
+                        row,
+                        include_tools=raw_include_tools,
+                        config_stack=stack,
+                    )
+                )
+        if not has_batch:
+            if not found:
+                raise JsonRpcError(INVALID_PARAMS, f"App connector not found: {requested_ids[0]}")
+            return {"apps": found, "missingAppIds": [], "app": found[0]}
+        return {"apps": found, "missingAppIds": missing}
 
     @staticmethod
     def _serialize_skill_scope(source_level: str) -> str:
@@ -8064,7 +10874,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
         return {
-            "thread": _serialize_thread(
+            "thread": self._serialize_thread_for_service(
                 saved,
                 include_turns=False,
                 active_turn_ids=self._active_turn_ids_for(tid),
@@ -8083,13 +10893,27 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
 
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
         try:
+            permissions_override = validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
+            environments_override = validate_and_normalize_environments(params.get("environments"))
+            runtime_ws_roots_override = validate_and_normalize_runtime_workspace_roots(params.get("runtimeWorkspaceRoots"))
+            validated_fields = validate_turn_settings_fields(params)
             model_updates = resolve_model_override_params(params)
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if "cannot both be set" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
 
         updated = copy.deepcopy(record)
         if model_updates:
@@ -8138,8 +10962,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if not isinstance(params["sandboxPolicy"], Mapping) or not params["sandboxPolicy"].get("type"):
                 raise JsonRpcError(INVALID_PARAMS, "sandboxPolicy must be an object with 'type'")
             existing_settings["sandbox_policy"] = copy.deepcopy(dict(params["sandboxPolicy"]))
+            existing_settings.pop("active_permission_profile", None)
         elif "sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "":
             existing_settings["sandbox_policy"] = _sandbox_mode_to_policy_wire(sandbox_mode)
+            existing_settings.pop("active_permission_profile", None)
+
+        if permissions_override is not None:
+            existing_settings["active_permission_profile"] = copy.deepcopy(permissions_override)
+        if environments_override is not None:
+            existing_settings["environments"] = copy.deepcopy(environments_override)
+        if runtime_ws_roots_override is not None:
+            existing_settings["runtime_workspace_roots"] = list(runtime_ws_roots_override)
 
         if "serviceTier" in params:
             raw_tier = params["serviceTier"]
@@ -8161,31 +10994,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raw_collab = params["collaborationMode"]
             if not isinstance(raw_collab, Mapping):
                 raise JsonRpcError(INVALID_PARAMS, "collaborationMode must be an object")
-            raw_mode = str(raw_collab.get("mode") or "default").strip() or "default"
-            raw_collab_settings = raw_collab.get("settings")
-            if raw_collab_settings is not None and not isinstance(raw_collab_settings, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "collaborationMode.settings must be an object")
-            collab_settings_map = dict(raw_collab_settings or {})
-            existing_settings["collaboration_mode"] = {
-                "mode": raw_mode,
-                "settings": {
-                    "model": str(
-                        collab_settings_map.get("model")
-                        or (updated.model_selection or {}).get("model")
-                        or ""
-                    ),
-                    "reasoning_effort": (
-                        collab_settings_map.get("reasoning_effort")
-                        if "reasoning_effort" in collab_settings_map
-                        else (
-                            collab_settings_map.get("reasoningEffort")
-                            if "reasoningEffort" in collab_settings_map
-                            else (updated.model_selection or {}).get("reasoning_effort")
-                        )
-                    ),
-                    "developer_instructions": collab_settings_map.get("developer_instructions"),
-                },
-            }
+            try:
+                normalized_collab = normalize_collaboration_mode(
+                    raw_collab,
+                    selected_model=str((updated.model_selection or {}).get("model") or ""),
+                    selected_effort=(updated.model_selection or {}).get("reasoning_effort"),
+                )
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            existing_settings["collaboration_mode"] = normalized_collab
+            raw_mode = normalized_collab["mode"]
             if raw_mode.lower() == "plan":
                 updated.agent_mode = "plan"
             elif raw_mode.lower() == "default":
@@ -8213,6 +11031,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             updated.execution_cwd = str(candidate_cwd)
 
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
+        # Propagate live settings changes into any active turn on this thread
+        # (including turns registered via _THREAD_COORDINATOR).
+        if validated_fields:
+            for active in self._all_active_turns_for(tid):
+                if not active.finalizing and not active.cancel_event.is_set():
+                    active.pending_settings_updates.append(dict(validated_fields))
         effective_cwd = Path(saved.execution_cwd or saved.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
         thread_settings = _build_thread_settings_snapshot(
@@ -8251,9 +11075,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         params: dict[str, Any],
         _session: JsonRpcSession,
     ) -> dict[str, Any]:
-        _, policy = await self._resolve_marketplace_scope(params)
+        target_cwd, policy = await self._resolve_marketplace_scope(params)
         raw_source = params.get("source")
-        registry = MarketplaceRegistry()
+        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
+        registry = MarketplaceRegistry(config_stack=stack, workspace_root=target_cwd, include_bundled=True)
 
         try:
             if isinstance(raw_source, str):
@@ -8687,6 +11512,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         entry["terminated"] = True
         proc = entry.get("process")
         if proc is not None and proc.returncode is None:
+            if os.name == "posix" and getattr(proc, "pid", None):
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    return
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
             try:
                 proc.terminate()
             except ProcessLookupError:
@@ -8712,6 +11543,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 os.close(master_fd)
             except OSError:
                 pass
+        pty_queue = entry.get("pty_queue")
+        if isinstance(pty_queue, asyncio.Queue):
+            try:
+                pty_queue.put_nowait(None)
+            except Exception:
+                pass
         slave_fd = entry.get("slave_fd")
         if isinstance(slave_fd, int):
             entry["slave_fd"] = None
@@ -8734,22 +11571,328 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return rows, cols
 
     @staticmethod
-    def _merge_process_env(raw_env: Any) -> dict[str, str] | None:
-        if raw_env is None:
-            return None
-        if not isinstance(raw_env, Mapping):
+    def _merge_process_env(
+        raw_env: Any,
+        *,
+        base_env: Mapping[str, str] | None = None,
+        shell_environment_policy: Any = None,
+    ) -> dict[str, str]:
+        from backend.runtime_env import _scrub_non_inheritable_env, shell_subprocess_env
+
+        if raw_env is not None and not isinstance(raw_env, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "env must be an object mapping strings to string or null")
-        exec_env = dict(os.environ)
-        for k, v in raw_env.items():
-            if not isinstance(k, str):
-                raise JsonRpcError(INVALID_PARAMS, "env keys must be strings")
-            if v is None:
-                exec_env.pop(k, None)
-            elif isinstance(v, str):
-                exec_env[k] = v
-            else:
-                raise JsonRpcError(INVALID_PARAMS, f"env[{k}] must be a string or null")
+        if base_env is not None:
+            exec_env = dict(base_env)
+        elif shell_environment_policy is not None:
+            exec_env = shell_subprocess_env(shell_environment_policy, None)
+        else:
+            exec_env = dict(os.environ)
+        if raw_env is not None:
+            for k, v in raw_env.items():
+                if not isinstance(k, str):
+                    raise JsonRpcError(INVALID_PARAMS, "env keys must be strings")
+                if v is None:
+                    exec_env.pop(k, None)
+                elif isinstance(v, str):
+                    exec_env[k] = v
+                else:
+                    raise JsonRpcError(INVALID_PARAMS, f"env[{k}] must be a string or null")
+        _scrub_non_inheritable_env(exec_env)
         return exec_env
+
+    @staticmethod
+    def _resolve_command_exec_sandbox_policy(
+        run_cwd: Path,
+        *,
+        raw_sandbox_policy: Any,
+        raw_permission_profile: Any,
+    ) -> tuple[Any, Any]:
+        """Compile Codex-parity SandboxPolicy for `command/exec` (never naked by default)."""
+        from backend.sandbox.policy import (
+            FileSystemAccessMode,
+            FileSystemPath,
+            FileSystemSandboxEntry,
+            SandboxEnforcement,
+            _absolute_path,
+            sandbox_policy_from_config_snapshot,
+        )
+        from backend.security.sensitive_files import application_state_roots
+
+        stack = load_config_layer_stack(cwd=run_cwd)
+        effective_config = stack.effective_config()
+        policy_config = stack.policy_config() or {}
+        requirements = stack.requirements
+        allowed_modes = requirements.value_for("allowed_sandbox_modes", ())
+        if not isinstance(allowed_modes, list):
+            allowed_modes = ()
+
+        effective_sandbox = (
+            dict(effective_config.get("sandbox"))
+            if isinstance(effective_config.get("sandbox"), Mapping)
+            else {}
+        )
+        effective_permissions = (
+            dict(effective_config.get("permissions"))
+            if isinstance(effective_config.get("permissions"), Mapping)
+            else {}
+        )
+        effective_workspace_write = (
+            dict(effective_config.get("sandbox_workspace_write"))
+            if isinstance(effective_config.get("sandbox_workspace_write"), Mapping)
+            else {}
+        )
+        managed_sandbox = (
+            dict(policy_config.get("sandbox"))
+            if isinstance(policy_config.get("sandbox"), Mapping)
+            else {}
+        )
+        managed_permissions = (
+            dict(policy_config.get("permissions"))
+            if isinstance(policy_config.get("permissions"), Mapping)
+            else {}
+        )
+        managed_sandbox_snapshot = dict(managed_sandbox)
+        for key, value in requirements.sandbox_settings.items():
+            if isinstance(value, Mapping) and isinstance(managed_sandbox_snapshot.get(key), Mapping):
+                managed_sandbox_snapshot[key] = {
+                    **dict(managed_sandbox_snapshot[key]),
+                    **dict(value),
+                }
+            else:
+                managed_sandbox_snapshot[key] = value
+
+        read_only_network_access = False
+        resolved_sandbox_mode = str(effective_config.get("sandbox_mode") or "workspace-write").strip().lower()
+        if resolved_sandbox_mode not in {"read-only", "workspace-write", "danger-full-access", "external-sandbox"}:
+            resolved_sandbox_mode = "workspace-write"
+
+        if raw_permission_profile is not None:
+            if not isinstance(raw_permission_profile, str) or not raw_permission_profile.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid permission profile: must be a non-empty string")
+            profile_id = raw_permission_profile.strip()
+            allowed_profiles = requirements.value_for("allowed_permission_profiles")
+            if isinstance(allowed_profiles, list) and profile_id not in allowed_profiles:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: Configured value for `permission_profile` is disallowed ({profile_id})",
+                )
+            disallowed_profiles = requirements.value_for("disallowed_permission_profiles")
+            if isinstance(disallowed_profiles, list) and profile_id in disallowed_profiles:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: Configured value for `permission_profile` is disallowed ({profile_id})",
+                )
+            builtin_profiles = {
+                "plan": "read-only",
+                "read-only": "read-only",
+                "read_only": "read-only",
+                "confirm": "workspace-write",
+                "auto_edit": "workspace-write",
+                "auto-edit": "workspace-write",
+                "workspace-write": "workspace-write",
+                "workspace_write": "workspace-write",
+                "bypass": "danger-full-access",
+                "danger-full-access": "danger-full-access",
+                "danger_full_access": "danger-full-access",
+            }
+            from backend.permissions.profiles import (
+                PermissionProfileResolutionError,
+                apply_network_toml_mitm,
+                extract_named_permission_profiles,
+                resolve_permission_profile_toml,
+            )
+
+            named_profile: Mapping[str, Any] | None = None
+            from_managed = False
+            managed_profiles = extract_named_permission_profiles(managed_permissions)
+            effective_profiles = extract_named_permission_profiles(effective_permissions)
+            if profile_id in managed_profiles:
+                try:
+                    named_profile = resolve_permission_profile_toml(
+                        {**effective_profiles, **managed_profiles},
+                        profile_id,
+                    )
+                except PermissionProfileResolutionError as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                from_managed = True
+            elif profile_id in effective_profiles:
+                try:
+                    named_profile = resolve_permission_profile_toml(effective_profiles, profile_id)
+                except PermissionProfileResolutionError as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                from_managed = False
+            if named_profile is not None:
+                if requirements.allow_managed_permission_rules_only is True and not from_managed:
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        f"invalid permission profile: Configured value for `permission_profile` is disallowed ({profile_id})",
+                    )
+                prof_mode = str(named_profile.get("sandbox_mode") or named_profile.get("sandboxMode") or "").strip().lower()
+                if prof_mode:
+                    try:
+                        resolved_sandbox_mode, _ = normalize_sandbox_policy(prof_mode)
+                    except ValueError as exc:
+                        raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                elif str(named_profile.get("mode") or "").strip().lower() in builtin_profiles:
+                    resolved_sandbox_mode = builtin_profiles[str(named_profile["mode"]).strip().lower()]
+                if isinstance(named_profile.get("filesystem"), Mapping):
+                    effective_sandbox["filesystem"] = copy.deepcopy(dict(named_profile["filesystem"]))
+                    effective_sandbox["enabled"] = True
+                if isinstance(named_profile.get("network"), Mapping):
+                    try:
+                        effective_permissions["network"] = apply_network_toml_mitm(named_profile["network"])
+                    except PermissionProfileResolutionError as exc:
+                        raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                    effective_sandbox["enabled"] = True
+            elif profile_id.lower() in builtin_profiles:
+                resolved_sandbox_mode = builtin_profiles[profile_id.lower()]
+            else:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: unknown permission profile '{profile_id}'",
+                )
+            if allowed_modes and resolved_sandbox_mode not in allowed_modes:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: Configured value for `permission_profile` is disallowed (sandbox mode '{resolved_sandbox_mode}' not in {allowed_modes})",
+                )
+        elif raw_sandbox_policy is not None:
+            try:
+                normalized_mode, structured = normalize_sandbox_policy(raw_sandbox_policy)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid sandbox policy: {exc}") from exc
+            resolved_sandbox_mode = normalized_mode or "workspace-write"
+            if allowed_modes and resolved_sandbox_mode not in allowed_modes:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid sandbox policy: sandbox mode '{resolved_sandbox_mode}' is disallowed by managed requirements",
+                )
+            if isinstance(structured, Mapping):
+                if "writable_roots" in structured and isinstance(structured["writable_roots"], (list, tuple)):
+                    merged_roots = [
+                        str(r).strip()
+                        for r in (effective_workspace_write.get("writable_roots") or ())
+                        if isinstance(r, str) and r.strip()
+                    ]
+                    for root in structured["writable_roots"]:
+                        if isinstance(root, str) and root.strip() and root.strip() not in merged_roots:
+                            merged_roots.append(root.strip())
+                    effective_workspace_write["writable_roots"] = merged_roots
+                if isinstance(structured.get("exclude_tmpdir_env_var"), bool):
+                    effective_workspace_write["exclude_tmpdir_env_var"] = structured["exclude_tmpdir_env_var"]
+                if isinstance(structured.get("exclude_slash_tmp"), bool):
+                    effective_workspace_write["exclude_slash_tmp"] = structured["exclude_slash_tmp"]
+                if structured.get("read_only_access") is not None:
+                    effective_sandbox["read_only_access"] = copy.deepcopy(structured["read_only_access"])
+                if structured.get("network_access") is not None:
+                    net_val = structured["network_access"]
+                    if resolved_sandbox_mode == "workspace-write":
+                        effective_workspace_write["network_access"] = (
+                            bool(net_val) if isinstance(net_val, bool) else str(net_val).strip().lower() == "enabled"
+                        )
+                    elif resolved_sandbox_mode == "external-sandbox":
+                        effective_sandbox["network_access"] = net_val
+                    elif resolved_sandbox_mode == "read-only":
+                        read_only_network_access = (
+                            bool(net_val) if isinstance(net_val, bool) else str(net_val).strip().lower() == "enabled"
+                        )
+
+        policy = sandbox_policy_from_config_snapshot(
+            run_cwd,
+            sandbox_mode=resolved_sandbox_mode,
+            sandbox_settings=effective_sandbox,
+            managed_sandbox_settings=managed_sandbox_snapshot,
+            permission_settings=effective_permissions,
+            managed_permission_settings=managed_permissions,
+            workspace_write_settings=effective_workspace_write,
+            filesystem_constraints={},
+            requirements_deny_read=requirements.filesystem_deny_read,
+            requirements_network=requirements.network_constraints,
+            allowed_sandbox_modes=allowed_modes,
+            shell_environment_policy=effective_config.get("shell_environment_policy"),
+            read_only_network_access=read_only_network_access,
+        )
+        profile = policy.permission_profile
+        if profile is not None and profile.enforcement is SandboxEnforcement.MANAGED:
+            state_roots = tuple(dict.fromkeys(application_state_roots()))
+            entries = [
+                entry for entry in profile.file_system.entries
+                if not (
+                    entry.access is FileSystemAccessMode.WRITE
+                    and entry.path.kind == "path"
+                    and any(_absolute_path(entry.path.value).is_relative_to(root) for root in state_roots)
+                )
+            ]
+            entries.extend(
+                FileSystemSandboxEntry(FileSystemPath.path(root), FileSystemAccessMode.READ)
+                for root in state_roots
+            )
+            policy = replace(
+                policy,
+                permission_profile=replace(
+                    profile,
+                    file_system=replace(profile.file_system, entries=tuple(entries)),
+                ),
+            )
+        return policy, stack
+
+    async def _maybe_start_command_exec_network_lease(
+        self,
+        *,
+        config_stack: Any,
+        sandbox_policy: Any,
+        exec_env: dict[str, str],
+        process_id: str,
+    ) -> tuple[Any | None, Any | None]:
+        """Start managed network proxy lease when network constraints are configured and native runtime is available."""
+        from backend.network.native import NativeNetworkRuntime
+        from backend.network.policy import capture_thread_network_policy
+        from backend.permissions.environment_scope import executor_permission_profile
+
+        draft = capture_thread_network_policy(config_stack)
+        if draft.controller is None and draft.requirements is None:
+            return None, None
+        runtime = None
+        owned_runtime = None
+        if self._environment_manager is not None and callable(getattr(self._environment_manager, "network_runtime", None)):
+            runtime = self._environment_manager.network_runtime()
+        else:
+            candidate = NativeNetworkRuntime()
+            if not candidate.binary.is_file():
+                return None, None
+            runtime = candidate
+            owned_runtime = candidate
+        platform_os = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
+        policy_payload = {
+            "controller": copy.deepcopy(draft.controller),
+            "requirements": copy.deepcopy(draft.requirements),
+            "environmentPolicy": None,
+            "permissionProfile": executor_permission_profile(sandbox_policy.permission_profile),
+            "platformOs": platform_os,
+            "windowsSandbox": "none",
+            "execPolicySources": [],
+        }
+        try:
+            inspected = await runtime.inspect(policy_payload)
+            if not inspected.get("enabled"):
+                if owned_runtime is not None:
+                    await owned_runtime.aclose()
+                return None, None
+            lease = await runtime.prepare_local(
+                policy_payload,
+                exec_env,
+                environment_id="command-exec",
+                execution_id=f"cmdexec-{uuid.uuid4().hex[:12]}",
+                attribution_token=process_id,
+            )
+            return lease, owned_runtime
+        except Exception as exc:
+            if owned_runtime is not None:
+                try:
+                    await owned_runtime.aclose()
+                except Exception:
+                    pass
+            raise JsonRpcError(INTERNAL_ERROR, f"failed to start managed network proxy: {exc}") from exc
 
     @staticmethod
     def _validate_command_argv(raw_cmd: Any) -> list[str]:
@@ -8772,8 +11915,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tty: bool,
         tty_size: tuple[int, int] | None,
         stream_stdin: bool,
+        pass_fds: tuple[int, ...] = (),
     ) -> asyncio.Queue[bytes | None] | None:
         loop = entry["loop"]
+        extra_kwargs: dict[str, Any] = {}
+        if pass_fds and os.name == "posix":
+            extra_kwargs["pass_fds"] = pass_fds
         if tty:
             assert pty is not None
             master_fd, slave_fd = pty.openpty()
@@ -8784,6 +11931,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             os.set_blocking(master_fd, False)
 
             pty_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+            entry["pty_queue"] = pty_queue
 
             def _on_pty_readable() -> None:
                 fd_now = entry.get("master_fd")
@@ -8819,6 +11967,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 stdout=slave_fd,
                 stderr=slave_fd,
                 start_new_session=True,
+                **extra_kwargs,
             )
             entry["process"] = proc
             os.close(slave_fd)
@@ -8832,6 +11981,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             stdin=asyncio.subprocess.PIPE if stream_stdin else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
+            **extra_kwargs,
         )
         entry["process"] = proc
         return None
@@ -8898,7 +12049,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 exit_code = 124
             else:
                 exit_code = proc.returncode if proc.returncode is not None else 0
-            await pump_task
+            if entry.get("master_fd") is None:
+                pty_queue.put_nowait(None)
+            try:
+                await asyncio.wait_for(pump_task, timeout=1.0)
+            except asyncio.TimeoutError:
+                pump_task.cancel()
+                await asyncio.gather(pump_task, return_exceptions=True)
             return {
                 "exitCode": exit_code,
                 "stdout": "",
@@ -9044,7 +12201,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
         params: dict[str, Any],
         session: JsonRpcSession,
     ) -> dict[str, Any]:
+        from backend.sandbox.runner import SandboxRunner, SandboxUnavailableError
+
         command = self._validate_command_argv(params.get("command"))
+        raw_sandbox_policy = params.get("sandboxPolicy")
+        raw_permission_profile = params.get("permissionProfile")
+        if raw_sandbox_policy is not None and raw_permission_profile is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "`permissionProfile` cannot be combined with `sandboxPolicy`",
+            )
 
         tty = params.get("tty", False)
         if not isinstance(tty, bool):
@@ -9069,7 +12235,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             process_id = f"exec-{uuid.uuid4().hex[:12]}"
 
-        if process_id in self._exec_processes:
+        proc_key = (id(session), process_id)
+        if proc_key in self._exec_processes:
             raise JsonRpcError(INVALID_PARAMS, f"processId already active: {process_id}")
 
         raw_cap = params.get("outputBytesCap")
@@ -9094,8 +12261,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_timeout is not None and disable_timeout:
             raise JsonRpcError(INVALID_PARAMS, "timeoutMs cannot be combined with disableTimeout")
         if raw_timeout is not None:
-            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
-                raise JsonRpcError(INVALID_PARAMS, "timeoutMs must be a positive integer")
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
+                raise JsonRpcError(INVALID_PARAMS, f"command/exec timeoutMs must be non-negative, got {raw_timeout}")
             timeout_seconds: float | None = raw_timeout / 1000.0
         elif disable_timeout:
             timeout_seconds = None
@@ -9116,15 +12283,35 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_cwd is not None:
             if not isinstance(raw_cwd, str) or not raw_cwd.strip():
                 raise JsonRpcError(INVALID_PARAMS, "cwd must be a non-empty string")
-            run_cwd = Path(raw_cwd.strip()).expanduser().resolve()
+            candidate_cwd = Path(raw_cwd.strip()).expanduser()
+            run_cwd = (candidate_cwd if candidate_cwd.is_absolute() else (self.default_workspace / candidate_cwd)).resolve()
             if not run_cwd.is_dir():
                 raise JsonRpcError(INVALID_PARAMS, f"cwd directory does not exist: {raw_cwd}")
         else:
-            run_cwd = self.default_workspace
+            run_cwd = self.default_workspace.resolve()
 
-        exec_env = self._merge_process_env(params.get("env"))
+        sandbox_policy, config_stack = await to_thread_cancel_safe(
+            self._resolve_command_exec_sandbox_policy,
+            run_cwd,
+            raw_sandbox_policy=raw_sandbox_policy,
+            raw_permission_profile=raw_permission_profile,
+        )
+        exec_env = self._merge_process_env(
+            params.get("env"),
+            shell_environment_policy=sandbox_policy.shell_environment_policy,
+        )
+        network_lease, owned_network_runtime = await self._maybe_start_command_exec_network_lease(
+            config_stack=config_stack,
+            sandbox_policy=sandbox_policy,
+            exec_env=exec_env,
+            process_id=process_id,
+        )
+        runner: Any | None = None
         entry: dict[str, Any] = {
             "process_id": process_id,
+            "session_key": id(session),
+            "cwd": str(run_cwd),
+            "startedAtMs": int(time.time() * 1000),
             "tty": tty,
             "stream_stdin": stream_stdin,
             "stream_output": stream_output,
@@ -9135,17 +12322,59 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "slave_fd": None,
             "loop": asyncio.get_running_loop(),
         }
-        self._exec_processes[process_id] = entry
+        registered_entry = False
 
         try:
+            if network_lease is not None:
+                exec_env = self._merge_process_env(None, base_env=network_lease.env)
+                sandbox_policy = replace(
+                    sandbox_policy,
+                    captured_env=exec_env,
+                    enforce_managed_network=True,
+                    managed_network=network_lease.sandbox_context,
+                    network_proxy_restricting_sid=network_lease.restricting_sid,
+                )
+            else:
+                sandbox_policy = replace(sandbox_policy, captured_env=exec_env)
+
+            runner = SandboxRunner(sandbox_policy)
+            host_cmd = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+            try:
+                wrapped, _capability = await to_thread_cancel_safe(
+                    runner.prepare_command,
+                    host_cmd,
+                    cwd=run_cwd,
+                    host_command=host_cmd,
+                    argv=command,
+                    tty=tty,
+                )
+            except SandboxUnavailableError as exc:
+                raise JsonRpcError(INTERNAL_ERROR, f"sandbox unavailable for command/exec: {exc}") from exc
+
+            if isinstance(wrapped, list):
+                launch_argv = list(wrapped)
+            elif os.name == "nt":
+                launch_argv = ["cmd.exe", "/c", str(wrapped)]
+            else:
+                launch_argv = ["sh", "-c", str(wrapped)]
+            launch_env = runner._build_env()
+            pass_fds = (
+                tuple(runner._bubblewrap_mount_targets.preserved_fds)
+                if getattr(runner, "_bubblewrap_mount_targets", None) is not None
+                else ()
+            )
+
+            self._exec_processes[proc_key] = entry
+            registered_entry = True
             pty_queue = await self._start_managed_process(
                 entry,
-                command=command,
+                command=launch_argv,
                 run_cwd=run_cwd,
-                exec_env=exec_env,
+                exec_env=launch_env,
                 tty=tty,
                 tty_size=tty_size,
                 stream_stdin=stream_stdin,
+                pass_fds=pass_fds,
             )
             outcome = await self._collect_managed_process_output(
                 entry,
@@ -9166,19 +12395,46 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except OSError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         finally:
+            proc = entry.get("process")
+            if proc is not None and proc.returncode is None:
+                self._terminate_exec_entry(entry)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
             self._close_exec_entry_fds(entry)
-            self._exec_processes.pop(process_id, None)
+            if registered_entry and self._exec_processes.get(proc_key) is entry:
+                self._exec_processes.pop(proc_key, None)
+            if runner is not None:
+                try:
+                    await runner.cleanup()
+                except Exception:
+                    pass
+            if network_lease is not None:
+                try:
+                    await network_lease.aclose()
+                except Exception:
+                    pass
+            if owned_network_runtime is not None:
+                try:
+                    await owned_network_runtime.aclose()
+                except Exception:
+                    pass
 
     async def handle_command_exec_write(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         pid = str(params.get("processId") or "").strip()
         if not pid:
             raise JsonRpcError(INVALID_PARAMS, "processId is required")
         return await self._write_process_stdin_entry(
-            self._exec_processes.get(pid),
+            self._exec_processes.get((id(session), pid)),
             missing_msg=f"Active command/exec process not found: {pid}",
             params=params,
         )
@@ -9186,13 +12442,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_command_exec_resize(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         pid = str(params.get("processId") or "").strip()
         if not pid:
             raise JsonRpcError(INVALID_PARAMS, "processId is required")
         return self._resize_process_pty_entry(
-            self._exec_processes.get(pid),
+            self._exec_processes.get((id(session), pid)),
             missing_msg=f"Active command/exec process not found: {pid}",
             raw_size=params.get("size"),
         )
@@ -9200,12 +12456,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_command_exec_terminate(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         pid = str(params.get("processId") or "").strip()
         if not pid:
             raise JsonRpcError(INVALID_PARAMS, "processId is required")
-        entry = self._exec_processes.get(pid)
+        entry = self._exec_processes.get((id(session), pid))
         if entry is None:
             raise JsonRpcError(INVALID_PARAMS, f"Active command/exec process not found: {pid}")
         self._terminate_exec_entry(entry)
@@ -10096,16 +13352,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         return {"threadId": tid, "active": is_active, "session": session_info}
 
-    def _find_live_session_entry(self, params: Mapping[str, Any]) -> tuple[str, dict[str, Any], str]:
+    def _find_live_session_entry(
+        self,
+        params: Mapping[str, Any],
+        session: JsonRpcSession | None = None,
+    ) -> tuple[str, dict[str, Any], str]:
         sid = str(params.get("sessionId") or "").strip()
         if not sid:
             raise JsonRpcError(INVALID_PARAMS, "sessionId is required")
         entry = self._spawned_processes.get(sid)
         if entry is not None:
             return sid, entry, "spawned"
-        entry = self._exec_processes.get(sid)
-        if entry is not None:
-            return sid, entry, "exec"
+        if session is not None:
+            entry = self._exec_processes.get((id(session), sid))
+            if entry is not None:
+                return sid, entry, "exec"
         raise JsonRpcError(INVALID_PARAMS, f"Active live session not found: {sid}")
 
     @staticmethod
@@ -10123,12 +13384,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "startedAtMs": entry.get("startedAtMs"),
         }
 
-    async def handle_interactive_live_sessions_list(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_interactive_live_sessions_list(self, _params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         sessions: list[dict[str, Any]] = []
         for sid, entry in self._spawned_processes.items():
             sessions.append(self._serialize_live_session(sid, entry, "spawned"))
-        for sid, entry in self._exec_processes.items():
-            sessions.append(self._serialize_live_session(sid, entry, "exec"))
+        sess_key = id(session)
+        for (owner_key, pid), entry in self._exec_processes.items():
+            if owner_key == sess_key:
+                sessions.append(self._serialize_live_session(pid, entry, "exec"))
         return {"sessions": sessions}
 
     async def handle_interactive_live_sessions_create(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -10175,8 +13438,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "running": True,
         }
 
-    async def handle_interactive_live_sessions_write(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        sid, entry, _ = self._find_live_session_entry(params)
+    async def handle_interactive_live_sessions_write(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        sid, entry, _ = self._find_live_session_entry(params, session)
         delta_b64 = params.get("deltaBase64")
         if delta_b64 is None and params.get("dataBase64") is not None:
             delta_b64 = params.get("dataBase64")
@@ -10195,21 +13458,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
             params=forwarded,
         )
 
-    async def handle_interactive_live_sessions_resize(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        sid, entry, _ = self._find_live_session_entry(params)
+    async def handle_interactive_live_sessions_resize(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        sid, entry, _ = self._find_live_session_entry(params, session)
         return self._resize_process_pty_entry(
             entry,
             missing_msg=f"Active live session not found: {sid}",
             raw_size=params.get("size"),
         )
 
-    async def handle_interactive_live_sessions_terminate(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        sid, entry, kind = self._find_live_session_entry(params)
+    async def handle_interactive_live_sessions_terminate(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        sid, entry, kind = self._find_live_session_entry(params, session)
         self._terminate_exec_entry(entry)
         if kind == "spawned":
             if self._spawned_processes.get(sid) is entry:
                 self._spawned_processes.pop(sid, None)
         else:
-            if self._exec_processes.get(sid) is entry:
-                self._exec_processes.pop(sid, None)
+            proc_key = (id(session), sid)
+            if self._exec_processes.get(proc_key) is entry:
+                self._exec_processes.pop(proc_key, None)
         return {"sessionId": sid, "terminated": True}

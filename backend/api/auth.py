@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import time
 
@@ -33,6 +34,51 @@ def _constant_time_equal(left: str, right: str) -> bool:
     return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
+_READONLY_ASSET_METHODS = frozenset({"GET", "HEAD"})
+
+
+def _canonical_asset_hmac(kind: str, fields: list[str | int], secret: str) -> str:
+    """Compute an unambiguous JSON-array HMAC digest over variable-length fields."""
+    payload = json.dumps([kind, *fields], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    digest = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _strict_query_param(
+    request: Request,
+    name: str,
+    *,
+    required: bool = True,
+) -> str | None:
+    """Return an exact query parameter without strip-drift vs downstream handlers."""
+    raw = request.query_params.get(name)
+    if raw is None:
+        return None if required else ""
+    if raw != raw.strip():
+        return None
+    if required and not raw:
+        return None
+    return raw
+
+
+def _legacy_fields_colon_free(*values: str) -> bool:
+    return all(":" not in value for value in values)
+
+
+def _legacy_root_colon_safe(value: str) -> bool:
+    """Allow colon-free roots or a single Windows drive-letter prefix (e.g. C:\\repo)."""
+    if ":" not in value:
+        return True
+    return (
+        len(value) >= 3
+        and value[0].isascii()
+        and value[0].isalpha()
+        and value[1] == ":"
+        and value[2] in ("\\", "/")
+        and ":" not in value[2:]
+    )
+
+
 def _signed_token_parts(token: str, ttl_seconds: int) -> tuple[int, str] | None:
     """Split ``expires_at.signature``, rejecting expired or over-long lifetimes."""
     expires_at_text, separator, signature = token.partition(".")
@@ -49,7 +95,13 @@ def _signed_token_parts(token: str, ttl_seconds: int) -> tuple[int, str] | None:
 
 
 def _request_runtime_token(request: Request) -> str:
-    return request.headers.get("x-minicode-token", "").strip()
+    token = request.headers.get("x-minicode-token", "").strip()
+    if token:
+        return token
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
 
 
 def _is_runtime_authorized(request: Request) -> bool:
@@ -126,6 +178,14 @@ def _workspace_raw_token_signature(path: str, workspace_root: str, expires_at: i
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _workspace_raw_canonical_signature(path: str, workspace_root: str, expires_at: int, secret: str, *, session_id: str = "", conversation_id: str = "", environment_id: str = "") -> str:
+    return _canonical_asset_hmac(
+        "workspace_raw:v4",
+        [session_id, conversation_id, environment_id, workspace_root, path, expires_at],
+        secret,
+    )
+
+
 def _is_workspace_raw_request(request: Request) -> bool:
     path = request.scope.get("path", "")
     return path in {"/api/workspace/raw", "/api/v1/workspace/raw"}
@@ -133,20 +193,56 @@ def _is_workspace_raw_request(request: Request) -> bool:
 
 def _is_workspace_raw_token_authorized(request: Request) -> bool:
     secret = _runtime_token()
-    if not secret or not _is_workspace_raw_request(request):
+    if (
+        not secret
+        or request.method not in _READONLY_ASSET_METHODS
+        or not _is_workspace_raw_request(request)
+    ):
         return False
-    raw_token = request.query_params.get("raw_token", "").strip()
-    raw_path = request.query_params.get("path", "").strip()
-    workspace_root = request.query_params.get("workspace_root", "").strip()
-    if not raw_token or not raw_path or not workspace_root:
+    raw_token = _strict_query_param(request, "raw_token")
+    raw_path = _strict_query_param(request, "path")
+    workspace_root = _strict_query_param(request, "workspace_root")
+    session_id = _strict_query_param(request, "session_id", required=False)
+    conversation_id = _strict_query_param(request, "conversation_id", required=False)
+    environment_id = _strict_query_param(request, "environment_id", required=False)
+    if (
+        raw_token is None
+        or raw_path is None
+        or workspace_root is None
+        or session_id is None
+        or conversation_id is None
+        or environment_id is None
+    ):
         return False
     parts = _signed_token_parts(raw_token, WORKSPACE_RAW_TOKEN_TTL_SECONDS)
     if parts is None:
         return False
     expires_at, supplied_signature = parts
-    expected_signature = _workspace_raw_token_signature(raw_path, workspace_root, expires_at, secret,
-        session_id=request.query_params.get("session_id", ""), conversation_id=request.query_params.get("conversation_id", ""),
-        environment_id=request.query_params.get("environment_id", ""))
+    canonical = _workspace_raw_canonical_signature(
+        raw_path,
+        workspace_root,
+        expires_at,
+        secret,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        environment_id=environment_id,
+    )
+    if _constant_time_equal(supplied_signature, canonical):
+        return True
+    if not (
+        _legacy_fields_colon_free(session_id, conversation_id, environment_id, raw_path)
+        and _legacy_root_colon_safe(workspace_root)
+    ):
+        return False
+    expected_signature = _workspace_raw_token_signature(
+        raw_path,
+        workspace_root,
+        expires_at,
+        secret,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        environment_id=environment_id,
+    )
     return _constant_time_equal(supplied_signature, expected_signature)
 
 
@@ -165,24 +261,75 @@ def _workspace_browser_raw_token_signature(
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _workspace_browser_raw_canonical_signature(
+    session_id: str,
+    conversation_id: str,
+    execution_cwd: str,
+    path: str,
+    expires_at: int,
+    secret: str,
+    environment_id: str = "",
+) -> str:
+    return _canonical_asset_hmac(
+        "browser_raw:v3",
+        [session_id, conversation_id, environment_id, execution_cwd, path, expires_at],
+        secret,
+    )
+
+
 def _is_workspace_browser_raw_token_authorized(request: Request) -> bool:
     secret = _runtime_token()
     route = request.scope.get("path", "")
-    if not secret or route not in {"/api/workspace/browser-raw", "/api/v1/workspace/browser-raw"}:
+    if (
+        not secret
+        or request.method not in _READONLY_ASSET_METHODS
+        or route not in {"/api/workspace/browser-raw", "/api/v1/workspace/browser-raw"}
+    ):
         return False
-    raw_token = request.query_params.get("raw_token", "").strip()
-    session_id = request.query_params.get("session_id", "").strip()
-    conversation_id = request.query_params.get("conversation_id", "").strip()
-    execution_cwd = request.query_params.get("execution_cwd", "").strip()
-    path = request.query_params.get("path", "").strip()
-    if not raw_token or not session_id or not conversation_id or not execution_cwd or not path:
+    raw_token = _strict_query_param(request, "raw_token")
+    session_id = _strict_query_param(request, "session_id")
+    conversation_id = _strict_query_param(request, "conversation_id")
+    execution_cwd = _strict_query_param(request, "execution_cwd")
+    path = _strict_query_param(request, "path")
+    environment_id = _strict_query_param(request, "environment_id", required=False)
+    if (
+        raw_token is None
+        or session_id is None
+        or conversation_id is None
+        or execution_cwd is None
+        or path is None
+        or environment_id is None
+    ):
         return False
     parts = _signed_token_parts(raw_token, WORKSPACE_RAW_TOKEN_TTL_SECONDS)
     if parts is None:
         return False
     expires_at, supplied_signature = parts
-    expected = _workspace_browser_raw_token_signature(session_id, conversation_id, execution_cwd, path, expires_at, secret,
-        environment_id=request.query_params.get("environment_id", ""))
+    canonical = _workspace_browser_raw_canonical_signature(
+        session_id,
+        conversation_id,
+        execution_cwd,
+        path,
+        expires_at,
+        secret,
+        environment_id=environment_id,
+    )
+    if _constant_time_equal(supplied_signature, canonical):
+        return True
+    if not (
+        _legacy_fields_colon_free(session_id, conversation_id, environment_id, path)
+        and _legacy_root_colon_safe(execution_cwd)
+    ):
+        return False
+    expected = _workspace_browser_raw_token_signature(
+        session_id,
+        conversation_id,
+        execution_cwd,
+        path,
+        expires_at,
+        secret,
+        environment_id=environment_id,
+    )
     return _constant_time_equal(supplied_signature, expected)
 
 
@@ -192,6 +339,10 @@ def _skill_asset_token_signature(skill_path: str, variant: str, expires_at: int,
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _skill_asset_canonical_signature(skill_path: str, variant: str, expires_at: int, secret: str) -> str:
+    return _canonical_asset_hmac("skill_asset:v2", [skill_path, variant, expires_at], secret)
+
+
 def _is_skill_asset_request(request: Request) -> bool:
     path = request.scope.get("path", "")
     return path in {"/api/skills/asset", "/api/v1/skills/asset"}
@@ -199,17 +350,29 @@ def _is_skill_asset_request(request: Request) -> bool:
 
 def _is_skill_asset_token_authorized(request: Request) -> bool:
     secret = _runtime_token()
-    if not secret or not _is_skill_asset_request(request):
+    if (
+        not secret
+        or request.method not in _READONLY_ASSET_METHODS
+        or not _is_skill_asset_request(request)
+    ):
         return False
-    asset_token = request.query_params.get("asset_token", "").strip()
-    skill_path = request.query_params.get("skill_path", "").strip()
-    variant = request.query_params.get("variant", "").strip().lower()
-    if not asset_token or not skill_path or variant not in {"small", "large"}:
+    asset_token = _strict_query_param(request, "asset_token")
+    skill_path = _strict_query_param(request, "skill_path")
+    variant = _strict_query_param(request, "variant")
+    if (
+        asset_token is None
+        or skill_path is None
+        or variant is None
+        or variant not in {"small", "large"}
+    ):
         return False
     parts = _signed_token_parts(asset_token, SKILL_ASSET_TOKEN_TTL_SECONDS)
     if parts is None:
         return False
     expires_at, supplied_signature = parts
+    canonical = _skill_asset_canonical_signature(skill_path, variant, expires_at, secret)
+    if _constant_time_equal(supplied_signature, canonical):
+        return True
     expected_signature = _skill_asset_token_signature(skill_path, variant, expires_at, secret)
     return _constant_time_equal(supplied_signature, expected_signature)
 
@@ -220,20 +383,36 @@ def _plugin_asset_token_signature(plugin_path: str, variant: str, expires_at: in
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _plugin_asset_canonical_signature(plugin_path: str, variant: str, expires_at: int, secret: str) -> str:
+    return _canonical_asset_hmac("plugin_asset:v2", [plugin_path, variant, expires_at], secret)
+
+
 def _is_plugin_asset_token_authorized(request: Request) -> bool:
     secret = _runtime_token()
     path = request.scope.get("path", "")
-    if not secret or path not in {"/api/plugins/asset", "/api/v1/plugins/asset"}:
+    if (
+        not secret
+        or request.method not in _READONLY_ASSET_METHODS
+        or path not in {"/api/plugins/asset", "/api/v1/plugins/asset"}
+    ):
         return False
-    asset_token = request.query_params.get("asset_token", "").strip()
-    plugin_path = request.query_params.get("plugin_path", "").strip()
-    variant = request.query_params.get("variant", "").strip()
-    if not asset_token or not plugin_path or variant not in {"composer", "logo", "logo-dark"}:
+    asset_token = _strict_query_param(request, "asset_token")
+    plugin_path = _strict_query_param(request, "plugin_path")
+    variant = _strict_query_param(request, "variant")
+    if (
+        asset_token is None
+        or plugin_path is None
+        or variant is None
+        or variant not in {"composer", "logo", "logo-dark"}
+    ):
         return False
     parts = _signed_token_parts(asset_token, PLUGIN_ASSET_TOKEN_TTL_SECONDS)
     if parts is None:
         return False
     expires_at, supplied_signature = parts
+    canonical = _plugin_asset_canonical_signature(plugin_path, variant, expires_at, secret)
+    if _constant_time_equal(supplied_signature, canonical):
+        return True
     expected_signature = _plugin_asset_token_signature(plugin_path, variant, expires_at, secret)
     return _constant_time_equal(supplied_signature, expected_signature)
 
@@ -252,21 +431,55 @@ def _attachment_asset_token_signature(
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _attachment_asset_canonical_signature(
+    artifact_id: str,
+    session_id: str,
+    conversation_id: str,
+    expires_at: int,
+    secret: str,
+) -> str:
+    return _canonical_asset_hmac(
+        "attachment_raw:v3",
+        [session_id, conversation_id, artifact_id, expires_at],
+        secret,
+    )
+
+
 def _is_attachment_asset_token_authorized(request: Request) -> bool:
     secret = _runtime_token()
     path = request.scope.get("path", "")
-    if not secret or path not in {"/api/attachments/raw", "/api/v1/attachments/raw"}:
+    if (
+        not secret
+        or request.method not in _READONLY_ASSET_METHODS
+        or path not in {"/api/attachments/raw", "/api/v1/attachments/raw"}
+    ):
         return False
-    asset_token = request.query_params.get("asset_token", "").strip()
-    artifact_id = request.query_params.get("artifact_id", "").strip()
-    session_id = request.query_params.get("session_id", "").strip()
-    conversation_id = request.query_params.get("conversation_id", "").strip()
-    if not asset_token or not artifact_id or not session_id or not conversation_id:
+    asset_token = _strict_query_param(request, "asset_token")
+    artifact_id = _strict_query_param(request, "artifact_id")
+    session_id = _strict_query_param(request, "session_id")
+    conversation_id = _strict_query_param(request, "conversation_id")
+    if (
+        asset_token is None
+        or artifact_id is None
+        or session_id is None
+        or conversation_id is None
+    ):
         return False
     parts = _signed_token_parts(asset_token, ATTACHMENT_ASSET_TOKEN_TTL_SECONDS)
     if parts is None:
         return False
     expires_at, supplied_signature = parts
+    canonical = _attachment_asset_canonical_signature(
+        artifact_id,
+        session_id,
+        conversation_id,
+        expires_at,
+        secret,
+    )
+    if _constant_time_equal(supplied_signature, canonical):
+        return True
+    if not _legacy_fields_colon_free(session_id, conversation_id, artifact_id):
+        return False
     expected_signature = _attachment_asset_token_signature(
         artifact_id,
         session_id,
@@ -278,6 +491,20 @@ def _is_attachment_asset_token_authorized(request: Request) -> bool:
 
 
 def _artifact_asset_token_signature(
+    artifact_id: str,
+    session_id: str,
+    conversation_id: str,
+    expires_at: int,
+    secret: str,
+) -> str:
+    return _canonical_asset_hmac(
+        "artifact_raw:v2",
+        [session_id, conversation_id, artifact_id, expires_at],
+        secret,
+    )
+
+
+def _artifact_asset_legacy_token_signature(
     artifact_id: str,
     session_id: str,
     conversation_id: str,
@@ -316,13 +543,22 @@ def _build_artifact_asset_token(
 def _is_artifact_asset_token_authorized(request: Request) -> bool:
     secret = _runtime_token()
     path = request.scope.get("path", "")
-    if not secret or path not in {"/api/artifacts/raw", "/api/v1/artifacts/raw"}:
+    if (
+        not secret
+        or request.method not in _READONLY_ASSET_METHODS
+        or path not in {"/api/artifacts/raw", "/api/v1/artifacts/raw"}
+    ):
         return False
-    asset_token = request.query_params.get("asset_token", "").strip()
-    artifact_id = request.query_params.get("artifact_id", "").strip()
-    session_id = request.query_params.get("session_id", "").strip()
-    conversation_id = request.query_params.get("conversation_id", "").strip()
-    if not asset_token or not artifact_id or not session_id or not conversation_id:
+    asset_token = _strict_query_param(request, "asset_token")
+    artifact_id = _strict_query_param(request, "artifact_id")
+    session_id = _strict_query_param(request, "session_id")
+    conversation_id = _strict_query_param(request, "conversation_id")
+    if (
+        asset_token is None
+        or artifact_id is None
+        or session_id is None
+        or conversation_id is None
+    ):
         return False
     parts = _signed_token_parts(asset_token, ARTIFACT_ASSET_TOKEN_TTL_SECONDS)
     if parts is None:
@@ -335,4 +571,15 @@ def _is_artifact_asset_token_authorized(request: Request) -> bool:
         expires_at,
         secret,
     )
-    return _constant_time_equal(supplied_signature, expected_signature)
+    if _constant_time_equal(supplied_signature, expected_signature):
+        return True
+    if not _legacy_fields_colon_free(session_id, conversation_id, artifact_id):
+        return False
+    legacy_signature = _artifact_asset_legacy_token_signature(
+        artifact_id,
+        session_id,
+        conversation_id,
+        expires_at,
+        secret,
+    )
+    return _constant_time_equal(supplied_signature, legacy_signature)

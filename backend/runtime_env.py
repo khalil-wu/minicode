@@ -589,7 +589,9 @@ def _git_null_hooks_path() -> str:
     return "NUL" if sys.platform == "win32" else "/dev/null"
 
 
-def _parse_fsmonitor_raw_config(stdout: bytes) -> str | None:
+def _parse_fsmonitor_raw_config(stdout: bytes | str) -> str | None:
+    if isinstance(stdout, str):
+        stdout = stdout.encode("utf-8", errors="surrogateescape")
     if not stdout.endswith(b"\x00"):
         return None
     raw = stdout[:-1]
@@ -601,7 +603,9 @@ def _parse_fsmonitor_raw_config(stdout: bytes) -> str | None:
         return None
 
 
-def _git_build_options_has_fsmonitor_daemon(stdout: bytes) -> bool:
+def _git_build_options_has_fsmonitor_daemon(stdout: bytes | str) -> bool:
+    if isinstance(stdout, str):
+        stdout = stdout.encode("utf-8", errors="surrogateescape")
     return any(line.strip() == b"feature: fsmonitor--daemon" for line in stdout.split(b"\n"))
 
 

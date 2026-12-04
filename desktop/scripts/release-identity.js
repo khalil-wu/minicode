@@ -56,10 +56,30 @@ function packageInputs(platform) {
   if (platform === "darwin") inputPaths.push(...files(path.join(desktop, "native"), file => file.endsWith(".swift")));
   const payload = {}, resourceDirectories = [];
   for (const name of desktopFiles) payload["asar/" + name] = sha(fs.readFileSync(path.join(desktop, name)));
-  const resources = [...pkg.build.extraResources, ...(platform === "darwin" ? pkg.build.mac.extraResources : [])];
+  const isWindowsOnlyResource = (resource) => {
+    const from = (typeof resource === "string" ? resource : String(resource?.from || "")).replace(/\\/g, "/");
+    const to = (typeof resource === "string" ? "" : String(resource?.to || "")).replace(/\\/g, "/");
+    return (
+      from.startsWith("windows-sandbox-runtime")
+      || to.startsWith("windows-sandbox")
+      || from.endsWith(".ps1")
+      || from.endsWith(".cs")
+      || to.endsWith(".ps1")
+      || to.endsWith(".cs")
+    );
+  };
+  const resources = [
+    ...(pkg.build.extraResources || []),
+    ...(platform === "darwin" ? (pkg.build.mac?.extraResources || []) : []),
+    ...(platform === "win32" ? (pkg.build.win?.extraResources || []) : []),
+    ...(platform === "linux" ? (pkg.build.linux?.extraResources || []) : []),
+  ];
   for (const resource of resources) {
     if (resource.to === "release-identity.json") continue; // The manifest verifies its copied bytes after packaging.
     const source = path.resolve(desktop, resource.from);
+    if (platform !== "win32" && isWindowsOnlyResource(resource) && !fs.existsSync(source)) {
+      continue;
+    }
     const isDirectory = fs.statSync(source).isDirectory();
     const selected = isDirectory ? selectedFiles(source, resource.filter || ["**/*"]) : [source];
     if (isDirectory) resourceDirectories.push(resource.to.replaceAll("\\", "/"));

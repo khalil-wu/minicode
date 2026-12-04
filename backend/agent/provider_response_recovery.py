@@ -139,6 +139,15 @@ async def recover_provider_response(
                         )
                         if process_event is not None:
                             yield process_event
+                elif getattr(stream_text, "agent_message_started", False):
+                    completed = stream_text.complete_active_agent_message(
+                        intermediate_text,
+                        source=getattr(stream_text, "active_agent_message_source", "") or "commentary",
+                        status="completed",
+                        finish_reason=normalized_finish_reason,
+                    )
+                    if completed is not None:
+                        yield completed
                 append_assistant_history(
                     context_builder,
                     intermediate_text,
@@ -158,6 +167,15 @@ async def recover_provider_response(
                 )
                 return
 
+        if getattr(stream_text, "agent_message_started", False):
+            completed = stream_text.complete_active_agent_message(
+                getattr(stream_text, "active_agent_message_text", ""),
+                source=getattr(stream_text, "active_agent_message_source", "") or "partial",
+                status="partial",
+                finish_reason=normalized_finish_reason,
+            )
+            if completed is not None:
+                yield completed
         await run_stop_failure_hook(
             normalized_finish_reason,
             error_details=_PROVIDER_CONTINUATION_ERROR,

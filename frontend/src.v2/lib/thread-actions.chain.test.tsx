@@ -540,4 +540,22 @@ describe("new source chat action chains", () => {
       spy.mockRestore();
     }
   });
+
+  it("W10APP-04: syncs activeConversationId to native menu state and handles native copy-session-id event", async () => {
+    const setState = vi.fn(async () => undefined);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        menu: { setState },
+        windowControls: { onStateChanged: () => () => {}, getState: async () => ({ isFocused: true }) },
+        embeddedBrowser: { onEvent: () => () => {} },
+        onDeepLink: () => () => {},
+        ackDeepLink: async () => true,
+        hideNotifications: async () => 0,
+      },
+    } as never;
+    render(<DesktopHarness />);
+    expect(setState).toHaveBeenCalledWith(expect.objectContaining({ activeConversationId: "A" }));
+    fireEvent(window, new Event("copy-session-id"));
+    await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith("A", "会话 ID", "已复制会话 ID"));
+  });
 });

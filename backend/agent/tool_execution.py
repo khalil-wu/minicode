@@ -26,7 +26,10 @@ from backend.agent.final_tool_request import (
     executable_tool_for_call as _tool_for_call,
 )
 from backend.tools.contracts import EvidenceRecord
-from backend.tools.base import execution_exception_result as _execution_exception_result
+from backend.tools.base import (
+    FatalToolError,
+    execution_exception_result as _execution_exception_result,
+)
 from backend.agent.message import AgentEvent
 from backend.agent.runtime_spans import runtime_span_from_tool_context
 from backend.agent.tool_execution_guardrails import (
@@ -1346,6 +1349,8 @@ async def _run_authorized_tool(
                 # observers. Propagate cancellation to the actual managed task
                 # and retain this wrapper until its concrete cleanup settles.
                 result = await managed.task
+            except FatalToolError:
+                raise
             except Exception as exc:
                 result = _execution_exception_result(
                     exc, label="Managed tool execution"
@@ -2389,7 +2394,8 @@ def store_result(
         if node_repl is not None and tool_ctx.model_execution is not None:
             node_repl.accept_mcp_result(server=mcp_identity.server, tool=mcp_identity.tool,
                 source=tool_ctx.source_for_call(tc.id), call_id=tc.id, result=result,
-                execution=tool_ctx.model_execution)
+                execution=tool_ctx.model_execution,
+                connector_id=getattr(mcp_identity, "connector_id", None))
     committed_record = state.record_tool_call(
         tc.name,
         tc.arguments,
@@ -2515,6 +2521,8 @@ def store_result(
     for key in ("stdout_preview", "stderr_preview", "exit_code", "command_id", "process_status"):
         if truncated.runtime_metadata.get(key) is not None:
             result_event.data[key] = truncated.runtime_metadata[key]
+    if isinstance(truncated.runtime_metadata.get("image_generation"), dict):
+        result_event.data["image_generation"] = deepcopy(truncated.runtime_metadata["image_generation"])
     if committed_record.recipient_id is not None:
         result_event.data["recipient_id"] = committed_record.recipient_id
     if committed_record.recipient_ids:

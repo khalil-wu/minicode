@@ -10,6 +10,7 @@ from backend.ws.handlers import diff
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirmed", [None, False, "false", "true", 0, 1, {}, {"accepted": False}, True])
 async def test_git_revert_requires_the_actual_confirmed_boolean(monkeypatch, tmp_path, confirmed):
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr(diff, "resolve_command_scope", lambda *args, **kwargs: CommandScope("owner", str(tmp_path), "revert"))
     snapshot = object()
     monkeypatch.setattr("backend.diff.review.current_snapshot", lambda *args: snapshot)

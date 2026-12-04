@@ -109,6 +109,7 @@ class ConversationQueryGuardRegistry:
             )
 
     def active_owner(self, conversation_id: str) -> RunContext | None:
+        conversation_id = str(conversation_id or "").strip()
         with self._lock:
             state = self._states.get(conversation_id)
             return state.owner if state is not None and state.status == "running" else None
@@ -130,6 +131,9 @@ class ConversationQueryGuardRegistry:
         Close, claim replacement, and queue acceptance share this boundary.
         A returned steer is already durable; it never creates another engine.
         """
+        conversation_id = str(conversation_id or "").strip()
+        accept_fn = None
+        current = None
         with self._lock:
             if self._admission_closed:
                 return TurnInputSubmission("not_submitted", reason="server_draining")
@@ -140,6 +144,8 @@ class ConversationQueryGuardRegistry:
             state = self._states.get(conversation_id)
             if state is None or state.status != "running":
                 claim = self.try_start(conversation_id, owner_id=owner_id, owner=owner)
+                if claim is None:
+                    return TurnInputSubmission("not_submitted", reason="conversation_busy")
                 return TurnInputSubmission("started", claim=claim, owner=owner)
             current = state.owner
             if current is None:
@@ -154,10 +160,17 @@ class ConversationQueryGuardRegistry:
             queue = current.turn_input_queue
             if queue is None or not queue.turn_id or current.accept_scheduled_input is None:
                 return TurnInputSubmission("not_submitted", reason="active_owner_unavailable")
-            item = current.accept_scheduled_input(command)
-            if item is None:
-                return TurnInputSubmission("not_submitted", reason="no_active_turn")
-            return TurnInputSubmission("steered", owner=current, item=item)
+            accept_fn = current.accept_scheduled_input
+
+        # Execute durable queue persistence OUTSIDE self._lock so disk I/O and
+        # repository locks cannot stall unrelated conversations or deadlock.
+        try:
+            item = accept_fn(command)
+        except Exception:
+            return TurnInputSubmission("not_submitted", reason="steer_failed")
+        if item is None:
+            return TurnInputSubmission("not_submitted", reason="no_active_turn")
+        return TurnInputSubmission("steered", owner=current, item=item)
 
     def try_transition(
         self, conversation_id: str, *, owner_id: str, replacing_owner_id: str = "",
@@ -167,6 +180,7 @@ class ConversationQueryGuardRegistry:
         The old query keeps its generation until its actual borrowers release it.
         Other entry points cannot start in the gap before the replacement query.
         """
+        conversation_id = str(conversation_id or "").strip()
         with self._lock:
             if self._admission_closed:
                 return None
@@ -187,7 +201,13 @@ class ConversationQueryGuardRegistry:
             return (self._transitions.get(transition.conversation_id) == transition
                     and self._states[transition.conversation_id].status == "idle")
 
-    def handoff(self, transition: ConversationTransition, *, owner_id: str) -> ConversationQueryClaim:
+    def handoff(
+        self,
+        transition: ConversationTransition,
+        *,
+        owner_id: str,
+        owner: RunContext | None = None,
+    ) -> ConversationQueryClaim:
         """Transfer the reserved mutation directly to its replacement query."""
         with self._lock:
             if self._admission_closed:
@@ -197,6 +217,7 @@ class ConversationQueryGuardRegistry:
                 raise RuntimeError("Conversation transition has not finished draining its previous query")
             state.status = "running"
             state.owner_id = owner_id
+            state.owner = owner
             state.generation = transition.generation
             self._transitions.pop(transition.conversation_id)
             return ConversationQueryClaim(transition.conversation_id, owner_id, transition.generation)
@@ -209,6 +230,7 @@ class ConversationQueryGuardRegistry:
             return True
 
     def has_transition(self, conversation_id: str) -> bool:
+        conversation_id = str(conversation_id or "").strip()
         with self._lock:
             return conversation_id in self._transitions
 
@@ -227,6 +249,19 @@ class ConversationQueryGuardRegistry:
             state.status = "idle"
             state.owner_id = ""
             state.owner = None
+            # Cap idle state retention to prevent unbounded growth in long-running hosts.
+            if len(self._states) > 4096:
+                for key in list(self._states):
+                    if len(self._states) <= 4096:
+                        break
+                    candidate = self._states.get(key)
+                    if (
+                        key != claim.conversation_id
+                        and candidate is not None
+                        and candidate.status == "idle"
+                        and key not in self._transitions
+                    ):
+                        self._states.pop(key, None)
             return True
 
     def active_claim(self, conversation_id: str) -> ConversationQueryClaim | None:
@@ -255,23 +290,43 @@ class ConversationQueryGuardRegistry:
 
         async def wait_for_cleanup() -> None:
             while pending := {task for task in tasks if not task.done()}:
-                try:
-                    await asyncio.wait(pending)
-                except asyncio.CancelledError:
-                    # Cancelling the host waiter does not stop the borrower.
-                    continue
+                await asyncio.wait(pending)
 
         waiter = asyncio.create_task(
             wait_for_cleanup(), name=f"query-claim-cleanup:{claim.conversation_id}"
         )
         retain_cleanup_task(waiter, waiters)
-        # Recheck also covers cancellation before the waiter first executes
-        # and any owned generator close registered by a settled callback.
-        waiter.add_done_callback(
-            lambda _done: self.end_after_cleanup(
+
+        def _on_waiter_done(done_task: asyncio.Task[Any]) -> None:
+            if not any(not task.done() for task in tasks):
+                released = self.end(claim)
+                if released and on_released is not None:
+                    on_released()
+                return
+            if done_task.cancelled() or self._admission_closed:
+                # Never resurrect a cancelled waiter during host shutdown/drain;
+                # attach completion callbacks directly to the remaining tasks so
+                # the claim releases deterministically without spawning new tasks.
+                remaining = [task for task in tasks if not task.done()]
+                if not remaining:
+                    released = self.end(claim)
+                    if released and on_released is not None:
+                        on_released()
+                    return
+                for pending_task in remaining:
+                    pending_task.add_done_callback(
+                        lambda _t: (
+                            (self.end(claim) and (on_released() if on_released is not None else None))
+                            if not any(not item.done() for item in tasks)
+                            else None
+                        )
+                    )
+                return
+            self.end_after_cleanup(
                 claim, tasks=tasks, waiters=waiters, on_released=on_released
             )
-        )
+
+        waiter.add_done_callback(_on_waiter_done)
 
     def owns(self, claim: ConversationQueryClaim) -> bool:
         """Return whether ``claim`` still owns the active generation."""

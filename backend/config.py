@@ -401,6 +401,7 @@ class AppConfig:
     update_plan_enabled: bool = True
     base_instructions: str | None = None
     developer_instructions: str | None = None
+    notify: tuple[str, ...] = ()
 
 
 def _configured_base_instructions(
@@ -435,6 +436,16 @@ def _configured_developer_instructions(settings_data: dict[str, Any]) -> str | N
     if not isinstance(raw, str) or not raw.strip():
         return None
     return raw
+
+
+def _configured_notify(settings_data: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = settings_data.get("notify")
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)) or any(not isinstance(item, str) for item in raw):
+        raise SettingsError("notify must be an array of command argument strings")
+    argv = tuple(item for item in raw if item)
+    return argv
 
 
 def _scoped_vault_name(provider: str, base_url: str) -> str:
@@ -1008,7 +1019,8 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # those errors must remain visible instead of being replaced with an empty
     # provider that silently changes the runtime boundary.
     llm_settings_data = settings_data
-    layer_provider = config_layer_stack.resolve_configured_provider()
+    resolve_provider = getattr(config_layer_stack, "resolve_configured_provider", None)
+    layer_provider = resolve_provider() if callable(resolve_provider) else None
     if layer_provider:
         raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
         if str(raw_llm_tbl.get("provider") or "").strip() != layer_provider:
@@ -1183,6 +1195,7 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         update_plan_enabled=update_plan_enabled,
         base_instructions=_configured_base_instructions(settings_data, cwd=cwd),
         developer_instructions=_configured_developer_instructions(settings_data),
+        notify=_configured_notify(settings_data),
     )
 
 

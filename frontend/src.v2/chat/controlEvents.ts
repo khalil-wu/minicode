@@ -12,6 +12,7 @@ import { sendPromptResponseCommand } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { isReplayedEvent } from "../protocol/events";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
+import { isDotNotificationsEnabled, notifyDotAlert } from "./completionNotifications";
 
 const respondToResourceCleanup = async (event: ControlRequestEvent): Promise<void> => {
   if (event.request.subtype !== "conversation_resources_cleanup") return;
@@ -54,10 +55,100 @@ const eventConversationId = (e: ServerEvent): string | undefined => {
   return undefined;
 };
 
+export interface ConversationAttentionTarget {
+  requestId: string;
+  turnId?: string;
+  kind: "permission" | "question";
+}
+
+const attentionTargetByConversation = new Map<string, ConversationAttentionTarget>();
+
+export const rememberConversationAttentionTarget = (
+  conversationId: string,
+  target: ConversationAttentionTarget,
+): void => {
+  const cid = conversationId.trim();
+  const reqId = target.requestId.trim();
+  if (!cid || !reqId) return;
+  attentionTargetByConversation.set(cid, { ...target, requestId: reqId });
+};
+
+export const latestConversationAttentionTarget = (conversationId: string): ConversationAttentionTarget | undefined =>
+  attentionTargetByConversation.get(conversationId.trim());
+
+export const clearConversationAttentionTarget = (conversationId?: string, requestId?: string): void => {
+  if (!conversationId) return;
+  const cid = conversationId.trim();
+  const existing = attentionTargetByConversation.get(cid);
+  if (!existing) return;
+  if (!requestId || existing.requestId === requestId) {
+    attentionTargetByConversation.delete(cid);
+  }
+};
+
 const notifyControlRequest = (event: ControlRequestEvent, conversationId: string, kind: "permission" | "question", title: string, body: string) => {
   const state = useAppStore.getState();
-  void desktop()?.notify({ kind, title, body, requestId: event.request_id, turnId: event.turn_id, messageId: event.message_id, taskId: event.task_id, target: { kind: "conversation", conversationId },
-    conversationVisible: desktopNotificationConversationVisible(conversationId, state.conversationId, state.settingsOpen, state.pendingConversationSwitchId) });
+  const conversationVisible = desktopNotificationConversationVisible(
+    conversationId,
+    state.conversationId,
+    state.settingsOpen || state.modelsOpen,
+    state.pendingConversationSwitchId,
+  );
+  rememberConversationAttentionTarget(conversationId, {
+    requestId: event.request_id,
+    turnId: event.turn_id,
+    kind,
+  });
+  const target = {
+    kind: "conversation" as const,
+    conversationId,
+    requestId: event.request_id,
+    approvalId: event.request_id,
+    ...(event.turn_id ? { turnId: event.turn_id } : {}),
+    focusPrompt: true,
+  };
+  const api = desktop();
+  if (!api?.notify) return;
+  const primaryResult = api.notify({
+    kind,
+    title,
+    body,
+    requestId: event.request_id,
+    turnId: event.turn_id,
+    messageId: event.message_id,
+    taskId: event.task_id,
+    target: target as unknown as { kind: "conversation"; conversationId: string },
+    conversationVisible,
+  });
+  // Only fall back to kind="dot" when the primary permission/question notification
+  // explicitly did not deliver (delivered === false) for a non-visible conversation,
+  // and omit colliding top-level requestId so desktop/main.js:1148 does not drop it.
+  if (isDotNotificationsEnabled() && !conversationVisible) {
+    void Promise.resolve(primaryResult as unknown).then((delivered) => {
+      if (delivered === false && isDotNotificationsEnabled()) {
+        const latest = useAppStore.getState();
+        const stillVisible = desktopNotificationConversationVisible(
+          conversationId,
+          latest.conversationId,
+          latest.settingsOpen || latest.modelsOpen,
+          latest.pendingConversationSwitchId,
+        );
+        if (!stillVisible) {
+          notifyDotAlert({
+            conversationId,
+            title,
+            body,
+            dotId: `dot-req-${event.request_id}`,
+            targetRequestId: event.request_id,
+            turnId: event.turn_id,
+            messageId: event.message_id,
+            taskId: event.task_id,
+            conversationVisible: false,
+          });
+        }
+      }
+    }).catch(() => {});
+  }
 };
 
 type ApprovalDiffData =
@@ -159,8 +250,11 @@ const updatePendingReviewFile = (
 
 export interface DiffReviewApprovalPolicy {
   strictAutoReview?: boolean;
+  requiresHumanApproval?: boolean;
+  isRetry?: boolean;
   availableDecisions?: PendingApproval["availableDecisions"];
   allowSessionRemember?: boolean;
+  requestDigest?: string;
 }
 
 const diffReviewPolicyByRequestId = new Map<string, DiffReviewApprovalPolicy>();
@@ -195,6 +289,8 @@ const applyApprovalRequest = (
     sourceTool?: string;
     networkUnisolated?: boolean;
     strictAutoReview?: boolean;
+    requiresHumanApproval?: boolean;
+    isRetry?: boolean;
     diff?: unknown;
     expiresAt?: number;
     permissionRequest?: PendingApproval["permissionRequest"];
@@ -294,13 +390,19 @@ const applyApprovalRequest = (
   };
   if (
     request.strictAutoReview !== undefined
+    || request.requiresHumanApproval !== undefined
+    || request.isRetry !== undefined
     || request.availableDecisions !== undefined
     || request.mcpApproval !== undefined
+    || request.requestDigest !== undefined
   ) {
     diffReviewPolicyByRequestId.set(request.requestId, {
       strictAutoReview: request.strictAutoReview,
+      requiresHumanApproval: request.requiresHumanApproval,
+      isRetry: request.isRetry,
       availableDecisions: request.availableDecisions,
       allowSessionRemember: request.mcpApproval?.allow_session_remember,
+      requestDigest: request.requestDigest,
     });
   } else {
     diffReviewPolicyByRequestId.delete(request.requestId);
@@ -319,7 +421,10 @@ const applyApprovalRequest = (
     filePath: files.length === 1 ? files[0]?.path : files.length > 1 ? `${files.length} files` : undefined,
     reviewState,
     ...(request.strictAutoReview ? { strictAutoReview: true } : {}),
+    ...(request.requiresHumanApproval ? { requiresHumanApproval: true } : {}),
+    ...(request.isRetry ? { isRetry: true } : {}),
     ...(request.availableDecisions !== undefined ? { availableDecisions: request.availableDecisions } : {}),
+    ...(request.requestDigest ? { requestDigest: request.requestDigest } : {}),
   } as PendingDiffReview);
 };
 
@@ -359,6 +464,8 @@ export const handleControlEvent = (e: ServerEvent): boolean => {
           sourceTool: rawReq.source_tool as string | undefined,
           networkUnisolated: rawReq.network_unisolated as boolean | undefined,
           strictAutoReview: rawReq.strict_auto_review === true,
+          requiresHumanApproval: rawReq.requires_human_approval === true,
+          isRetry: rawReq.is_retry === true,
           expiresAt: ev.expires_at,
           diff: rawReq.diff,
           ...(request.subtype === "request_permissions" ? { permissionRequest: {
@@ -459,6 +566,7 @@ export const handleControlEvent = (e: ServerEvent): boolean => {
       const requestIds = Array.isArray(ev.request_ids) ? ev.request_ids.filter(Boolean) : [];
       if (requestIds.length === 0) return true;
       if (isDesktop()) for (const requestId of requestIds) void desktop()?.hideNotifications({ conversationId, requestId });
+      for (const requestId of requestIds) clearConversationAttentionTarget(conversationId, requestId);
       const requested = new Set(requestIds);
       const owner = { conversationId, ...(ev.turn_id ? { turnId: ev.turn_id } : {}),
         ...(ev.message_id ? { messageId: ev.message_id } : {}), ...(ev.task_id ? { taskId: ev.task_id } : {}) };

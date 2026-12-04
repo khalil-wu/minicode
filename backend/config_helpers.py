@@ -418,6 +418,8 @@ def _scoped_vault_names(provider: str, base_url: str) -> tuple[str, ...]:
         "anthropic": "ANTHROPIC_API_KEY",
         "custom": "CUSTOM_API_KEY",
         "openai": "OPENAI_API_KEY",
+        "ollama": "OLLAMA_API_KEY",
+        "lmstudio": "LMSTUDIO_API_KEY",
     }.get(provider, "OPENAI_API_KEY")
     names: list[str] = []
     for candidate in _provider_key_base_url_candidates(base_url):
@@ -510,11 +512,22 @@ def _provider_api_key_for_base_url(provider: str, base_url: str) -> str:
     if provider == "custom":
         return _custom_provider_api_key(base_url)
 
-    env_name = "ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY"
+    env_name = {
+        "anthropic": "ANTHROPIC_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "ollama": "OLLAMA_API_KEY",
+        "lmstudio": "LMSTUDIO_API_KEY",
+    }.get(provider, "OPENAI_API_KEY")
     for scoped_name in _scoped_vault_names(provider, base_url):
         scoped = os.getenv(scoped_name, "").strip() or _vault_api_key(scoped_name).strip()
         if _is_api_key_replacement(scoped):
             return scoped
+
+    if provider in {"ollama", "lmstudio"}:
+        saved = _vault_api_key(env_name).strip()
+        if _is_api_key_replacement(saved):
+            return saved
+        return ""
 
     if _global_provider_key_matches_base_url(provider, base_url):
         direct = os.getenv(env_name, "").strip()
@@ -970,10 +983,12 @@ def _select_custom_model(model: str, available_models: list[str]) -> str:
 def _write_settings_json(data: dict[str, Any], *, settings_file: Path | None = None) -> None:
     with _SETTINGS_WRITE_LOCK:
         target = settings_file if settings_file is not None else SETTINGS_FILE
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with file_mutation_locks([target]):
             atomic_write_text(
                 target,
                 json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                mode=0o600,
             )
 
 def _get_llm_section(settings_data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1226,7 +1241,13 @@ def _normalize_provider_profile_section(
             else ""
         )
 
-    request_material = _provider_request_material({**provider_data, "aws": aws})
+    request_material = _provider_request_material(
+        {**provider_data, "aws": aws},
+        provider=normalized_base,
+        base_url=base_url,
+        profile_id=profile_id,
+        resolve_credentials=resolve_credentials,
+    )
     image_mode = _normalize_image_mode(provider_data.get("image_mode", "inherit"))
     raw_image_base_url = str(provider_data.get("image_base_url") or "").strip()
     image_base_url = _normalize_openai_base_url(raw_image_base_url) if raw_image_base_url else ""
@@ -1613,7 +1634,13 @@ def _llm_history(
             }
         )
         api_key = _profile_api_key(provider, base_url, profile_id=resolved_profile_id)
-        request_material = _provider_request_material(raw)
+        request_material = _provider_request_material(
+            raw,
+            provider=provider,
+            base_url=base_url,
+            profile_id=resolved_profile_id,
+            resolve_credentials=include_api_keys,
+        )
         image_mode = _normalize_image_mode(raw.get("image_mode"))
         image_base_url = str(raw.get("image_base_url") or "").strip()
         image_key = _profile_image_api_key(provider, image_base_url, profile_id=resolved_profile_id)
@@ -1785,12 +1812,101 @@ def _provider_proxy_mode(
     )
 
 
-def _provider_request_material(provider_data: Mapping[str, Any]) -> dict[str, Any]:
+def _effective_provider_endpoint(provider: str, base_url: str) -> str:
+    endpoint = str(base_url or "").strip()
+    if endpoint:
+        return endpoint
+    normalized = _normalize_provider(provider)
+    if normalized == "openai":
+        return "https://api.openai.com/v1"
+    if normalized == "anthropic":
+        return "https://api.anthropic.com"
+    return ""
+
+
+def _sensitive_headers_vault_name(
+    provider: str,
+    base_url: str,
+    *,
+    profile_id: str = "",
+) -> str:
+    """Return the EnvVault entry key storing sensitive custom headers for a provider/profile."""
+    clean_provider = _normalize_provider(provider)
+    clean_pid = str(profile_id or "").strip().lower()
+    effective_url = _effective_provider_endpoint(clean_provider, base_url)
+    scope = _provider_key_scope(effective_url) or "__default__"
+    if is_valid_provider_profile_id(clean_pid):
+        key_material = f"profile::{clean_pid}::{scope}"
+    else:
+        key_material = f"builtin::{clean_provider}::{scope}"
+    digest = hashlib.sha256(key_material.encode("utf-8")).hexdigest()[:16].upper()
+    return f"MINICODE_PROVIDER_HEADERS_{digest}"
+
+
+def _split_sensitive_headers(
+    headers: Mapping[str, Any] | Iterable[tuple[str, str]],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Split custom headers into ``(public_headers, sensitive_headers)``."""
+    from backend.llm.oss_providers import _SENSITIVE_HEADER_NAMES
+
+    public: dict[str, str] = {}
+    sensitive: dict[str, str] = {}
+    items = headers.items() if isinstance(headers, Mapping) else headers
+    for raw_name, raw_value in items:
+        name = str(raw_name).strip()
+        if not name or raw_value is None:
+            continue
+        value = str(raw_value)
+        if name.lower() in _SENSITIVE_HEADER_NAMES:
+            sensitive[name] = value
+        else:
+            public[name] = value
+    return public, sensitive
+
+
+def _load_vaulted_sensitive_headers(
+    provider: str,
+    base_url: str,
+    *,
+    profile_id: str = "",
+) -> dict[str, str]:
+    try:
+        from backend.vault import EnvVault
+
+        vault_name = _sensitive_headers_vault_name(provider, base_url, profile_id=profile_id)
+        raw = EnvVault().get(vault_name)
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(parsed, Mapping):
+        return {}
+    return {
+        str(k).strip(): str(v)
+        for k, v in parsed.items()
+        if str(k).strip() and v is not None
+    }
+
+
+def _provider_request_material(
+    provider_data: Mapping[str, Any],
+    *,
+    provider: str = "",
+    base_url: str = "",
+    profile_id: str = "",
+    resolve_credentials: bool = True,
+) -> dict[str, Any]:
     """Project optional provider request material at the config boundary."""
+    from backend.llm.oss_providers import _SENSITIVE_HEADER_NAMES
+
     raw_headers = provider_data.get("headers", provider_data.get("default_headers", {}))
     if not isinstance(raw_headers, Mapping):
         raise SettingsError("provider headers must be an object")
-    headers: list[tuple[str, str]] = []
+    headers_by_lower: dict[str, tuple[str, str]] = {}
     for raw_name, raw_value in raw_headers.items():
         name = str(raw_name).strip()
         value = str(raw_value)
@@ -1803,10 +1919,25 @@ def _provider_request_material(provider_data: Mapping[str, Any]) -> dict[str, An
             )
         if any(character in value for character in ("\r", "\n", "\0")):
             raise SettingsError(f"provider header contains a control separator: {name}")
-        headers.append((name, value))
+        if not resolve_credentials and name.lower() in _SENSITIVE_HEADER_NAMES:
+            continue
+        headers_by_lower[name.lower()] = (name, value)
+    if resolve_credentials and provider:
+        vaulted = _load_vaulted_sensitive_headers(
+            provider,
+            base_url or str(provider_data.get("base_url") or ""),
+            profile_id=profile_id,
+        )
+        for v_name, v_val in vaulted.items():
+            if (
+                any(character in v_name for character in ("\r", "\n", "\0"))
+                or any(character in v_val for character in ("\r", "\n", "\0"))
+            ):
+                continue
+            headers_by_lower.setdefault(v_name.lower(), (v_name, v_val))
     return {
         "aws": dict(provider_data["aws"]) if provider_data.get("aws") is not None else None,
-        "default_headers": tuple(headers),
+        "default_headers": tuple(headers_by_lower.values()),
         "auth_header": coerce_feature_bool(
             provider_data.get("auth_header", provider_data.get("authHeader")),
             False,
@@ -1937,7 +2068,12 @@ def get_openai_settings(settings_data: dict[str, Any] | None = None, *, resolve_
         "max_output_tokens_verified": resolved_metadata["max_output_tokens_verified"],
         "default_reasoning_effort": resolved_metadata["default_reasoning_effort"],
         "default_reasoning_summary": resolved_metadata["default_reasoning_summary"],
-        **_provider_request_material(provider_data),
+        **_provider_request_material(
+            provider_data,
+            provider="openai",
+            base_url=base_url,
+            resolve_credentials=resolve_credentials,
+        ),
         **image_fields,
     }
 
@@ -2030,7 +2166,12 @@ def get_anthropic_settings(settings_data: dict[str, Any] | None = None, *, resol
         "max_output_tokens_verified": resolved_metadata["max_output_tokens_verified"],
         "default_reasoning_effort": resolved_metadata["default_reasoning_effort"],
         "default_reasoning_summary": resolved_metadata["default_reasoning_summary"],
-        **_provider_request_material(provider_data),
+        **_provider_request_material(
+            provider_data,
+            provider="anthropic",
+            base_url=base_url,
+            resolve_credentials=resolve_credentials,
+        ),
         **image_fields,
     }
 
@@ -2201,7 +2342,12 @@ def get_custom_settings(settings_data: dict[str, Any] | None = None, *, resolve_
         "max_output_tokens_verified": resolved_metadata["max_output_tokens_verified"],
         "default_reasoning_effort": resolved_metadata["default_reasoning_effort"],
         "default_reasoning_summary": resolved_metadata["default_reasoning_summary"],
-        **_provider_request_material(provider_data),
+        **_provider_request_material(
+            provider_data,
+            provider="custom",
+            base_url=base_url,
+            resolve_credentials=resolve_credentials,
+        ),
         **image_fields,
     }
 
@@ -2537,6 +2683,8 @@ def _serialize_profile_payload(
     include_api_keys: bool,
 ) -> dict[str, Any]:
     """将单个独立服务卡或自定义段序列化为前端设置接口契约结构。"""
+    from backend.llm.oss_providers import redact_sensitive_headers
+
     return {
         "profile_id": str(section.get("profile_id") or ""),
         "provider": str(section.get("provider") or "custom"),
@@ -2544,7 +2692,11 @@ def _serialize_profile_payload(
         "display_name": str(section.get("display_name") or ""),
         "has_api_key": bool(section.get("api_key")),
         "api_key": str(section.get("api_key") or "") if include_api_keys else "",
-        "headers": dict(section.get("default_headers") or ()),
+        "headers": (
+            dict(section.get("default_headers") or ())
+            if include_api_keys
+            else redact_sensitive_headers(section.get("default_headers") or ())
+        ),
         "auth_header": bool(section.get("auth_header", False)),
         "base_url": str(section.get("base_url") or ""),
         "model": str(section.get("model") or ""),
@@ -2624,6 +2776,10 @@ def get_llm_settings_payload(
 
     gcp = provider_config(settings_data)
     active_by_provider["gcp"] = gcp.get("model", settings_data.get("model", ""))
+    try:
+        gcp_base_url = vertex_base_url(gcp) if configured(gcp) else ""
+    except ValueError:
+        gcp_base_url = str(gcp.get("base_url") or "").strip()
     ollama_section = get_configured_model_provider_settings("ollama", settings_data, resolve_credentials=include_api_keys) or {}
     lmstudio_section = get_configured_model_provider_settings("lmstudio", settings_data, resolve_credentials=include_api_keys) or {}
     active_by_provider["ollama"] = str(ollama_section.get("model") or "")
@@ -2638,10 +2794,22 @@ def get_llm_settings_payload(
         "active_provider_id": active_provider_id,
         "active_custom_provider_id": active_custom_id,
         "providers": ["openai", "anthropic", "custom", "gcp", "ollama", "lmstudio"],
-        "gcp": {"display_name": "Google Cloud Vertex AI", "model": active_by_provider["gcp"],
-            "available_models": list(GCP_MODELS), "base_url": vertex_base_url(gcp) if configured(gcp) else "",
-            "wire_api": "responses", "models_source": "bundled", "has_api_key": configured(gcp),
-            "reasoning_effort": gcp.get("reasoning_effort", ""), "image_mode": "disabled"},
+        "gcp": {
+            "display_name": str(gcp.get("display_name") or "Google Cloud Vertex AI"),
+            "project_id": str(gcp.get("project_id") or ""),
+            "location": str(gcp.get("location") or ""),
+            "model": active_by_provider["gcp"],
+            "available_models": list(gcp.get("available_models") or GCP_MODELS),
+            "base_url": gcp_base_url,
+            "wire_api": "responses",
+            "models_source": str(gcp.get("models_source") or "bundled"),
+            "has_api_key": configured(gcp),
+            "auth_mode": str(gcp.get("auth_mode") or "adc"),
+            "credentials_path": str(gcp.get("credentials_path") or ""),
+            "reasoning_effort": str(gcp.get("reasoning_effort") or ""),
+            "proxy_mode": str(gcp.get("proxy_mode") or "inherit"),
+            "image_mode": "disabled",
+        },
         "ollama": {
             "display_name": str(ollama_section.get("display_name") or "Ollama"),
             "model": active_by_provider["ollama"],
@@ -2682,7 +2850,11 @@ def get_llm_settings_payload(
             "display_name": openai["display_name"],
             "has_api_key": bool(openai["api_key"]),
             "api_key": openai["api_key"] if include_api_keys else "",
-            "headers": dict(openai["default_headers"]),
+            "headers": (
+                dict(openai["default_headers"])
+                if include_api_keys
+                else redact_sensitive_headers(openai["default_headers"])
+            ),
             "auth_header": openai["auth_header"],
             "base_url": openai["base_url"],
             "model": openai["model"],
@@ -2724,7 +2896,11 @@ def get_llm_settings_payload(
             "display_name": anthropic["display_name"],
             "has_api_key": bool(anthropic["api_key"]),
             "api_key": anthropic["api_key"] if include_api_keys else "",
-            "headers": dict(anthropic["default_headers"]),
+            "headers": (
+                dict(anthropic["default_headers"])
+                if include_api_keys
+                else redact_sensitive_headers(anthropic["default_headers"])
+            ),
             "auth_header": anthropic["auth_header"],
             "base_url": anthropic["base_url"],
             "model": anthropic["model"],
@@ -2762,7 +2938,11 @@ def get_llm_settings_payload(
             "display_name": custom["display_name"],
             "has_api_key": bool(custom["api_key"]),
             "api_key": custom["api_key"] if include_api_keys else "",
-            "headers": dict(custom["default_headers"]),
+            "headers": (
+                dict(custom["default_headers"])
+                if include_api_keys
+                else redact_sensitive_headers(custom["default_headers"])
+            ),
             "auth_header": custom["auth_header"],
             "base_url": custom["base_url"],
             "model": custom["model"],

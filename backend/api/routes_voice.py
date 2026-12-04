@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
@@ -189,3 +189,87 @@ async def transcribe_voice_recording(recording_id: str, request: RecordingTransc
             await adapter.aclose()
 
     return StreamingResponse(transcribe(), media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+class RealtimeStopRequest(BaseModel):
+    conversationId: str | None = None
+    threadId: str | None = None
+    conversation_id: str | None = None
+    thread_id: str | None = None
+    sessionId: str | None = None
+    session_id: str | None = None
+    reason: str | None = None
+
+
+@router.post("/api/realtime/stop")
+async def stop_realtime_session(payload: RealtimeStopRequest | None = None):
+    """Idempotently stop active realtime voice session(s) for window close / host disconnect."""
+    from backend.api import _state
+
+    body = payload or RealtimeStopRequest()
+    tid = str(body.threadId or body.conversationId or body.thread_id or body.conversation_id or "").strip()
+    session_id = str(body.sessionId or body.session_id or "").strip()
+    reason = str(body.reason or "client_stop").strip() or "client_stop"
+
+    stopped_thread_ids: list[str] = []
+    targets: list[tuple[Any, Any]] = []
+
+    def _collect_owner(owner: Any) -> None:
+        rt = getattr(owner, "realtime_runtime", None)
+        if rt is None:
+            return
+        owner_tid = str(getattr(owner, "conversation_id", "") or "").strip()
+        if tid and owner_tid != tid:
+            return
+        if not tid and session_id:
+            rt_session = str(getattr(rt, "session_id", "") or "").strip()
+            if rt_session and rt_session != session_id:
+                return
+        targets.append((owner, rt))
+
+    ws_manager = getattr(_state, "ws_manager", None)
+    execution_contexts = getattr(ws_manager, "execution_contexts", None) if ws_manager is not None else None
+    if execution_contexts is not None:
+        for runtime_owner in execution_contexts.thread_runtimes():
+            _collect_owner(runtime_owner)
+
+    bootstrap = getattr(_state, "bootstrap", None)
+    app_server = getattr(bootstrap, "app_server", None) if bootstrap is not None else None
+    if app_server is not None:
+        app_runtimes = getattr(app_server, "_thread_runtimes", None)
+        if isinstance(app_runtimes, dict):
+            for runtime_owner in list(app_runtimes.values()):
+                _collect_owner(runtime_owner)
+
+    seen_runtimes: set[int] = set()
+    for owner, rt in targets:
+        if id(rt) in seen_runtimes:
+            continue
+        seen_runtimes.add(id(rt))
+        owner_tid = str(getattr(owner, "conversation_id", "") or "").strip()
+        was_active = bool(getattr(rt, "active", True))
+        try:
+            aclose = getattr(rt, "aclose", None)
+            if callable(aclose):
+                await aclose()
+            else:
+                close_fn = getattr(rt, "close", None)
+                if callable(close_fn):
+                    res = close_fn(reason=reason) if "reason" in getattr(close_fn, "__code__", type("", (), {"co_varnames": ()})()).co_varnames else close_fn()
+                    if asyncio.iscoroutine(res):
+                        await res
+        finally:
+            if getattr(owner, "realtime_runtime", None) is rt:
+                owner.realtime_runtime = None
+        if was_active or True:
+            if owner_tid and owner_tid not in stopped_thread_ids:
+                stopped_thread_ids.append(owner_tid)
+
+    stopped = bool(seen_runtimes)
+    response: dict[str, object] = {
+        "stopped": stopped,
+        "threadId": tid or (stopped_thread_ids[0] if len(stopped_thread_ids) == 1 else ""),
+    }
+    if stopped_thread_ids and not tid:
+        response["threadIds"] = stopped_thread_ids
+    return response

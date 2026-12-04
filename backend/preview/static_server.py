@@ -72,19 +72,26 @@ class PreviewRequestHandler(SimpleHTTPRequestHandler):
         return
 
 
+STATIC_PREVIEW_TOKEN_ENV = "MINICODE_STATIC_PREVIEW_TOKEN"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--root", required=True)
-    parser.add_argument("--token", required=True)
+    parser.add_argument("--token", default="")
     args = parser.parse_args()
+    env_token = os.environ.pop(STATIC_PREVIEW_TOKEN_ENV, "")
+    access_token = str(args.token or env_token).strip()
+    if not access_token:
+        parser.error(f"--token or {STATIC_PREVIEW_TOKEN_ENV} is required")
     root = str(Path(args.root).resolve())
 
     def handler(*handler_args, **handler_kwargs):  # type: ignore[no-untyped-def]
         return PreviewRequestHandler(
             *handler_args,
             directory=root,
-            access_token=args.token,
+            access_token=access_token,
             **handler_kwargs,
         )
 

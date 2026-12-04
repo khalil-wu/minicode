@@ -235,7 +235,7 @@ def test_code_mode_publishes_only_the_selected_generated_image(image_api, tmp_pa
     host, calls, encoded = image_api
     args = json.dumps({"prompt": "purple", "api_base_url": host + "/v1", "model": "fixture-image"})
     code = "const result = await tools.generate_image(" + args + "); "
-    code += "generatedImage(result.images[0]);" if publish else 'text("not selected");'
+    code += "generatedImage(result);" if publish else 'text("not selected");'
     async def run():
         state, builder, _, events, _ = await run_model(tmp_path, ScriptModel(code), [GenerateImageTool()])
         assert state.terminal_status == "completed"
@@ -272,7 +272,7 @@ def test_non_openai_workflow_projects_real_workspace_file_through_generated_imag
 def test_code_mode_identical_generated_images_keep_distinct_leaf_calls_and_artifacts(image_api, tmp_path):
     host, calls, encoded = image_api
     args = json.dumps({"prompt": "identical pixels", "api_base_url": host + "/v1", "model": "fixture-image"})
-    code = f"const first = await tools.generate_image({args}); const second = await tools.generate_image({args}); generatedImage(first.images[0]); generatedImage(second.images[0]);"
+    code = f"const first = await tools.generate_image({args}); const second = await tools.generate_image({args}); generatedImage(first); generatedImage(second);"
     async def run():
         state, _, _, events, _ = await run_model(tmp_path, ScriptModel(code), [GenerateImageTool()])
         assert state.terminal_status == "completed"

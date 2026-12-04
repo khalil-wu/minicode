@@ -50,6 +50,9 @@ def _configure_scopes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(home / ".minicode"))
     monkeypatch.setattr(agents_loader, "_get_managed_minicode_dir", lambda: managed)
     monkeypatch.setattr(agent_editor, "_active_workspace", lambda: workspace)
+    from backend.workspace.trust import trust_created_task_directory
+
+    trust_created_task_directory(workspace)
     return SimpleNamespace(
         home=home,
         managed=managed,
@@ -114,6 +117,9 @@ def test_closest_project_agent_overrides_parent_scope(
     (root / ".git").mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
     monkeypatch.setattr(agents_loader, "_get_managed_minicode_dir", lambda: managed)
+    from backend.workspace.trust import trust_created_task_directory
+
+    trust_created_task_directory(root)
     _write_agent(
         nested / ".minicode" / "agents",
         "audit.md",

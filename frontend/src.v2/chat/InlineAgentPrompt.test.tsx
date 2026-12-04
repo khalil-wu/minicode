@@ -1354,4 +1354,94 @@ describe("InlineAgentPrompt control protocol responses", () => {
     fireEvent.click(scopeTrigger);
     expect(screen.getByRole("menuitem", { name: "允许所有编辑" })).toBeTruthy();
   });
+
+  it("FE-01 & W10UX-11: Allow all edits sends remember_for_session=true, hides under requires_human_approval/is_retry, and focuses queued cards on inline-prompt:focus", async () => {
+    const { handleControlEvent } = await import("./controlEvents");
+    useAppStore.setState({ conversationId: "conv-fe01", pendingDiffReview: null, diffReviewQueue: [], pendingApproval: null, approvalQueue: [] });
+
+    // requires_human_approval=true hides session-wide Allow all edits
+    handleControlEvent({
+      type: "control_request",
+      conversation_id: "conv-fe01",
+      request_id: "diff-human-1",
+      request: {
+        subtype: "diff_review",
+        tool_name: "edit_file",
+        diff: "@@ -1 +1 @@\n-a\n+b",
+        requires_human_approval: true,
+      },
+    } as never);
+    const view = render(<InlineAgentPrompt />);
+    expect(screen.queryByRole("button", { name: "选择允许范围" })).toBeNull();
+
+    // is_retry=true also hides session-wide Allow all edits
+    act(() => {
+      useAppStore.setState({ pendingDiffReview: null, diffReviewQueue: [] });
+      handleControlEvent({
+        type: "control_request",
+        conversation_id: "conv-fe01",
+        request_id: "diff-retry-2",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          diff: "@@ -1 +1 @@\n-a\n+b",
+          is_retry: true,
+        },
+      } as never);
+    });
+    view.rerender(<InlineAgentPrompt />);
+    expect(screen.queryByRole("button", { name: "选择允许范围" })).toBeNull();
+
+    // Eligible diff review -> clicking Allow all edits sends control_response with remember_for_session: true and request_digest
+    act(() => {
+      useAppStore.setState({ pendingDiffReview: null, diffReviewQueue: [] });
+      handleControlEvent({
+        type: "control_request",
+        conversation_id: "conv-fe01",
+        turn_id: "turn-fe01",
+        request_id: "diff-session-3",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          diff: "@@ -1 +1 @@\n-old\n+new",
+          request_digest: "digest-diff-3",
+        },
+      } as never);
+    });
+    view.rerender(<LanguageProvider locale="en-US"><InlineAgentPrompt /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Choose approval scope" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Allow all edits" }));
+    await waitFor(() => expect(mocks.sendPromptResponseCommand).toHaveBeenCalledWith({
+      type: "control_response",
+      request_id: "diff-session-3",
+      conversation_id: "conv-fe01",
+      turn_id: "turn-fe01",
+      response: {
+        subtype: "success",
+        response: {
+          action: "approve",
+          remember_for_session: true,
+          request_digest: "digest-diff-3",
+        },
+      },
+    }));
+
+    // W10UX-11: inline-prompt:focus promotes and scrolls/focuses a queued approval card by requestId
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    act(() => {
+      useAppStore.setState({
+        pendingApproval: { requestId: "appr-first", conversationId: "conv-fe01", toolName: "read_file", args: { path: "a.ts" } },
+        approvalQueue: [{ requestId: "appr-queued-target", conversationId: "conv-fe01", toolName: "run_command", args: { command: "echo hi" } }],
+      });
+    });
+    view.rerender(<InlineAgentPrompt />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("inline-prompt:focus", {
+        detail: { conversationId: "conv-fe01", requestId: "appr-queued-target" },
+      }));
+    });
+    await waitFor(() => expect(document.querySelector('[data-request-id="appr-queued-target"]')).toBeTruthy());
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
 });

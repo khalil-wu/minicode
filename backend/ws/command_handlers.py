@@ -673,8 +673,16 @@ class SessionCommandHandlersMixin:
 
     # ── Workspace utilities ──────────────────────────────
 
-    async def create_isolated_conversation_worktree(self, conversation: Any) -> Any | None:
-        return await self.session_lifecycle.create_isolated_conversation_worktree(conversation)
+    async def create_isolated_conversation_worktree(
+        self,
+        conversation: Any,
+        *,
+        base_branch: str | None = None,
+    ) -> Any | None:
+        return await self.session_lifecycle.create_isolated_conversation_worktree(
+            conversation,
+            base_branch=base_branch,
+        )
 
     async def switch_workspace_for_conversation(
         self,

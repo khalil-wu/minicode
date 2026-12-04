@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from inspect import Parameter, signature
 from pathlib import Path
@@ -99,6 +100,7 @@ class AppBootstrap:
         self._pr_monitor_task: asyncio.Task[None] | None = None
         self._sandbox_probe_task: asyncio.Task[bool] | None = None
         self.shutdown_errors: list[BaseException] = []
+        self._tool_registries: weakref.WeakSet[Any] = weakref.WeakSet()
         from backend.application_network import ApplicationNetworkController
         self.application_network = ApplicationNetworkController()
 
@@ -549,6 +551,16 @@ class AppBootstrap:
                 await shutdown_environment_setups()
             except Exception as exc:
                 logger.debug("Environment setup shutdown error (harmless): %s", exc)
+            try:
+                from backend.official_agents import codex_pool
+
+                if codex_pool._DEFAULT_POOL is not None:
+                    await codex_pool._DEFAULT_POOL.aclose()
+            except Exception as exc:
+                logger.debug("Codex daemon pool shutdown error (harmless): %s", exc)
+            registries = list(self._tool_registries)
+            if registries:
+                await asyncio.gather(*(reg.aclose() for reg in registries if callable(getattr(reg, "aclose", None))), return_exceptions=True)
             self.shutdown_errors = list(shutdown_errors)
             raise_collected_errors("Application shutdown encountered cleanup error(s)", shutdown_errors)
         finally:
@@ -583,7 +595,7 @@ class AppBootstrap:
         else:
             resolved_workspace_root = Path(workspace_root).expanduser().resolve()
         effective_config = config or load_config(cwd=resolved_workspace_root)
-        return self._build_tool_registry(
+        registry = self._build_tool_registry(
             artifact_store,
             workspace_root=resolved_workspace_root,
             config=effective_config,
@@ -593,6 +605,8 @@ class AppBootstrap:
                 if mcp_manager is MCP_MANAGER_UNSET else mcp_manager
             ),
         )
+        self._tool_registries.add(registry)
+        return registry
 
     @staticmethod
     def _mcp_workspace_key(workspace_root: str | Path | None) -> str:

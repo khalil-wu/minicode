@@ -29,8 +29,10 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     "mini-quick-chat-preload.js",
     "pet-preload.js",
     "pet-window.js",
+    "presentation-slideshow-preload.js",
     "workspace-search-worker.js",
     "chat-search-worker.js",
+    "thread-catalog-worker.js",
     "visualization-sandbox/bootstrap.js",
     "visualization-sandbox/widget-runtime.js",
   ];
@@ -40,6 +42,7 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     for (const candidate of [
       path.resolve(baseDir, spec),
       path.resolve(baseDir, `${spec}.js`),
+      path.resolve(baseDir, `${spec}.mjs`),
       path.resolve(baseDir, `${spec}.cjs`),
       path.resolve(baseDir, `${spec}.json`),
       path.resolve(baseDir, spec, "index.js"),
@@ -92,15 +95,73 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
   return { totalChecked: visited.size, missing };
 }
 
+function isWindowsOnlyResource(resource) {
+  const from = typeof resource === "string" ? resource : String(resource?.from || "");
+  const to = typeof resource === "string" ? "" : String(resource?.to || "");
+  const normalizedFrom = from.replace(/\\/g, "/");
+  const normalizedTo = to.replace(/\\/g, "/");
+  return (
+    normalizedFrom.startsWith("windows-sandbox-runtime")
+    || normalizedTo.startsWith("windows-sandbox")
+    || normalizedFrom.endsWith(".ps1")
+    || normalizedFrom.endsWith(".cs")
+    || normalizedTo.endsWith(".ps1")
+    || normalizedTo.endsWith(".cs")
+  );
+}
+
+function resolveMacTargetArch(arch, ArchEnum) {
+  if (typeof arch === "string" && arch.trim()) {
+    const normalized = arch.trim().toLowerCase();
+    if (normalized === "universal" || normalized === "arm64" || normalized === "x64" || normalized === "x86_64") {
+      return normalized === "x86_64" ? "x64" : normalized;
+    }
+  }
+  if (ArchEnum) {
+    if (arch === ArchEnum.universal) return "universal";
+    if (arch === ArchEnum.arm64) return "arm64";
+    if (arch === ArchEnum.x64) return "x64";
+    const mapped = ArchEnum[arch];
+    if (typeof mapped === "string" && mapped) return mapped;
+  }
+  return process.arch;
+}
+
+function inspectExecPolicyPackagingStatus({
+  platform = process.platform,
+  arch = process.arch,
+  desktopDir = path.resolve(__dirname, ".."),
+} = {}) {
+  const { resolveExecPolicyBinary, SUPPORTED_ARCH_TRIPLES } = require("../native-execpolicy");
+  const targetArchs = arch === "universal" && platform === "darwin" ? ["arm64", "x64"] : [arch];
+  const results = targetArchs.map((targetArch) => resolveExecPolicyBinary({ platform, arch: targetArch, desktopDir }));
+  return {
+    platform,
+    arch,
+    supportedArchTriples: SUPPORTED_ARCH_TRIPLES,
+    targets: results,
+    allAvailable: results.every((r) => r.available),
+    degradedFallbackAllowed: true,
+  };
+}
+
 module.exports = async context => {
   verifyPackagedRuntimeClosure();
   if (context.electronPlatformName === "darwin") {
     const { Arch } = require("builder-util");
-    require("./prepare-appshot-runtime").prepareAppshotRuntime(Arch[context.arch]);
-    require("./prepare-dictation-runtime").prepareDictationRuntime(Arch[context.arch]);
-    require("./prepare-native-cua-runtime").prepareNativeCuaRuntime(Arch[context.arch]);
+    const targetArch = resolveMacTargetArch(context.arch, Arch);
+    require("./prepare-appshot-runtime").prepareAppshotRuntime(targetArch);
+    require("./prepare-dictation-runtime").prepareDictationRuntime(targetArch);
+    require("./prepare-native-cua-runtime").prepareNativeCuaRuntime(targetArch);
+    const execPolicyStatus = inspectExecPolicyPackagingStatus({ platform: "darwin", arch: targetArch });
+    if (!execPolicyStatus.allAvailable) {
+      console.warn(`[verify-release-before-pack] native-execpolicy binary missing for darwin-${targetArch}; runtime will degrade gracefully to Python policy engine.`);
+    }
   }
   require("./prepare-official-agents").prepareOfficialAgents({ install: false });
   await require("./release-identity").beforePack(context);
 };
 module.exports.verifyPackagedRuntimeClosure = verifyPackagedRuntimeClosure;
+module.exports.resolveMacTargetArch = resolveMacTargetArch;
+module.exports.isWindowsOnlyResource = isWindowsOnlyResource;
+module.exports.inspectExecPolicyPackagingStatus = inspectExecPolicyPackagingStatus;

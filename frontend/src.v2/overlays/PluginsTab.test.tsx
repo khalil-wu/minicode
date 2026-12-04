@@ -1246,4 +1246,33 @@ describe("PluginsTab loading", () => {
     fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
     expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
   });
+
+  it("AUDIT261204-W5CSS-02: enforces WCAG-safe semantic token pairings across AccountMenu, EditorChrome, and PluginsTab CSS", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const accountCss = readFileSync(resolve(__dirname, "../shell/AccountMenu.css"), "utf8");
+    const editorCss = readFileSync(resolve(__dirname, "../panels/EditorChrome.css"), "utf8");
+    const pluginsCss = readFileSync(resolve(__dirname, "./PluginsTab.css"), "utf8");
+
+    // 1. AccountMenu primary solid button must pair --text-primary with --surface-page, never --text-on-accent.
+    const accountPrimaryBlock = accountCss.match(/\.mc-account-inline-btn\.is-primary[\s\S]*?\}/)?.[0] ?? "";
+    expect(accountPrimaryBlock).toContain("background: var(--text-primary);");
+    expect(accountPrimaryBlock).toContain("color: var(--surface-page);");
+    expect(accountPrimaryBlock).not.toContain("var(--text-on-accent)");
+
+    // 2. EditorChrome Next-Edit accept button must pair --accent-primary with --text-on-accent, never --surface-base.
+    const nextEditAcceptLine = editorCss.match(/\.mc-next-edit-btn-accept\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(nextEditAcceptLine).toContain("background: var(--accent-primary);");
+    expect(nextEditAcceptLine).toContain("color: var(--text-on-accent);");
+    expect(nextEditAcceptLine).not.toContain("color: var(--surface-base)");
+
+    // 3. PluginsTab switch thumb must not use --surface-base on dark tracks, must provide disabled state, and must not reference removed --prose-font-size.
+    expect(pluginsCss).not.toContain("--prose-font-size");
+    const switchThumbRule = pluginsCss.match(/\.plugin-switch i\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(switchThumbRule).toContain("background: var(--text-primary);");
+    expect(switchThumbRule).not.toContain("var(--surface-base)");
+    expect(pluginsCss).toContain(".plugin-switch input:checked + span i { transform: translateX(12px); background: var(--text-on-accent); }");
+    expect(pluginsCss).toContain(".plugin-switch:has(input:disabled) { cursor: not-allowed; }");
+    expect(pluginsCss).toContain(".plugin-switch input:disabled + span { opacity: 0.45; cursor: not-allowed; }");
+  });
 });

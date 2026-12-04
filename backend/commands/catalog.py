@@ -820,9 +820,9 @@ def get_builtin_command_names() -> list[str]:
 _COMMAND_FRONTMATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 
-def _file_command_dirs(workspace_root: Path | None) -> list[tuple[Path, str]]:
-    return [
-        (scope.path, scope.source)
+def _file_command_sources(workspace_root: Path | None) -> list[tuple[Path, str, bool]]:
+    command_dirs = [
+        (scope.path, scope.source, False)
         for scope in get_markdown_directories(
             "commands",
             workspace_root,
@@ -830,6 +830,20 @@ def _file_command_dirs(workspace_root: Path | None) -> list[tuple[Path, str]]:
             session_project_root=get_explicit_active_workspace_root(),
         )
     ]
+    skill_dirs = [
+        (scope.path, scope.source, True)
+        for scope in get_markdown_directories(
+            "skills",
+            workspace_root,
+            managed_root=_get_managed_minicode_dir(),
+            session_project_root=get_explicit_active_workspace_root(),
+        )
+    ]
+    return [*command_dirs, *skill_dirs]
+
+
+def _file_command_dirs(workspace_root: Path | None) -> list[tuple[Path, str]]:
+    return [(path, source) for path, source, _is_skill_root in _file_command_sources(workspace_root)]
 def _parse_file_command(path: Path, source: str) -> dict[str, Any] | None:
     try:
         raw = path.read_text(encoding="utf-8")
@@ -916,7 +930,7 @@ def get_file_command_catalog(
     )
     commands: dict[str, dict[str, Any]] = {}
     seen_files: set[tuple[int, int]] = set()
-    for directory, source in _file_command_dirs(root):
+    for directory, source, is_skill_root in _file_command_sources(root):
         if not directory.is_dir():
             continue
         # CC's markdownConfigLoader recursively discovers commands and derives
@@ -924,17 +938,27 @@ def get_file_command_catalog(
         # commands/review/security.md -> /review:security).
         all_paths = sorted(directory.rglob("*.md"), key=lambda item: str(item).casefold())
         # Match CC's transformSkillFiles: a directory containing SKILL.md is
-        # represented by that file alone; sibling markdown files are not
-        # exposed as separate commands.
+        # represented by that file alone; sibling and descendant markdown files
+        # (e.g. skills/<slug>/references/*.md) are never exposed as separate commands.
+        # Within skills/ roots, only SKILL.md files are eligible slash commands.
         skill_dirs = {
             path.parent
             for path in all_paths
             if path.name.casefold() == "skill.md"
         }
-        paths = [
-            path for path in all_paths
-            if path.parent not in skill_dirs or path.name.casefold() == "skill.md"
-        ]
+
+        def _is_exposed_command_path(path: Path) -> bool:
+            is_skill_file = path.name.casefold() == "skill.md"
+            if is_skill_root and not is_skill_file:
+                return False
+            if is_skill_file:
+                # Ignore nested SKILL.md located strictly underneath an ancestor skill dir.
+                return not any(parent in skill_dirs for parent in path.parents if parent != path.parent)
+            # Exclude both siblings (path.parent in skill_dirs) and any descendant files
+            # under a skill directory (e.g. <skill>/references/rollback.md).
+            return not any(parent in skill_dirs for parent in path.parents)
+
+        paths = [path for path in all_paths if _is_exposed_command_path(path)]
         for path in paths:
             identity = file_identity(path)
             if identity is not None and identity in seen_files:

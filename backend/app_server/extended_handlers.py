@@ -17,6 +17,7 @@ from backend.app_server.protocol import (
     INVALID_REQUEST,
     JsonRpcError,
     JsonRpcSession,
+    current_request_id,
 )
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.config import get_active_provider_id, load_config
@@ -833,41 +834,73 @@ class AppServerExtendedHandlersMixin:
         return {"turn": turn_result.get("turn", turn_result)}
 
     async def handle_turn_settings_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Update per-turn/thread model, effort, summary, and reviewer overrides."""
+        """Update in-flight turn model, effort, summary, serviceTier, and approvalsReviewer (Codex turn_processor.rs:252-293)."""
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import validate_turn_settings_fields
+
         tid = await self._require_existing_thread(params)
         turn_id = _non_empty_str(params.get("turnId"), "turnId")
 
-        model = params.get("model")
-        effort = params.get("effort")
-        summary = params.get("summary")
-        reviewer = params.get("approvalsReviewer")
-        service_tier = params.get("serviceTier") if "serviceTier" in params else None
+        try:
+            validated = validate_turn_settings_fields(params)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
 
-        model_patch: dict[str, Any] = {}
-        if isinstance(model, str) and model.strip():
-            model_patch["model"] = model.strip()
-        if isinstance(effort, str) and effort.strip():
-            model_patch["reasoning_effort"] = effort.strip()
+        active = self._active_turns.get((tid, turn_id))
+        if active is None:
+            active = next(
+                (
+                    item
+                    for item in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid)
+                    if item.turn_id == turn_id
+                ),
+                None,
+            )
+        if (
+            active is None
+            or active.finalizing
+            or active.cancel_event.is_set()
+            or (active.task is not None and active.task.done())
+        ):
+            return {"status": "targetUnavailable"}
 
-        def _apply() -> None:
-            if model_patch:
-                existing = self.repository.get_conversation(tid)
-                merged_sel = {**dict(getattr(existing, "model_selection", {}) or {}), **model_patch}
-                self.repository.update_thread_overrides(tid, model_selection=merged_sel)
-            turn_settings: dict[str, Any] = {"turnId": turn_id}
-            if model is not None:
-                turn_settings["model"] = model
-            if effort is not None:
-                turn_settings["effort"] = effort
-            if summary is not None:
-                turn_settings["summary"] = summary
-            if reviewer is not None:
-                turn_settings["approvalsReviewer"] = reviewer
-            if "serviceTier" in params:
-                turn_settings["serviceTier"] = service_tier
-            self.repository.patch_context_snapshot(tid, {"turn_settings": turn_settings})
+        if validated:
+            active.pending_settings_updates.append(dict(validated))
+            rc = getattr(active, "run_context", None)
+            apply_fn = getattr(rc, "apply_pending_turn_settings", None) if rc is not None else None
+            if callable(apply_fn):
+                try:
+                    await apply_fn()
+                except Exception as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"Failed to apply turn settings update: {exc}") from exc
 
-        await to_thread_cancel_safe(_apply)
+            def _persist_applied() -> None:
+                model_patch: dict[str, Any] = {}
+                if "model" in validated:
+                    model_patch["model"] = validated["model"]
+                if "effort" in validated:
+                    model_patch["reasoning_effort"] = validated["effort"]
+                if model_patch:
+                    existing = self.repository.get_conversation(tid)
+                    merged_sel = {**dict(getattr(existing, "model_selection", {}) or {}), **model_patch}
+                    self.repository.update_thread_overrides(tid, model_selection=merged_sel)
+                existing_rec = self.repository.get_conversation(tid)
+                snap = getattr(existing_rec, "context_snapshot", None) if existing_rec is not None else None
+                app_settings = (
+                    copy.deepcopy(dict(snap.get("app_server_settings") or {}))
+                    if isinstance(snap, Mapping) and isinstance(snap.get("app_server_settings"), Mapping)
+                    else {}
+                )
+                if "summary" in validated:
+                    app_settings["summary"] = validated["summary"]
+                if validated.get("has_service_tier"):
+                    app_settings["service_tier"] = validated["service_tier"]
+                if "approvals_reviewer" in validated:
+                    app_settings["approvals_reviewer"] = validated["approvals_reviewer"]
+                self.repository.patch_context_snapshot(tid, {"app_server_settings": app_settings})
+
+            await to_thread_cancel_safe(_persist_applied)
+
         return {"status": "applied"}
 
     def _external_import_histories_path(self) -> Path:
@@ -887,13 +920,14 @@ class AppServerExtendedHandlersMixin:
 
     def _append_external_import_history(self, entry: Mapping[str, Any]) -> None:
         import json
+        from backend.atomic_io import atomic_write_text, file_mutation_locks
 
         path = self._external_import_histories_path()
-        histories = self._read_external_import_histories()
-        histories.append(dict(entry))
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(histories, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with file_mutation_locks([path]):
+            histories = self._read_external_import_histories()
+            histories.append(self._normalize_import_history_record(entry))
+            atomic_write_text(path, json.dumps(histories, ensure_ascii=False, indent=2))
 
     async def handle_model_provider_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List configured model providers and active default provider."""
@@ -1026,27 +1060,193 @@ class AppServerExtendedHandlersMixin:
             self._external_import_svc = cached
         return cached
 
+    @staticmethod
+    def _project_connector_candidate(
+        raw: Mapping[str, Any],
+        *,
+        imported_only: bool = False,
+    ) -> dict[str, Any]:
+        name = str(raw.get("name") or raw.get("id") or "").strip()
+        raw_count = raw.get("sessionCount", raw.get("session_count", 0))
+        try:
+            session_count = max(0, int(raw_count))
+        except (TypeError, ValueError):
+            session_count = 0
+        raw_source = str(raw.get("source") or "").strip()
+        lowered = raw_source.lower().replace("-", "_")
+        if imported_only or lowered in {"remote_mcp_servers_config", "remotemcpserversconfig", "mcp", ""}:
+            source = "remoteMcpServersConfig"
+        elif lowered in {"session_tool_use", "sessiontooluse"}:
+            source = "sessionToolUse"
+        else:
+            source = "remoteMcpServersConfig"
+        return {
+            "name": name,
+            "sessionCount": session_count,
+            "source": source,
+        }
+
+    @classmethod
+    def _project_detected_migration_items(
+        cls,
+        raw_items: list[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        order_index = {
+            "CONFIG": 0,
+            "SKILLS": 1,
+            "AGENTS_MD": 2,
+            "PLUGINS": 3,
+            "MCP_SERVER_CONFIG": 4,
+            "SUBAGENTS": 5,
+            "HOOKS": 6,
+            "COMMANDS": 7,
+            "SESSIONS": 8,
+            "MEMORY": 9,
+        }
+        grouped: dict[tuple[str, str | None], dict[str, Any]] = {}
+        for row in raw_items:
+            if not isinstance(row, Mapping):
+                continue
+            raw_type = str(row.get("item_type") or row.get("itemType") or "").strip().lower()
+            if raw_type == "projects":
+                continue
+            codex_type = cls._codex_import_item_type(raw_type)
+            raw_cwd = str(row.get("workspace_root") or row.get("cwd") or "").strip()
+            norm_cwd = str(Path(raw_cwd).expanduser().resolve()) if raw_cwd else None
+            key = (codex_type, norm_cwd)
+            bucket = grouped.get(key)
+            if bucket is None:
+                bucket = {
+                    "itemType": codex_type,
+                    "cwd": norm_cwd,
+                    "titles": [],
+                    "plugins_by_market": {},
+                    "skills": [],
+                    "sessions": [],
+                    "mcpServers": [],
+                    "hooks": [],
+                    "subagents": [],
+                    "commands": [],
+                    "memory": [],
+                }
+                grouped[key] = bucket
+            title = str(row.get("title") or row.get("description") or "").strip()
+            source_path = str(row.get("source_path") or row.get("source") or "").strip()
+            provider_id = str(row.get("provider_id") or row.get("providerId") or "external").strip() or "external"
+            if title:
+                bucket["titles"].append(title)
+            if codex_type == "PLUGINS":
+                if "@" in title:
+                    plugin_name, market = title.split("@", 1)
+                    market = market.strip() or provider_id
+                    plugin_name = plugin_name.strip() or title
+                else:
+                    market = provider_id
+                    plugin_name = title or Path(source_path).name or "plugin"
+                bucket["plugins_by_market"].setdefault(market, [])
+                if plugin_name not in bucket["plugins_by_market"][market]:
+                    bucket["plugins_by_market"][market].append(plugin_name)
+            elif codex_type == "SKILLS":
+                name = title or Path(source_path).name
+                if name:
+                    bucket["skills"].append({"name": name})
+            elif codex_type == "SESSIONS":
+                if source_path:
+                    session_cwd = norm_cwd or str(Path(source_path).parent)
+                    bucket["sessions"].append({
+                        "path": source_path,
+                        "cwd": session_cwd,
+                        "title": title or None,
+                    })
+            elif codex_type == "MCP_SERVER_CONFIG":
+                name = title or Path(source_path).stem
+                if name:
+                    bucket["mcpServers"].append({"name": name})
+            elif codex_type == "HOOKS":
+                name = title or Path(source_path).name
+                if name:
+                    bucket["hooks"].append({"name": name})
+            elif codex_type == "SUBAGENTS":
+                name = title or Path(source_path).stem
+                if name:
+                    bucket["subagents"].append({"name": name})
+            elif codex_type == "COMMANDS":
+                name = title or Path(source_path).stem
+                if name:
+                    bucket["commands"].append({"name": name})
+            elif codex_type == "MEMORY":
+                label = title or source_path
+                if label:
+                    bucket["memory"].append(label)
+
+        projected: list[dict[str, Any]] = []
+        for (_, _), bucket in sorted(
+            grouped.items(),
+            key=lambda kv: (order_index.get(kv[0][0], 99), kv[0][1] or ""),
+        ):
+            codex_type = bucket["itemType"]
+            plugins_list = [
+                {"marketplaceName": market, "pluginNames": names}
+                for market, names in bucket["plugins_by_market"].items()
+            ]
+            has_details = codex_type not in {"AGENTS_MD", "CONFIG"}
+            details: dict[str, Any] | None = None
+            if has_details:
+                details = {
+                    "plugins": plugins_list,
+                    "skills": bucket["skills"],
+                    "sessions": bucket["sessions"],
+                    "mcpServers": bucket["mcpServers"],
+                    "hooks": bucket["hooks"],
+                    "subagents": bucket["subagents"],
+                    "commands": bucket["commands"],
+                }
+                if bucket["memory"]:
+                    details["memory"] = bucket["memory"]
+            titles = bucket["titles"]
+            if len(titles) == 1:
+                description = titles[0]
+            elif len(titles) > 1:
+                description = f"Migrate {len(titles)} {codex_type.lower().replace('_', ' ')} items"
+            else:
+                description = f"Migrate {codex_type.lower().replace('_', ' ')}"
+            projected.append({
+                "itemType": codex_type,
+                "description": description,
+                "cwd": bucket["cwd"],
+                "details": details,
+            })
+        return projected
+
     async def handle_external_agent_config_detect(
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
         """Detect external agent configs (Claude/Cursor/Codex) using ExternalAgentImportService."""
-        include_home = params.get("includeHome", True)
+        raw_cwds = params.get("cwds")
+        default_include_home = raw_cwds is None
+        include_home = params.get("includeHome", default_include_home)
         if not isinstance(include_home, bool):
             raise JsonRpcError(INVALID_PARAMS, "includeHome must be a boolean")
-        raw_cwds = params.get("cwds")
         workspace_roots: list[str] | None = None
         if raw_cwds is not None:
             if not isinstance(raw_cwds, list) or not all(isinstance(x, str) and x.strip() for x in raw_cwds):
                 raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of paths")
             workspace_roots = [str(Path(x.strip()).expanduser().resolve()) for x in raw_cwds]
-        max_age = params.get("maxSessionAgeDays", 30)
-        max_sessions = params.get("maxSessions", 50)
+        max_age = params.get("maxSessionAgeDays")
+        if max_age is None:
+            max_age = 30
+        max_sessions = params.get("maxSessions")
+        if max_sessions is None:
+            max_sessions = 50
         if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 1:
             raise JsonRpcError(INVALID_PARAMS, "maxSessionAgeDays must be a positive integer")
         if isinstance(max_sessions, bool) or not isinstance(max_sessions, int) or max_sessions < 1:
             raise JsonRpcError(INVALID_PARAMS, "maxSessions must be a positive integer")
-        source = params.get("source")
-        provider_ids = [source.strip()] if isinstance(source, str) and source.strip() else None
+        provider_ids = self._resolve_import_provider_ids(params.get("migrationSource"))
+        if provider_ids is None:
+            source = params.get("source")
+            if isinstance(source, str) and source.strip():
+                provider_ids = self._resolve_import_provider_ids(source) or [source.strip()]
 
         svc = self._external_import_service()
         detected = await to_thread_cancel_safe(
@@ -1058,10 +1258,15 @@ class AppServerExtendedHandlersMixin:
                 max_sessions=max_sessions,
             )
         )
+        raw_items = list(detected.get("items") or [])
+        raw_connectors = list(detected.get("connectors") or [])
         return {
-            "detectionId": detected.get("detectionId") or detected.get("detection_id"),
-            "items": list(detected.get("items") or []),
-            "connectors": list(detected.get("connectors") or []),
+            "items": self._project_detected_migration_items(raw_items),
+            "connectors": [
+                self._project_connector_candidate(c, imported_only=False)
+                for c in raw_connectors
+                if isinstance(c, Mapping)
+            ],
         }
 
     @staticmethod
@@ -1082,6 +1287,7 @@ class AppServerExtendedHandlersMixin:
             "MEMORY": "memory",
             "PROJECTS": "projects",
             "AGENTS": "agents",
+            "SUBAGENTS": "agents",
             "HOOKS": "hooks",
         }
         if upper in mapping:
@@ -1176,6 +1382,110 @@ class AppServerExtendedHandlersMixin:
         return normalized
 
     @classmethod
+    def _normalize_import_success_entry(
+        cls,
+        raw: Mapping[str, Any],
+        *,
+        fallback_item_type: str | None = None,
+    ) -> dict[str, Any]:
+        item_type = cls._codex_import_item_type(
+            raw.get("itemType") or raw.get("item_type") or fallback_item_type or "CONFIG"
+        )
+        cwd_raw = raw.get("cwd") if raw.get("cwd") is not None else raw.get("workspace_root")
+        cwd_val = str(cwd_raw).strip() if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+        src_raw = raw.get("source") if raw.get("source") is not None else raw.get("source_path")
+        src_val = str(src_raw).strip() if isinstance(src_raw, str) and src_raw.strip() else None
+        tgt_raw = raw.get("target") if raw.get("target") is not None else raw.get("target_path")
+        tgt_val = str(tgt_raw).strip() if isinstance(tgt_raw, str) and tgt_raw.strip() else None
+        raw_title = raw.get("title")
+        title_val = str(raw_title) if isinstance(raw_title, str) and raw_title and item_type == "SESSIONS" else None
+        return {
+            "itemType": item_type,
+            "cwd": cwd_val,
+            "source": src_val,
+            "target": tgt_val,
+            "title": title_val,
+        }
+
+    @classmethod
+    def _normalize_import_failure_entry(
+        cls,
+        raw: Mapping[str, Any],
+        *,
+        fallback_item_type: str | None = None,
+    ) -> dict[str, Any]:
+        item_type = cls._codex_import_item_type(
+            raw.get("itemType") or raw.get("item_type") or fallback_item_type or "CONFIG"
+        )
+        raw_err_type = raw.get("errorType") if "errorType" in raw else raw.get("error_type", raw.get("code"))
+        err_type = str(raw_err_type).strip() if isinstance(raw_err_type, str) and raw_err_type.strip() else None
+        raw_sub = raw.get("subErrorType") if "subErrorType" in raw else raw.get("sub_error_type")
+        sub_err = str(raw_sub).strip() if isinstance(raw_sub, str) and raw_sub.strip() else None
+        stage = str(raw.get("failureStage") or raw.get("failure_stage") or "import").strip() or "import"
+        message = str(raw.get("message") or raw.get("reason") or "Import item failed").strip() or "Import item failed"
+        cwd_raw = raw.get("cwd") if raw.get("cwd") is not None else raw.get("workspace_root")
+        cwd_val = str(cwd_raw).strip() if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+        src_raw = raw.get("source") if raw.get("source") is not None else raw.get("source_path")
+        src_val = str(src_raw).strip() if isinstance(src_raw, str) and src_raw.strip() else None
+        return {
+            "itemType": item_type,
+            "errorType": err_type,
+            "subErrorType": sub_err,
+            "failureStage": stage,
+            "message": message,
+            "cwd": cwd_val,
+            "source": src_val,
+        }
+
+    @classmethod
+    def _normalize_import_history_record(cls, raw: Mapping[str, Any]) -> dict[str, Any]:
+        import_id = str(raw.get("importId") or raw.get("import_id") or raw.get("id") or "").strip() or f"imp_{uuid.uuid4().hex[:12]}"
+        raw_provider = raw.get("providerId") if "providerId" in raw else raw.get("provider_id")
+        provider_id = str(raw_provider).strip() if isinstance(raw_provider, str) and raw_provider.strip() else None
+        raw_ts = raw.get("completedAtMs")
+        if raw_ts is None:
+            raw_ts = raw.get("completed_at_ms")
+        if raw_ts is None:
+            raw_ts = raw.get("recordedAtMs")
+        try:
+            completed_at_ms = int(raw_ts) if raw_ts is not None and not isinstance(raw_ts, bool) else 0
+        except (TypeError, ValueError):
+            completed_at_ms = 0
+
+        successes: list[dict[str, Any]] = []
+        failures: list[dict[str, Any]] = []
+        if isinstance(raw.get("successes"), list) or isinstance(raw.get("failures"), list):
+            for entry in raw.get("successes") or []:
+                if isinstance(entry, Mapping):
+                    successes.append(cls._normalize_import_success_entry(entry))
+            for entry in raw.get("failures") or []:
+                if isinstance(entry, Mapping):
+                    failures.append(cls._normalize_import_failure_entry(entry))
+        elif isinstance(raw.get("results"), list):
+            for type_res in cls._build_import_notification_type_results(list(raw["results"])):
+                successes.extend(type_res["successes"])
+                failures.extend(type_res["failures"])
+        elif isinstance(raw.get("itemTypeResults"), list):
+            for group in raw["itemTypeResults"]:
+                if not isinstance(group, Mapping):
+                    continue
+                gtype = cls._codex_import_item_type(group.get("itemType") or group.get("item_type"))
+                for entry in group.get("successes") or []:
+                    if isinstance(entry, Mapping):
+                        successes.append(cls._normalize_import_success_entry(entry, fallback_item_type=gtype))
+                for entry in group.get("failures") or []:
+                    if isinstance(entry, Mapping):
+                        failures.append(cls._normalize_import_failure_entry(entry, fallback_item_type=gtype))
+
+        return {
+            "importId": import_id,
+            "providerId": provider_id,
+            "completedAtMs": completed_at_ms,
+            "successes": successes,
+            "failures": failures,
+        }
+
+    @classmethod
     def _build_import_notification_type_results(
         cls,
         results: list[Mapping[str, Any]],
@@ -1201,31 +1511,21 @@ class AppServerExtendedHandlersMixin:
                 item_type,
                 {"itemType": item_type, "successes": [], "failures": []},
             )
-            cwd_val = str(row.get("workspace_root") or row.get("cwd") or "").strip() or None
-            source_val = str(row.get("source_path") or row.get("source") or "").strip() or None
-            target_val = str(row.get("target_path") or row.get("target") or "").strip() or None
             status = str(row.get("status") or "").strip().lower()
             if status == "success":
                 bucket["successes"].append(
-                    {
-                        "itemType": item_type,
-                        "cwd": cwd_val,
-                        "source": source_val,
-                        "target": target_val,
-                        "title": row.get("title") if item_type == "SESSIONS" else None,
-                    }
+                    cls._normalize_import_success_entry(row, fallback_item_type=item_type)
                 )
             else:
                 bucket["failures"].append(
-                    {
-                        "itemType": item_type,
-                        "errorType": row.get("error_type") or row.get("errorType") or row.get("code") or "skipped",
-                        "subErrorType": row.get("sub_error_type") or row.get("subErrorType") or None,
-                        "failureStage": str(row.get("failure_stage") or row.get("failureStage") or "import"),
-                        "message": str(row.get("message") or row.get("reason") or "Import item skipped"),
-                        "cwd": cwd_val,
-                        "source": source_val,
-                    }
+                    cls._normalize_import_failure_entry(
+                        {
+                            **dict(row),
+                            "errorType": row.get("error_type") or row.get("errorType") or row.get("code") or "skipped",
+                            "message": row.get("message") or row.get("reason") or "Import item skipped",
+                        },
+                        fallback_item_type=item_type,
+                    )
                 )
         return sorted(grouped.values(), key=lambda entry: order_index.get(entry["itemType"], 99))
 
@@ -1238,8 +1538,6 @@ class AppServerExtendedHandlersMixin:
         results: list[Mapping[str, Any]],
     ) -> None:
         type_results = cls._build_import_notification_type_results(results)
-        if not type_results:
-            return
 
         async def _emit() -> None:
             for item_result in type_results:
@@ -1257,52 +1555,111 @@ class AppServerExtendedHandlersMixin:
         else:
             asyncio.create_task(_emit())
 
+    def _spawn_background_import(
+        self,
+        session: JsonRpcSession,
+        coro_factory: Any,
+    ) -> None:
+        def _launch() -> None:
+            task = asyncio.create_task(coro_factory())
+            tasks_set = getattr(self, "_import_tasks", None)
+            if isinstance(tasks_set, set):
+                tasks_set.add(task)
+                task.add_done_callback(tasks_set.discard)
+
+        if hasattr(session, "after_response"):
+            session.after_response(_launch)
+        else:
+            _launch()
+
     async def handle_external_agent_config_import(
         self, params: dict[str, Any], session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Execute real external agent config migration and record observed outcome counts."""
+        """Execute external agent config migration asynchronously with streaming progress and guaranteed completion."""
         import time
 
         detection_id = str(params.get("detectionId") or "").strip()
         raw_item_ids = params.get("itemIds")
         migration_items = params.get("migrationItems")
         svc = self._external_import_service()
+        raw_provider_id = params.get("providerId")
+        provider_id = (
+            str(raw_provider_id).strip() or None
+            if raw_provider_id is not None
+            else None
+        )
 
         if detection_id and isinstance(raw_item_ids, list) and raw_item_ids:
-            try:
-                res = await svc.import_items(
-                    detection_id,
-                    [str(x) for x in raw_item_ids],
-                    workspace_root=str(self.default_workspace),
-                )
-            except ValueError as exc:
-                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-            history = res.get("history") if isinstance(res, Mapping) else None
-            results = self._normalize_import_result_rows(
-                list(res.get("results") or []) if isinstance(res, Mapping) else []
-            )
-            import_id = str(
-                (history.get("id") if isinstance(history, Mapping) else None) or f"imp_{uuid.uuid4().hex[:12]}"
-            )
-            self._append_external_import_history(
-                {
-                    "importId": import_id,
-                    "providerId": str(params.get("providerId") or "external"),
-                    "itemTypeResults": self._summarize_import_results(results),
-                    "results": copy.deepcopy(results),
-                    "recordedAtMs": int(time.time() * 1000),
-                }
-            )
-            self._schedule_import_notifications(session, import_id=import_id, results=results)
+            selected_ids = [str(x) for x in raw_item_ids]
+            import_id = f"imp_{uuid.uuid4().hex[:12]}"
+            default_ws = str(self.default_workspace)
+
+            async def _run_legacy_import() -> None:
+                all_type_results: list[dict[str, Any]] = []
+                all_successes: list[dict[str, Any]] = []
+                all_failures: list[dict[str, Any]] = []
+                try:
+                    res = await svc.import_items(
+                        detection_id,
+                        selected_ids,
+                        workspace_root=default_ws,
+                    )
+                    results = self._normalize_import_result_rows(
+                        list(res.get("results") or []) if isinstance(res, Mapping) else []
+                    )
+                    all_type_results = self._build_import_notification_type_results(results)
+                    for type_res in all_type_results:
+                        all_successes.extend(type_res["successes"])
+                        all_failures.extend(type_res["failures"])
+                        await session.notify(
+                            "externalAgentConfig/import/progress",
+                            {"importId": import_id, "itemTypeResults": [type_res]},
+                        )
+                except Exception as exc:
+                    failure = {
+                        "itemType": "CONFIG",
+                        "errorType": "import_failed",
+                        "subErrorType": None,
+                        "failureStage": "import",
+                        "message": str(exc) or "External agent import failed",
+                        "cwd": default_ws,
+                        "source": None,
+                    }
+                    type_res = {"itemType": "CONFIG", "successes": [], "failures": [failure]}
+                    all_type_results.append(type_res)
+                    all_failures.append(failure)
+                    await session.notify(
+                        "externalAgentConfig/import/progress",
+                        {"importId": import_id, "itemTypeResults": [type_res]},
+                    )
+                finally:
+                    try:
+                        await to_thread_cancel_safe(
+                            self._append_external_import_history,
+                            {
+                                "importId": import_id,
+                                "providerId": provider_id,
+                                "completedAtMs": int(time.time() * 1000),
+                                "successes": all_successes,
+                                "failures": all_failures,
+                            },
+                        )
+                    except Exception:
+                        pass
+                    await session.notify(
+                        "externalAgentConfig/import/completed",
+                        {"importId": import_id, "itemTypeResults": all_type_results},
+                    )
+
+            self._spawn_background_import(session, _run_legacy_import)
             return {"importId": import_id}
 
-        if not isinstance(migration_items, list) or not migration_items:
+        if not isinstance(migration_items, list):
             raise JsonRpcError(INVALID_PARAMS, "migrationItems or (detectionId + itemIds) is required")
 
-        requested_specs: list[tuple[str | None, str, str]] = []
+        requested_specs: list[tuple[str | None, str, str, Mapping[str, Any] | None]] = []
         cwds: list[str] = []
         include_home = False
-        reverse_type_label: dict[str, str] = {}
         for item in migration_items:
             if not isinstance(item, Mapping):
                 raise JsonRpcError(INVALID_PARAMS, "Each migrationItems entry must be an object")
@@ -1310,8 +1667,9 @@ class AppServerExtendedHandlersMixin:
             mapped_type = self._map_migration_item_type(raw_label)
             if mapped_type is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Unsupported migration itemType: {raw_label!r}")
-            reverse_type_label.setdefault(mapped_type, raw_label or mapped_type)
             raw_cwd = item.get("cwd")
+            if raw_cwd is not None and not isinstance(raw_cwd, str):
+                raise JsonRpcError(INVALID_PARAMS, "migrationItems[].cwd must be a string or null")
             norm_cwd = (
                 str(Path(raw_cwd.strip()).expanduser().resolve())
                 if isinstance(raw_cwd, str) and raw_cwd.strip()
@@ -1321,99 +1679,234 @@ class AppServerExtendedHandlersMixin:
                 cwds.append(norm_cwd)
             if norm_cwd is None:
                 include_home = True
-            requested_specs.append((norm_cwd, mapped_type, raw_label or mapped_type))
+            raw_details = item.get("details")
+            details = copy.deepcopy(dict(raw_details)) if isinstance(raw_details, Mapping) else None
+            requested_specs.append((norm_cwd, mapped_type, self._codex_import_item_type(raw_label), details))
 
-        provider_id = str(params.get("providerId") or "external").strip() or "external"
         provider_ids = self._resolve_import_provider_ids(params.get("migrationSource"))
-
-        detected = await to_thread_cancel_safe(
-            lambda: svc.detect(
-                workspace_roots=cwds or None,
-                provider_ids=provider_ids,
-                include_home=include_home,
-            )
-        )
-        matched_ids: list[str] = []
-        seen_ids: set[str] = set()
-        for candidate in detected.get("items") or []:
-            if not isinstance(candidate, Mapping):
-                continue
-            cand_type = str(candidate.get("item_type") or "")
-            cand_cwd_raw = str(candidate.get("workspace_root") or "").strip()
-            cand_cwd = str(Path(cand_cwd_raw).resolve()) if cand_cwd_raw else None
-            for req_cwd, req_type, _ in requested_specs:
-                if cand_type == req_type and (req_cwd is None or cand_cwd == req_cwd):
-                    cid = str(candidate.get("id") or "")
-                    if cid and cid not in seen_ids:
-                        seen_ids.add(cid)
-                        matched_ids.append(cid)
-                    break
-
-        results: list[dict[str, Any]] = []
         import_id = f"imp_{uuid.uuid4().hex[:12]}"
-        if matched_ids:
-            try:
-                res = await svc.import_items(
-                    str(detected["detection_id"]),
-                    matched_ids,
-                    workspace_root=cwds[0] if len(cwds) == 1 else str(self.default_workspace),
-                )
-            except ValueError as exc:
-                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-            results = self._normalize_import_result_rows(
-                list(res.get("results") or []) if isinstance(res, Mapping) else []
-            )
-            history = res.get("history") if isinstance(res, Mapping) else None
-            if isinstance(history, Mapping) and history.get("id"):
-                import_id = str(history["id"])
+        target_ws = cwds[0] if len(cwds) == 1 else str(self.default_workspace)
 
-        summary_rows = self._summarize_import_results(results, fallback_type_map=reverse_type_label)
-        if not summary_rows:
-            summary_rows = [
-                {"itemType": raw_label, "importedCount": 0, "skippedCount": 0, "failedCount": 0}
-                for _, _, raw_label in requested_specs
-            ]
-        await to_thread_cancel_safe(
-            self._append_external_import_history,
-            {
-                "importId": import_id,
-                "providerId": provider_id,
-                "itemTypeResults": summary_rows,
-                "results": copy.deepcopy(results),
-                "recordedAtMs": int(time.time() * 1000),
-            },
-        )
-        self._schedule_import_notifications(session, import_id=import_id, results=results)
+        def _matches_details(candidate: Mapping[str, Any], codex_type: str, details: Mapping[str, Any] | None) -> bool:
+            if not details:
+                return True
+            title = str(candidate.get("title") or "").strip()
+            source_path = str(candidate.get("source_path") or "").strip()
+            if codex_type == "SKILLS" and isinstance(details.get("skills"), list) and details["skills"]:
+                wanted = {str(x.get("name") or "").strip() for x in details["skills"] if isinstance(x, Mapping)}
+                return title in wanted or Path(source_path).name in wanted
+            if codex_type == "MCP_SERVER_CONFIG" and isinstance(details.get("mcpServers"), list) and details["mcpServers"]:
+                wanted = {str(x.get("name") or "").strip() for x in details["mcpServers"] if isinstance(x, Mapping)}
+                return title in wanted
+            if codex_type == "HOOKS" and isinstance(details.get("hooks"), list) and details["hooks"]:
+                wanted = {str(x.get("name") or "").strip() for x in details["hooks"] if isinstance(x, Mapping)}
+                return title in wanted or Path(source_path).name in wanted
+            if codex_type == "SUBAGENTS" and isinstance(details.get("subagents"), list) and details["subagents"]:
+                wanted = {str(x.get("name") or "").strip() for x in details["subagents"] if isinstance(x, Mapping)}
+                return title in wanted or Path(source_path).stem in wanted
+            if codex_type == "COMMANDS" and isinstance(details.get("commands"), list) and details["commands"]:
+                wanted = {str(x.get("name") or "").strip() for x in details["commands"] if isinstance(x, Mapping)}
+                return title in wanted or Path(source_path).stem in wanted
+            if codex_type == "SESSIONS" and isinstance(details.get("sessions"), list) and details["sessions"]:
+                wanted_paths = {
+                    str(Path(str(x.get("path") or "")).expanduser().resolve())
+                    for x in details["sessions"]
+                    if isinstance(x, Mapping) and str(x.get("path") or "").strip()
+                }
+                if wanted_paths and source_path:
+                    return str(Path(source_path).expanduser().resolve()) in wanted_paths
+            if codex_type == "MEMORY" and isinstance(details.get("memory"), list) and details["memory"]:
+                wanted = {str(x).strip() for x in details["memory"] if isinstance(x, str) and x.strip()}
+                return title in wanted or source_path in wanted
+            return True
+
+        async def _run_migration_import() -> None:
+            all_type_results: list[dict[str, Any]] = []
+            all_successes: list[dict[str, Any]] = []
+            all_failures: list[dict[str, Any]] = []
+            order_index = {
+                "CONFIG": 0,
+                "SKILLS": 1,
+                "AGENTS_MD": 2,
+                "PLUGINS": 3,
+                "MCP_SERVER_CONFIG": 4,
+                "SUBAGENTS": 5,
+                "HOOKS": 6,
+                "COMMANDS": 7,
+                "SESSIONS": 8,
+                "MEMORY": 9,
+            }
+            try:
+                if requested_specs:
+                    detected = await to_thread_cancel_safe(
+                        lambda: svc.detect(
+                            workspace_roots=cwds or None,
+                            provider_ids=provider_ids,
+                            include_home=include_home,
+                        )
+                    )
+                    ids_by_type: dict[str, list[str]] = {}
+                    seen_ids: set[str] = set()
+                    for candidate in detected.get("items") or []:
+                        if not isinstance(candidate, Mapping):
+                            continue
+                        cand_type = str(candidate.get("item_type") or "")
+                        cand_cwd_raw = str(candidate.get("workspace_root") or "").strip()
+                        cand_cwd = str(Path(cand_cwd_raw).resolve()) if cand_cwd_raw else None
+                        for req_cwd, req_type, codex_type, req_details in requested_specs:
+                            if (
+                                cand_type == req_type
+                                and (req_cwd is None or cand_cwd == req_cwd)
+                                and _matches_details(candidate, codex_type, req_details)
+                            ):
+                                cid = str(candidate.get("id") or "")
+                                if cid and cid not in seen_ids:
+                                    seen_ids.add(cid)
+                                    ids_by_type.setdefault(codex_type, []).append(cid)
+                                break
+
+                    det_id = str(detected.get("detection_id") or "")
+                    for codex_type in sorted(ids_by_type, key=lambda t: order_index.get(t, 99)):
+                        group_ids = ids_by_type[codex_type]
+                        try:
+                            res = await svc.import_items(
+                                det_id,
+                                group_ids,
+                                workspace_root=target_ws,
+                            )
+                            rows = self._normalize_import_result_rows(
+                                list(res.get("results") or []) if isinstance(res, Mapping) else []
+                            )
+                            built = self._build_import_notification_type_results(rows)
+                            if not built:
+                                built = [{"itemType": codex_type, "successes": [], "failures": []}]
+                            for type_res in built:
+                                all_type_results.append(type_res)
+                                all_successes.extend(type_res["successes"])
+                                all_failures.extend(type_res["failures"])
+                                await session.notify(
+                                    "externalAgentConfig/import/progress",
+                                    {"importId": import_id, "itemTypeResults": [type_res]},
+                                )
+                        except Exception as exc:
+                            failure = {
+                                "itemType": codex_type,
+                                "errorType": "import_failed",
+                                "subErrorType": None,
+                                "failureStage": "import",
+                                "message": str(exc) or f"Failed importing {codex_type}",
+                                "cwd": target_ws,
+                                "source": None,
+                            }
+                            type_res = {"itemType": codex_type, "successes": [], "failures": [failure]}
+                            all_type_results.append(type_res)
+                            all_failures.append(failure)
+                            await session.notify(
+                                "externalAgentConfig/import/progress",
+                                {"importId": import_id, "itemTypeResults": [type_res]},
+                            )
+            except Exception as exc:
+                failure = {
+                    "itemType": "CONFIG",
+                    "errorType": "import_failed",
+                    "subErrorType": None,
+                    "failureStage": "detect",
+                    "message": str(exc) or "External agent import detection failed",
+                    "cwd": target_ws,
+                    "source": None,
+                }
+                type_res = {"itemType": "CONFIG", "successes": [], "failures": [failure]}
+                all_type_results.append(type_res)
+                all_failures.append(failure)
+                await session.notify(
+                    "externalAgentConfig/import/progress",
+                    {"importId": import_id, "itemTypeResults": [type_res]},
+                )
+            finally:
+                try:
+                    await to_thread_cancel_safe(
+                        self._append_external_import_history,
+                        {
+                            "importId": import_id,
+                            "providerId": provider_id,
+                            "completedAtMs": int(time.time() * 1000),
+                            "successes": all_successes,
+                            "failures": all_failures,
+                        },
+                    )
+                except Exception:
+                    pass
+                await session.notify(
+                    "externalAgentConfig/import/completed",
+                    {"importId": import_id, "itemTypeResults": all_type_results},
+                )
+
+        self._spawn_background_import(session, _run_migration_import)
         return {"importId": import_id}
 
     async def handle_external_agent_config_import_read_histories(
         self, _params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Read external agent import histories and connector state."""
+        """Read external agent import histories and imported connector candidates."""
         svc = self._external_import_service()
         state = await to_thread_cancel_safe(svc.state)
-        histories = await to_thread_cancel_safe(self._read_external_import_histories)
+        raw_histories = await to_thread_cancel_safe(self._read_external_import_histories)
+        histories = [self._normalize_import_history_record(item) for item in raw_histories]
+        raw_connectors = list(state.get("connectors") or []) if isinstance(state, Mapping) else []
+        connectors = [
+            self._project_connector_candidate(c, imported_only=True)
+            for c in raw_connectors
+            if isinstance(c, Mapping)
+        ]
         return {
             "data": histories,
-            "connectors": list(state.get("connectors") or []) if isinstance(state, Mapping) else [],
+            "connectors": connectors,
         }
 
     async def handle_external_agent_config_import_record_history(
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Persist a completed external agent import history record."""
+        """Validate and persist a completed external agent import history record."""
         import time
 
         provider_id = _non_empty_str(params.get("providerId"), "providerId")
         raw_results = params.get("itemTypeResults")
         if not isinstance(raw_results, list):
             raise JsonRpcError(INVALID_PARAMS, "itemTypeResults must be an array")
+
+        successes: list[dict[str, Any]] = []
+        failures: list[dict[str, Any]] = []
+        for idx, group in enumerate(raw_results):
+            if not isinstance(group, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, f"itemTypeResults[{idx}] must be an object")
+            raw_type = str(group.get("itemType") or "").strip()
+            if self._map_migration_item_type(raw_type) is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Unsupported itemTypeResults[{idx}].itemType: {raw_type!r}")
+            codex_type = self._codex_import_item_type(raw_type)
+            raw_successes = group.get("successes")
+            raw_failures = group.get("failures")
+            if raw_successes is not None and not isinstance(raw_successes, list):
+                raise JsonRpcError(INVALID_PARAMS, f"itemTypeResults[{idx}].successes must be an array")
+            if raw_failures is not None and not isinstance(raw_failures, list):
+                raise JsonRpcError(INVALID_PARAMS, f"itemTypeResults[{idx}].failures must be an array")
+            for s_idx, item in enumerate(raw_successes or []):
+                if not isinstance(item, Mapping):
+                    raise JsonRpcError(INVALID_PARAMS, f"itemTypeResults[{idx}].successes[{s_idx}] must be an object")
+                successes.append(self._normalize_import_success_entry(item, fallback_item_type=codex_type))
+            for f_idx, item in enumerate(raw_failures or []):
+                if not isinstance(item, Mapping):
+                    raise JsonRpcError(INVALID_PARAMS, f"itemTypeResults[{idx}].failures[{f_idx}] must be an object")
+                if not isinstance(item.get("failureStage", ""), str) or not isinstance(item.get("message", ""), str):
+                    raise JsonRpcError(INVALID_PARAMS, f"itemTypeResults[{idx}].failures[{f_idx}] has invalid failureStage/message")
+                failures.append(self._normalize_import_failure_entry(item, fallback_item_type=codex_type))
+
         import_id = f"imp_{uuid.uuid4().hex[:12]}"
         entry = {
             "importId": import_id,
             "providerId": provider_id,
-            "itemTypeResults": copy.deepcopy(raw_results),
-            "recordedAtMs": int(time.time() * 1000),
+            "completedAtMs": int(time.time() * 1000),
+            "successes": successes,
+            "failures": failures,
         }
         await to_thread_cancel_safe(self._append_external_import_history, entry)
         return {"importId": import_id}
@@ -1520,47 +2013,64 @@ class AppServerExtendedHandlersMixin:
         }
 
     async def handle_environment_status(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return readiness status for 'local' or registered execution environments."""
+        """Return observed readiness status from the shared EnvironmentManager (`environment_processor.rs`)."""
         eid = _non_empty_str(params.get("environmentId"), "environmentId")
-        if eid == "local":
-            return {"status": "ready", "error": None}
-        entry = self._environments.get(eid)
-        if entry is None:
-            return {"status": "notFound", "error": f"Environment not found: {eid}"}
-        return {"status": str(entry.get("status") or "configured"), "error": entry.get("error")}
-
-    async def handle_environment_info(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return shell and cwd info for 'local' or a registered execution environment."""
-        import os
-
-        eid = _non_empty_str(params.get("environmentId"), "environmentId")
-        if eid == "local":
-            shell_path = os.environ.get("SHELL") or os.environ.get("COMSPEC") or "/bin/sh"
-            return {
-                "shell": {"path": shell_path, "name": Path(shell_path).name},
-                "cwd": str(self.default_workspace),
-            }
-        entry = self._environments.get(eid)
-        if entry is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Environment not found: {eid}")
+        mgr = self.environment_manager()
+        raw_status = await mgr.status(eid)
+        status = str(raw_status.get("status") or "unknown")
+        if status not in {"ready", "pending", "disconnected", "unknown"}:
+            status = "unknown"
+        err = raw_status.get("error")
         return {
-            "shell": {"path": "/bin/sh", "name": "sh"},
-            "cwd": entry.get("execServerUrl"),
+            "status": status,
+            "error": str(err) if err is not None else None,
         }
 
-    async def handle_environment_add(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Validate and register an execution environment descriptor without exposing auth secrets."""
-        from urllib.parse import urlsplit
+    async def handle_environment_info(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Return real shell, PathUri cwd, and capabilities from the shared EnvironmentManager."""
+        from backend.environments import ExecutorError
 
         eid = _non_empty_str(params.get("environmentId"), "environmentId")
-        if eid == "local":
-            raise JsonRpcError(INVALID_PARAMS, "Cannot overwrite built-in local environment")
+        mgr = self.environment_manager()
+        environment = mgr.get_environment(eid)
+        if environment is None:
+            raise JsonRpcError(INVALID_REQUEST, f"unknown environment id `{eid}`")
+        try:
+            info = await environment.info()
+        except (ExecutorError, OSError, TimeoutError, RuntimeError) as exc:
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"failed to get info for environment `{eid}`: {exc}",
+            ) from exc
+        raw_shell = info.get("shell") if isinstance(info, Mapping) else None
+        if isinstance(raw_shell, Mapping):
+            shell_path = str(raw_shell.get("path") or "")
+            shell_name = str(raw_shell.get("name") or (Path(shell_path).name if shell_path else ""))
+        else:
+            shell_path = ""
+            shell_name = ""
+        raw_cwd = str(info.get("cwd") or "") if isinstance(info, Mapping) else ""
+        if raw_cwd and not raw_cwd.startswith("file://") and eid == "local":
+            try:
+                raw_cwd = Path(raw_cwd).expanduser().resolve().as_uri()
+            except Exception:
+                pass
+        response: dict[str, Any] = {
+            "shell": {"name": shell_name, "path": shell_path},
+            "cwd": raw_cwd,
+        }
+        if isinstance(info, Mapping) and isinstance(info.get("capabilities"), Mapping):
+            response["capabilities"] = copy.deepcopy(dict(info["capabilities"]))
+        return response
+
+    async def handle_environment_add(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Validate and upsert a remote execution environment into the shared EnvironmentManager."""
+        from backend.environments import ExecutorError
+
+        eid = _non_empty_str(params.get("environmentId"), "environmentId")
         raw_url = _non_empty_str(params.get("execServerUrl"), "execServerUrl")
         if any(ord(ch) < 32 or ch.isspace() for ch in raw_url):
-            raise JsonRpcError(INVALID_PARAMS, "execServerUrl contains invalid control or whitespace characters")
-        parsed = urlsplit(raw_url)
-        if parsed.scheme.lower() not in {"http", "https", "ws", "wss"} or not parsed.netloc:
-            raise JsonRpcError(INVALID_PARAMS, "execServerUrl must be a valid http(s) or ws(s) URL")
+            raise JsonRpcError(INVALID_REQUEST, "execServerUrl contains invalid control or whitespace characters")
 
         connect_timeout_ms = params.get("connectTimeoutMs")
         if connect_timeout_ms is not None and (
@@ -1568,15 +2078,55 @@ class AppServerExtendedHandlersMixin:
         ):
             raise JsonRpcError(INVALID_PARAMS, "connectTimeoutMs must be a positive integer")
 
-        self._environments[eid] = {
-            "environmentId": eid,
-            "execServerUrl": raw_url,
-            "connectTimeoutMs": connect_timeout_ms,
-            "hasAuth": bool(params.get("authBearerToken")),
-            "status": "configured",
-            "error": None,
+        auth_token = params.get("authBearerToken")
+        if auth_token is not None and not isinstance(auth_token, str):
+            raise JsonRpcError(INVALID_PARAMS, "authBearerToken must be a string")
+
+        ws_request_id = params.get("websocketRequestId")
+        if ws_request_id is not None and not isinstance(ws_request_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "websocketRequestId must be a string")
+
+        http_headers: dict[str, str] = {}
+        raw_headers = params.get("httpHeaders")
+        if raw_headers is not None:
+            if not isinstance(raw_headers, Mapping) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in raw_headers.items()
+            ):
+                raise JsonRpcError(INVALID_PARAMS, "httpHeaders must be a string map")
+            http_headers.update(raw_headers)
+        if isinstance(ws_request_id, str) and ws_request_id:
+            http_headers["X-Request-ID"] = ws_request_id
+
+        skills_spec: dict[str, Any] = {}
+        raw_skills = params.get("skills")
+        if raw_skills is not None:
+            if not isinstance(raw_skills, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "skills must be an object")
+            raw_required = raw_skills.get("required")
+            if raw_required is not None:
+                if not isinstance(raw_required, list) or any(not isinstance(s, str) for s in raw_required):
+                    raise JsonRpcError(INVALID_PARAMS, "skills.required must be an array of strings")
+                skills_spec["required"] = list(raw_required)
+
+        spec_payload: dict[str, Any] = {
+            "id": eid,
+            "url": raw_url,
         }
-        return {"environmentId": eid, "required": None}
+        if auth_token is not None:
+            spec_payload["auth_bearer_token"] = auth_token
+        if http_headers:
+            spec_payload["http_headers"] = http_headers
+        if connect_timeout_ms is not None:
+            spec_payload["connect_timeout_sec"] = connect_timeout_ms / 1000.0
+        if skills_spec:
+            spec_payload["skills"] = skills_spec
+
+        mgr = self.environment_manager()
+        try:
+            mgr.upsert(spec_payload)
+        except (ExecutorError, ValueError) as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        return {}
 
     async def handle_windows_sandbox_readiness(
         self, _params: dict[str, Any], _session: JsonRpcSession
@@ -1590,14 +2140,37 @@ class AppServerExtendedHandlersMixin:
         writable = os.access(self.default_workspace, os.W_OK)
         return {"status": "ready" if writable else "setupRequired"}
 
+    def _uses_default_project_store(self) -> bool:
+        from backend.config import DATA_ROOT
+
+        default_conv_root = (DATA_ROOT / "conversations").expanduser().resolve()
+        repo_root = Path(self.repository.storage_root).expanduser().resolve()
+        return repo_root == default_conv_root
+
     def _project_store(self) -> Any:
         from backend.workspace.recent_projects import RecentProjectStore
 
         if self._project_store_cache is None:
-            self._project_store_cache = RecentProjectStore(store_path=self._app_server_state_dir() / "projects.json")
+            if self._uses_default_project_store():
+                # Share the workspace single source of truth (`DATA_ROOT/recent_projects.json`).
+                self._project_store_cache = RecentProjectStore()
+            else:
+                # Isolated test/custom ConversationRepository keeps its own isolated project store.
+                self._project_store_cache = RecentProjectStore(
+                    store_path=self._app_server_state_dir() / "projects.json"
+                )
         return self._project_store_cache
 
     def _project_meta_path(self) -> Path:
+        from backend.workspace.recent_projects import DEFAULT_STORE_PATH
+
+        store = self._project_store()
+        store_path = getattr(store, "_store_path", None)
+        if isinstance(store_path, Path):
+            resolved_store = store_path.expanduser().resolve()
+            if resolved_store == DEFAULT_STORE_PATH.expanduser().resolve():
+                return resolved_store.parent / "app_server_project_meta.json"
+            return resolved_store.parent / "project_meta.json"
         return self._app_server_state_dir() / "project_meta.json"
 
     def _load_project_meta(self) -> dict[str, Any]:
@@ -1622,9 +2195,32 @@ class AppServerExtendedHandlersMixin:
         import json
 
         path = self._project_meta_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(dict(meta), ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
+
+    @staticmethod
+    def _prune_project_meta(meta: dict[str, Any], projects: list[Any]) -> bool:
+        """Drop stale project_meta entries whose paths were deleted from RecentProjectStore."""
+        live_paths = {str(getattr(proj, "path", "") or "") for proj in projects}
+        by_id = meta.get("byId")
+        if not isinstance(by_id, dict):
+            return False
+        stale_ids = {
+            pid
+            for pid, rec in list(by_id.items())
+            if not isinstance(rec, Mapping) or str(rec.get("path") or "") not in live_paths
+        }
+        if not stale_ids:
+            return False
+        for pid in stale_ids:
+            by_id.pop(pid, None)
+        meta["order"] = [pid for pid in meta.get("order", []) if pid not in stale_ids]
+        meta["byIdem"] = {
+            k: v for k, v in (meta.get("byIdem") or {}).items() if v not in stale_ids
+        }
+        return True
 
     @staticmethod
     def _normalize_project_roots(raw_roots: Any) -> list[str]:
@@ -1672,14 +2268,17 @@ class AppServerExtendedHandlersMixin:
         store = self._project_store()
         meta = self._load_project_meta()
         projects = store.list()
+        pruned = self._prune_project_meta(meta, projects)
         rec = meta["byId"].get(project_id)
         target_path = rec.get("path") if isinstance(rec, Mapping) else None
         for proj in projects:
             if (target_path and proj.path == target_path) or proj.path == project_id:
                 pid, ensured, changed = self._ensure_project_meta_entry(proj, meta)
-                if changed:
+                if pruned or changed:
                     self._save_project_meta(meta)
                 return pid, proj, ensured, meta
+        if pruned:
+            self._save_project_meta(meta)
         raise JsonRpcError(INVALID_PARAMS, f"Project not found: {project_id}")
 
     async def handle_project_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -1694,9 +2293,10 @@ class AppServerExtendedHandlersMixin:
         def _list() -> list[dict[str, Any]]:
             store = self._project_store()
             meta = self._load_project_meta()
+            projects = store.list()
             items: list[dict[str, Any]] = []
-            dirty = False
-            for proj in store.list():
+            dirty = self._prune_project_meta(meta, projects)
+            for proj in projects:
                 pid, rec, changed = self._ensure_project_meta_entry(proj, meta)
                 dirty = dirty or changed
                 items.append(self._serialize_project(pid, proj, rec))
@@ -1846,6 +2446,50 @@ class AppServerExtendedHandlersMixin:
         pid = await to_thread_cancel_safe(_move)
         return {"projectId": pid}
 
+    @staticmethod
+    def _validate_thread_section_appearance(raw: Any) -> dict[str, str | None] | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "appearance must be an object or null")
+        allowed_fields = {"icon", "color"}
+        unknown_fields = [str(k) for k in raw.keys() if str(k) not in allowed_fields]
+        if unknown_fields:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"section appearance contains unsupported field(s): {', '.join(sorted(unknown_fields))}",
+            )
+        normalized: dict[str, str | None] = {}
+        for field_name in ("icon", "color"):
+            val = raw.get(field_name)
+            if val is None:
+                normalized[field_name] = None
+            elif not isinstance(val, str):
+                raise JsonRpcError(INVALID_PARAMS, f"section appearance {field_name} must be a string or null")
+            elif len(val.encode("utf-8")) > 64:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"section appearance {field_name} must not exceed 64 bytes",
+                )
+            else:
+                normalized[field_name] = val
+        return normalized
+
+    @staticmethod
+    def _serialize_thread_section(raw: Mapping[str, Any]) -> dict[str, Any]:
+        app = raw.get("appearance")
+        serialized_app: dict[str, str | None] | None = None
+        if isinstance(app, Mapping):
+            serialized_app = {
+                "icon": str(app["icon"]) if isinstance(app.get("icon"), str) else None,
+                "color": str(app["color"]) if isinstance(app.get("color"), str) else None,
+            }
+        return {
+            "id": str(raw.get("id") or ""),
+            "name": str(raw.get("name") or ""),
+            "appearance": serialized_app,
+        }
+
     async def handle_thread_section_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List persisted sidebar thread sections including built-in Pinned section."""
         from backend.conversations.thread_sections import (
@@ -1857,17 +2501,15 @@ class AppServerExtendedHandlersMixin:
         limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
 
         def _load() -> list[dict[str, Any]]:
-            custom = list(self.repository.thread_sections.list())
-            pinned_ids = list(
-                self.repository.get_pinned_order(self.repository.list_conversations()).get(
-                    "pinned_conversation_ids", []
-                )
-            )
+            custom = [
+                self._serialize_thread_section(item)
+                for item in self.repository.thread_sections.list()
+                if isinstance(item, Mapping)
+            ]
             builtin_pinned = {
                 "id": BUILTIN_PINNED_SECTION_ID,
                 "name": BUILTIN_PINNED_SECTION_NAME,
                 "appearance": None,
-                "item_keys": [f"thread:{tid}" for tid in pinned_ids],
             }
             return [builtin_pinned, *custom]
 
@@ -1878,19 +2520,17 @@ class AppServerExtendedHandlersMixin:
     async def handle_thread_section_create(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Create a new thread section via ThreadSectionStore."""
         name = _non_empty_str(params.get("name"), "name")
-        appearance = params.get("appearance")
-        if appearance is not None and not isinstance(appearance, Mapping):
-            raise JsonRpcError(INVALID_PARAMS, "appearance must be an object")
+        appearance = self._validate_thread_section_appearance(params.get("appearance"))
         try:
             section = await to_thread_cancel_safe(
                 lambda: self.repository.thread_sections.create(
                     name,
-                    appearance=copy.deepcopy(dict(appearance)) if isinstance(appearance, Mapping) else None,
+                    appearance=appearance,
                 )
             )
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        return {"section": section}
+        return {"section": self._serialize_thread_section(section)}
 
     async def handle_thread_section_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing thread section via ThreadSectionStore."""
@@ -1898,17 +2538,14 @@ class AppServerExtendedHandlersMixin:
         name = _non_empty_str(params.get("name"), "name")
         updates: dict[str, Any] = {}
         if "appearance" in params:
-            app = params.get("appearance")
-            if app is not None and not isinstance(app, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "appearance must be an object or null")
-            updates["appearance"] = copy.deepcopy(dict(app)) if isinstance(app, Mapping) else None
+            updates["appearance"] = self._validate_thread_section_appearance(params.get("appearance"))
         try:
             section = await to_thread_cancel_safe(
                 lambda: self.repository.thread_sections.update(section_id, name, **updates)
             )
         except (ValueError, KeyError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        return {"section": section}
+        return {"section": self._serialize_thread_section(section)}
 
     async def handle_thread_section_delete(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Delete a thread section via ThreadSectionStore."""
@@ -1917,7 +2554,7 @@ class AppServerExtendedHandlersMixin:
             await to_thread_cancel_safe(self.repository.thread_sections.delete, section_id)
         except (ValueError, KeyError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        return {"deleted": True}
+        return {}
 
     async def handle_thread_section_move(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Move a thread into/between thread sections via ThreadSectionStore."""
@@ -1952,23 +2589,24 @@ class AppServerExtendedHandlersMixin:
                 {"threadId": tid, "sectionId": section_id},
                 trigger_session=session,
             )
-        return {"threadId": tid, "sectionId": section_id}
+        return {}
 
     async def handle_thread_attachment_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """List attachments persisted on a thread's context snapshot."""
+        """List attachments persisted on a thread's unified attachment ledger."""
+        from backend.conversations.thread_resources import merged_thread_attachments
+
         tid = await self._require_existing_thread(params)
         start = _parse_offset_cursor(params.get("cursor"))
         limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        snapshot = getattr(record, "context_snapshot", None) if record is not None else None
-        raw_list = snapshot.get("app_server_attachments") if isinstance(snapshot, Mapping) else None
-        items = [copy.deepcopy(x) for x in raw_list if isinstance(x, Mapping)] if isinstance(raw_list, list) else []
+        items = merged_thread_attachments(record, thread_id=tid)
         page, next_cursor = _paginate_slice(items, start=start, limit=limit)
         return {"data": page, "nextCursor": next_cursor}
 
     async def handle_thread_attachment_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Idempotently attach a typed keyed item onto a thread without overwriting existing records."""
         import time
+        from backend.conversations.thread_resources import merged_thread_attachments, worktree_identity
 
         tid = await self._require_existing_thread(params)
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
@@ -1979,8 +2617,7 @@ class AppServerExtendedHandlersMixin:
 
         def _insert_if_absent() -> tuple[str, dict[str, Any]]:
             rec = self.repository.get_conversation(tid)
-            snap = getattr(rec, "context_snapshot", None) if rec is not None else None
-            existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, Mapping) else []
+            existing = merged_thread_attachments(rec, thread_id=tid)
             for item in existing:
                 if (
                     isinstance(item, Mapping)
@@ -2006,9 +2643,16 @@ class AppServerExtendedHandlersMixin:
                 "createdAt": now_s,
                 "updatedAtMs": now_ms,
             }
-            next_items = [dict(item) for item in existing if isinstance(item, Mapping)]
+            snap = getattr(rec, "context_snapshot", None) if rec is not None else None
+            raw_existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, Mapping) else []
+            next_items = [dict(item) for item in raw_existing if isinstance(item, Mapping)]
             next_items.append(entry)
             self.repository.patch_context_snapshot(tid, {"app_server_attachments": next_items})
+            try:
+                ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
+                self.repository.thread_resources.add(tid, attachment_type, ref_key, payload)
+            except Exception:
+                pass
             return "created", entry
 
         outcome, attachment = await to_thread_cancel_safe(_insert_if_absent)
@@ -2028,6 +2672,8 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_attachment_remove(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Remove a typed keyed attachment from a thread and notify connected sessions on change."""
+        from backend.conversations.thread_resources import worktree_identity
+
         tid = await self._require_existing_thread(params)
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
@@ -2050,6 +2696,15 @@ class AppServerExtendedHandlersMixin:
                     kept.append(dict(item))
             if removed is not None:
                 self.repository.patch_context_snapshot(tid, {"app_server_attachments": kept})
+            try:
+                ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
+                ref_removed = self.repository.thread_resources.remove(tid, attachment_type, ref_key)
+                if ref_removed is None and ref_key != identity_key:
+                    ref_removed = self.repository.thread_resources.remove(tid, attachment_type, identity_key)
+                if removed is None and isinstance(ref_removed, Mapping):
+                    removed = dict(ref_removed)
+            except Exception:
+                pass
             return removed
 
         removed = await to_thread_cancel_safe(_remove)
@@ -2071,6 +2726,8 @@ class AppServerExtendedHandlersMixin:
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
         """List threads owning a matching (attachmentType, identityKey) attachment."""
+        from backend.conversations.thread_resources import merged_thread_attachments
+
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
         archived_filter = params.get("archived")
@@ -2085,9 +2742,8 @@ class AppServerExtendedHandlersMixin:
                 if archived_filter is not None and bool(getattr(summary, "archived", False)) is not archived_filter:
                     continue
                 rec = self.repository.get_conversation(summary.id)
-                snap = getattr(rec, "context_snapshot", None) if rec is not None else None
-                raw_list = snap.get("app_server_attachments") if isinstance(snap, Mapping) else None
-                if not isinstance(raw_list, list):
+                raw_list = merged_thread_attachments(rec, thread_id=str(summary.id))
+                if not raw_list:
                     continue
                 match = next(
                     (
@@ -2148,75 +2804,454 @@ class AppServerExtendedHandlersMixin:
         return {"compressedCount": compressed_count}
 
     async def handle_thread_inject_items(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        """Inject client-authored items into a thread's durable transcript."""
-        import time
+        """Inject validated Responses API ResponseItem[] into model history & rollout (turn_processor.rs:1030-1059)."""
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import (
+            build_restored_context_builder,
+            response_item_to_llm_message_and_v2,
+            validate_injected_response_item,
+            validate_response_item_image_urls,
+        )
 
         tid = await self._require_existing_thread(params)
         raw_items = params.get("items")
-        if not isinstance(raw_items, list) or not raw_items or not all(isinstance(x, Mapping) for x in raw_items):
-            raise JsonRpcError(INVALID_PARAMS, "items must be a non-empty array of objects")
+        if not isinstance(raw_items, list) or not raw_items:
+            raise JsonRpcError(INVALID_REQUEST, "items must not be empty")
 
+        validated_items: list[dict[str, Any]] = []
+        try:
+            for raw in raw_items:
+                validated_items.append(validate_injected_response_item(raw))
+            validate_response_item_image_urls(validated_items)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+        converted = [response_item_to_llm_message_and_v2(item) for item in validated_items]
         turn_id = str(params.get("turnId") or f"turn-inject-{uuid.uuid4().hex[:8]}").strip()
         now_ms = int(time.time() * 1000)
 
-        def _persist() -> list[dict[str, Any]]:
-            injected: list[dict[str, Any]] = []
-            for raw in raw_items:
-                item_id = str(raw.get("id") or f"item_{uuid.uuid4().hex[:12]}").strip()
-                role = str(raw.get("role") or "user").strip() or "user"
-                if role not in {"user", "assistant", "developer", "system"}:
-                    role = "user"
-                content = raw.get("content")
-                if content is None and isinstance(raw.get("text"), str):
-                    content = raw["text"]
-                msg = {
-                    "id": item_id,
-                    "role": role,
-                    "content": copy.deepcopy(content if content is not None else ""),
+        active = next(
+            (
+                item
+                for (k_tid, _), item in list(self._active_turns.items())
+                if k_tid == tid and not item.finalizing and not item.cancel_event.is_set()
+            ),
+            None,
+        )
+        if active is None:
+            active = next(
+                (
+                    item
+                    for item in _THREAD_COORDINATOR.active_turns_for(self._store_id(), tid)
+                    if not item.finalizing and not item.cancel_event.is_set()
+                ),
+                None,
+            )
+
+        if active is not None and active.context_builder is not None:
+            for llm_msg, _v2_item in converted:
+                active.context_builder._history_store.append(llm_msg, raw_content=str(llm_msg.content or ""))
+
+        def _persist_into_model_history() -> list[dict[str, Any]]:
+            record = self.repository.get_conversation(tid)
+            if record is None:
+                raise ValueError(f"Thread not found: {tid}")
+            cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+            cfg = load_config(cwd=cwd, resolve_credentials=False)
+            builder = build_restored_context_builder(record, llm=None, workspace_root=cwd, config=cfg)
+            for llm_msg, _v2_item in converted:
+                builder._history_store.append(llm_msg, raw_content=str(llm_msg.content or ""))
+            exported = builder.export_snapshot()
+            old_snap = getattr(record, "context_snapshot", None)
+            if isinstance(old_snap, Mapping):
+                for snap_key, snap_val in old_snap.items():
+                    if str(snap_key).startswith("app_server_") and snap_key not in exported:
+                        exported[snap_key] = copy.deepcopy(snap_val)
+            self.repository.save_context_snapshot(tid, exported)
+
+            emitted_v2: list[dict[str, Any]] = []
+            for llm_msg, v2_item in converted:
+                if v2_item is None:
+                    continue
+                emitted_v2.append(v2_item)
+                transcript_msg: dict[str, Any] = {
+                    "id": str(v2_item["id"]),
+                    "role": llm_msg.role,
+                    "content": str(llm_msg.content or ""),
                     "turn_id": turn_id,
                     "client_authored": True,
                     "created_at_ms": now_ms,
                 }
-                if "name" in raw:
-                    msg["name"] = raw["name"]
-                if "call_id" in raw:
-                    msg["call_id"] = raw["call_id"]
-                self.repository.append_transcript_message(tid, msg)
-                injected.append(copy.deepcopy(msg))
-            return injected
+                if llm_msg.role == "assistant":
+                    transcript_msg["terminal_status"] = "completed"
+                self.repository.append_transcript_message(tid, transcript_msg)
+            return emitted_v2
 
-        injected_items = await to_thread_cancel_safe(_persist)
-        for item in injected_items:
-            await session.notify("item/started", {"threadId": tid, "turnId": turn_id, "item": item})
-            await session.notify("item/completed", {"threadId": tid, "turnId": turn_id, "item": item})
-        return {"threadId": tid, "injectedCount": len(injected_items), "items": injected_items}
+        try:
+            v2_items = await to_thread_cancel_safe(_persist_into_model_history)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+        for v2_item in v2_items:
+            await session.notify("item/started", {"threadId": tid, "turnId": turn_id, "item": v2_item})
+            await session.notify("item/completed", {"threadId": tid, "turnId": turn_id, "item": v2_item})
+        return {}
 
     async def handle_thread_guardian_review(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Return latest guardian assessment metadata recorded on a thread."""
+        """Execute a real, cancellable Guardian review on the final recorded tool call (codex_thread.rs:1000-1015)."""
+        from contextlib import AsyncExitStack
+        from dataclasses import replace as dataclass_replace
+        import hashlib
+        import json
+        import shlex
+
+        from backend.agent.conversation_query_guard import conversation_query_guards
+        from backend.agent.guardian.action import GuardianAction
+        from backend.agent.guardian.host import GuardianHostState
+        from backend.agent.guardian.runtime import GuardianRuntime
+        from backend.agent.guardian.service import GuardianReviewService
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.agent.run_context import RunContext
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import (
+            build_restored_context_builder,
+            build_thread_permission_context,
+        )
+        from backend.artifact.store import ArtifactStore
+        from backend.llm.model_registry import create_session_llm
+        from backend.permissions.checker import PermissionChecker
+        from backend.permissions.context import ToolExecutionContext
+        from backend.sandbox.policy import sandbox_policy_for_permission_context
+        from backend.tools.apply_patch_parser import patch_target_paths
+
         tid = await self._require_existing_thread(params)
+        store_id = self._store_id()
+        has_active = (
+            any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
+            or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))
+            or conversation_query_guards().active_claim(tid) is not None
+        )
+        if has_active:
+            raise JsonRpcError(INVALID_REQUEST, "thread has an active turn")
+
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        snap = getattr(record, "context_snapshot", None)
-        if isinstance(snap, Mapping):
-            reviews = snap.get("guardian_reviews")
-            if isinstance(reviews, list) and reviews:
-                latest = reviews[-1]
-                if isinstance(latest, Mapping):
-                    return {
-                        "callId": str(latest.get("callId") or latest.get("call_id") or ""),
-                        "assessment": copy.deepcopy(latest.get("assessment") or latest),
-                    }
-        for row in reversed(list(getattr(record, "transcript", []) or [])):
-            if not isinstance(row, Mapping):
+
+        cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
+        selection = dict(getattr(record, "model_selection", None) or {})
+        llm_updates: dict[str, Any] = {}
+        if selection.get("model"):
+            llm_updates["model"] = str(selection["model"])
+        if selection.get("provider"):
+            llm_updates["provider"] = str(selection["provider"])
+        if selection.get("reasoning_effort"):
+            llm_updates["reasoning_effort"] = str(selection["reasoning_effort"])
+        if llm_updates:
+            cfg = dataclass_replace(cfg, llm=dataclass_replace(cfg.llm, **llm_updates))
+
+        builder = build_restored_context_builder(record, llm=None, workspace_root=cwd, config=cfg)
+
+        # Extract ordered raw items from model history (Codex recorded_tool_call.rs:46-88).
+        raw_history_items: list[dict[str, Any]] = []
+        for msg in builder._history:
+            p_items = getattr(msg, "provider_items", None)
+            if isinstance(p_items, list) and p_items:
+                for p_item in p_items:
+                    if isinstance(p_item, Mapping):
+                        raw_history_items.append(copy.deepcopy(dict(p_item)))
                 continue
-            for call in list(row.get("tool_calls") or []):
-                if isinstance(call, Mapping) and isinstance(call.get("guardian"), Mapping):
-                    return {
-                        "callId": str(call.get("id") or ""),
-                        "assessment": copy.deepcopy(dict(call["guardian"])),
-                    }
-        return {"callId": "", "assessment": None}
+            t_calls = getattr(msg, "tool_calls", None)
+            if isinstance(t_calls, list) and t_calls:
+                for tc in t_calls:
+                    if isinstance(tc, Mapping):
+                        tc_name = str(tc.get("name") or "").strip()
+                        tc_id = str(tc.get("id") or "").strip()
+                        tc_args = tc.get("arguments")
+                    else:
+                        tc_name = str(getattr(tc, "name", "") or "").strip()
+                        tc_id = str(getattr(tc, "id", "") or "").strip()
+                        tc_args = getattr(tc, "arguments", None)
+                    if tc_name == "apply_patch" and isinstance(tc_args, Mapping) and isinstance(tc_args.get("patch"), str):
+                        raw_history_items.append({
+                            "type": "custom_tool_call",
+                            "call_id": tc_id,
+                            "name": "apply_patch",
+                            "input": tc_args["patch"],
+                            "status": "completed",
+                        })
+                    elif tc_name or tc_id:
+                        raw_history_items.append({
+                            "type": "function_call",
+                            "call_id": tc_id,
+                            "name": tc_name,
+                            "arguments": json.dumps(tc_args or {}, ensure_ascii=False) if isinstance(tc_args, Mapping) else str(tc_args or "{}"),
+                            "status": "completed",
+                        })
+                continue
+            raw_history_items.append({
+                "type": "message",
+                "role": msg.role,
+                "content": str(msg.content or ""),
+            })
+
+        if not raw_history_items:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "expected a completed plaintext exec_command, apply_patch, request_permissions, or MCP call with a nonempty call ID",
+            )
+
+        last_item = raw_history_items[-1]
+        last_type = str(last_item.get("type") or "").strip()
+        call_id = str(last_item.get("call_id") or last_item.get("callId") or "").strip()
+        tool_name = str(last_item.get("name") or "").strip()
+        item_status = last_item.get("status")
+        encrypted = last_item.get("encrypted_function_args")
+        is_mcp_tool = tool_name.startswith("mcp__")
+        supported_fn = (
+            last_type == "function_call"
+            and not encrypted
+            and bool(call_id)
+            and item_status in {None, "", "completed"}
+            and (tool_name in {"exec_command", "run_command", "request_permissions", "apply_patch", "write_file", "edit_file"} or is_mcp_tool)
+        )
+        supported_custom = (
+            last_type == "custom_tool_call"
+            and bool(call_id)
+            and item_status in {None, "", "completed"}
+            and tool_name == "apply_patch"
+        )
+        if not (supported_fn or supported_custom):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "expected a completed plaintext exec_command, apply_patch, request_permissions, or MCP call with a nonempty call ID",
+            )
+
+        # Reject replaying earlier request_permissions (recorded_tool_call.rs:80-88).
+        for earlier in raw_history_items[:-1]:
+            if (
+                earlier.get("type") == "function_call"
+                and str(earlier.get("name") or "").strip() == "request_permissions"
+            ):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "direct review does not support replaying request_permissions",
+                )
+
+        def _parse_json_args(raw: Any) -> dict[str, Any]:
+            if isinstance(raw, Mapping):
+                return copy.deepcopy(dict(raw))
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    loaded = json.loads(raw)
+                    if isinstance(loaded, dict):
+                        return loaded
+                except Exception as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"Invalid tool arguments JSON: {exc}") from exc
+            return {}
+
+        permission_checker = PermissionChecker(cfg.permissions, cwd)
+        permission_context = build_thread_permission_context(
+            record,
+            None,
+            permission_checker=permission_checker,
+            cwd=cwd,
+            thread_id=tid,
+        )
+
+        # Build canonical GuardianAction payload without executing the tool or granting permissions.
+        review_turn_id = f"guardian_review_{uuid.uuid4().hex[:12]}"
+        if tool_name == "request_permissions":
+            if permission_context.approval_policy == "never":
+                return {"callId": call_id, "assessment": None}
+            if isinstance(permission_context.approval_policy, Mapping):
+                if permission_context.approval_policy.get("request_permissions") is False:
+                    return {"callId": call_id, "assessment": None}
+            args = _parse_json_args(last_item.get("arguments"))
+            action_payload: dict[str, Any] = {
+                "tool": "request_permissions",
+                "turn_id": review_turn_id,
+                "permissions": args.get("permissions") if isinstance(args.get("permissions"), Mapping) else {},
+            }
+            if args.get("reason") is not None:
+                action_payload["reason"] = str(args["reason"])
+        elif tool_name in {"exec_command", "run_command"}:
+            args = _parse_json_args(last_item.get("arguments"))
+            raw_cmd = args.get("cmd") if "cmd" in args else args.get("command")
+            if isinstance(raw_cmd, list):
+                argv = [str(part) for part in raw_cmd]
+            elif isinstance(raw_cmd, str) and raw_cmd.strip():
+                argv = shlex.split(raw_cmd)
+            else:
+                raise JsonRpcError(INVALID_REQUEST, "exec_command requires a non-empty command")
+            cmd_cwd = str(args.get("workdir") or args.get("cwd") or cwd)
+            action_payload = {
+                "tool": "exec_command",
+                "command": argv,
+                "cwd": cmd_cwd,
+                "sandbox_permissions": str(args.get("sandbox_permissions") or "use_default"),
+                "tty": bool(args.get("tty", False)),
+            }
+            if args.get("justification") is not None:
+                action_payload["justification"] = str(args["justification"])
+        elif tool_name == "apply_patch":
+            patch_text = str(last_item.get("input") or "")
+            if not patch_text:
+                args = _parse_json_args(last_item.get("arguments"))
+                patch_text = str(args.get("patch") or args.get("input") or "")
+            if not patch_text.strip():
+                raise JsonRpcError(INVALID_REQUEST, "apply_patch requires non-empty patch content")
+            files = [
+                str(Path(p) if Path(p).is_absolute() else cwd / p)
+                for p in patch_target_paths(patch_text)
+            ]
+            action_payload = {
+                "tool": "apply_patch",
+                "cwd": str(cwd),
+                "files": files,
+                "patch": patch_text,
+            }
+        elif tool_name in {"write_file", "edit_file"}:
+            args = _parse_json_args(last_item.get("arguments"))
+            raw_target = str(args.get("file_path") or args.get("path") or "").strip()
+            target_path = Path(raw_target).expanduser() if raw_target else cwd
+            resolved_target = str(target_path if target_path.is_absolute() else cwd / target_path)
+            patch_body = (
+                f"*** Write File: {raw_target}\n{args.get('content', '')}"
+                if tool_name == "write_file"
+                else f"*** Edit File: {raw_target}\n-{args.get('old_string', '')}\n+{args.get('new_string', '')}"
+            )
+            action_payload = {
+                "tool": "apply_patch",
+                "cwd": str(cwd),
+                "files": [resolved_target],
+                "patch": patch_body,
+            }
+        else:
+            # MCP tool call (mcp__<server>__<tool>)
+            args = _parse_json_args(last_item.get("arguments"))
+            parts = tool_name.split("__", 2)
+            server_name = parts[1] if len(parts) >= 3 else "mcp"
+            leaf_name = parts[2] if len(parts) >= 3 else tool_name
+            action_payload = {
+                "tool": "mcp_tool_call",
+                "server": server_name,
+                "tool_name": leaf_name,
+                "arguments": args,
+            }
+
+        canonical_digest = hashlib.sha256(
+            json.dumps(action_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        policy_identity = f"direct_review:{tool_name}"
+        action = GuardianAction.freeze(
+            action_payload,
+            call_id=call_id,
+            turn_id=review_turn_id,
+            request_digest=canonical_digest,
+            policy_identity=policy_identity,
+            environment_id=None,
+        )
+
+        cancel_event = asyncio.Event()
+        async with AsyncExitStack() as scope:
+            artifacts = ArtifactStore()
+            scope.callback(artifacts.shutdown)
+            owned_adapter = None
+            adapter = self.llm_factory(cfg) if callable(self.llm_factory) else None
+            if adapter is None:
+                adapter = await to_thread_cancel_safe(
+                    create_session_llm,
+                    cfg,
+                    provider_override=cfg.llm.provider,
+                    model_override=cfg.llm.model,
+                    model_runtime=getattr(self, "model_runtime", None),
+                )
+                owned_adapter = adapter
+                if callable(getattr(owned_adapter, "aclose", None)):
+                    scope.push_async_callback(owned_adapter.aclose)
+
+            model_exec = ModelExecutionSnapshot.capture(cfg, adapter)
+            if model_exec.model_runtime is None and getattr(self, "model_runtime", None) is not None:
+                model_exec = dataclass_replace(
+                    model_exec,
+                    model_runtime=self.model_runtime,
+                    model_info=model_exec.model_info or self.model_runtime.get_model(model_exec.provider, model_exec.model),
+                )
+
+            host_state = GuardianHostState(tid)
+            host_state.bind(builder)
+
+            def _runtime_factory(**kw: Any) -> GuardianRuntime:
+                if callable(self.llm_factory):
+                    return GuardianRuntime(**kw, llm_factory=lambda c, **_unused: self.llm_factory(c))
+                return GuardianRuntime(**kw)
+
+            review_service = GuardianReviewService(
+                host_state.snapshot,
+                runtime_factory=_runtime_factory,
+                review_ledger_source=lambda: host_state.evidence.review_ledger,
+            )
+            scope.push_async_callback(review_service.aclose)
+
+            sandbox_policy = sandbox_policy_for_permission_context(
+                cwd,
+                permission_context,
+                config_stack=cfg.config_layer_stack,
+            )
+            review_run_ctx = RunContext(
+                cancel_event=cancel_event,
+                model_execution=model_exec,
+                active_model_execution=model_exec,
+                conversation_repository=self.repository,
+            )
+            tool_ctx = ToolExecutionContext(
+                permission=permission_context,
+                workspace_root=cwd,
+                conversation_id=tid,
+                turn_id=review_turn_id,
+                tool_call_id=call_id,
+                authorization_digest=canonical_digest,
+                authorization_policy_identity=policy_identity,
+                environment_id=None,
+                sandbox_policy=sandbox_policy,
+                artifact_store=artifacts,
+                llm=adapter,
+                model_execution=model_exec,
+                run_context=review_run_ctx,
+                cancel_event=cancel_event,
+                metadata={"conversation_id": tid, "turn_id": review_turn_id},
+            )
+            try:
+                receipt = await review_service.decide(
+                    action,
+                    tool_ctx,
+                    required=True,
+                    strict_auto_review=True,
+                    require_synchronous_review=True,
+                )
+            except asyncio.CancelledError:
+                cancel_event.set()
+                raise
+
+        if receipt is None:
+            return {"callId": call_id, "assessment": None}
+        if receipt.assessment is not None:
+            return {
+                "callId": call_id,
+                "assessment": {
+                    "outcome": receipt.assessment.outcome,
+                    "riskLevel": receipt.assessment.risk_level,
+                    "userAuthorization": receipt.assessment.user_authorization,
+                    "rationale": receipt.assessment.rationale,
+                },
+            }
+        if receipt.status == "approved":
+            return {"callId": call_id, "assessment": None}
+        if receipt.status == "aborted":
+            raise JsonRpcError(INVALID_REQUEST, receipt.rationale or "guardian review cancelled")
+        raise JsonRpcError(INTERNAL_ERROR, receipt.rationale or "guardian review failed")
 
     async def handle_thread_approve_guardian_denied_action(
         self, params: dict[str, Any], _session: JsonRpcSession
@@ -2319,65 +3354,107 @@ class AppServerExtendedHandlersMixin:
     async def handle_mcp_server_event_stream_start(
         self, params: dict[str, Any], session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Register a thread-scoped MCP server event stream subscription."""
+        """Start a managed MCP event stream via McpEventStreamManager (Codex parity)."""
         import time
+        from backend.app_server.protocol import overloaded_error
+        from backend.mcp.event_stream import (
+            ACTIVATION_TIMEOUT_SECONDS,
+            MAX_EVENT_STREAMS_PER_CONNECTION,
+            McpEventStreamOpener,
+            create_client_event_stream_opener,
+        )
 
         tid = await self._require_existing_thread(params)
         server = _non_empty_str(params.get("server"), "server")
         name = _non_empty_str(params.get("name"), "name")
         raw_sub = params.get("subscriptionId")
-        sub_id = str(raw_sub).strip() if isinstance(raw_sub, str) and raw_sub.strip() else f"mcpsub_{uuid.uuid4().hex[:12]}"
-        if sub_id in self._mcp_event_streams:
-            raise JsonRpcError(INVALID_PARAMS, f"Subscription already active: {sub_id}")
+        sub_id = (
+            str(raw_sub).strip()
+            if isinstance(raw_sub, str) and raw_sub.strip()
+            else f"mcpsub_{uuid.uuid4().hex[:12]}"
+        )
+        manager = self._mcp_event_stream_manager
+        if manager.has_subscription(sub_id) or sub_id in self._mcp_event_streams:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"MCP event subscription '{sub_id}' already exists",
+            )
+        owner_tag = id(session)
+        if manager.active_count_for_owner(owner_tag) >= MAX_EVENT_STREAMS_PER_CONNECTION:
+            raise overloaded_error(
+                f"MCP event subscription limit of {MAX_EVENT_STREAMS_PER_CONNECTION} reached"
+            )
         args = params.get("arguments")
         meta = params.get("_meta") if "_meta" in params else params.get("meta")
         if meta is not None and not isinstance(meta, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
+        request_meta = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else None
 
-        client = (
-            self.mcp_manager.get_client(server)
-            if self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client")
-            else None
-        )
-        if self.mcp_manager is not None and client is None:
-            raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
+        opener: McpEventStreamOpener | None = None
+        custom_opener_factory = getattr(self, "_mcp_event_stream_opener_factory", None)
+        if callable(custom_opener_factory):
+            opener = custom_opener_factory(server, tid, sub_id)
+        if opener is None:
+            client = (
+                self.mcp_manager.get_client(server)
+                if self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client")
+                else None
+            )
+            if client is None:
+                raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
+            opener = create_client_event_stream_opener(client, server_name=server)
 
         self._subscribe_thread(tid, session)
+        self._ensure_mcp_event_stream_dispatcher()
         self._mcp_event_streams[sub_id] = {
             "subscriptionId": sub_id,
             "threadId": tid,
             "server": server,
             "name": name,
             "arguments": copy.deepcopy(args),
-            "_meta": copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else None,
+            "_meta": request_meta,
             "startedAtMs": int(time.time() * 1000),
             "_session": session,
+            "_active": False,
         }
-        if client is not None and callable(getattr(client, "subscribe_resource", None)) and isinstance(args, Mapping):
-            uri = str(args.get("uri") or "").strip()
-            if uri:
-                try:
-                    await client.subscribe_resource(uri)
-                except Exception:
-                    pass
+        timeout = float(
+            getattr(self, "_mcp_event_stream_activation_timeout", ACTIVATION_TIMEOUT_SECONDS)
+        )
+        try:
+            stream_attempt_id = await manager.start(
+                tid,
+                sub_id,
+                opener,
+                name,
+                args,
+                request_meta,
+                activation_timeout=timeout,
+                server_name=server,
+                owner_tag=owner_tag,
+            )
+            if sub_id in self._mcp_event_streams:
+                self._mcp_event_streams[sub_id]["streamAttemptId"] = stream_attempt_id
+                self._mcp_event_streams[sub_id]["_active"] = True
+        except TimeoutError as exc:
+            self._mcp_event_streams.pop(sub_id, None)
+            await manager.cancel(tid, sub_id)
+            raise JsonRpcError(INTERNAL_ERROR, "MCP event stream startup timed out") from exc
+        except Exception as exc:
+            self._mcp_event_streams.pop(sub_id, None)
+            await manager.cancel(tid, sub_id)
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"failed to start MCP event stream for '{server}': {exc}",
+            ) from exc
         return {}
 
     async def handle_mcp_server_event_stream_stop(
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Stop an active MCP server event stream subscription."""
+        """Stop an active MCP server event stream subscription immediately."""
         sub_id = _non_empty_str(params.get("subscriptionId"), "subscriptionId")
-        removed = self._mcp_event_streams.pop(sub_id, None)
-        if removed is not None and self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client"):
-            client = self.mcp_manager.get_client(str(removed.get("server") or ""))
-            args = removed.get("arguments")
-            if client is not None and callable(getattr(client, "unsubscribe_resource", None)) and isinstance(args, Mapping):
-                uri = str(args.get("uri") or "").strip()
-                if uri:
-                    try:
-                        await client.unsubscribe_resource(uri)
-                    except Exception:
-                        pass
+        self._mcp_event_streams.pop(sub_id, None)
+        await self._mcp_event_stream_manager.cancel_by_subscription_id(sub_id)
         return {}
 
     async def handle_thread_prediction_request(
@@ -2401,51 +3478,310 @@ class AppServerExtendedHandlersMixin:
         return {"threadId": tid, "sourceTurnId": source_turn_id, "result": result}
 
     async def handle_thread_sample(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Execute one direct side-sample via configured llm_factory without fabricating responses."""
-        import asyncio
-        from backend.app_server.protocol import INVALID_REQUEST
-        from backend.llm.base import LLMMessage
+        """Execute one inherited ephemeral side-sample reusing backend.agent.thread_sample (thread_sample.rs parity)."""
+        from contextlib import AsyncExitStack
+        from dataclasses import replace as dataclass_replace
+        from tempfile import TemporaryDirectory
 
-        tid = await self._require_existing_thread(params)
-        expected_turn_id = _non_empty_str(params.get("expectedTurnId"), "expectedTurnId")
-        prompt = _non_empty_str(params.get("prompt"), "prompt")
-        if not callable(self.llm_factory):
-            raise JsonRpcError(INVALID_REQUEST, "No LLM adapter configured for thread/sample")
+        from backend.agent.conversation_query_guard import conversation_query_guards
+        from backend.agent.loop_session import AgentLoopSessionContext
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.agent.query_engine import AgentSession, QuerySubmission
+        from backend.agent.run_context import RunContext
+        from backend.agent.runtime import AgentRuntime
+        from backend.agent.state import AgentState
+        from backend.agent.thread_sample import (
+            SAMPLE_TIMEOUT,
+            SampleCapture,
+            SampleError,
+            SampleParams,
+            sample_turn,
+        )
+        from backend.agent.turn_input import user_input_origin_from_trigger
+        from backend.app_server.service import _THREAD_COORDINATOR
+        from backend.app_server.turn_bridge import (
+            build_restored_context_builder,
+            build_thread_permission_context,
+        )
+        from backend.artifact.store import ArtifactStore
+        from backend.llm.model_metadata import source_guardian_model_metadata
+        from backend.llm.model_registry import create_session_llm
+        from backend.llm.model_selection import apply_model_thinking_level, config_with_model_budget
+        from backend.permissions.checker import PermissionChecker
+        from backend.services.tool_registry_factory import build_tool_registry
 
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        cwd_str = str(getattr(record, "execution_cwd", "") or getattr(record, "workspace_root", "") or self.default_workspace)
-        cfg = await to_thread_cancel_safe(load_config, cwd=Path(cwd_str), resolve_credentials=False)
-        adapter = self.llm_factory(cfg)
-        if adapter is None or not callable(getattr(adapter, "simple_chat", None)):
-            raise JsonRpcError(INVALID_REQUEST, "No LLM adapter configured for thread/sample")
-
-        request_key = str(params.get("requestId") or f"sample_{uuid.uuid4().hex[:12]}")
-        coro = adapter.simple_chat([LLMMessage(role="user", content=prompt)])
-        task = asyncio.create_task(coro)
-        self._sample_tasks[request_key] = task
         try:
-            text = await task
-        finally:
-            self._sample_tasks.pop(request_key, None)
+            sample_params = SampleParams.from_wire(params)
+        except SampleError as exc:
+            raise JsonRpcError(INVALID_REQUEST if exc.code == "invalid_request" else INTERNAL_ERROR, str(exc)) from exc
 
-        return {
-            "sourceTurnId": expected_turn_id,
-            "responseId": request_key,
-            "text": str(text or ""),
-            "inputTokens": None,
-            "cachedInputTokens": 0,
-            "outputTokens": None,
-        }
+        tid = sample_params.thread_id
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None or getattr(record, "archived", False):
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be an existing, unarchived thread")
+        if bool(getattr(record, "ephemeral", False)):
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be a persistent root thread")
+        conv_type = str(getattr(record, "conversation_type", "main") or "main").strip().lower()
+        thread_source = str(getattr(record, "thread_source", "") or "").strip().lower()
+        if conv_type != "main" or thread_source == "subagent":
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be a persistent root thread")
+
+        store_id = self._store_id()
+        is_busy = (
+            any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
+            or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))
+            or conversation_query_guards().active_claim(tid) is not None
+        )
+        if is_busy:
+            raise JsonRpcError(INVALID_REQUEST, "sample source must be idle")
+
+        transcript = list(getattr(record, "transcript", []) or [])
+        last_turn_row = next(
+            (row for row in reversed(transcript) if isinstance(row, Mapping) and row.get("role") in {"assistant", "user"}),
+            None,
+        )
+        last_terminal = (
+            str(last_turn_row.get("terminal_status") or last_turn_row.get("turn_status") or "").strip().lower()
+            if isinstance(last_turn_row, Mapping)
+            else ""
+        )
+        last_turn_id = (
+            str(last_turn_row.get("turn_id") or last_turn_row.get("id") or "").strip()
+            if isinstance(last_turn_row, Mapping)
+            else ""
+        )
+        if (
+            not isinstance(last_turn_row, Mapping)
+            or last_turn_row.get("role") != "assistant"
+            or last_turn_id != sample_params.expected_turn_id
+            or last_terminal not in {"completed", "failed", "cancelled", "interrupted", "partial"}
+        ):
+            raise JsonRpcError(INVALID_REQUEST, "sample source turn must be the latest finished turn")
+
+        def _history_fingerprint(rec: Any) -> tuple[Any, Any]:
+            snap = getattr(rec, "context_snapshot", None)
+            history = copy.deepcopy(snap.get("history")) if isinstance(snap, Mapping) else None
+            return getattr(rec, "content_revision", None), history
+
+        before_fingerprint = _history_fingerprint(record)
+
+        rpc_req_id = current_request_id()
+        raw_req_id = rpc_req_id if rpc_req_id is not None else params.get("requestId")
+        if raw_req_id is None:
+            raw_req_id = f"sample_{uuid.uuid4().hex[:12]}"
+        if type(raw_req_id) not in {str, int}:
+            raise JsonRpcError(INVALID_REQUEST, "sample requestId must be a string or integer")
+        if type(raw_req_id) is int and not -(2 ** 63) <= raw_req_id < 2 ** 63:
+            raise JsonRpcError(INVALID_REQUEST, "sample integer requestId must fit a signed 64-bit integer")
+        req_key = f"{type(raw_req_id).__name__}:{raw_req_id}"
+        cancel_map = getattr(self, "_sample_cancels", None)
+        if cancel_map is None:
+            cancel_map = {}
+            self._sample_cancels = cancel_map
+        if req_key in cancel_map or req_key in self._sample_tasks:
+            raise JsonRpcError(INVALID_REQUEST, "sample requestId is already in use")
+
+        cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
+        selection = dict(getattr(record, "model_selection", None) or {})
+        provider = str(selection.get("provider") or cfg.llm.provider)
+        model = str(selection.get("model") or cfg.llm.model)
+        model_runtime = getattr(self, "model_runtime", None)
+        definition = model_runtime.get_model(provider, model) if model_runtime is not None else None
+        model_info = definition.extra if definition is not None else source_guardian_model_metadata(model)
+        effort = selection.get("reasoning_effort", cfg.llm.reasoning_effort)
+        if sample_params.effort is not None:
+            effort = "off" if sample_params.effort == "none" else sample_params.effort
+        cfg = dataclass_replace(
+            cfg,
+            llm=dataclass_replace(cfg.llm, provider=provider, model=model, reasoning_effort=effort),
+        )
+        cfg = config_with_model_budget(cfg, model_runtime=model_runtime, provider=provider, model=model)
+
+        cancel_event = asyncio.Event()
+        deadline = asyncio.get_running_loop().time() + SAMPLE_TIMEOUT
+        sample_id = f"sample-{uuid.uuid4().hex}"
+        interrupt_on_cancel = bool(params.get("interruptOnCancel", True))
+
+        async def _execute_sample() -> dict[str, Any]:
+            capture = SampleCapture()
+            run = RunContext(
+                session_source="thread_sample",
+                response_capture=capture,
+                cancel_event=asyncio.Event(),
+                responses_session_id=sample_id,
+                cost_session_id=sample_id,
+                mcp_owner_session_id=sample_id,
+                mcp_manager=None if sample_params.disable_mcp else getattr(self, "mcp_manager", None),
+                requires_explicit_workspace=True,
+            )
+            async with AsyncExitStack() as scope:
+                temp_dir = scope.enter_context(TemporaryDirectory(prefix="minicode-app-sample-"))
+                temp_root = Path(temp_dir)
+                runtime = await to_thread_cancel_safe(
+                    AgentRuntime,
+                    metrics_file=temp_root / "metrics.jsonl",
+                    swarm_store_dir=temp_root / "swarm",
+                    runtime_instance_id=sample_id,
+                )
+                scope.push_async_callback(runtime.aclose)
+                artifacts = ArtifactStore(storage_dir=temp_root / "artifacts")
+                scope.push_async_callback(artifacts.aclose)
+                adapter = self.llm_factory(cfg) if callable(self.llm_factory) else None
+                owned_adapter = False
+                if adapter is None:
+                    adapter = await to_thread_cancel_safe(
+                        create_session_llm,
+                        cfg,
+                        provider_override=cfg.llm.provider,
+                        model_override=cfg.llm.model,
+                        model_runtime=model_runtime,
+                    )
+                    owned_adapter = True
+                if owned_adapter and callable(getattr(adapter, "aclose", None)):
+                    scope.push_async_callback(adapter.aclose)
+                applied_effort = apply_model_thinking_level(adapter, definition, cfg.llm.reasoning_effort)
+                run.model_execution = ModelExecutionSnapshot(
+                    config=cfg,
+                    llm=adapter,
+                    provider=cfg.llm.provider,
+                    model=cfg.llm.model,
+                    thinking_level=applied_effort,
+                    model_runtime=model_runtime,
+                    model_info=definition,
+                )
+                run.agent_runtime = runtime
+
+                builder = build_restored_context_builder(
+                    record,
+                    llm=adapter,
+                    workspace_root=cwd,
+                    config=cfg,
+                )
+                builder.auto_compaction_disabled = True
+                if sample_params.disable_mcp:
+                    run.mcp_servers_disabled = True
+
+                tool_registry = build_tool_registry(
+                    artifacts,
+                    workspace_root=cwd,
+                    config=cfg,
+                    llm_provider=adapter,
+                    mcp_manager=None if sample_params.disable_mcp else getattr(self, "mcp_manager", None),
+                )
+                permission_checker = PermissionChecker(cfg.permissions, cwd)
+                permission_context = build_thread_permission_context(
+                    record,
+                    None,
+                    permission_checker=permission_checker,
+                    cwd=cwd,
+                    thread_id=sample_id,
+                )
+                agent = AgentSession(
+                    llm=adapter,
+                    tool_registry=tool_registry,
+                    artifact_store=artifacts,
+                    permission_checker=permission_checker,
+                    agent_settings=cfg.agent,
+                    token_budget=cfg.token_budget,
+                    context_builder=builder,
+                    approval_handler=capture.reject_interaction,
+                )
+                scope.push_async_callback(agent.aclose)
+                from backend.mcp.client import sample_interaction_handler
+
+                interaction_token = sample_interaction_handler.set(capture.reject_interaction)
+                scope.callback(sample_interaction_handler.reset, interaction_token)
+                metadata: dict[str, Any] = {
+                    "conversation_id": sample_id,
+                    "query_source": "thread_sample",
+                    "agent_mode": str(getattr(record, "agent_mode", "build") or "build"),
+                    "input_origin": user_input_origin_from_trigger(sample_params.turn_trigger),
+                    "interrupt_on_cancel": interrupt_on_cancel,
+                    "_source_responses_metadata": {
+                        **(sample_params.responsesapi_client_metadata or {}),
+                        "thread_source": sample_params.thread_source,
+                        **(
+                            {"turn_trigger": sample_params.turn_trigger}
+                            if sample_params.turn_trigger is not None
+                            else {}
+                        ),
+                    },
+                }
+                if cancel_event.is_set() or asyncio.get_running_loop().time() >= deadline:
+                    raise SampleError("sample canceled" if cancel_event.is_set() else "sample timed out")
+                result = await sample_turn(
+                    QuerySubmission(
+                        user_message=sample_params.prompt,
+                        session=agent,
+                        state=AgentState(
+                            user_message=sample_params.prompt,
+                            conversation_id=sample_id,
+                            workspace_root=cwd,
+                        ),
+                        runtime=AgentLoopSessionContext(
+                            run_context=run,
+                            metadata=metadata,
+                            session_id=sample_id,
+                            workspace_root=cwd,
+                            permission_context=permission_context,
+                            cancel_event=run.cancel_event,
+                            emit_event=capture.observe,
+                        ),
+                    ),
+                    cancel=cancel_event,
+                    deadline=deadline,
+                )
+            current_rec = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            still_busy = (
+                any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
+                or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))
+                or conversation_query_guards().active_claim(tid) is not None
+            )
+            if current_rec is None or still_busy or _history_fingerprint(current_rec) != before_fingerprint:
+                raise SampleError("sample source changed", invalid_request=True)
+            return {
+                "sourceTurnId": sample_params.expected_turn_id,
+                "responseId": result.get("responseId"),
+                "text": result.get("text"),
+                "inputTokens": result.get("inputTokens"),
+                "cachedInputTokens": result.get("cachedInputTokens") or 0,
+                "outputTokens": result.get("outputTokens"),
+            }
+
+        task = asyncio.create_task(_execute_sample(), name=f"app-thread-sample-{req_key}")
+        self._sample_tasks[req_key] = task
+        cancel_map[req_key] = cancel_event
+        try:
+            return await task
+        except SampleError as exc:
+            raise JsonRpcError(
+                INVALID_REQUEST if exc.code == "invalid_request" else INTERNAL_ERROR,
+                str(exc),
+            ) from exc
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
+        finally:
+            self._sample_tasks.pop(req_key, None)
+            cancel_map.pop(req_key, None)
 
     async def handle_thread_sample_cancel(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Cancel an in-flight thread/sample task by requestId."""
+        """Cancel an in-flight thread/sample task by JSON-RPC requestId and return {}."""
         raw_id = params.get("requestId")
-        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        if type(raw_id) not in {str, int}:
+            raise JsonRpcError(INVALID_PARAMS, "requestId must be a string or integer")
+        if isinstance(raw_id, str) and not raw_id.strip():
             raise JsonRpcError(INVALID_PARAMS, "requestId is required")
-        key = str(raw_id).strip()
-        task = self._sample_tasks.pop(key, None)
-        cancelled = False
-        if task is not None and not task.done():
+        if type(raw_id) is int and not -(2 ** 63) <= raw_id < 2 ** 63:
+            raise JsonRpcError(INVALID_PARAMS, "requestId must fit a signed 64-bit integer")
+
+        exact_key = f"{type(raw_id).__name__}:{raw_id}"
+        cancel_map = getattr(self, "_sample_cancels", None) or {}
+        ev = cancel_map.get(exact_key)
+        if ev is not None:
+            ev.set()
+        task = self._sample_tasks.get(exact_key)
+        if task is not None and not task.done() and ev is None:
             task.cancel()
-            cancelled = True
-        return {"cancelled": cancelled, "requestId": key}
+        return {}

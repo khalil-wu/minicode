@@ -8,13 +8,17 @@ import shutil
 import signal
 
 from backend.agent.message import AgentEvent
+from backend.atomic_io import await_task_despite_cancellation
 from backend.official_agents.transport import AgentProtocolError, JsonRpcClient, await_client_response
 
 _BRIDGE = Path(__file__).with_name("node") / "bridge.mjs"
+_DESCENDANT_QUERY_TIMEOUT = 2.0
+_LOGOUT_TIMEOUT = 30.0
 
 
 def _bridge_spec(spec: dict) -> dict:
-    env = dict(spec.get("env", os.environ))
+    raw_env = spec.get("env")
+    env = dict(raw_env) if raw_env is not None else dict(os.environ)
     command_override = str(spec.get("command") or "").strip()
     editor_node = str(env.get("MINICODE_EDITOR_NODE") or "").strip()
     valid_override = (
@@ -24,11 +28,16 @@ def _bridge_spec(spec: dict) -> dict:
         and Path(command_override).is_file()
         and os.access(command_override, os.X_OK)
     )
+    valid_editor_node = (
+        bool(editor_node)
+        and Path(editor_node).is_file()
+        and os.access(editor_node, os.X_OK)
+    )
     path_node = shutil.which("node", path=env.get("PATH"))
     if valid_override:
         node = command_override
         env.pop("ELECTRON_RUN_AS_NODE", None)
-    elif editor_node and ((Path(editor_node).is_file() and os.access(editor_node, os.X_OK)) or not path_node):
+    elif valid_editor_node:
         node = editor_node
         env["ELECTRON_RUN_AS_NODE"] = "1"
     else:
@@ -39,49 +48,101 @@ def _bridge_spec(spec: dict) -> dict:
     return {"command": node, "args": [str(_BRIDGE)], "env": env, "cwd": spec.get("cwd")}
 
 
-async def _descendants(pid: int) -> list[int]:
-    """Remember detached SDK children before their parent can disappear."""
+def _snapshot_descendants_sync(pid: int) -> dict[int, float]:
+    """Capture descendant PIDs alongside their process creation timestamps."""
+    try:
+        import psutil
+    except ImportError:
+        return {}
+    result: dict[int, float] = {}
+    try:
+        parent = psutil.Process(pid)
+        for child in parent.children(recursive=True):
+            try:
+                result[child.pid] = float(child.create_time())
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                continue
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+        return {}
+    return result
+
+
+async def _descendants(pid: int) -> dict[int, float]:
+    """Remember detached SDK children with create-time identity before their parent can disappear."""
     if os.name == "nt":
-        return []
-    process = await asyncio.create_subprocess_exec(
-        "ps", "-eo", "pid=,ppid=", stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    output, _ = await process.communicate()
-    pairs = [tuple(map(int, line.split())) for line in output.splitlines() if len(line.split()) == 2]
-    owned = {pid}
-    while True:
-        children = {child for child, parent in pairs if parent in owned}
-        if children <= owned:
-            return sorted(owned - {pid}, reverse=True)
-        owned.update(children)
+        return {}
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_snapshot_descendants_sync, pid),
+            timeout=_DESCENDANT_QUERY_TIMEOUT,
+        )
+    except (TimeoutError, OSError):
+        return {}
+
+
+def _kill_verified_descendants_sync(descendants: dict[int, float]) -> None:
+    """Terminate only still-live descendants matching their recorded create_time (prevents PID reuse)."""
+    if not descendants or os.name == "nt":
+        return
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+    for pid, expected_create_time in sorted(descendants.items(), reverse=True):
+        try:
+            if psutil is not None:
+                proc = psutil.Process(pid)
+                if not proc.is_running():
+                    continue
+                if expected_create_time > 0 and abs(float(proc.create_time()) - expected_create_time) >= 1.0:
+                    continue
+                proc.kill()
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+        except Exception:
+            continue
 
 
 async def _close_bridge(client: JsonRpcClient):
     process = client.process
-    descendants = await _descendants(process.pid) if process and process.returncode is None else []
+    descendants: dict[int, float] = {}
     if process and process.returncode is None:
+        descendants = await _descendants(process.pid)
+    graceful_exit = False
+    try:
+        if process and process.returncode is None:
+            try:
+                await client.notify("cancel")
+                await asyncio.wait_for(process.wait(), 2)
+                graceful_exit = process.returncode is not None
+            except (TimeoutError, AgentProtocolError, BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            if os.name != "nt" and process.returncode is None:
+                descendants.update(await _descendants(process.pid))
+            if os.name == "nt" and process.returncode is None:
+                try:
+                    killer = await asyncio.create_subprocess_exec(
+                        "taskkill", "/PID", str(process.pid), "/T", "/F",
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(killer.wait(), timeout=5.0)
+                except (TimeoutError, OSError):
+                    pass
+    finally:
         try:
-            await client.notify("cancel")
-            await asyncio.wait_for(process.wait(), 2)
-        except (TimeoutError, AgentProtocolError, BrokenPipeError):
+            await client.close()
+        except Exception:
             pass
-        if os.name != "nt" and process.returncode is None:
-            descendants = list(set(descendants) | set(await _descendants(process.pid)))
-        if os.name == "nt" and process.returncode is None:
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill", "/PID", str(process.pid), "/T", "/F",
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            )
-            await killer.wait()
-    await client.close()
-    # Muse owns a detached process group; killing only the Node group is not
-    # enough after an interrupted handshake or a stalled SDK shutdown.
-    for pid in descendants:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        # Muse owns a detached process group; killing only the Node group is not
+        # enough after an interrupted handshake or a stalled SDK shutdown.
+        # Verify create_time identity before signaling so reused PIDs are never killed.
+        if descendants:
+            try:
+                await asyncio.to_thread(_kill_verified_descendants_sync, descendants)
+            except Exception:
+                pass
 
 
 def _agent_event(row: dict) -> AgentEvent | None:
@@ -164,18 +225,32 @@ async def _invoke_sdk(provider: str, spec: dict, *, action="run", prompt="", mod
                     safe=bool(method == "bridge/error" and data.get("safe")),
                 )
             if method == "bridge/session" and save_session:
-                await save_session(data["id"])
+                session_token = data.get("id") if isinstance(data, dict) else None
+                if isinstance(session_token, str) and session_token:
+                    await save_session(session_token)
             elif method == "bridge/url" and on_url:
-                await on_url(data["url"])
+                auth_url = data.get("url") if isinstance(data, dict) else None
+                if isinstance(auth_url, str) and auth_url:
+                    await on_url(auth_url)
             elif method == "bridge/event" and emit:
-                event = _agent_event(data)
-                if event:
-                    await emit(event)
+                if isinstance(data, dict):
+                    event = _agent_event(data)
+                    if event:
+                        await emit(event)
             elif method == "bridge/approve":
-                answer = await await_client_response(client, approve(data.get("name", "tool"), data)) if approve else {"action": "reject"}
-                await client.respond(row["id"], answer)
+                request_id = row.get("id") if isinstance(row, dict) else None
+                if request_id is None:
+                    continue
+                params_dict = data if isinstance(data, dict) else {}
+                answer = (
+                    await await_client_response(client, approve(params_dict.get("name", "tool"), params_dict))
+                    if approve
+                    else {"action": "reject"}
+                )
+                await client.respond(request_id, answer)
     finally:
-        await _close_bridge(client)
+        cleanup_task = asyncio.create_task(_close_bridge(client), name="sdk-bridge-close")
+        await await_task_despite_cancellation(cleanup_task)
 
 
 async def run_cursor(spec: dict, **kwargs) -> dict:
@@ -199,4 +274,4 @@ async def start_cursor_login(spec: dict, on_url) -> dict:
 
 
 async def logout_cursor(spec: dict) -> dict:
-    return await _invoke_sdk("cursor", spec, action="logout")
+    return await asyncio.wait_for(_invoke_sdk("cursor", spec, action="logout"), _LOGOUT_TIMEOUT)

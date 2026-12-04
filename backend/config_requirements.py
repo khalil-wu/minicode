@@ -205,6 +205,12 @@ class ConfigRequirements:
         value = self.raw.get("marketplaces")
         return value if isinstance(value, Mapping) else {}
 
+    @property
+    def apps(self) -> Mapping[str, Any]:
+        """Managed `[apps.<connector_id>]` requirements (`AppsRequirementsToml`)."""
+        value = self.raw.get("apps")
+        return value if isinstance(value, Mapping) else {}
+
     def restricts_customization_to_plugins(self, surface: str) -> bool:
         value = self.raw.get("strict_plugin_only_customization")
         return value is True or (
@@ -653,6 +659,7 @@ def _validate_layer_requirements(
             )
     _validate_network_requirements(payload.get("network"), source)
     _validate_marketplace_requirements(payload.get("marketplaces"), source)
+    _validate_apps_requirements(payload.get("apps"), source)
     plugins = payload.get("plugins")
     if plugins is not None:
         if not isinstance(plugins, Mapping) or any(
@@ -890,6 +897,56 @@ def _validate_network_requirements(value: Any, source: RequirementSource) -> Non
             raise ConfigRequirementsError(
                 f"network.{field_name} in {source} must map strings to allow/deny"
             )
+
+
+def _validate_apps_requirements(
+    value: Any, source: RequirementSource
+) -> None:
+    if value is None:
+        return
+    if not isinstance(value, Mapping):
+        raise ConfigRequirementsError(f"apps in {source} must be a table/object")
+    valid_modes = {"auto", "prompt", "approve"}
+    for app_id, app_req in value.items():
+        if not isinstance(app_id, str) or not app_id.strip():
+            raise ConfigRequirementsError(f"apps keys in {source} must be non-empty strings")
+        if not isinstance(app_req, Mapping):
+            raise ConfigRequirementsError(f"apps.{app_id} in {source} must be a table/object")
+        enabled = app_req.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ConfigRequirementsError(f"apps.{app_id}.enabled in {source} must be a boolean")
+        default_mode = app_req.get("default_tools_approval_mode")
+        if default_mode is not None and (
+            not isinstance(default_mode, str) or default_mode.strip().lower() not in valid_modes
+        ):
+            raise ConfigRequirementsError(
+                f"apps.{app_id}.default_tools_approval_mode in {source} must be auto, prompt, or approve"
+            )
+        tools = app_req.get("tools")
+        if tools is not None:
+            if not isinstance(tools, Mapping):
+                raise ConfigRequirementsError(f"apps.{app_id}.tools in {source} must be a table/object")
+            for tool_name, tool_req in tools.items():
+                if not isinstance(tool_name, str) or not tool_name.strip():
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools keys in {source} must be non-empty strings"
+                    )
+                if not isinstance(tool_req, Mapping):
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools.{tool_name} in {source} must be a table/object"
+                    )
+                t_enabled = tool_req.get("enabled")
+                if t_enabled is not None and not isinstance(t_enabled, bool):
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools.{tool_name}.enabled in {source} must be a boolean"
+                    )
+                t_mode = tool_req.get("approval_mode")
+                if t_mode is not None and (
+                    not isinstance(t_mode, str) or t_mode.strip().lower() not in valid_modes
+                ):
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools.{tool_name}.approval_mode in {source} must be auto, prompt, or approve"
+                    )
 
 
 def _validate_marketplace_requirements(

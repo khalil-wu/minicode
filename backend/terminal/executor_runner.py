@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+from collections import deque
 from contextlib import suppress
 import inspect
 import os
@@ -10,11 +11,13 @@ import tempfile
 import secrets
 from uuid import uuid4
 
+import anyio
+
 from backend.environments.errors import ExecutorEventsLagged, ExecutorProtocolError, ExecutorRpcError
 from backend.permissions.environment_command import EnvironmentCommandPolicy
 from backend.sandbox.result import SandboxResult
 from backend.sandbox.runner import SandboxCapability
-from backend.tools.base import truncate_text_tail
+from backend.tools.base import MAX_TOOL_RESULT_BYTES, truncate_text_tail
 
 
 class _ExecutorInput:
@@ -136,12 +139,15 @@ class ExecutorCommandRunner:
             await self._settle_network_observers(errors)
             self._capture_network_audit()
             if resources_closed:
-                try:
-                    while self.cleanup_callbacks:
-                        await self.cleanup_callbacks[0]()
-                        self.cleanup_callbacks.pop(0)
-                except Exception as error:
-                    errors.append(error)
+                remaining_callbacks = []
+                for callback in self.cleanup_callbacks:
+                    try:
+                        await callback()
+                    except Exception as error:
+                        errors.append(error)
+                        remaining_callbacks.append(callback)
+                self.cleanup_callbacks = remaining_callbacks
+                if remaining_callbacks:
                     resources_closed = False
             if resources_closed:
                 try:
@@ -177,17 +183,20 @@ class ExecutorCommandRunner:
             process_ready_callback=None, executor_started_callback=None,
             preserve_full_output=False, host_command=None, process_id=None, elicitations=None):
         decoders = {name: codecs.getincrementaldecoder("utf-8")(errors="replace") for name in ("stdout", "stderr")}
-        output = {"stdout": "", "stderr": ""}
+        tail_char_cap = max(MAX_TOOL_RESULT_BYTES * 2, 131_072)
+        output_chunks: dict[str, deque[str]] = {"stdout": deque(), "stderr": deque()}
+        output_chars = {"stdout": 0, "stderr": 0}
         totals = {"stdout": 0, "stderr": 0}
         captures, paths = {}, {"stdout": "", "stderr": ""}
         if preserve_full_output:
-            for name in output:
+            for name in output_chunks:
                 descriptor, path = tempfile.mkstemp(prefix=f"minicode-executor-{name}-", suffix=".log")
                 captures[name], paths[name] = os.fdopen(descriptor, "wb"), path
         timed_out = cancelled = False
         close_completed = False
         startup_completed = False
         execution_error = None
+        clean_return = False
 
         async def emit(chunk, name, *, final=False):
             stream = "stderr" if name == "stderr" else "stdout"
@@ -195,11 +204,21 @@ class ExecutorCommandRunner:
             text = decoders[stream].decode(chunk, final=final)
             if captures:
                 captures[stream].write(text.encode("utf-8"))
-            output[stream] = truncate_text_tail(output[stream] + text).content
-            if text and stream_callback is not None:
-                value = stream_callback(text, stream)
-                if inspect.isawaitable(value):
-                    await value
+            if text:
+                if len(text) >= tail_char_cap:
+                    kept = text[-tail_char_cap:]
+                    output_chunks[stream].clear()
+                    output_chunks[stream].append(kept)
+                    output_chars[stream] = len(kept)
+                else:
+                    output_chunks[stream].append(text)
+                    output_chars[stream] += len(text)
+                    while len(output_chunks[stream]) > 1 and output_chars[stream] - len(output_chunks[stream][0]) >= tail_char_cap:
+                        output_chars[stream] -= len(output_chunks[stream].popleft())
+                if stream_callback is not None:
+                    value = stream_callback(text, stream)
+                    if inspect.isawaitable(value):
+                        await value
 
         async def drain(receiver):
             last_seq = 0
@@ -229,7 +248,7 @@ class ExecutorCommandRunner:
                     if target != last_seq:
                         raise ExecutorProtocolError(f"executor command output has a sequence gap after {last_seq}; recovery reached {target}")
                     if recovered.closed:
-                        for name in output:
+                        for name in output_chunks:
                             await emit(b"", name, final=True)
                         return
                     continue
@@ -247,13 +266,13 @@ class ExecutorCommandRunner:
                 elif kind == "process/exited":
                     exit_seen = True
                 elif kind == "process/closed":
-                    for name in output:
+                    for name in output_chunks:
                         await emit(b"", name, final=True)
                     return
 
         def observe_process(handle):
             self.handle = handle
-            if self.policy.network_policy is not None and not self.policy.attachment.is_remote:
+            if self.policy.network_policy is not None and not self.policy.attachment.is_remote and handle.network_lease is not None:
                 self.network_lease = handle.network_lease.clone()
             self.process = ExecutorCommandProcess(handle, local=not self.policy.attachment.is_remote,
                 stdin=keep_stdin_open or tty)
@@ -320,8 +339,11 @@ class ExecutorCommandRunner:
                     await self.network_lease.apply_amendment(**amendment)
 
                 async def observe_blocked(audit):
-                    connection = await network.runtime.connection()
-                    result = await connection.request("network/deniedMessage", {"event": audit})
+                    connection = await asyncio.wait_for(network.runtime.connection(), timeout=15.0)
+                    result = await asyncio.wait_for(
+                        connection.request("network/deniedMessage", {"event": audit}),
+                        timeout=15.0,
+                    )
                     if result["message"] is not None:
                         if self.network_registration is not None:
                             await self.network_registration.observe_blocked(result["message"])
@@ -329,10 +351,15 @@ class ExecutorCommandRunner:
                             self.network_outcome = result["message"]
                             await cancel_network_execution(result["message"])
 
+                def _prune_observer_task(done_task: asyncio.Task) -> None:
+                    if not done_task.cancelled() and done_task.exception() is None:
+                        self.network_observer_tasks.discard(done_task)
+
                 def network_observer(audit):
                     if audit["decision"] == "deny":
                         task = asyncio.create_task(observe_blocked(audit), name=f"network-blocked-{identity}")
                         self.network_observer_tasks.add(task)
+                        task.add_done_callback(_prune_observer_task)
 
                 if self.policy.network_approval_factory is not None:
                     self.network_registration = self.policy.network_approval_factory(identity,
@@ -366,10 +393,11 @@ class ExecutorCommandRunner:
                     _, ok = await await_bounded(process_ready_callback(self.process))
                 if ok and self.process.pid is not None and process_started_callback is not None:
                     _, ok = await await_bounded(process_started_callback(self.process.pid))
-                elif ok and executor_started_callback is not None:
+                if ok and executor_started_callback is not None:
                     _, ok = await await_bounded(executor_started_callback(self.handle.process_id))
                 if not ok:
-                    receipt = await self.handle.aclose()
+                    with anyio.CancelScope(shield=True):
+                        receipt = await self.handle.aclose()
                     if receipt["closed"]:
                         await self.pump
                     elif self.pump is not None and not self.pump.done():
@@ -389,10 +417,18 @@ class ExecutorCommandRunner:
                     if self.pump not in done:
                         cancelled = cancel_waiter is not None and cancel_waiter in done
                         timed_out = not cancelled
-                        await self.handle.aclose()
-                    await self.pump
+                        with anyio.CancelScope(shield=True):
+                            receipt = await self.handle.aclose()
+                        if receipt["closed"]:
+                            await self.pump
+                        elif self.pump is not None and not self.pump.done():
+                            self.pump.cancel()
+                            await asyncio.gather(self.pump, return_exceptions=True)
+                    else:
+                        await self.pump
                     if not timed_out and not cancelled and (not self.handle.exited or self.handle.exit_code is None):
                         raise ExecutorProtocolError("executor closed a command without an observed exit code")
+            clean_return = True
         except asyncio.CancelledError:
             cancelled = True
             pending_start = (
@@ -401,10 +437,20 @@ class ExecutorCommandRunner:
                 and getattr(self.handle, "start_task", None) is not None
                 and not self.handle.start_task.done()
             )
+            close_confirmed = False
             if self.handle is not None and not pending_start:
-                await self.handle.aclose()
+                with anyio.CancelScope(shield=True):
+                    receipt = await self.handle.aclose()
+                    close_confirmed = bool(receipt["closed"])
             if startup_completed and self.pump is not None:
-                await self.pump
+                if close_confirmed:
+                    with anyio.CancelScope(shield=True):
+                        await self.pump
+                elif not self.pump.done():
+                    self.pump.cancel()
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.gather(self.pump, return_exceptions=True)
+            clean_return = True
         except ExecutorRpcError as error:
             execution_error = error
             self.network_finish_reason = str(error)
@@ -449,6 +495,7 @@ class ExecutorCommandRunner:
                                 execution_error.cleanup_failure = self.process_cleanup_failure
                                 execution_error.add_note(self.process_cleanup_failure)
                 except Exception as error:
+                    clean_return = False
                     if execution_error is not None and error is not execution_error:
                         error = ExceptionGroup(f"{execution_error}; executor cleanup also reported errors", [execution_error, error])
                     error.cleanup_pending = not self.closed
@@ -457,8 +504,16 @@ class ExecutorCommandRunner:
             finally:
                 self._capture_network_audit()
                 for stream in captures.values():
-                    stream.close()
-        return SandboxResult(output["stdout"], output["stderr"], self.handle.exit_code if self.handle is not None else None,
+                    with suppress(OSError):
+                        stream.close()
+                if not clean_return:
+                    for capture_path in paths.values():
+                        if capture_path:
+                            with suppress(OSError):
+                                os.unlink(capture_path)
+        stdout_tail = truncate_text_tail("".join(output_chunks["stdout"])).content
+        stderr_tail = truncate_text_tail("".join(output_chunks["stderr"])).content
+        return SandboxResult(stdout_tail, stderr_tail, self.handle.exit_code if self.handle is not None else None,
             timed_out=timed_out, cancelled=cancelled, stdout_path=paths["stdout"], stderr_path=paths["stderr"],
             stdout_total_bytes=totals["stdout"], stderr_total_bytes=totals["stderr"],
             cleanup_pending=not close_completed, cleanup_reason="executor_process_close_unconfirmed" if not close_completed else "",

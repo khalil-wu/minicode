@@ -190,7 +190,7 @@ def main() -> None:
 
     row_count = image.height // CELL_HEIGHT
     is_extended_atlas = image.height == EXTENDED_ATLAS_HEIGHT
-    for row_index in range(row_count):
+    for row_index in range(min(row_count, len(ROW_BY_INDEX))):
         state, frame_count = ROW_BY_INDEX[row_index]
         for column_index in range(COLUMNS):
             left = column_index * CELL_WIDTH
@@ -294,7 +294,9 @@ def main() -> None:
     }
 
     if args.json_out:
-        Path(args.json_out).expanduser().resolve().write_text(
+        json_out_path = Path(args.json_out).expanduser().resolve()
+        json_out_path.parent.mkdir(parents=True, exist_ok=True)
+        json_out_path.write_text(
             json.dumps(result, indent=2) + "\n", encoding="utf-8"
         )
 

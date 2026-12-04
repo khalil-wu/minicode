@@ -680,6 +680,22 @@ def llm_error_raw(exc: BaseException, provider: str) -> dict[str, Any]:
     provider_error_code = str(body_details.get("code") or "").strip()
     provider_error_schema_type = str(body_details.get("type") or "").strip()
     provider_error_message = str(body_details.get("message") or "").strip()
+    from backend.llm.response_debug_context import (
+        extract_response_debug_context_from_exception,
+        telemetry_error_summary,
+    )
+
+    debug_ctx = extract_response_debug_context_from_exception(exc)
+    if not debug_ctx.is_empty():
+        debug_dict = debug_ctx.to_dict()
+        raw["response_debug_context"] = debug_dict
+        for key, value in debug_dict.items():
+            raw[key] = value
+        if debug_ctx.auth_error_code and not provider_error_code:
+            provider_error_code = debug_ctx.auth_error_code
+    summary = telemetry_error_summary(exc)
+    if summary:
+        raw["telemetry_error_summary"] = summary
     if provider_error_code:
         raw["provider_error_code"] = provider_error_code
     if provider_error_schema_type:

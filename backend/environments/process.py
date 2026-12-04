@@ -59,6 +59,7 @@ class ExecutorProcess:
         self.network_decider = None
         self.network_observer = None
         self.network_audit: list[dict] = []
+        self.policy_decision_timeout_ms: int | None = None
 
     def _publish_ready(self) -> None:
         while self.last_seq + 1 in self.pending_events:
@@ -140,11 +141,24 @@ class ExecutorProcess:
             data = await rpc.request("process/read", {"processId": self.process_id, "afterSeq": self.last_seq,
                                                        "maxBytes": None, "waitMs": 0})
             self._recover_response(ProcessRead.from_wire(data))
+            if self.closed and self.client.processes.get(self.process_id) is self:
+                self.released = True
+                self.client.processes.pop(self.process_id, None)
+                self.client.notify_idle()
         except ExecutorDisconnected:
             raise
         except Exception as error:
-            await rpc.request("process/terminate", {"processId": self.process_id}, cleanup=True)
+            try:
+                await rpc.request("process/terminate", {"processId": self.process_id}, cleanup=True)
+            except ExecutorDisconnected:
+                raise
+            except Exception:
+                pass
+            if self.client.processes.get(self.process_id) is self:
+                self.client.processes.pop(self.process_id, None)
+            self.released = True
             self.fail(error)
+            self.client.notify_idle()
 
     async def read(self, *, after_seq: int | None = None, max_bytes: int | None = None,
                    wait_ms: int | None = None) -> ProcessRead:
@@ -238,16 +252,35 @@ class ProcessBackend:
         cwd = file_uri(cwd)
         sandbox = deepcopy(sandbox)
         client = await self.environment.get_client()
+        policy_decision_timeout_ms: int | None = None
         if network_proxy is not None:
             info = client.environment_info if client.environment_info is not None else await client.info()
-            if info["capabilities"].get("networkProxyLaunch") is not True:
+            capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
+            if capabilities.get("networkProxyLaunch") is not True:
                 raise ExecutorProtocolError("selected exec-server does not support executor-local network proxy launches")
+            proxy_section = network_proxy.get("proxy") if isinstance(network_proxy, dict) else None
+            review_domains = (
+                proxy_section.get("reviewDomains")
+                if isinstance(proxy_section, dict) and isinstance(proxy_section.get("reviewDomains"), list)
+                else (network_proxy.get("reviewDomains") if isinstance(network_proxy, dict) else None)
+            )
+            if review_domains and capabilities.get("networkProxyReviewDomains") is not True:
+                raise ExecutorProtocolError("selected exec-server does not support managed network review domains")
+            if isinstance(network_proxy, dict) and "policyDecisionTimeoutMs" in network_proxy:
+                raw_timeout = network_proxy.get("policyDecisionTimeoutMs")
+                if raw_timeout is not None:
+                    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0 or network_decider is None:
+                        raise ExecutorProtocolError(
+                            "network policy decision callback timeout must match the configured decider and be nonzero"
+                        )
+                    policy_decision_timeout_ms = raw_timeout
         process_id = process_id or uuid4().hex
         if process_id in client.processes:
             raise ExecutorProtocolError("process handle is already registered in this executor session")
         process = ExecutorProcess(client, process_id, sandbox)
         process.network_decider = network_decider
         process.network_observer = network_observer
+        process.policy_decision_timeout_ms = policy_decision_timeout_ms
         client.processes[process_id] = process
         if process_observer is not None:
             try:
@@ -265,7 +298,15 @@ class ProcessBackend:
                 params[key] = deepcopy(value)
 
         async def start() -> None:
-            response = await client.request("process/start", params)
+            while True:
+                rpc = await client.get_connection()
+                if client.begin_process_start(rpc):
+                    break
+            try:
+                response = await rpc.request("process/start", params)
+            finally:
+                client.finish_process_start()
+                client.notify_idle()
             if response["processId"] != process_id:
                 raise ExecutorProtocolError("exec-server returned another process handle")
             process.sandbox_type = response.get("sandboxType")

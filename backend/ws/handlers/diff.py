@@ -108,6 +108,12 @@ async def _git_execution(session, scope, data, identity):
         if context is None:
             if scope.workspace_root.startswith("file:"):
                 raise ValueError("No usable execution environment is attached to this workspace URI")
+            from pathlib import Path
+            from backend.workspace.trust import is_workspace_trusted
+
+            local_root = Path(scope.workspace_root).expanduser().resolve()
+            if not is_workspace_trusted(local_root):
+                raise PermissionError("Workspace folder is not trusted")
             yield None
             return
         async with ExecutorEditorService(context, application_config=session.config) as service:
@@ -128,7 +134,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
     from backend.diff.git_integration import (StructuredDiff, get_working_tree_diff, get_uncommitted_diff, get_untracked_files,
         get_untracked_file_diffs, get_comparison_diff, is_git_worktree)
     from backend.diff.comparison import ComparisonUnavailable, branch_comparison, commit_comparison
-    from backend.diff.review import begin_snapshot, prepare_snapshot, repository_state
+    from backend.diff.review import commit_snapshot, create_pending_snapshot, prepare_snapshot, repository_state
     from backend.services.diff_service import working_tree_diff_event
 
     try:
@@ -143,7 +149,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
         return True
     identity: dict[str, Any] = {}
     hide_whitespace = data.get("hide_whitespace", False)
-    snapshot = begin_snapshot(session, scope.conversation_id, source, hide_whitespace)
+    snapshot = create_pending_snapshot(source, hide_whitespace)
     status, reason = "success", None
     try:
         async with _git_execution(session, scope, data, identity) as service:
@@ -178,6 +184,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
                 result.total_additions = sum(file.additions for file in result.files)
                 result.total_deletions = sum(file.deletions for file in result.files)
             await prepare_snapshot(snapshot, scope.workspace_root, service, result, untracked_files, repo_state=state)
+            commit_snapshot(session, scope.conversation_id, snapshot)
     except Exception as exc:
         await _emit_git_error(session, "diff.git_working_tree", exc, scope=scope, identity=identity)
         return True
@@ -190,7 +197,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
 async def handle_diff_git_staged(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     from backend.diff.git_integration import StructuredDiff, get_staged_diff, is_git_worktree
     from backend.services.diff_service import staged_diff_event
-    from backend.diff.review import begin_snapshot, prepare_snapshot, repository_state
+    from backend.diff.review import commit_snapshot, create_pending_snapshot, prepare_snapshot, repository_state
 
     try:
         scope = _resolve_git_scope(session, data)
@@ -199,7 +206,7 @@ async def handle_diff_git_staged(session: "WebSocketSession", data: dict[str, An
         return True
     identity: dict[str, Any] = {}
     hide_whitespace = data.get("hide_whitespace", False)
-    snapshot = begin_snapshot(session, scope.conversation_id, "staged", hide_whitespace)
+    snapshot = create_pending_snapshot("staged", hide_whitespace)
     try:
         async with _git_execution(session, scope, data, identity) as service:
             is_git_repo = await is_git_worktree(scope.workspace_root, service=service)
@@ -207,6 +214,7 @@ async def handle_diff_git_staged(session: "WebSocketSession", data: dict[str, An
             result = await get_staged_diff(scope.workspace_root, service=service,
                 hide_whitespace=hide_whitespace) if is_git_repo else StructuredDiff()
             await prepare_snapshot(snapshot, scope.workspace_root, service, result, [], repo_state=state)
+            commit_snapshot(session, scope.conversation_id, snapshot)
     except Exception as exc:
         await _emit_git_error(session, "diff.git_staged", exc, scope=scope, identity=identity)
         return True
@@ -263,7 +271,8 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
     from backend.diff.review import (
         StaleGitSnapshot,
         apply_action,
-        begin_snapshot,
+        commit_snapshot,
+        create_pending_snapshot,
         current_snapshot,
         prepare_snapshot,
         repository_state,
@@ -306,7 +315,7 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
                     raise ValueError("Workspace is not a Git repository")
                 state = await repository_state(scope.workspace_root, service)
                 hide_whitespace = bool(data.get("hide_whitespace", False))
-                snapshot = begin_snapshot(session, snapshot_owner, source, hide_whitespace)
+                snapshot = create_pending_snapshot(source, hide_whitespace)
                 if source == "staged":
                     diff_result = await get_staged_diff(scope.workspace_root, service=service, hide_whitespace=hide_whitespace)
                     untracked_files = []
@@ -315,6 +324,7 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
                     untracked = await get_untracked_files(scope.workspace_root, service=service)
                     untracked_files = await get_untracked_file_diffs(scope.workspace_root, untracked, service=service) if untracked else []
                 await prepare_snapshot(snapshot, scope.workspace_root, service, diff_result, untracked_files, repo_state=state)
+                commit_snapshot(session, snapshot_owner, snapshot)
                 generation = snapshot.generation
             elif snapshot is None:
                 raise StaleGitSnapshot()
@@ -431,8 +441,8 @@ async def handle_diff_git_file_contents(session: "WebSocketSession", data: dict[
         if source not in {"unstaged", "staged", "uncommitted", "branch", "commit"} or not isinstance(generation, str):
             raise ValueError("Git contents require source and snapshot_generation")
         requests = data.get("requests")
-        if not isinstance(requests, list) or len(requests) > 4:
-            raise ValueError("Git contents requests must contain at most four items")
+        if not isinstance(requests, list) or len(requests) > 4 or any(not isinstance(item, dict) for item in requests):
+            raise ValueError("Git contents requests must be a list of at most four request objects")
         snapshot = current_snapshot(session, scope.conversation_id, source, generation)
         async with _git_execution(session, scope, data, identity) as service:
             try:
@@ -443,8 +453,15 @@ async def handle_diff_git_file_contents(session: "WebSocketSession", data: dict[
                 status = "success"
             except StaleGitSnapshot:
                 status = "stale-snapshot"
-                results = [{"type": "error", "path": item["path"], "side": item["side"],
-                    "error": {"type": "stale-snapshot"}} for item in requests]
+                results = [
+                    {
+                        "type": "error",
+                        "path": item.get("path", "") if isinstance(item, dict) else "",
+                        "side": item.get("side", "") if isinstance(item, dict) else "",
+                        "error": {"type": "stale-snapshot"},
+                    }
+                    for item in requests
+                ]
         await session.emit_command_result("diff.git_file_contents", "", level="success",
             data=scope.apply({**identity, "status": status, "source": source,
                 "snapshot_generation": generation, "results": results}))

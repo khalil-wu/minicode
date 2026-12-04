@@ -498,6 +498,12 @@ class TaskTool(BaseTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Sub-agents are not allowed in a side conversation. Ask the user to switch to the main thread."
+            )
         workspace_root = context.workspace_root if context is not None else None
         captured_config = context.model_execution.config if context is not None and context.model_execution is not None else self._schema_config
         coordination = source_agent_options(captured_config, model=context.model_execution.model,

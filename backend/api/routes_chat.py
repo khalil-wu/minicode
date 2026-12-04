@@ -22,6 +22,7 @@ from backend.services.chat_api_service import (
     ChatApiServiceError,
     attachment_native_payload,
     attachment_preview_payload,
+    delete_uploaded_attachment_payload,
     generated_artifact_native_payload,
     reserve_attachment_upload_context,
     run_rest_chat,
@@ -325,6 +326,7 @@ def _validate_conversation_id(conversation_id: str, *, allow_empty: bool = False
 
 @router.post("/api/uploads", response_model=UploadResponse)
 async def upload_document(
+    request: Request,
     session_id: str = Query(..., min_length=1),
     conversation_id: str = Query(""),
     workspace_root: str = Query(""),
@@ -355,6 +357,33 @@ async def upload_document(
     # body fully into memory (and then base64/vectorizing it) before the store's
     # post-hoc size check runs. Closes the upload OOM window.
     upload_task: asyncio.Task[dict] | None = None
+    client_aborted = False
+
+    def _cleanup_aborted_upload(finished: asyncio.Task[dict]) -> None:
+        if finished.cancelled():
+            return
+        try:
+            result = finished.result()
+        except Exception:
+            return
+        aborted_artifact_id = str(result.get("artifact_id") or "").strip() if isinstance(result, dict) else ""
+        if not aborted_artifact_id:
+            return
+        try:
+            upload_context.attachment_store.delete_one(
+                aborted_artifact_id,
+                conversation_id=upload_context.conversation_id,
+                workspace_root=str(upload_context.workspace_root or ""),
+            )
+            if upload_context.artifact_store is not None and callable(getattr(upload_context.artifact_store, "delete_one", None)):
+                upload_context.artifact_store.delete_one(
+                    aborted_artifact_id,
+                    conversation_id=upload_context.conversation_id,
+                    workspace_root=str(upload_context.workspace_root or ""),
+                )
+        except Exception:
+            logger.debug("Failed to clean up aborted upload %s", aborted_artifact_id, exc_info=True)
+
     try:
         chunks: list[bytes] = []
         total = 0
@@ -366,6 +395,9 @@ async def upload_document(
             if total > MAX_ATTACHMENT_CONTENT_BYTES:
                 raise HTTPException(status_code=413, detail="Upload exceeds the 50 MB limit.")
             chunks.append(chunk)
+        if await request.is_disconnected():
+            client_aborted = True
+            raise HTTPException(status_code=499, detail="Upload cancelled by client.")
         raw_content = b"".join(chunks)
         try:
             # PDF/Office/archive extraction is synchronous and can be CPU or disk
@@ -382,10 +414,38 @@ async def upload_document(
                     upload_context.release()
 
             # Cancelling the HTTP request does not stop a parsing thread. Its
-            # owner reservation must remain live until its final disk write.
+            # owner reservation must remain live until its final disk write,
+            # and if the client cancelled mid-flight we delete the orphan upload
+            # once persistence completes.
             upload_task = asyncio.create_task(run_in_threadpool(persist_upload))
             upload_task.add_done_callback(_consume_task_result)
-            payload = await asyncio.shield(upload_task)
+            try:
+                payload = await asyncio.shield(upload_task)
+            except asyncio.CancelledError:
+                client_aborted = True
+                if upload_task.done():
+                    _cleanup_aborted_upload(upload_task)
+                else:
+                    upload_task.add_done_callback(_cleanup_aborted_upload)
+                raise
+            if await request.is_disconnected():
+                client_aborted = True
+                aborted_id = str(payload.get("artifact_id") or "").strip() if isinstance(payload, dict) else ""
+                if aborted_id:
+                    await run_in_threadpool(
+                        upload_context.attachment_store.delete_one,
+                        aborted_id,
+                        conversation_id=upload_context.conversation_id,
+                        workspace_root=str(upload_context.workspace_root or ""),
+                    )
+                    if upload_context.artifact_store is not None and callable(getattr(upload_context.artifact_store, "delete_one", None)):
+                        await run_in_threadpool(
+                            upload_context.artifact_store.delete_one,
+                            aborted_id,
+                            conversation_id=upload_context.conversation_id,
+                            workspace_root=str(upload_context.workspace_root or ""),
+                        )
+                raise HTTPException(status_code=499, detail="Upload cancelled by client.")
         except ChatApiServiceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     finally:
@@ -394,6 +454,29 @@ async def upload_document(
         await file.close()
 
     return UploadResponse(**payload)
+
+
+@router.delete("/api/uploads/{artifact_id}")
+async def delete_uploaded_attachment(
+    artifact_id: str,
+    session_id: str = Query(..., min_length=1),
+    conversation_id: str = Query(..., min_length=1),
+    workspace_root: str = Query(""),
+) -> dict[str, object]:
+    """Delete one unreferenced or draft uploaded attachment for a session owner."""
+    clean_conversation_id = _validate_conversation_id(conversation_id)
+    try:
+        return await run_in_threadpool(
+            delete_uploaded_attachment_payload,
+            session_id=session_id,
+            conversation_id=clean_conversation_id,
+            artifact_id=artifact_id,
+            workspace_root=workspace_root,
+            ws_manager=_state.ws_manager,
+            attachment_store=_get_attachment_store(),
+        )
+    except ChatApiServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/api/attachments/preview")

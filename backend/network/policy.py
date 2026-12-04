@@ -19,11 +19,16 @@ class ThreadNetworkPolicyDraft:
 
 
 def capture_thread_network_policy(stack) -> ThreadNetworkPolicyDraft:
+    from backend.permissions.profiles import apply_network_toml_mitm
+
     effective = stack.effective_config()
     permissions = effective.get("permissions", {})
     requirements = deepcopy(dict(stack.requirements.network_constraints)) or None
-    if "network" in permissions:
-        return ThreadNetworkPolicyDraft(permissions["network"], requirements)
+    active_profile = effective.get("active_permission_profile")
+    if isinstance(active_profile, dict) and isinstance(active_profile.get("network"), dict):
+        return ThreadNetworkPolicyDraft(apply_network_toml_mitm(active_profile["network"]), requirements)
+    if isinstance(permissions, dict) and isinstance(permissions.get("network"), dict):
+        return ThreadNetworkPolicyDraft(apply_network_toml_mitm(permissions["network"]), requirements)
     sandbox = effective.get("sandbox", {})
     legacy = sandbox.get("network")
     if not sandbox.get("enabled", False) or not legacy:

@@ -2294,10 +2294,42 @@ def _bubblewrap_command(
     mask_wsl_interop: bool | None = None,
     mask_wslg_distro: bool | None = None,
     seccomp_fd: int | None = None,
+    daemon_socket_dirs: tuple[Path, ...] | list[Path] | None = None,
 ) -> str:
     """Build Codex-style layered mounts for a canonical filesystem policy."""
+    from backend.sandbox.daemon_mounts import (
+        append_daemon_socket_masks,
+        daemon_socket_mask_paths,
+        shared_daemon_socket_directories,
+    )
 
     resolved = _resolved_policy(policy)
+    should_mask_wslg = Path("/mnt/wslg/distro").exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
+    masked_wslg_root = Path("/mnt/wslg/distro") if should_mask_wslg else None
+
+    resolved_daemon_dirs: list[Path] = []
+    seen_daemon_dirs: set[str] = set()
+    raw_daemon_dirs = (
+        tuple(daemon_socket_dirs)
+        if daemon_socket_dirs is not None
+        else tuple(d for d in shared_daemon_socket_directories() if d.exists())
+    )
+    for raw_daemon_dir in raw_daemon_dirs:
+        if sys.platform == "linux" and raw_daemon_dir.exists() and Path("/proc/self/mountinfo").exists():
+            try:
+                expanded_dirs = daemon_socket_mask_paths(raw_daemon_dir, masked_root=masked_wslg_root)
+            except PermissionError as exc:
+                raise SandboxUnavailableError(str(exc)) from exc
+            except OSError as exc:
+                raise SandboxUnavailableError(str(exc)) from exc
+        else:
+            expanded_dirs = [raw_daemon_dir]
+        for candidate_dir in expanded_dirs:
+            key = str(candidate_dir)
+            if key not in seen_daemon_dirs:
+                seen_daemon_dirs.add(key)
+                resolved_daemon_dirs.append(candidate_dir)
+
     args = [
         "bwrap",
         "--die-with-parent",
@@ -2316,6 +2348,10 @@ def _bubblewrap_command(
 
     if resolved.root_read_baseline:
         args.extend(("--ro-bind", "/", "/"))
+        try:
+            append_daemon_socket_masks(args, Path("/"), resolved_daemon_dirs)
+        except PermissionError as exc:
+            raise SandboxUnavailableError(str(exc)) from exc
     else:
         args.extend(("--tmpfs", "/"))
         if resolved.include_platform_defaults:
@@ -2331,6 +2367,10 @@ def _bubblewrap_command(
             ):
                 if Path(raw_path).exists():
                     args.extend(("--ro-bind", raw_path, raw_path))
+                    try:
+                        append_daemon_socket_masks(args, Path(raw_path), resolved_daemon_dirs)
+                    except PermissionError as exc:
+                        raise SandboxUnavailableError(str(exc)) from exc
 
     # Recreate a minimal runtime after the root baseline. Later, increasingly
     # specific path mounts implement Codex's "most specific entry wins" rule.
@@ -2359,6 +2399,11 @@ def _bubblewrap_command(
             access,
             denied_roots=denied_roots,
         )
+        if access in {FileSystemAccessMode.READ, FileSystemAccessMode.WRITE} and target.exists():
+            try:
+                append_daemon_socket_masks(args, target, resolved_daemon_dirs)
+            except PermissionError as exc:
+                raise SandboxUnavailableError(str(exc)) from exc
         if private_mount_targets is not None and access is FileSystemAccessMode.WRITE and target.exists():
             registry = private_mount_targets.registry_root
             registry_mount = registry if registry.is_relative_to(target) else target if target.is_relative_to(registry) else None
@@ -2367,13 +2412,16 @@ def _bubblewrap_command(
                 # bind exposes it, before a later deny can hide its parent.
                 registry.mkdir(parents=True, exist_ok=True)
                 args.extend(("--ro-bind", str(registry_mount), str(registry_mount)))
+                try:
+                    append_daemon_socket_masks(args, registry_mount, resolved_daemon_dirs)
+                except PermissionError as exc:
+                    raise SandboxUnavailableError(str(exc)) from exc
 
     # Mask WSL interop sockets (/run/WSL) and WSLg duplicate distro root (/mnt/wslg/distro)
     # after all filesystem binds so processes inside bwrap cannot bypass filesystem isolation.
     should_mask_wsl = Path("/run/WSL").exists() if mask_wsl_interop is None else bool(mask_wsl_interop)
     if should_mask_wsl:
         args.extend(("--tmpfs", "/run/WSL"))
-    should_mask_wslg = Path("/mnt/wslg/distro").exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
     if should_mask_wslg:
         args.extend(("--perms", "000", "--tmpfs", "/mnt/wslg/distro", "--remount-ro", "/mnt/wslg/distro"))
 
@@ -2411,6 +2459,8 @@ def _seatbelt_nested_symlink_component(path: Path) -> Path | None:
 
 def _seatbelt_profile(
     policy: ResolvedSandboxPolicy | SandboxPolicy,
+    *,
+    daemon_socket_dirs: tuple[Path, ...] | list[Path] | None = None,
 ) -> str:
     resolved = _resolved_policy(policy)
 
@@ -2572,8 +2622,22 @@ def _seatbelt_profile(
     elif resolved.allow_network:
         rules.append("(allow network*)")
 
-    # Phase 3 (LAST): Keep ancestor directory file-write-unlink denies and destructive
-    # fcntl denies at the very end so no broader allowance can reopen rename/unlink.
+    # Phase 3 (LAST): Keep daemon socket denies (higher priority than global
+    # unix-socket allowlists), ancestor directory file-write-unlink denies, and
+    # destructive fcntl denies at the very end so no broader allowance can reopen them.
+    if not resolved.root_write_baseline:
+        from backend.sandbox.daemon_mounts import (
+            seatbelt_daemon_protection_policy,
+            shared_daemon_socket_directories,
+        )
+
+        protected_daemon_dirs = (
+            tuple(daemon_socket_dirs)
+            if daemon_socket_dirs is not None
+            else shared_daemon_socket_directories()
+        )
+        for daemon_dir in protected_daemon_dirs:
+            rules.append(seatbelt_daemon_protection_policy(daemon_dir))
     for ancestor in sorted(protected_ancestors, key=str):
         escaped_ancestor = literal(ancestor)
         rules.append(

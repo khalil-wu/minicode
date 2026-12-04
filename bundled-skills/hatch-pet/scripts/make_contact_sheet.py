@@ -62,7 +62,7 @@ def main() -> None:
     with Image.open(Path(args.atlas).expanduser().resolve()) as opened:
         atlas = opened.convert("RGBA")
     rows = atlas.height // CELL_HEIGHT
-    if atlas.width != COLUMNS * CELL_WIDTH or rows not in {9, 11}:
+    if atlas.width != COLUMNS * CELL_WIDTH or atlas.height % CELL_HEIGHT != 0 or rows not in {9, 11}:
         raise SystemExit(f"atlas must be 1536x1872 or 1536x2288; got {atlas.width}x{atlas.height}")
 
     cell_w = max(1, round(CELL_WIDTH * args.scale))

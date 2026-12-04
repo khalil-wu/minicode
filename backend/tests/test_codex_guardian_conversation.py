@@ -96,10 +96,11 @@ async def test_two_real_http_requests_commit_native_prefix_ids_and_only_new_tran
             await until(lambda: fixture.service.progress.score is not None)
             backend = fixture.service.conversation
             assert backend.completed_reviews == 0 and backend.outstanding == 1
+            release.set()
+            await settled(fixture)
+            assert backend.completed_reviews == 1 and backend.outstanding == 0
             fixture.owner.record_transcript(GuardianTranscriptEntry("tool run_command result", "ACTUAL_NEW_RESULT"))
             await observe(fixture, "call-2", "second-action")
-            assert backend.outstanding == 2 and len(server.requests) == 1
-            release.set()
             await settled(fixture)
             first, second = (request.body for request in server.requests)
             expected_prefix = [*first["input"], *(event["item"] for event in classifier_events(1) if event["type"] == "response.output_item.done")]
@@ -352,7 +353,9 @@ async def test_reservations_preserve_preparation_order_and_bound_active_plus_que
                 reservation.abandon()
             assert await asyncio.gather(*scores) == ["low", "low", "low"]
             await until(lambda: backend.outstanding == 0)
-            assert [request.body["client_metadata"]["parent_turn_id"] for request in server.requests] == ["turn-0", "turn-1", "turn-2"]
+            assert sorted(request.body["client_metadata"]["parent_turn_id"] for request in server.requests) == ["turn-0", "turn-1", "turn-2"]
+            # Monotonic commit: the highest reservation index wins committed history.
+            assert backend._committed_index == reservations[2].index
             assert backend.completed_reviews == 3
         finally:
             for reservation in reservations:

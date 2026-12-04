@@ -79,17 +79,40 @@ final class AppshotRuntime {
         }
         let focusedTitle: String?
         let focusedFrame: CGRect?
-        if AXIsProcessTrusted(), let window = try attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) {
-            focusedTitle = try attribute(window as! AXUIElement, kAXTitleAttribute) as? String
-            focusedFrame = try accessibilityWindowFrame(window as! AXUIElement)
-        } else { focusedTitle = nil; focusedFrame = nil }
-        let matchingWindows = try applicationWindows.filter { window in
-            guard let focusedFrame else { return false }
-            let title = window[kCGWindowName as String] as? String
-            return try nativeWindowFrame(window) == focusedFrame
-                && (focusedTitle == nil || title == nil || title == focusedTitle)
+        let focusedWindowId: CGWindowID?
+        if AXIsProcessTrusted() {
+            let axApp = AXUIElementCreateApplication(pid)
+            configureAxTimeout(axApp, seconds: 1.5)
+            if let windowRef = optionalAttribute(axApp, kAXFocusedWindowAttribute),
+               let axWindow = asAXUIElement(windowRef) {
+                let rawTitle = (optionalAttribute(axWindow, kAXTitleAttribute) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                focusedTitle = (rawTitle?.isEmpty == false) ? rawTitle : nil
+                focusedFrame = try? accessibilityWindowFrame(axWindow)
+                focusedWindowId = axWindowNumber(axWindow)
+            } else {
+                focusedTitle = nil; focusedFrame = nil; focusedWindowId = nil
+            }
+        } else {
+            focusedTitle = nil; focusedFrame = nil; focusedWindowId = nil
         }
-        guard let window = focusedFrame == nil ? applicationWindows.first : matchingWindows.first else { return nil }
+
+        let selectedWindow: [String: Any]?
+        if let wid = focusedWindowId,
+           let byId = applicationWindows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == wid }) {
+            selectedWindow = byId
+        } else if let focusedFrame {
+            let matchingWindows = applicationWindows.filter { window in
+                guard let frame = try? nativeWindowFrame(window) else { return false }
+                guard framesApproximatelyEqual(frame, focusedFrame, tolerance: 4.0) else { return false }
+                let rawTitle = (window[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
+                return focusedTitle == nil || title == nil || title == focusedTitle
+            }
+            selectedWindow = matchingWindows.first ?? applicationWindows.first
+        } else {
+            selectedWindow = applicationWindows.first
+        }
+        guard let window = selectedWindow else { return nil }
         guard let number = window[kCGWindowNumber as String] as? NSNumber else {
             throw CaptureFailure("macOS did not return the frontmost window number.")
         }
@@ -144,7 +167,7 @@ final class AppshotRuntime {
     }
 
     private func configure(_ hotkey: String?) throws {
-        if hotkey == nil {
+        guard let hotkey else {
             if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
             if let source = eventSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
             eventTap = nil; eventSource = nil; configuredHotkey = nil; activeKeyPair = nil
@@ -152,7 +175,7 @@ final class AppshotRuntime {
             emit(["type": "hotkeyState", "state": state()])
             return
         }
-        let pair = try keyPair(hotkey!)
+        let pair = try keyPair(hotkey)
         if eventTap == nil || !CGPreflightListenEventAccess() {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: false)
@@ -167,7 +190,8 @@ final class AppshotRuntime {
             let mask = CGEventMask((1 << CGEventType.flagsChanged.rawValue)
                                    | (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue))
             let callback: CGEventTapCallBack = { _, type, event, pointer in
-                let runtime = Unmanaged<AppshotRuntime>.fromOpaque(pointer!).takeUnretainedValue()
+                guard let pointer else { return Unmanaged.passUnretained(event) }
+                let runtime = Unmanaged<AppshotRuntime>.fromOpaque(pointer).takeUnretainedValue()
                 runtime.receive(type, event)
                 return Unmanaged.passUnretained(event)
             }
@@ -176,7 +200,10 @@ final class AppshotRuntime {
                                               userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
                 throw CaptureFailure("macOS could not register the Appshot shortcut monitor.")
             }
-            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)!
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                CFMachPortInvalidate(tap)
+                throw CaptureFailure("macOS could not attach the Appshot shortcut monitor to the run loop.")
+            }
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             eventTap = tap; eventSource = source
@@ -185,6 +212,15 @@ final class AppshotRuntime {
         activeKeyPair = pair
         chordPressed = false; chordInterrupted = false; nonModifierKeys.removeAll()
         emit(["type": "hotkeyState", "state": state()])
+    }
+
+    private func permissionGrantState(accessibility: Bool, screenCapture: Bool) -> String {
+        switch (accessibility, screenCapture) {
+        case (true, true): return "both_granted"
+        case (true, false): return "accessibility_granted"
+        case (false, true): return "screen_recording_granted"
+        case (false, false): return "none_granted"
+        }
     }
 
     private func capture(_ request: NativeRequest) async throws -> [String: Any] {
@@ -196,37 +232,57 @@ final class AppshotRuntime {
         var context = dictionary(target)
         emit(["type": "captureEvent", "id": request.id, "phase": "metadata", "context": context])
         let started = ProcessInfo.processInfo.systemUptime
-        if !AXIsProcessTrusted() {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
-        }
         if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+        // NAT-10: Do not hard-bind Accessibility to Screen Recording; wait only on
+        // Screen Recording and gracefully degrade to screenshot-only when AX is absent.
         var permissionState: [Bool] = []
-        while !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() {
-            let permissions = [AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()]
+        while !CGPreflightScreenCaptureAccess() {
+            let axGranted = AXIsProcessTrusted()
+            let screenGranted = CGPreflightScreenCaptureAccess()
+            let permissions = [axGranted, screenGranted]
             if permissions != permissionState {
                 permissionState = permissions
                 emit(["type": "captureEvent", "id": request.id, "phase": "permissionRequired",
-                      "accessibility": permissions[0], "screenCapture": permissions[1]])
+                      "accessibility": axGranted, "screenCapture": screenGranted,
+                      "permissionGrantState": permissionGrantState(accessibility: axGranted, screenCapture: screenGranted)])
             }
             try Task.checkCancellation()
             if ProcessInfo.processInfo.systemUptime - started >= 120 {
-                throw CaptureFailure("Screen Recording and Accessibility permissions were not granted.")
+                throw CaptureFailure("Screen Recording permission was not granted.")
             }
             try await Task.sleep(nanoseconds: 500_000_000)
         }
         try Task.checkCancellation()
-        let resolved = try resolveNativeWindow(processId: target.processId, windowNumber: target.windowNumber)
-        let app = resolved.application
-        let window = resolved.window
-        context["windowTitle"] = try attribute(window, kAXTitleAttribute) as Any? ?? NSNull()
-        let tree = try AccessibilityTree().read(window)!
-        context["axTree"] = String(data: try JSONSerialization.data(withJSONObject: tree, options: [.prettyPrinted, .sortedKeys]), encoding: .utf8)!
+        let axGranted = AXIsProcessTrusted()
+        context["permissionGrantState"] = permissionGrantState(accessibility: axGranted, screenCapture: true)
+        var resolvedApp = NSRunningApplication(processIdentifier: target.processId)
+        if axGranted {
+            if let resolved = try? resolveNativeWindow(processId: target.processId, windowNumber: target.windowNumber) {
+                resolvedApp = resolved.application
+                if let title = optionalAttribute(resolved.window, kAXTitleAttribute) as? String, !title.isEmpty {
+                    context["windowTitle"] = title
+                }
+                if let outcome = try? await readAccessibilityTreeOffMain(resolved.window),
+                   let tree = outcome.tree,
+                   let treeBytes = try? JSONSerialization.data(withJSONObject: tree, options: [.prettyPrinted, .sortedKeys]),
+                   let treeJson = String(data: treeBytes, encoding: .utf8) {
+                    context["axTree"] = treeJson
+                    if outcome.truncated { context["axTreeTruncated"] = true }
+                } else {
+                    context["axTree"] = NSNull()
+                }
+            } else {
+                context["axTree"] = NSNull()
+            }
+        } else {
+            context["axTree"] = NSNull()
+            context["accessibilityUnavailable"] = true
+        }
         emit(["type": "captureEvent", "id": request.id, "phase": "accessibility", "context": context])
         let image = try await captureNativeWindow(processId: target.processId, windowNumber: target.windowNumber)
         context["imageName"] = "\(target.appName)-\(request.id).png"
         context["imageDataUrl"] = "data:image/png;base64,\(image.png.base64EncodedString())"
-        if let icon = nativeApplicationIcon(app) { context["appIconDataUrl"] = icon }
+        if let app = resolvedApp, let icon = nativeApplicationIcon(app) { context["appIconDataUrl"] = icon }
         emit(["type": "captureEvent", "id": request.id, "phase": "screenshot", "context": context])
         if request.soundEnabled == true {
             NSSound(contentsOfFile: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Grab.aif", byReference: true)?.play()
@@ -244,7 +300,10 @@ final class AppshotRuntime {
                 let result: Any
                 switch request.method {
                 case "initialize":
-                    ownerProcessId = request.ownerProcessId!
+                    guard let pid = request.ownerProcessId else {
+                        throw CaptureFailure("Appshot initialize requires ownerProcessId.")
+                    }
+                    ownerProcessId = pid
                     if let app = NSWorkspace.shared.frontmostApplication { rememberExternal(app) }
                     result = state()
                 case "configure":
@@ -285,12 +344,13 @@ struct AppshotMain {
         emit(["type": "ready", "supported": true])
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine() {
+                if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                 do {
                     let request = try JSONDecoder().decode(NativeRequest.self, from: Data(line.utf8))
                     DispatchQueue.main.async { runtime.handle(request) }
                 } catch {
                     FileHandle.standardError.write(Data("Appshot request decoding failed: \(error)\n".utf8))
-                    exit(EXIT_FAILURE)
+                    emit(["type": "response", "id": NSNull(), "error": "Appshot request decoding failed: \(error)"])
                 }
             }
             DispatchQueue.main.async { NSApplication.shared.terminate(nil) }

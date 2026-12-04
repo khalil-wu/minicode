@@ -307,12 +307,24 @@ async def test_retry_replaces_complete_submitted_prompt_after_real_production_an
         if index == len(prompts) - 1:
             break
         edited = restore_retry_app_turn_input(conversation, message_id, submitted_content=prompts[index + 1])
-        expected_text = prompts[index + 1] if message_source is not None else app_input(data, prompt=prompts[index + 1])["input"]["text"]
-        assert edited["input"] == {"type": "text", "text": expected_text, "text_elements": []}
+        if message_source is not None:
+            # Codex Desktop IhIa.aU: editing an App-initiated message rejects restoration.
+            assert edited is None
+            break
+        expected_text = app_input(data, prompt=prompts[index + 1])["input"]["text"]
+        assert edited is not None
+        assert edited["input"]["type"] == "text"
+        assert edited["input"]["text"] == expected_text
+        assert len(edited["input"]["text_elements"]) == 1
+        assert edited["input"]["text_elements"][0]["placeholder"] == unchanged["input"]["text_elements"][0]["placeholder"]
+        assert edited["input"]["text_elements"][0]["byteRange"] == {
+            "start": 0,
+            "end": len(expected_text.encode("utf-8", errors="surrogatepass")),
+        }
         assert edited["inputItems"][0] == edited["input"]
         assert edited["inputItems"][1:] == first_items[1:]
         assert edited["images"] == unchanged["images"] and edited["responseItems"] == []
-        assert replay_untrusted_app_turn_input(edited["input"]) is None
+        assert replay_untrusted_app_turn_input(edited["input"]) is not None
         projected = deepcopy(edited)
         edited["input"]["text"] = "Returned input only"
         assert edited["inputItems"][0]["text"] == expected_text

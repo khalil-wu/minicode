@@ -100,9 +100,19 @@ async def update_memory_settings_api(request: MemorySettingsUpdate, response: Re
 
 @router.get("/api/llm/bedrock/discover")
 def discover_bedrock_api(response: Response):
-    from backend.llm.bedrock import discover_bedrock
+    from backend.services.bedrock_service import discover_bedrock_for_account
     response.headers["Cache-Control"] = "no-store"
-    return discover_bedrock()
+    try:
+        return discover_bedrock_for_account()
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.get("/api/llm/gcp/discover")
+def discover_gcp_api(response: Response, credentials_path: str = ""):
+    from backend.llm.gcp import discover_gcp
+    response.headers["Cache-Control"] = "no-store"
+    return discover_gcp(credentials_path=credentials_path or None)
 
 
 @router.get("/api/llm/bedrock/gov-cloud-check")

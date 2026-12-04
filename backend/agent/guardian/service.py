@@ -113,7 +113,7 @@ class GuardianReviewService:
             required = required or model_requires_review or not requirements.can_select_user_reviewer()
         reviewer = approvals_reviewer or settings.get("approvals_reviewer", "user")
         policy = context.permission.approval_policy
-        routed = policy in {"on-request", "granular"} and reviewer == "auto_review"
+        routed = policy in {"on-request", "on-failure", "granular"} and reviewer == "auto_review"
         if not (required or strict_auto_review or model_requires_review or routed):
             return None
         require_fresh_review = (require_synchronous_review or model_requires_review and not parent.config.feature_flags.enabled("guardianv2")
@@ -150,9 +150,67 @@ class GuardianReviewService:
         reconsidered = False
         initial_rationale: str | None = None
         try:
-            assessment, evidence = await await_preflight(self._review(action, context, initial, settings,
-                deadline, retry_reason or approval_reason), deadline=deadline, cancel_event=context.cancel_event,
-                run_context=lifetime, llm=parent.llm)
+            can_race_async = (
+                asynchronous is not None
+                and not require_fresh_review
+                and bool(getattr(asynchronous, "tasks", None))
+                and callable(getattr(asynchronous, "wait_for_approval", None))
+            )
+            if can_race_async:
+                sync_task = asyncio.create_task(
+                    await_preflight(
+                        self._review(action, context, initial, settings, deadline, retry_reason or approval_reason),
+                        deadline=deadline,
+                        cancel_event=context.cancel_event,
+                        run_context=lifetime,
+                        llm=parent.llm,
+                    )
+                )
+                async_task = asyncio.create_task(
+                    asynchronous.wait_for_approval(
+                        action,
+                        context,
+                        required=required or model_requires_review,
+                        strict_auto_review=strict_auto_review,
+                        require_fresh_review=require_fresh_review,
+                    )
+                )
+                preempted_receipt = None
+                try:
+                    done, _ = await asyncio.wait(
+                        {sync_task, async_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if async_task in done and not async_task.cancelled() and async_task.exception() is None:
+                        preempted_receipt = async_task.result()
+                    if preempted_receipt is not None:
+                        if not sync_task.done():
+                            sync_task.cancel()
+                        await asyncio.gather(sync_task, return_exceptions=True)
+                        settled = {
+                            **event,
+                            "status": "approved",
+                            "risk_level": "low",
+                            "rationale": "Preempted by low-risk asynchronous Guardian V2 score.",
+                            "decision_source": "auto_review",
+                            "completed_at_ms": int(time.time() * 1000),
+                        }
+                        await self._emit(context, "guardian_assessment", settled)
+                        return preempted_receipt
+                    if not async_task.done():
+                        async_task.cancel()
+                    await asyncio.gather(async_task, return_exceptions=True)
+                    assessment, evidence = await sync_task
+                except BaseException:
+                    for pending_task in (sync_task, async_task):
+                        if not pending_task.done():
+                            pending_task.cancel()
+                    await asyncio.gather(sync_task, async_task, return_exceptions=True)
+                    raise
+            else:
+                assessment, evidence = await await_preflight(self._review(action, context, initial, settings,
+                    deadline, retry_reason or approval_reason), deadline=deadline, cancel_event=context.cancel_event,
+                    run_context=lifetime, llm=parent.llm)
         except PhaseDeadlineExceeded:
             error = GuardianReviewError("timeout")
         except asyncio.CancelledError:

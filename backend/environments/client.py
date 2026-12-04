@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 from weakref import WeakSet
@@ -14,10 +15,38 @@ from .errors import ExecutorClosed, ExecutorDisconnected, ExecutorProtocolError,
 from .rpc import RpcConnection
 from .transport import TransportCloseReceipt, open_transport
 
-SESSION_RECOVERY_TIMEOUT = 25.0
+SESSION_RECOVERY_TIMEOUT = 50.0
+SESSION_REPLAY_RESERVE = 5.0
 SESSION_RECOVERY_RETRY_INTERVAL = 0.1
 ENVIRONMENT_PROBE_TIMEOUT = 10.0
 ENVIRONMENT_INFO_TIMEOUT = 30.0
+MAX_NETWORK_POLICY_HOST_BYTES = 253
+MAX_NETWORK_POLICY_PROCESS_ID_BYTES = 256
+MAX_NETWORK_POLICY_REASON_BYTES = 1024
+DEFAULT_NETWORK_POLICY_DECISION_TIMEOUT_MS = 30_000
+NETWORK_POLICY_DENIAL_REASON = "not_allowed"
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F for ch in value)
+
+
+def _sanitize_network_policy_decision(decision: Any) -> dict[str, Any]:
+    if not isinstance(decision, dict):
+        return {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}
+    kind = decision.get("type")
+    if kind == "allow":
+        return {"type": "allow"}
+    if kind in {"deny", "ask"}:
+        reason = decision.get("reason")
+        if (
+            isinstance(reason, str)
+            and len(reason.encode("utf-8")) <= MAX_NETWORK_POLICY_REASON_BYTES
+            and not _has_control_chars(reason)
+        ):
+            return {"type": kind, "reason": reason}
+        return {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}
+    return {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}
 
 
 def _retryable(error: Exception) -> bool:
@@ -57,6 +86,22 @@ class ExecutorClient:
         self.http_stream_handles = WeakSet()
         self.http_queued_bytes = 0
         self.next_http_request_id = 1
+        self.active_process_starts = 0
+        self._process_starts_drained = asyncio.Event()
+        self._process_starts_drained.set()
+
+    def begin_process_start(self, expected: RpcConnection) -> bool:
+        if self.closed or self.connection is not expected or not expected.connected:
+            return False
+        self.active_process_starts += 1
+        self._process_starts_drained.clear()
+        return True
+
+    def finish_process_start(self) -> None:
+        if self.active_process_starts > 0:
+            self.active_process_starts -= 1
+        if self.active_process_starts == 0:
+            self._process_starts_drained.set()
 
     def notify_idle(self) -> None:
         if self.on_idle is not None:
@@ -111,11 +156,39 @@ class ExecutorClient:
         if rpc is not self.connection and rpc is not self.connecting_connection:
             raise ExecutorRpcError(-32000, "Executor request belongs to a retired transport")
         if method == "network/policyRequest":
-            process = self.processes.get(params["processId"])
-            if process is None or process.network_decider is None:
-                raise ExecutorRpcError(-32000, "Executor process has no network policy decision owner")
-            request = {**params["request"], "executionId": process.process_id, "environmentId": self.spec.id}
-            return {"decision": await process.network_decider(request)}
+            if not isinstance(params, dict) or not isinstance(params.get("processId"), str) or not isinstance(params.get("request"), dict):
+                raise ExecutorRpcError(-32602, "invalid network policy request params")
+            process_id = params["processId"]
+            raw_request = params["request"]
+            host = raw_request.get("host")
+            if not isinstance(host, str):
+                raise ExecutorRpcError(-32602, "invalid network policy request params")
+            process_id_valid = bool(process_id) and len(process_id.encode("utf-8")) <= MAX_NETWORK_POLICY_PROCESS_ID_BYTES
+            host_valid = (
+                bool(host)
+                and len(host.encode("utf-8")) <= MAX_NETWORK_POLICY_HOST_BYTES
+                and not _has_control_chars(host)
+                and not any(ch.isspace() for ch in host)
+            )
+            process = self.processes.get(process_id) if (process_id_valid and host_valid) else None
+            if (
+                process is None
+                or process.network_decider is None
+                or process.closed
+                or process.released
+                or process.failure is not None
+            ):
+                return {"decision": {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}}
+            timeout_ms = getattr(process, "policy_decision_timeout_ms", None) or DEFAULT_NETWORK_POLICY_DECISION_TIMEOUT_MS
+            request = {**raw_request, "executionId": process.process_id, "environmentId": self.spec.id}
+            try:
+                async with asyncio.timeout(max(0.001, float(timeout_ms) / 1000.0)):
+                    decision = await process.network_decider(request)
+            except TimeoutError:
+                return {"decision": {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}}
+            if self.processes.get(process_id) is not process:
+                return {"decision": {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}}
+            return {"decision": _sanitize_network_policy_decision(decision)}
         if self.inbound_request is None:
             raise ExecutorRpcError(-32601, f"method not found: {method}")
         return await self.inbound_request(method, params)
@@ -141,7 +214,8 @@ class ExecutorClient:
             self._record_transport_receipt(await transport.close())
             raise
         rpc = RpcConnection(transport, on_notification=lambda method, params: self._notification(rpc, method, params),
-                            on_disconnect=self._disconnected, inbound_request=lambda method, params: self._inbound(rpc, method, params))
+                            on_disconnect=self._disconnected, inbound_request=lambda method, params: self._inbound(rpc, method, params),
+                            require_integer_inbound_ids=True)
         self.connecting_connection = rpc
         try:
             async with asyncio.timeout(self.spec.initialize_timeout_sec):
@@ -179,30 +253,49 @@ class ExecutorClient:
 
     async def _recover(self) -> None:
         old = self.connection
+        started_at = time.monotonic()
+        deadline = started_at + SESSION_RECOVERY_TIMEOUT
+        attach_reserve = min(SESSION_REPLAY_RESERVE, max(0.0, SESSION_RECOVERY_TIMEOUT * 0.2))
+        attach_deadline = max(started_at + 0.05, deadline - attach_reserve)
         try:
             if old is not None:
                 self._record_transport_receipt(await old.close())
-            async with asyncio.timeout(SESSION_RECOVERY_TIMEOUT):
-                while True:
-                    try:
+            drain_remaining = attach_deadline - time.monotonic()
+            if drain_remaining <= 0:
+                raise TimeoutError("exec-server session recovery timed out while waiting for process starts")
+            async with asyncio.timeout(drain_remaining):
+                await self._process_starts_drained.wait()
+            while True:
+                attach_remaining = attach_deadline - time.monotonic()
+                if attach_remaining <= 0:
+                    raise TimeoutError("exec-server session recovery timed out during attach")
+                try:
+                    async with asyncio.timeout(attach_remaining):
                         rpc = await self._open_initialized(self.session_id)
-                        self.connecting_connection = rpc
-                        try:
+                    self.connecting_connection = rpc
+                    try:
+                        replay_remaining = deadline - time.monotonic()
+                        if replay_remaining <= 0:
+                            raise TimeoutError("exec-server session recovery timed out during process replay")
+                        async with asyncio.timeout(replay_remaining):
                             for process in tuple(self.processes.values()):
                                 if process.accepted:
                                     await process.recover(rpc)
-                        except BaseException:
-                            self._record_transport_receipt(await rpc.close())
-                            raise
-                        finally:
-                            self.connecting_connection = None
-                        self.connection = rpc
-                        self.failure = None
-                        return
-                    except Exception as error:
-                        if not _retryable(error):
-                            raise
-                        await asyncio.sleep(SESSION_RECOVERY_RETRY_INTERVAL)
+                    except BaseException:
+                        self._record_transport_receipt(await rpc.close())
+                        raise
+                    finally:
+                        self.connecting_connection = None
+                    self.connection = rpc
+                    self.failure = None
+                    return
+                except Exception as error:
+                    if not _retryable(error):
+                        raise
+                    sleep_remaining = attach_deadline - time.monotonic()
+                    if sleep_remaining <= 0:
+                        raise TimeoutError("exec-server session recovery timed out during attach") from error
+                    await asyncio.sleep(min(SESSION_RECOVERY_RETRY_INTERVAL, sleep_remaining))
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -220,7 +313,19 @@ class ExecutorClient:
         if self.connection is not None:
             if self.connection.connected:
                 return self.connection
-            raise self.failure or ExecutorDisconnected("exec-server transport disconnected")
+            if (
+                self.spec.url is not None
+                and self.recovery_task is None
+                and (self.failure is None or _retryable(self.failure))
+            ):
+                # A previous recovery window expired; clear the dead session so
+                # subsequent operations can establish a fresh connection instead
+                # of permanently locking out the remote environment.
+                self.connection = None
+                self.session_id = None
+                self.connect_task = None
+            else:
+                raise self.failure or ExecutorDisconnected("exec-server transport disconnected")
         if self.connect_task is None or (self.connect_task.done() and self.failure is not None and _retryable(self.failure)):
             self.connect_task = asyncio.create_task(self._initial_connect(), name="executor-initialize")
         return await asyncio.shield(self.connect_task)
@@ -252,6 +357,20 @@ class ExecutorClient:
         self.notify_idle()
         return info
 
+    async def discover_capabilities_v2(self, cwd: str, *, sandbox: dict | None = None) -> dict:
+        """Discover installed capabilities via Codex `capabilities/discoverV2` (`client.rs:925-930`)."""
+        from copy import deepcopy
+        from .filesystem import file_uri
+
+        info = self.environment_info if self.environment_info is not None else await self.info()
+        capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
+        if not capabilities.get("capabilityDiscoveryV2", False):
+            raise ExecutorProtocolError("exec-server does not support capabilities/discoverV2")
+        return await self.request(
+            "capabilities/discoverV2",
+            {"cwd": file_uri(cwd), "sandbox": deepcopy(sandbox)},
+        )
+
     async def status(self) -> dict:
         rpc = self.connection
         if rpc is None:
@@ -268,6 +387,7 @@ class ExecutorClient:
             self.failure = error
             if isinstance(error, TimeoutError):
                 self._record_transport_receipt(await rpc.close())
+                self._disconnected(rpc, ExecutorDisconnected("environment/status timed out"))
             return {"status": "disconnected", "error": str(error)}
 
     async def _close(self) -> list[TransportCloseReceipt]:

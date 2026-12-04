@@ -34,6 +34,7 @@ _USABLE_PARTIAL_REASONS = frozenset(
         "max_turn_tokens",
         "max_turn_cost_usd",
         "budget_exceeded",
+        "goal_budget_exhausted",
         "incomplete_tool_stream",
     }
 )
@@ -58,6 +59,8 @@ class QueryTerminalTransaction:
     observed_visible_result: bool = False
     _result: QueryTerminalResult | None = None
     _suspended: bool = False
+    _suspend_reason: str = ""
+    _interrupt_hooks_ran: bool = False
 
     @property
     def finalized(self) -> bool:
@@ -129,6 +132,7 @@ class QueryTerminalTransaction:
             return
         self._suspended = True
         normalized_reason = str(reason or "session_shutdown").strip() or "session_shutdown"
+        self._suspend_reason = normalized_reason
         try:
             await self.journal.flush_progress()
         except Exception as exc:
@@ -150,11 +154,56 @@ class QueryTerminalTransaction:
     async def commit(
         self, terminal_event: AgentEvent, *, validate: bool,
     ) -> QueryTerminalResult:
-        # Once terminal publication starts, finish the whole transaction. A
-        # cancellation between its writes must not create a second outcome.
-        return await await_task_despite_cancellation(
+        # Once terminal publication starts, finish the durable commit transaction
+        # atomically. External Interrupt hooks run AFTER durable commit settles
+        # so they remain cancellable on shutdown and cannot leave self._result=None.
+        result = await await_task_despite_cancellation(
             asyncio.create_task(self._commit(terminal_event, validate=validate))
         )
+        if (
+            not self._suspended
+            and not self._interrupt_hooks_ran
+            and result.status == "cancelled"
+            and result.reason in {"interrupted", "user_interrupted"}
+            and self.turn_ctx.run_context.cancel_reason in {"", "user_interrupted"}
+        ):
+            self._interrupt_hooks_ran = True
+            from backend.hooks.interrupt import interrupt_hook_events
+
+            hook_events: list[AgentEvent] = []
+            try:
+                hook_events = list(
+                    await interrupt_hook_events(
+                        self.turn_ctx,
+                        transcript_path=str(self.journal.journal.path) if self.journal.journal is not None else "",
+                    )
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Interrupt hook execution failed after terminal commit for run %s: %s",
+                    str(self.turn_ctx.metadata.get("run_id") or ""),
+                    exc,
+                )
+            if hook_events:
+                recorded_evidence = list(result.evidence_events)
+                for hook_event in hook_events:
+                    recorded_evidence.append(hook_event)
+                    err_event = await to_thread_cancel_safe(
+                        self.record_post_commit_event, hook_event
+                    )
+                    if err_event is not None:
+                        recorded_evidence.append(err_event)
+                result = QueryTerminalResult(
+                    status=result.status,
+                    reason=result.reason,
+                    terminal_event=result.terminal_event,
+                    completion_event=result.completion_event,
+                    evidence_events=tuple(recorded_evidence),
+                )
+                self._result = result
+        return result
 
     async def _commit(
         self,
@@ -162,7 +211,22 @@ class QueryTerminalTransaction:
         *,
         validate: bool,
     ) -> QueryTerminalResult:
-        if self._result is not None or self._suspended:
+        if self._result is not None:
+            return self._result
+        if self._suspended:
+            reason = self._suspend_reason or "session_shutdown"
+            suspended_event = terminal_done_event(
+                self.turn_ctx,
+                status="cancelled",
+                reason=reason,
+            )
+            self._result = QueryTerminalResult(
+                status="cancelled",
+                reason=reason,
+                terminal_event=suspended_event,
+                completion_event=None,
+                evidence_events=(),
+            )
             return self._result
 
         evidence_events: list[AgentEvent] = []
@@ -241,9 +305,17 @@ class QueryTerminalTransaction:
                 exc_info=True,
             )
 
-        completion_event = self._commit_runtime(status=status, reason=reason, error_message=abort_message,
-            terminal_intent_event_id=(self.journal.terminal_intent_event_id
-                if self.turn_ctx.turn_kernel is not None and not journal_errors else ""))
+        completion_event = await to_thread_cancel_safe(
+            self._commit_runtime,
+            status=status,
+            reason=reason,
+            error_message=abort_message,
+            terminal_intent_event_id=(
+                self.journal.terminal_intent_event_id
+                if self.turn_ctx.turn_kernel is not None and not journal_errors
+                else ""
+            ),
+        )
         commit_failed = terminal_commit_failed(completion_event)
         terminal_event.data.pop("duration_ms", None)
         if completion_event is not None and completion_event.type == "agent.run.completed":
@@ -279,11 +351,16 @@ class QueryTerminalTransaction:
             evidence_events.append(terminal_journal_failure_event(journal_errors[0]))
 
         if commit_failed:
+            preserved_error = terminal_event.data.get("error")
+            preserved_cleanup = self.turn_ctx.run_context.lifecycle_cleanup_evidence()
             status = "failed"
             reason = "terminal_commit_failed"
             self.turn_ctx.state.terminal_status = status
             self.turn_ctx.state.stopped_reason = reason
             terminal_event = terminal_done_event(self.turn_ctx, status=status, reason=reason)
+            if preserved_error is not None:
+                terminal_event.data["error"] = preserved_error
+            terminal_event.data.update(preserved_cleanup)
 
         if self.turn_ctx.turn_kernel is not None:
             checkpoint_error = self.turn_ctx.turn_kernel.checkpoint_failure_event()
@@ -292,18 +369,6 @@ class QueryTerminalTransaction:
             terminal_event.data["checkpoint"] = (
                 self.turn_ctx.turn_kernel.checkpoint_evidence()
             )
-
-        if (
-            status == "cancelled"
-            and reason in {"interrupted", "user_interrupted"}
-            and self.turn_ctx.run_context.cancel_reason in {"", "user_interrupted"}
-        ):
-            from backend.hooks.interrupt import interrupt_hook_events
-
-            evidence_events.extend(await interrupt_hook_events(
-                self.turn_ctx,
-                transcript_path=str(self.journal.journal.path) if self.journal.journal is not None else "",
-            ))
 
         self._result = QueryTerminalResult(
             status=status,

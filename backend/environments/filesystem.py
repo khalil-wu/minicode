@@ -26,6 +26,12 @@ def file_uri(path: str) -> str:
     return path
 
 
+async def _supports_file_write_streaming(client) -> bool:
+    info = client.environment_info if client.environment_info is not None else await client.info()
+    capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
+    return bool(capabilities.get("fileWriteStreaming", False))
+
+
 class ExecutorFile:
     def __init__(self, client, handle_id: str, sandbox: dict | None):
         self.client = client
@@ -44,6 +50,8 @@ class ExecutorFile:
         return chunk, response["eof"]
 
     async def write_block(self, offset: int, chunk: bytes) -> None:
+        if not await _supports_file_write_streaming(self.client):
+            raise ExecutorProtocolError("exec-server does not support writable file streams")
         if not 0 < len(chunk) <= FILE_CHUNK_SIZE:
             raise ExecutorProtocolError("fs/writeBlock requires 1–1048576 decoded bytes")
         await self.client.request("fs/writeBlock", {"handleId": self.handle_id, "offset": offset,
@@ -153,13 +161,28 @@ class ExecutorFileSystem:
         client = await self.environment.get_client()
         await client.request("fs/copy", params)
 
+    async def watch_missing(
+        self,
+        missing: list[str] | tuple[str, ...],
+        present: str | None = None,
+    ) -> asyncio.Future[None] | None:
+        """Watch missing metadata paths via `fs/watchMissing` when supported (Codex `client.rs:1071-1084`)."""
+        client = await self.environment.get_client()
+        info = client.environment_info if client.environment_info is not None else await client.info()
+        capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
+        if not capabilities.get("fsWatchMissing", False):
+            return None
+        missing_uris = [file_uri(item) for item in missing]
+        present_uri = file_uri(present) if present is not None else None
+        rpc = await client.get_connection()
+        return await rpc.watch_missing(missing_uris, present_uri)
+
     async def open(self, path: str, *, sandbox: dict | None, mode: str = "read") -> ExecutorFile:
         path = file_uri(path)
         sandbox = deepcopy(sandbox)
         client = await self.environment.get_client()
-        capabilities = (client.environment_info or {}).get("capabilities", {})
-        if mode == "replace" and not capabilities.get("fileWriteStreaming", False):
-            raise ExecutorProtocolError("executor does not support file write streaming")
+        if mode == "replace" and not await _supports_file_write_streaming(client):
+            raise ExecutorProtocolError("exec-server does not support writable file streams")
         handle = ExecutorFile(client, uuid4().hex, sandbox)
         client.files[handle.handle_id] = handle
 

@@ -71,6 +71,10 @@ class LiteralShell:
     #: more statements with ``;``, ``&&``, ``||`` or a newline, so a rule
     #: that only fires inside compounds applies.
     compound: bool = False
+    #: False when PowerShell command rebinding (Set-Alias/sal/New-Alias/nal/
+    #: Set-Item/si/New-Item/ni), pipelines (`|`), or ShellExecute markers mean
+    #: individual lowered commands cannot be classified independently.
+    independent: bool = True
 
 
 @lru_cache(maxsize=512)

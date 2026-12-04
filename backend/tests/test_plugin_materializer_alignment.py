@@ -82,6 +82,9 @@ def test_sparse_git_source_checks_out_requested_paths_and_ref(tmp_path: Path) ->
         commands.append(args)
         if "clone" in args:
             args[-2] = str(repo)
+            # Local temp repo fixture requires overriding production protocol.file.allow=never.
+            clone_idx = args.index("clone")
+            args = [*args[:clone_idx], "-c", "protocol.file.allow=always", *args[clone_idx:]]
         return subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)
 
     source = parse_marketplace_source({

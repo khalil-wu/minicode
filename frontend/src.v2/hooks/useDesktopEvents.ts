@@ -8,7 +8,7 @@ import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, pub
 import { showPrompt } from "../overlays/DialogService";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { getAppLocale } from "../i18n";
-import { openAutomationById, openAutomations } from "../lib/automations-navigation";
+import { closeAutomations, openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
@@ -18,7 +18,9 @@ import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDesktopVoiceControlState } from "../desktop/voice-control";
-import { captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
+import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
+import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, setDotNotificationsEnabled, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
+import { latestConversationAttentionTarget } from "../chat/controlEvents";
 import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
 import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
@@ -225,6 +227,10 @@ export const useDesktopEvents = () => {
         const owner = captureThreadActionOwner();
         if (owner) void executeThreadAction(action, owner);
       }])),
+      [COPY_SESSION_ID_EVENT]: () => {
+        const ownerId = captureThreadActionOwner()?.id || useAppStore.getState().conversationId || "";
+        if (ownerId) void copyConversationSessionId(ownerId);
+      },
       "undo-app-action": () => {
         if (routeQueuedMessageHistory("undo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextUndo");
       },
@@ -384,11 +390,12 @@ export const useDesktopEvents = () => {
         shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap),
         shortcutRecording: Boolean(document.querySelector('[data-shortcut-recording="true"]')),
         workspaceRoot: state.workingDirectory,
+        activeConversationId: state.conversationId || null,
       };
       const serialized = JSON.stringify(menuState);
       if (serialized === lastMenuState) return;
       lastMenuState = serialized;
-      void desktopRuntime.menu.setState(menuState);
+      void desktopRuntime.menu.setState(menuState as Parameters<typeof desktopRuntime.menu.setState>[0]);
     };
     updateMenuState();
     const removeImagePreviewContext = subscribeImagePreviewContext(updateMenuState);
@@ -416,6 +423,7 @@ export const useDesktopEvents = () => {
       const conversationId = state.conversationId;
       if (conversationId && desktopNotificationConversationVisible(conversationId, conversationId, state.settingsOpen || state.modelsOpen, state.pendingConversationSwitchId)) {
         void desktopRuntime?.hideNotifications({ conversationId, onlyIfFocused: true });
+        if (isNativeWindowFocused) clearDotUnreadForConversation(conversationId);
         markViewedConversationRead(() => isNativeWindowFocused, pendingReads.current);
       }
     };
@@ -437,6 +445,24 @@ export const useDesktopEvents = () => {
     };
     const removeWindowFocus = desktopRuntime?.windowControls.onStateChanged(updateNativeFocus);
     void desktopRuntime?.windowControls.getState().then(updateNativeFocus);
+    const desktopPrefsExt = desktopRuntime?.preferences as (NonNullable<typeof desktopRuntime>["preferences"] & {
+      get?: () => Promise<{ dotNotifications?: boolean }>;
+      onChanged?: (listener: (prefs: { dotNotifications?: boolean }) => void) => () => void;
+    }) | undefined;
+    let dotPrefsAlive = true;
+    const applyDotPref = (prefs: { dotNotifications?: boolean } | null | undefined) => {
+      if (!dotPrefsAlive || !prefs || typeof prefs.dotNotifications !== "boolean") return;
+      setDotNotificationsEnabled(prefs.dotNotifications);
+    };
+    const removeDotPrefsListener = desktopPrefsExt?.onChanged?.(applyDotPref);
+    void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
+    const desktopDotExt = desktopRuntime as (NonNullable<typeof desktopRuntime> & {
+      onDotNotification?: (listener: (payload: DesktopDotNotificationEvent) => void) => () => void;
+    }) | undefined;
+    const removeDotNotificationListener = desktopDotExt?.onDotNotification?.((payload) => {
+      applyDesktopDotNotificationEvent(payload, { isWindowFocused: isNativeWindowFocused });
+      window.dispatchEvent(new CustomEvent("desktop:dot-notification", { detail: payload }));
+    });
     document.addEventListener("visibilitychange", hideViewedNotifications);
     const removeBrowserListener = onEmbeddedBrowserEvent((event) => {
       projectBrowserRequestEvent(event);
@@ -660,7 +686,45 @@ export const useDesktopEvents = () => {
       if (!payload?.id || !payload.target) return;
       const target = payload.target;
       if (target.kind === "conversation" && target.conversationId) {
+        const extTarget = target as typeof target & {
+          requestId?: string;
+          approvalId?: string;
+          turnId?: string;
+          focusPrompt?: boolean;
+        };
+        const dismissObscuringModals = () => {
+          const store = useAppStore.getState();
+          if (store.settingsOpen) store.toggleSettings();
+          if (
+            store.modelsOpen
+            || store.projectsOpen
+            || store.skillsMarketplaceOpen
+            || store.commandPaletteOpen
+            || store.quickOpenVisible
+            || store.shortcutsHelpOpen
+            || store.pullRequestsOpen
+            || store.taskRunnerOpen
+            || store.testExplorerOpen
+            || store.liveArtifactsOpen
+          ) {
+            useAppStore.setState({
+              modelsOpen: false,
+              projectsOpen: false,
+              skillsMarketplaceOpen: false,
+              commandPaletteOpen: false,
+              quickOpenVisible: false,
+              shortcutsHelpOpen: false,
+              pullRequestsOpen: false,
+              taskRunnerOpen: false,
+              testExplorerOpen: false,
+              liveArtifactsOpen: false,
+            });
+          }
+          closeAutomations();
+        };
+        dismissObscuringModals();
         const applyConversationDeepLinkActions = () => {
+          clearDotUnreadForConversation(target.conversationId);
           if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) {
             openWebInBrowser(target.browserUrl, {
               conversationId: target.conversationId,
@@ -675,6 +739,27 @@ export const useDesktopEvents = () => {
             });
           }
           if (target.prompt) useAppStore.setState({ draft: target.prompt });
+          const current = useAppStore.getState();
+          const hasPendingPromptInConversation = [
+            current.pendingApproval,
+            ...current.approvalQueue,
+            current.pendingDiffReview,
+            ...current.diffReviewQueue,
+            current.pendingAskUser,
+            ...current.askUserQueue,
+          ].some((item) => item && item.conversationId === target.conversationId);
+          const remembered = latestConversationAttentionTarget(target.conversationId);
+          const focusRequestId = extTarget.requestId || extTarget.approvalId || remembered?.requestId;
+          const focusTurnId = extTarget.turnId || remembered?.turnId;
+          if (extTarget.focusPrompt || focusRequestId || focusTurnId || hasPendingPromptInConversation) {
+            window.dispatchEvent(new CustomEvent("inline-prompt:focus", {
+              detail: {
+                conversationId: target.conversationId,
+                ...(focusRequestId ? { requestId: focusRequestId } : {}),
+                ...(focusTurnId ? { turnId: focusTurnId } : {}),
+              },
+            }));
+          }
         };
         whenConversationSwitchSettled(target.conversationId, applyConversationDeepLinkActions);
       } else if (target.kind === "wake_thread" && target.conversationId) {
@@ -852,7 +937,62 @@ export const useDesktopEvents = () => {
       } else if (target.kind === "file" && target.path) {
         await useAppStore.getState().openEditorFile(target.path, undefined, { exact: true, preview: false });
       } else if (target.kind === "browser" && /^https?:\/\//i.test(target.url)) {
-        openWebInBrowser(target.url);
+        const browserTarget = target as {
+          kind: "browser";
+          url: string;
+          viewId?: string;
+          transferToken?: string;
+          conversationId?: string;
+        };
+        const transferredViewId = typeof browserTarget.viewId === "string" && browserTarget.viewId.trim()
+          ? browserTarget.viewId.trim()
+          : undefined;
+        const store = useAppStore.getState();
+        if (store.settingsOpen) store.toggleSettings();
+        if (store.modelsOpen || store.projectsOpen || store.skillsMarketplaceOpen) {
+          useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
+        }
+        const openBrowserTarget = async () => {
+          const currentState = useAppStore.getState();
+          if (!browserOwnerId(currentState)) {
+            currentState.startConversationDraft({
+              ...currentNewConversationOptions(currentState),
+              ...(currentState.workingDirectory ? { workspaceRoot: currentState.workingDirectory, bindWorkspace: true } : {}),
+            });
+          }
+          const resolvedOwner = browserOwnerId(useAppStore.getState());
+          const ebApi = desktopRuntime?.embeddedBrowser as (typeof desktopRuntime.embeddedBrowser & {
+            claimTransferredView?: (payload: {
+              id?: string;
+              url: string;
+              conversationId?: string;
+              transferToken?: string;
+            }) => Promise<unknown>;
+          }) | undefined;
+          if (transferredViewId && typeof ebApi?.claimTransferredView === "function") {
+            try {
+              await ebApi.claimTransferredView({
+                id: transferredViewId,
+                url: browserTarget.url,
+                ...(resolvedOwner ? { conversationId: resolvedOwner } : {}),
+                ...(browserTarget.transferToken ? { transferToken: browserTarget.transferToken } : {}),
+              });
+            } catch {
+              // Fall back to opening via BrowserPanel navigate/create which also claims awaiting handoff views.
+            }
+          }
+          openWebInBrowser(browserTarget.url, {
+            ...(resolvedOwner ? { conversationId: resolvedOwner } : {}),
+            ...(transferredViewId ? { targetId: transferredViewId } : {}),
+          });
+        };
+        if (browserTarget.conversationId && browserTarget.conversationId !== store.conversationId) {
+          whenConversationSwitchSettled(browserTarget.conversationId, () => {
+            void openBrowserTarget();
+          });
+        } else {
+          await openBrowserTarget();
+        }
       } else if (target.kind === "url" && /^https?:\/\//i.test(target.url)) {
         await desktopRuntime.openExternal(target.url);
       }
@@ -881,8 +1021,11 @@ export const useDesktopEvents = () => {
       if (desktopRuntime) {
         const state = useAppStore.getState();
         void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, terminalFocused: false, textInputFocused: false, editableFocused: false, imagePreviewOpen: false,
-          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory });
+          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
       }
+      dotPrefsAlive = false;
+      removeDotPrefsListener?.();
+      removeDotNotificationListener?.();
       document.removeEventListener("focusin", updateMenuState);
       document.removeEventListener("focusout", updateMenuAfterBlur);
       removeWindowFocus?.();

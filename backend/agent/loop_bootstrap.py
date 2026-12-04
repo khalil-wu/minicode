@@ -136,6 +136,59 @@ async def bootstrap_agent_loop(
     request: AgentLoopBootstrapRequest,
 ) -> AsyncIterator[AgentEvent | AgentLoopBootstrap]:
     """Prepare one turn before skill activation and model iterations begin."""
+    from contextlib import aclosing
+
+    tracker: dict[str, Any] = {
+        "turn_kernel_owned": request.turn_kernel is None,
+        "turn_kernel": None,
+        "policy_task": None,
+        "permission_grants": None,
+        "permission_turn_id": "",
+        "completed": False,
+    }
+    try:
+        async with aclosing(_bootstrap_agent_loop_impl(request, tracker)) as stream:
+            async for item in stream:
+                if isinstance(item, AgentLoopBootstrap):
+                    tracker["completed"] = True
+                yield item
+    except BaseException as exc:
+        if not tracker["completed"]:
+            policy_task = tracker.get("policy_task")
+            if policy_task is not None and not policy_task.done():
+                policy_task.cancel()
+            if policy_task is not None:
+                await asyncio.gather(policy_task, return_exceptions=True)
+            grants = tracker.get("permission_grants")
+            if grants is not None:
+                try:
+                    grants.end_turn(str(tracker.get("permission_turn_id") or ""))
+                except Exception:
+                    pass
+            owned_kernel = tracker.get("turn_kernel")
+            if (
+                tracker.get("turn_kernel_owned")
+                and owned_kernel is not None
+                and not getattr(owned_kernel, "completion_emitted", False)
+            ):
+                status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                reason = "interrupted" if status == "cancelled" else "bootstrap_failed"
+                try:
+                    owned_kernel.complete_run_record(
+                        status,
+                        summary=reason,
+                        terminal_reason=reason,
+                        error="" if status == "cancelled" else str(exc)[:500],
+                    )
+                except Exception:
+                    pass
+        raise
+
+
+async def _bootstrap_agent_loop_impl(
+    request: AgentLoopBootstrapRequest,
+    _tracker: dict[str, Any],
+) -> AsyncIterator[AgentEvent | AgentLoopBootstrap]:
 
     user_message = request.user_message
     skill_manager = request.skill_manager
@@ -290,6 +343,7 @@ async def bootstrap_agent_loop(
         initial_user_message=user_message,
         run_context=run_context,
     )
+    _tracker["turn_kernel"] = turn_kernel
     for event in turn_kernel.start_events():
         yield event
     context.bind_history_notes(
@@ -362,6 +416,7 @@ async def bootstrap_agent_loop(
         # Native policy parsing is independent of environment/MCP discovery.
         # Join before constructing the network step or publishing tool policy.
         policy_task = asyncio.create_task(to_thread_cancel_safe(ExecPolicyOwner, home=home, stack=turn_config_stack))
+        _tracker["policy_task"] = policy_task
         retain_cleanup_task(policy_task, run_context.lifecycle_cleanup_tasks)
     from backend.skills.manager import SkillManager
 
@@ -655,6 +710,8 @@ async def bootstrap_agent_loop(
             else "" if run_context.turn_environments is not None else "local"),
     )
     tool_context.permission_grants.begin_turn(tool_context.turn_id)
+    _tracker["permission_grants"] = tool_context.permission_grants
+    _tracker["permission_turn_id"] = tool_context.turn_id
     if policy_task is not None:
         owner = await asyncio.shield(policy_task)
         if owner.load_warning is not None and emit_event is not None:

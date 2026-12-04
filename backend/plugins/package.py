@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
@@ -17,6 +18,7 @@ from backend.feature_flags import feature_enabled
 from backend.plugins.layout import (
     PLUGIN_MANIFEST_DIRECTORIES,
     plugin_install_root,
+    find_plugin_manifest_path,
     plugin_manifest_path,
 )
 from backend.plugins.manifest import (
@@ -29,8 +31,101 @@ from backend.plugins.manifest import (
 )
 from backend.plugins.materializer import MaterializationError, _safe_archive_member
 from backend.plugins.policy import PluginSettingsError
+from backend.security.sensitive_files import _is_dangerous_path
+from backend.workspace.trust import is_workspace_trusted, trusted_workspace_roots
 
-def package_plugin_directory(source_path: str | Path, output_dir: str | Path | None = None) -> dict[str, Any]:
+_ZIP_COPY_CHUNK_BYTES = 64 * 1024
+_PROTECTED_OUTPUT_DIRS = (
+    Path("/etc"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/System"),
+    Path("/Library"),
+    Path("/private/etc"),
+)
+
+
+def _validate_package_output_dir(
+    output_dir: str | Path | None,
+    *,
+    source: Path,
+    restrict_to_trusted: bool = False,
+) -> Path:
+    default_root = (plugin_install_root().parent / "plugin-packages").resolve()
+    if output_dir is None or not str(output_dir).strip():
+        return default_root
+    raw = Path(str(output_dir).strip()).expanduser()
+    try:
+        if raw.is_symlink():
+            raise PluginSettingsError(
+                "Plugin package output_dir cannot be a symbolic link",
+                status_code=403,
+            )
+        resolved = raw.resolve()
+    except PluginSettingsError:
+        raise
+    except OSError as exc:
+        raise PluginSettingsError(f"Invalid plugin package output_dir: {exc}", status_code=400) from exc
+    parts_lower = [part.casefold() for part in resolved.parts if part not in {"", "/", "\\"}]
+    if any(part in {".ssh", ".aws", ".gnupg", ".kube"} for part in parts_lower):
+        raise PluginSettingsError("Refusing to write plugin package into a protected directory", status_code=403)
+    if parts_lower and _is_dangerous_path(Path(*parts_lower[-2:]) if len(parts_lower) >= 2 else Path(parts_lower[-1])):
+        raise PluginSettingsError("Refusing to write plugin package into a protected directory", status_code=403)
+    for protected in _PROTECTED_OUTPUT_DIRS:
+        try:
+            if resolved == protected.resolve() or resolved.is_relative_to(protected.resolve()):
+                raise PluginSettingsError(
+                    "Refusing to write plugin package into a system directory",
+                    status_code=403,
+                )
+        except OSError:
+            continue
+    allowed_roots: list[Path] = [default_root]
+    allowed_roots.extend(trusted_workspace_roots())
+    trusted = is_workspace_trusted(resolved)
+    if not trusted and not restrict_to_trusted:
+        try:
+            source_resolved = source.resolve()
+            allowed_roots.append(source_resolved)
+            home_resolved = Path.home().resolve()
+            if source_resolved.parent != source_resolved and source_resolved.parent != home_resolved:
+                allowed_roots.append(source_resolved.parent)
+        except OSError:
+            pass
+    matching_root = next((root for root in allowed_roots if _is_relative_to(resolved, root)), None)
+    if not trusted and matching_root is None:
+        raise PluginSettingsError(
+            "Plugin package output_dir must be inside the plugin packages directory or a trusted workspace",
+            status_code=403,
+        )
+    # Reject symlinks anywhere under the matched root (without false-positives on OS links like /var -> /private/var).
+    if matching_root is not None:
+        try:
+            abs_raw = raw.absolute()
+            if abs_raw.is_relative_to(matching_root):
+                cursor = matching_root
+                for part in abs_raw.relative_to(matching_root).parts:
+                    cursor = cursor / part
+                    if cursor.is_symlink():
+                        raise PluginSettingsError(
+                            "Plugin package output_dir cannot traverse symbolic links",
+                            status_code=403,
+                        )
+        except PluginSettingsError:
+            raise
+        except OSError:
+            pass
+    return resolved
+
+
+def package_plugin_directory(
+    source_path: str | Path,
+    output_dir: str | Path | None = None,
+    *,
+    overwrite: bool = False,
+    restrict_output_to_trusted: bool = False,
+) -> dict[str, Any]:
     if not feature_enabled("plugin_lifecycle_api", True):
         raise PluginSettingsError("Plugin lifecycle API is disabled", status_code=404)
 
@@ -48,15 +143,33 @@ def package_plugin_directory(source_path: str | Path, output_dir: str | Path | N
     plugin_name = str(plugin.get("name") or plugin_name_from_directory(source)).strip()
     version = str(plugin.get("version") or "dev").strip()
     filename = _plugin_package_filename(plugin_name, version)
-    output_root = Path(str(output_dir)).expanduser() if output_dir else plugin_install_root().parent / "plugin-packages"
+    output_root = _validate_package_output_dir(
+        output_dir,
+        source=source,
+        restrict_to_trusted=restrict_output_to_trusted,
+    )
     output_root.mkdir(parents=True, exist_ok=True)
     package_path = output_root / filename
+    if package_path.is_symlink():
+        raise PluginSettingsError("Refusing to overwrite a symbolic link package path", status_code=403)
+    if not overwrite and package_path.exists():
+        raise PluginSettingsError(
+            f"Plugin package already exists: {package_path.name}",
+            status_code=409,
+        )
     tmp_path = output_root / f".{filename}.{uuid4().hex}.tmp"
 
-    with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for file_path, rel_path, _size in files:
-            archive.write(file_path, rel_path)
-    tmp_path.replace(package_path)
+    try:
+        with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for file_path, rel_path, _size in files:
+                archive.write(file_path, rel_path)
+        tmp_path.replace(package_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
     return {
         "ok": True,
@@ -217,7 +330,10 @@ def _plugin_symlink_paths(plugin_dir: Path, *, limit: int = 20) -> list[str]:
         root_path = Path(root)
         for name in [*dirnames, *filenames]:
             candidate = root_path / name
-            metadata = candidate.lstat()
+            try:
+                metadata = candidate.lstat()
+            except OSError:
+                continue
             if not (
                 stat.S_ISLNK(metadata.st_mode)
                 or os.name == "nt" and metadata.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
@@ -230,21 +346,86 @@ def _plugin_symlink_paths(plugin_dir: Path, *, limit: int = 20) -> list[str]:
                 return found
     return found
 
+def _read_zip_member_bounded(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_bytes: int,
+    label: str = "",
+) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with archive.open(info, "r") as source:
+            while True:
+                chunk = source.read(min(_ZIP_COPY_CHUNK_BYTES, max_bytes + 1 - total))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise PluginSettingsError(
+                        f"Plugin package file exceeds decompressed size limit: {label or info.filename}",
+                        status_code=400,
+                    )
+                chunks.append(chunk)
+    except (zipfile.BadZipFile, zlib.error) as exc:
+        raise PluginSettingsError(
+            f"Plugin package archive entry is corrupted: {label or info.filename}",
+            status_code=400,
+        ) from exc
+    return b"".join(chunks)
+
+
 def _extract_plugin_package(package_path: Path, destination: Path) -> None:
     try:
         archive = zipfile.ZipFile(package_path)
     except zipfile.BadZipFile as exc:
         raise PluginSettingsError("Plugin package is not a valid zip file", status_code=400) from exc
+    dest_resolved = destination.resolve()
+    total_written = 0
     with archive:
         for info, rel in _validated_plugin_package_infos(archive):
             target = destination / rel
             try:
-                target.resolve().relative_to(destination.resolve())
+                target.resolve().relative_to(dest_resolved)
             except ValueError as exc:
                 raise PluginSettingsError(f"Plugin package escapes destination: {info.filename}", status_code=400) from exc
             target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(info, "r") as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+            entry_written = 0
+            try:
+                with archive.open(info, "r") as source, target.open("wb") as output:
+                    while True:
+                        chunk = source.read(_ZIP_COPY_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        entry_written += len(chunk)
+                        if entry_written > _MAX_PLUGIN_PACKAGE_FILE_BYTES:
+                            raise PluginSettingsError(
+                                f"Plugin package file exceeds decompressed size limit: {rel}",
+                                status_code=400,
+                            )
+                        total_written += len(chunk)
+                        if total_written > _MAX_PLUGIN_PACKAGE_BYTES:
+                            raise PluginSettingsError(
+                                "Plugin package exceeds total decompressed size limit",
+                                status_code=400,
+                            )
+                        output.write(chunk)
+            except (zipfile.BadZipFile, zlib.error) as exc:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise PluginSettingsError(
+                    f"Plugin package archive entry is corrupted: {rel}",
+                    status_code=400,
+                ) from exc
+            except Exception:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
 
 def _plugin_name_from_package(package_path: Path) -> str:
     try:
@@ -252,28 +433,59 @@ def _plugin_name_from_package(package_path: Path) -> str:
     except zipfile.BadZipFile as exc:
         raise PluginSettingsError("Plugin package is not a valid zip file", status_code=400) from exc
     with archive:
+        validated_infos = _validated_plugin_package_infos(archive)
         candidates = [
             (info, rel)
-            for info, rel in _validated_plugin_package_infos(archive)
+            for info, rel in validated_infos
             if len(Path(rel).parts) >= 2 and Path(rel).parts[-2] in PLUGIN_MANIFEST_DIRECTORIES and Path(rel).name == "plugin.json"
         ]
+        candidate_rels = {rel for _info, rel in candidates}
         from backend.plugins.source_agent_manifest import is_agent_plugin_schema, resolve_agent_manifest
 
-        for info, rel in _validated_plugin_package_infos(archive):
-            if Path(rel).name != "plugin.json":
+        agent_manifest_error: str | None = None
+        for info, rel in validated_infos:
+            if Path(rel).name != "plugin.json" or rel in candidate_rels:
                 continue
-            raw = json.loads(archive.read(info).decode("utf-8"))
+            try:
+                payload = _read_zip_member_bounded(
+                    archive,
+                    info,
+                    max_bytes=_MAX_PLUGIN_PACKAGE_FILE_BYTES,
+                    label=rel,
+                )
+                raw = json.loads(payload.decode("utf-8"))
+            except PluginSettingsError:
+                raise
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                if not candidates and agent_manifest_error is None:
+                    agent_manifest_error = f"Plugin package manifest is not valid UTF-8 JSON: {rel} ({exc})"
+                continue
             if isinstance(raw, Mapping) and is_agent_plugin_schema(raw):
-                resolve_agent_manifest(raw, Path(rel).parent)
+                try:
+                    resolve_agent_manifest(raw, Path(rel).parent)
+                except ValueError as exc:
+                    raise PluginSettingsError(
+                        f"Plugin package manifest is invalid ({rel}): {exc}",
+                        status_code=400,
+                    ) from exc
                 candidates.append((info, rel))
+                candidate_rels.add(rel)
         if not candidates:
             raise PluginSettingsError(
-                "Plugin package must contain .minicode-plugin/plugin.json",
+                agent_manifest_error or "Plugin package must contain .minicode-plugin/plugin.json",
                 status_code=400,
             )
         candidates.sort(key=lambda item: (len(Path(item[1]).parts), item[1].casefold()))
         try:
-            raw = json.loads(archive.read(candidates[0][0]).decode("utf-8"))
+            payload = _read_zip_member_bounded(
+                archive,
+                candidates[0][0],
+                max_bytes=_MAX_PLUGIN_PACKAGE_FILE_BYTES,
+                label=candidates[0][1],
+            )
+            raw = json.loads(payload.decode("utf-8"))
+        except PluginSettingsError:
+            raise
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise PluginSettingsError(
                 "Plugin package manifest is not valid UTF-8 JSON",
@@ -349,7 +561,7 @@ def _plugin_package_filename(plugin_name: str, version: str) -> str:
     return f"{base}-{version_part}.zip"
 
 def _is_plugin_directory(path: Path) -> bool:
-    return plugin_manifest_path(path).is_file()
+    return find_plugin_manifest_path(path) is not None
 
 def _safe_plugin_folder_name(name: str) -> str:
     value = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(name or "").strip()).strip(".-")

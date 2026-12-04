@@ -135,20 +135,28 @@ class FrozenExecCommand:
 @dataclass(frozen=True, slots=True)
 class ExecPolicyDecision:
     command: FrozenExecCommand
-    kind: Literal["skip", "needs_approval", "forbidden"]
+    kind: Literal["skip", "needs_approval", "needs_human_approval", "forbidden"]
     reason: str | None
     bypass_sandbox: bool
     proposed_amendment: tuple[str, ...] | None
     parsed_commands: tuple[tuple[str, ...], ...]
     evidence_json: str
 
+    @property
+    def requires_human_approval(self) -> bool:
+        return self.kind == "needs_human_approval"
+
     def amendment_array(self) -> list[str] | None:
         # Source ExecPolicyAmendment is serde-transparent Array<string>.
+        if self.kind == "needs_human_approval":
+            return None
         return list(self.proposed_amendment) if self.proposed_amendment is not None else None
 
     def available_decisions(self) -> list[Any]:
         # protocol/approvals.rs::default_available_decisions for ordinary
         # command and inline additional-permission requests, without network.
+        if self.kind == "needs_human_approval":
+            return ["approved", "abort"]
         decisions: list[Any] = ["approved"]
         if not self.command.additional_permissions_present and self.proposed_amendment is not None:
             decisions.append({"approved_execpolicy_amendment": {"proposed_execpolicy_amendment": self.amendment_array()}})
@@ -241,9 +249,14 @@ class ExecPolicyOwner:
             "ignore_allow_prefix_rules": self._ignore_for_model(model)})
         requirement = result["requirement"]
         amendment = requirement.get("proposed_execpolicy_amendment")
-        return ExecPolicyDecision(command=command, kind=requirement["kind"], reason=requirement.get("reason"),
+        kind = requirement["kind"]
+        return ExecPolicyDecision(command=command, kind=kind, reason=requirement.get("reason"),
             bypass_sandbox=requirement.get("bypass_sandbox", False),
-            proposed_amendment=tuple(amendment["command"]) if amendment is not None else None,
+            proposed_amendment=(
+                None
+                if kind == "needs_human_approval"
+                else tuple(amendment["command"]) if amendment is not None else None
+            ),
             parsed_commands=tuple(tuple(argv) for argv in result["commands"]),
             evidence_json=json.dumps(result, ensure_ascii=False, sort_keys=True))
 

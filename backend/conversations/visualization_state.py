@@ -108,7 +108,7 @@ class VisualizationStateStore:
     def _read(path: Path) -> dict[str, Any]:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
             return {}
         return value if isinstance(value, dict) else {}
 
@@ -155,6 +155,8 @@ class VisualizationStateStore:
         return result
 
     def save(self, host_id: str, thread_id: str, widget_path: str, state: Any, *, interaction: bool = False) -> dict[str, Any]:
+        if not isinstance(widget_path, str) or not is_absolute_visualization_path(widget_path):
+            return {"ok": False, "reason": "invalid_path"}
         normalized = normalize_interaction_state(state) if interaction else normalize_widget_state(state)
         if not normalized["ok"]:
             return normalized

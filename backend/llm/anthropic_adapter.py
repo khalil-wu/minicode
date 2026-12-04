@@ -509,8 +509,9 @@ class AnthropicAdapter(LLMAdapter):
                     kwargs["output_config"] = {"effort": effort}
             else:
                 budget_tokens = min(self._thinking_budget, max_output_tokens - 1)
-                kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
-            if anthropic_tools:
+                if budget_tokens >= 1024:
+                    kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
+            if anthropic_tools and "thinking" in kwargs:
                 # Interleaved thinking is required for tool-use turns with
                 # thinking enabled (cc betas.ts INTERLEAVED_THINKING_BETA_HEADER).
                 extra_headers = dict(kwargs.get("extra_headers") or {})
@@ -588,6 +589,8 @@ class AnthropicAdapter(LLMAdapter):
                 hosted_tool["blocked_domains"] = list(
                     side_options.web_search_blocked_domains
                 )
+            if side_options.web_search_user_location:
+                hosted_tool["user_location"] = dict(side_options.web_search_user_location)
             request_tools = list(kwargs.get("tools") or [])
             request_tools.append(hosted_tool)
             kwargs["tools"] = request_tools
@@ -1835,24 +1838,49 @@ class AnthropicAdapter(LLMAdapter):
             )
             return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+        def _is_cacheable_block(block: Any) -> bool:
+            if not isinstance(block, dict):
+                return False
+            block_type = str(block.get("type") or "")
+            if block_type in {"thinking", "redacted_thinking", "cache_edits"}:
+                return False
+            if block_type == "text" and not str(block.get("text") or ""):
+                return False
+            return True
+
         messages = [dict(msg) for msg in api_messages]
         marker_index = len(messages) - 2 if skip_cache_write else len(messages) - 1
-        if 0 <= marker_index < len(messages):
-            marker = messages[marker_index]
-            content = marker.get("content")
+        placed_marker_index = -1
+        for idx in range(min(marker_index, len(messages) - 1), -1, -1):
+            candidate = messages[idx]
+            content = candidate.get("content")
             if isinstance(content, list) and content:
-                blocks = [dict(block) for block in content]
-                blocks[-1]["cache_control"] = dict(cache_control)
-                marker["content"] = blocks
-            elif isinstance(content, str):
-                marker["content"] = [
+                cacheable_block_idx = next(
+                    (
+                        b_idx
+                        for b_idx in range(len(content) - 1, -1, -1)
+                        if _is_cacheable_block(content[b_idx])
+                    ),
+                    -1,
+                )
+                if cacheable_block_idx >= 0:
+                    blocks = [dict(block) if isinstance(block, dict) else block for block in content]
+                    blocks[cacheable_block_idx]["cache_control"] = dict(cache_control)
+                    candidate["content"] = blocks
+                    placed_marker_index = idx
+                    break
+            elif isinstance(content, str) and content:
+                candidate["content"] = [
                     {
                         "type": "text",
                         "text": content,
                         "cache_control": dict(cache_control),
                     }
                 ]
+                placed_marker_index = idx
+                break
 
+        if placed_marker_index >= 0:
             # Add cache_reference to tool_result blocks strictly before the
             # last cache_control marker (cc claude.ts addCacheBreakpoints:
             # "The API requires cache_reference to appear before or on the
@@ -1860,7 +1888,7 @@ class AnthropicAdapter(LLMAdapter):
             # sends this under the cache-editing beta (useCachedMC), not on
             # the public Messages API. Only user messages carry tool_results.
             if cache_editing:
-                for msg in messages[:marker_index]:
+                for msg in messages[:placed_marker_index]:
                     if msg.get("role") != "user":
                         continue
                     content = msg.get("content")
@@ -1999,10 +2027,10 @@ class AnthropicAdapter(LLMAdapter):
                 if accepting_leading_instructions:
                     if msg.content:
                         system_parts.append(msg.content)
-                elif msg.role == "developer" and msg.content:
-                    # Keep mid-history developer deltas (<model_switch>, world_state.*)
-                    # in place as trailing user messages so Anthropic Prompt Cache
-                    # prefix stays invariant and instruction order is preserved.
+                elif msg.content:
+                    # Keep mid-history developer and system deltas in place as
+                    # trailing user messages so Anthropic Prompt Cache prefix
+                    # stays invariant and instruction order is preserved.
                     raw_messages.append({"role": "user", "content": msg.content})
                 continue
 
@@ -2078,14 +2106,13 @@ class AnthropicAdapter(LLMAdapter):
                                     "input": tc.arguments,
                                 }
                             )
-                raw_messages.append(
-                    {
-                        "role": "assistant",
-                        "content": content_parts
-                        if content_parts
-                        else [{"type": "text", "text": ""}],
-                    }
-                )
+                if content_parts:
+                    raw_messages.append(
+                        {
+                            "role": "assistant",
+                            "content": content_parts,
+                        }
+                    )
 
             elif msg.role == "tool":
                 if msg.content_kind == "code_mode.notify":
@@ -2183,7 +2210,7 @@ class AnthropicAdapter(LLMAdapter):
                     prev_blocks = (
                         list(prev["content"])
                         if isinstance(prev["content"], list)
-                        else [{"type": "text", "text": prev["content"]}]
+                        else ([{"type": "text", "text": prev["content"]}] if prev["content"] else [])
                     )
                     prev_tool_results = [
                         b for b in prev_blocks if isinstance(b, dict) and b.get("type") == "tool_result"
@@ -2206,14 +2233,14 @@ class AnthropicAdapter(LLMAdapter):
                         prev["content"] += "\n\n" + msg["content"]
                     else:
                         prev_blocks = (
-                            prev["content"]
+                            list(prev["content"])
                             if isinstance(prev["content"], list)
-                            else [{"type": "text", "text": prev["content"]}]
+                            else ([{"type": "text", "text": prev["content"]}] if prev["content"] else [])
                         )
                         curr_blocks = (
-                            msg["content"]
+                            list(msg["content"])
                             if isinstance(msg["content"], list)
-                            else [{"type": "text", "text": msg["content"]}]
+                            else ([{"type": "text", "text": msg["content"]}] if msg["content"] else [])
                         )
                         prev["content"] = prev_blocks + curr_blocks
                 else:

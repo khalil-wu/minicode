@@ -12,7 +12,8 @@ use codex_utils_path_uri::Platform;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tokio::io::{AsyncWriteExt, Stdout};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
@@ -45,6 +46,8 @@ pub struct PolicyInput {
     windows_sandbox: String,
     #[serde(default)]
     exec_policy_sources: Vec<PolicySource>,
+    #[serde(default)]
+    remote_credential_masking: Option<String>,
 }
 
 fn deserialize_profile<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<PermissionProfile, D::Error> {
@@ -58,6 +61,54 @@ impl PolicyInput {
         } else {
             LocalBindingPolicy::DefaultFalse
         }
+    }
+
+    fn remote_credential_masking(&self) -> Result<RemoteCredentialMasking> {
+        match self.remote_credential_masking.as_deref() {
+            Some("disabled") => Ok(RemoteCredentialMasking::Disabled),
+            Some("built_in_only" | "built-in-only") => Ok(RemoteCredentialMasking::BuiltInOnly),
+            Some("with_configured_providers" | "with-configured-providers") => {
+                Ok(RemoteCredentialMasking::WithConfiguredProviders)
+            }
+            Some(other) => bail!("unknown remoteCredentialMasking mode `{other}`"),
+            None => match self.controller.as_ref() {
+                Some(controller) if controller.credential_broker => {
+                    if controller.credential_providers.is_empty() {
+                        Ok(RemoteCredentialMasking::BuiltInOnly)
+                    } else {
+                        Ok(RemoteCredentialMasking::WithConfiguredProviders)
+                    }
+                }
+                _ => Ok(RemoteCredentialMasking::Disabled),
+            },
+        }
+    }
+
+    fn with_ephemeral_ports(&self) -> Self {
+        let mut cloned = self.clone();
+        let mut controller = match cloned.controller.clone() {
+            Some(existing) => existing,
+            None => NetworkProxyConfig {
+                // Mirror NetworkProxySpec::compose_environment_policy when no controller
+                // config was supplied: keep proxy enabled and preserve environment defaults
+                // rather than falling back to NetworkProxyConfig::default() (enabled: false).
+                enabled: true,
+                dangerously_allow_all_unix_sockets: if cloned.environment_policy.is_some() {
+                    Some(true)
+                } else {
+                    None
+                },
+                allow_local_binding: cloned
+                    .environment_policy
+                    .as_ref()
+                    .map(|policy| policy.allow_local_binding.unwrap_or(false)),
+                ..NetworkProxyConfig::default()
+            },
+        };
+        controller.proxy_url = "http://127.0.0.1:0".to_string();
+        controller.socks_url = "socks5://127.0.0.1:0".to_string();
+        cloned.controller = Some(controller);
+        cloned
     }
 
     fn specs(&self) -> Result<(Option<NetworkProxySpec>, Option<NetworkProxySpec>)> {
@@ -168,9 +219,68 @@ impl Drop for PendingDecision<'_> {
     fn drop(&mut self) { self.peer.decisions.lock().expect("network decision lock").remove(&self.id); }
 }
 
+struct AuditSink {
+    environment_id: String,
+    peer: Arc<Peer>,
+    audit_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<Result<()>>>>>,
+}
+
+type SharedAuditSinks = Arc<Mutex<HashMap<String, AuditSink>>>;
+
+struct SharedLocalRoot {
+    carrier: NetworkProxySpec,
+    platform_os: Option<String>,
+    windows_sandbox: String,
+    proxy: NetworkProxy,
+    handle: Option<NetworkProxyHandle>,
+    ref_count: usize,
+    audit_sinks: SharedAuditSinks,
+}
+
+static SHARED_LOCAL_ROOTS: OnceLock<AsyncMutex<HashMap<u64, SharedLocalRoot>>> = OnceLock::new();
+static NEXT_SHARED_ROOT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn shared_local_roots() -> &'static AsyncMutex<HashMap<u64, SharedLocalRoot>> {
+    SHARED_LOCAL_ROOTS.get_or_init(|| AsyncMutex::new(HashMap::new()))
+}
+
+fn is_addr_in_use(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)
+            || cause.to_string().to_ascii_lowercase().contains("address already in use")
+            || cause.to_string().contains("AddrInUse")
+    })
+}
+
+async fn release_shared_local_root(root_id: u64, execution_id: &str) -> Result<()> {
+    let shutdown_handle = {
+        let mut roots = shared_local_roots().lock().await;
+        if let Some(root) = roots.get_mut(&root_id) {
+            root.audit_sinks.lock().expect("network audit sink lock").remove(execution_id);
+            root.ref_count = root.ref_count.saturating_sub(1);
+            if root.ref_count == 0 {
+                roots.remove(&root_id).and_then(|removed| removed.handle)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(handle) = shutdown_handle {
+        handle.shutdown().await?;
+    }
+    Ok(())
+}
+
 pub struct Execution {
     _proxy: NetworkProxy,
     handle: Option<NetworkProxyHandle>,
+    shared_root_id: Option<u64>,
+    execution_id: String,
+    environment_id: Option<String>,
     remote_decider: Option<Arc<dyn NetworkPolicyDecider>>,
     audit_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<Result<()>>>>>,
     browser_targets: Option<BrowserTargets>,
@@ -203,6 +313,9 @@ async fn flush_audit(tasks: &Mutex<Vec<tokio::task::JoinHandle<Result<()>>>>) ->
 
 impl Execution {
     async fn close(self) -> Result<()> {
+        if let Some(root_id) = self.shared_root_id {
+            release_shared_local_root(root_id, &self.execution_id).await?;
+        }
         if let Some(handle) = self.handle { handle.shutdown().await?; }
         flush_audit(&self.audit_tasks).await
     }
@@ -274,7 +387,7 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
             let Some(spec) = spec else { return Ok(json!({"enabled":false})) };
             if !spec.enabled() { return Ok(json!({"enabled":false})) }
             let proxy = policy.proxy(&spec, false, None, None, ManagedProxyRouting::SharedIngress).await?;
-            let launch = proxy.remote_launch_config(policy.local_binding(), RemoteCredentialMasking::Disabled).await?;
+            let launch = proxy.remote_launch_config(policy.local_binding(), policy.remote_credential_masking()?).await?;
             Ok(json!({"enabled":true,"effectivePolicy":spec.environment_policy(),"remoteLaunch":launch}))
         }
         "network/startBrowser" => {
@@ -313,19 +426,60 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
                 Some(decider), ManagedProxyRouting::DedicatedListeners).await?;
             let handle = proxy.run().await?;
             let url = format!("http://{}", proxy.http_addr());
-            executions.insert(id, Execution { _proxy:proxy, handle:Some(handle), remote_decider:None,
-                audit_tasks:Arc::new(Mutex::new(Vec::new())), browser_targets:Some(targets) });
+            executions.insert(id.clone(), Execution {
+                _proxy: proxy,
+                handle: Some(handle),
+                shared_root_id: None,
+                execution_id: id,
+                environment_id: None,
+                remote_decider: None,
+                audit_tasks: Arc::new(Mutex::new(Vec::new())),
+                browser_targets: Some(targets),
+            });
             Ok(json!({"proxyUrl":url,"sourceCommit":SOURCE_COMMIT,"allowLocalBinding":false}))
         }
         "network/setBrowserTargets" => {
             let id = params["executionId"].as_str().context("browser targets have no executionId")?;
             let targets = browser_targets(&params)?;
-            let executions = executions.lock().await;
-            let execution = executions.get(id).context("browser proxy was not started")?;
-            let active = execution.browser_targets.as_ref().context("network execution is not a browser proxy")?;
-            active.write().expect("browser target lock").scoped_hosts.extend(targets.iter().map(|(host, _, _)| host.clone()));
-            for (host, _, _) in &targets { execution._proxy.add_allowed_domain(host).await?; }
-            active.write().expect("browser target lock").approved = targets;
+            let new_hosts: HashSet<String> = targets.iter().map(|(host, _, _)| host.clone()).collect();
+            let (proxy, active) = {
+                let executions = executions.lock().await;
+                let execution = executions.get(id).context("browser proxy was not started")?;
+                let active = Arc::clone(execution.browser_targets.as_ref().context("network execution is not a browser proxy")?);
+                (execution._proxy.clone(), active)
+            };
+            // Step 1: Allow newly targeted hosts in the underlying proxy before exposing them in scoped_hosts,
+            // eliminating the race window where concurrent requests see a host in scoped_hosts before approved updates.
+            for host in &new_hosts {
+                proxy.add_allowed_domain(host).await?;
+            }
+            // Step 2: Atomically replace approved targets and add new_hosts to scoped_hosts under one write lock.
+            // Any previously scoped hosts that were revoked stay in scoped_hosts (and are immediately denied by decider)
+            // until Step 3 removes them from the proxy allowlist.
+            let revoked_hosts: Vec<String> = {
+                let mut guard = active.write().expect("browser target lock");
+                let revoked = guard
+                    .scoped_hosts
+                    .iter()
+                    .filter(|host| !new_hosts.contains(*host))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                guard.approved = targets;
+                guard.scoped_hosts.extend(new_hosts.iter().cloned());
+                revoked
+            };
+            // Step 3: Revoke removed hosts from the underlying proxy allowlist and prune scoped_hosts safely.
+            for host in &revoked_hosts {
+                proxy.add_denied_domain(host).await?;
+            }
+            if !revoked_hosts.is_empty() {
+                let mut guard = active.write().expect("browser target lock");
+                for host in &revoked_hosts {
+                    if !guard.approved.iter().any(|(approved_host, _, _)| approved_host == host) {
+                        guard.scoped_hosts.remove(host);
+                    }
+                }
+            }
             Ok(json!({"applied":true}))
         }
         "network/prepareLocal" | "network/prepareRemote" => {
@@ -341,35 +495,148 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
             let spec = spec.context("network proxy is not configured")?;
             ensure!(spec.enabled(), "network proxy is disabled");
             let audit_tasks = Arc::new(Mutex::new(Vec::new()));
-            let audit: NetworkPolicyAuditObserver = {
-                let peer = Arc::clone(&peer);
-                let audit_tasks = Arc::clone(&audit_tasks);
-                let execution_id = prepare.execution_id.clone();
-                let environment_id = prepare.environment_id.clone();
-                Arc::new(move |event| {
-                    let peer = Arc::clone(&peer);
-                    let notification = json!({"method":"network/policyDecision","params":{
-                        "executionId":execution_id,"environmentId":environment_id,
-                        "timestamp":event.timestamp,"scope":event.scope,"decision":event.decision,
-                        "source":event.source,"reason":event.reason,"protocol":event.protocol.as_policy_protocol(),
-                        "host":event.host,"port":event.port,"method":event.method,"client":event.client,
-                        "policyOverride":event.policy_override}});
-                    let task = tokio::spawn(async move { peer.send(notification).await });
-                    audit_tasks.lock().expect("network audit task lock").push(task);
-                })
-            };
             let carrier = controller.as_ref().unwrap_or(&spec);
-            let mut proxy = prepare.policy.proxy(carrier, local, Some(audit), None, ManagedProxyRouting::SharedIngress).await?;
-            let root_handle = if local { Some(proxy.run().await?) } else { None };
+            let (base_proxy, shared_root_id) = if local {
+                let mut roots = shared_local_roots().lock().await;
+                let existing = roots.iter_mut().find(|(_, root)| {
+                    root.carrier == *carrier
+                        && root.platform_os == prepare.policy.platform_os
+                        && root.windows_sandbox == prepare.policy.windows_sandbox
+                });
+                if let Some((&root_id, root)) = existing {
+                    root.ref_count += 1;
+                    root.audit_sinks.lock().expect("network audit sink lock").insert(
+                        prepare.execution_id.clone(),
+                        AuditSink {
+                            environment_id: prepare.environment_id.clone(),
+                            peer: Arc::clone(&peer),
+                            audit_tasks: Arc::clone(&audit_tasks),
+                        },
+                    );
+                    (root.proxy.clone(), Some(root_id))
+                } else {
+                    let audit_sinks: SharedAuditSinks = Arc::new(Mutex::new(HashMap::new()));
+                    audit_sinks.lock().expect("network audit sink lock").insert(
+                        prepare.execution_id.clone(),
+                        AuditSink {
+                            environment_id: prepare.environment_id.clone(),
+                            peer: Arc::clone(&peer),
+                            audit_tasks: Arc::clone(&audit_tasks),
+                        },
+                    );
+                    let root_id = NEXT_SHARED_ROOT_ID.fetch_add(1, Ordering::Relaxed);
+                    let sinks_for_observer = Arc::clone(&audit_sinks);
+                    let audit: NetworkPolicyAuditObserver = Arc::new(move |event| {
+                        // NetworkPolicyAuditEvent does not carry an execution_id. Only attribute
+                        // an event to a specific executionId when a single active execution owns
+                        // this shared root; when multiple executions run concurrently, emit one
+                        // unattributed shared-root audit notification instead of fabricating fake
+                        // executionId decisions across unrelated executions.
+                        let recipients: Vec<(String, String, Arc<Peer>, Arc<Mutex<Vec<tokio::task::JoinHandle<Result<()>>>>>)> = {
+                            sinks_for_observer
+                                .lock()
+                                .expect("network audit sink lock")
+                                .iter()
+                                .map(|(exec_id, sink)| (
+                                    exec_id.clone(),
+                                    sink.environment_id.clone(),
+                                    Arc::clone(&sink.peer),
+                                    Arc::clone(&sink.audit_tasks),
+                                ))
+                                .collect()
+                        };
+                        if recipients.len() == 1 {
+                            let (execution_id, environment_id, peer, tasks) = recipients.into_iter().next().expect("single recipient");
+                            let notification = json!({"method":"network/policyDecision","params":{
+                                "executionId":execution_id,"environmentId":environment_id,
+                                "timestamp":event.timestamp,"scope":event.scope,"decision":event.decision,
+                                "source":event.source,"reason":event.reason,"protocol":event.protocol.as_policy_protocol(),
+                                "host":event.host,"port":event.port,"method":event.method,"client":event.client,
+                                "policyOverride":event.policy_override}});
+                            let task = tokio::spawn(async move { peer.send(notification).await });
+                            tasks.lock().expect("network audit task lock").push(task);
+                        } else if let Some((_, _, peer, tasks)) = recipients.into_iter().next() {
+                            let notification = json!({"method":"network/policyDecision","params":{
+                                "executionId":"","environmentId":"","sharedRootId":root_id,"unattributed":true,
+                                "timestamp":event.timestamp,"scope":event.scope,"decision":event.decision,
+                                "source":event.source,"reason":event.reason,"protocol":event.protocol.as_policy_protocol(),
+                                "host":event.host,"port":event.port,"method":event.method,"client":event.client,
+                                "policyOverride":event.policy_override}});
+                            let task = tokio::spawn(async move { peer.send(notification).await });
+                            tasks.lock().expect("network audit task lock").push(task);
+                        }
+                    });
+                    let candidate = prepare.policy.proxy(carrier, true, Some(Arc::clone(&audit)), None, ManagedProxyRouting::SharedIngress).await?;
+                    let (started_proxy, root_handle) = match candidate.run().await {
+                        Ok(handle) => (candidate, handle),
+                        Err(err) if is_addr_in_use(&err) => {
+                            let ephemeral_policy = prepare.policy.with_ephemeral_ports();
+                            let (eph_controller, eph_spec) = ephemeral_policy.specs()?;
+                            let eph_spec = eph_spec.context("ephemeral network proxy is not configured")?;
+                            let eph_carrier = eph_controller.as_ref().unwrap_or(&eph_spec);
+                            let eph_proxy = ephemeral_policy.proxy(eph_carrier, true, Some(audit), None, ManagedProxyRouting::SharedIngress).await?;
+                            let eph_handle = eph_proxy.run().await?;
+                            (eph_proxy, eph_handle)
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    roots.insert(root_id, SharedLocalRoot {
+                        carrier: carrier.clone(),
+                        platform_os: prepare.policy.platform_os.clone(),
+                        windows_sandbox: prepare.policy.windows_sandbox.clone(),
+                        proxy: started_proxy.clone(),
+                        handle: Some(root_handle),
+                        ref_count: 1,
+                        audit_sinks,
+                    });
+                    (started_proxy, Some(root_id))
+                }
+            } else {
+                let audit: NetworkPolicyAuditObserver = {
+                    let peer = Arc::clone(&peer);
+                    let audit_tasks = Arc::clone(&audit_tasks);
+                    let execution_id = prepare.execution_id.clone();
+                    let environment_id = prepare.environment_id.clone();
+                    Arc::new(move |event| {
+                        let peer = Arc::clone(&peer);
+                        let notification = json!({"method":"network/policyDecision","params":{
+                            "executionId":execution_id,"environmentId":environment_id,
+                            "timestamp":event.timestamp,"scope":event.scope,"decision":event.decision,
+                            "source":event.source,"reason":event.reason,"protocol":event.protocol.as_policy_protocol(),
+                            "host":event.host,"port":event.port,"method":event.method,"client":event.client,
+                            "policyOverride":event.policy_override}});
+                        let task = tokio::spawn(async move { peer.send(notification).await });
+                        audit_tasks.lock().expect("network audit task lock").push(task);
+                    })
+                };
+                let remote_proxy = prepare.policy.proxy(carrier, false, Some(audit), None, ManagedProxyRouting::SharedIngress).await?;
+                (remote_proxy, None)
+            };
             let decider: Option<Arc<dyn codex_network_proxy::NetworkPolicyDecider>> = if prepare.enable_approval_flow
                 && !spec.environment_policy().managed_allowed_domains_only {
                 let peer = Arc::clone(&peer);
                 Some(Arc::new(move |request| { let peer = Arc::clone(&peer); async move { peer.decide(request).await } }))
             } else { None };
-            proxy = proxy.for_execution(&prepare.environment_id, &prepare.execution_id,
-                prepare.attribution_token, prepare.policy.environment_policy.as_ref().map(|_| spec.environment_policy()), decider)?;
+            let proxy = match base_proxy.for_execution(&prepare.environment_id, &prepare.execution_id,
+                prepare.attribution_token, prepare.policy.environment_policy.as_ref().map(|_| spec.environment_policy()), decider) {
+                Ok(scoped) => scoped,
+                Err(error) => {
+                    if let Some(root_id) = shared_root_id {
+                        let _ = release_shared_local_root(root_id, &prepare.execution_id).await;
+                    }
+                    return Err(error);
+                }
+            };
             let (result, remote_decider) = if local {
-                let prepared = proxy.prepare_for_optional_environment(prepare.env, Some(&prepare.environment_id))?;
+                let prepared = match proxy.prepare_for_optional_environment(prepare.env, Some(&prepare.environment_id)) {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        if let Some(root_id) = shared_root_id {
+                            let _ = release_shared_local_root(root_id, &prepare.execution_id).await;
+                        }
+                        return Err(error);
+                    }
+                };
                 #[cfg(target_os = "windows")]
                 let restricting_sid = proxy.network_proxy_restricting_sid(Some(&prepare.environment_id));
                 #[cfg(not(target_os = "windows"))]
@@ -379,16 +646,30 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
                 (json!({"env":prepared.env,"sandboxContext":prepared.sandbox_context,"provisioningSettings":provisioning,
                     "restrictingSid":restricting_sid}), None)
             } else {
-                let launch = proxy.remote_launch_config(prepare.policy.local_binding(), RemoteCredentialMasking::Disabled).await?;
+                let masking = prepare.policy.remote_credential_masking()?;
+                let launch = proxy.remote_launch_config(prepare.policy.local_binding(), masking).await?;
                 let decider = proxy.remote_policy_decider(launch.proxy.allow_local_binding);
                 (json!({"remoteLaunch":launch}), decider)
             };
-            executions.insert(prepare.execution_id, Execution { _proxy:proxy, handle:root_handle, remote_decider, audit_tasks, browser_targets:None });
+            executions.insert(prepare.execution_id.clone(), Execution {
+                _proxy: proxy,
+                handle: None,
+                shared_root_id,
+                execution_id: prepare.execution_id,
+                environment_id: Some(prepare.environment_id),
+                remote_decider,
+                audit_tasks,
+                browser_targets: None,
+            });
             Ok(result)
         }
         "network/decideRemote" => {
             let id = params["executionId"].as_str().context("network decision has no executionId")?;
-            let decider = executions.lock().await.get(id).context("network execution is not prepared")?.remote_decider.clone();
+            let (decider, execution_env_id) = {
+                let guard = executions.lock().await;
+                let execution = guard.get(id).context("network execution is not prepared")?;
+                (execution.remote_decider.clone(), execution.environment_id.clone())
+            };
             let Some(decider) = decider else { return Ok(json!({"type":"deny","reason":"not_allowed"})) };
             let request = &params["request"];
             let protocol = match request["protocol"].as_str() {
@@ -398,10 +679,14 @@ pub async fn handle(method: &str, params: Value, peer: Arc<Peer>, executions: Ex
                 Some("socks5_udp") => NetworkProtocol::Socks5Udp,
                 _ => bail!("unknown network request protocol"),
             };
+            let environment_id = request["environmentId"]
+                .as_str()
+                .map(str::to_string)
+                .or(execution_env_id);
             let decision = decider.decide(NetworkPolicyRequest::new(NetworkPolicyRequestArgs {
                 protocol, host:request["host"].as_str().context("network request has no host")?.to_string(),
                 port:u16::try_from(request["port"].as_u64().context("network request has no port")?)?,
-                environment_id:None, client_addr:None, method:request["method"].as_str().map(str::to_string),
+                environment_id, client_addr:None, method:request["method"].as_str().map(str::to_string),
                 command:request["command"].as_str().map(str::to_string),
                 exec_policy_hint:request["execPolicyHint"].as_str().map(str::to_string),
             })).await;

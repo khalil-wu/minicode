@@ -7,8 +7,8 @@ const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
 const { Worker } = require("node:worker_threads");
 const { ipcMain, dialog, shell, app, Menu, nativeImage } = require("electron");
-const { NATIVE_MENU_KEYS, popupImageContextMenu } = require("./menu-popup");
-const { openInTarget } = require("./open-targets");
+const { NATIVE_MENU_KEYS, popupImageContextMenu, showContextMenu } = require("./menu-popup");
+const { openInTarget, isNativeOpenFileExtension, resolveFileOpenTargetForPath } = require("./open-targets");
 const windowAppearance = require("./window-appearance");
 const nativeFileExtensions = require("./native-open-file-extensions.json");
 const notificationSounds = require("./notification-sounds");
@@ -16,8 +16,7 @@ const systemSettings = require("./system-settings");
 const systemFonts = require("./system-fonts");
 const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
-const { runWorkspaceSearch } = require("./workspace-search-worker");
-const { runChatSearch } = require("./chat-search-worker");
+const { normalizeRemoteOrLocalFilePath, parseSafeHttpUrl } = require("./deep-link");
 
 const {
   isHttpUrl,
@@ -247,7 +246,9 @@ async function searchAbsoluteWorkspacePath(workspaceRoot, rawQuery, searchKind) 
 function resolveWorkerScriptPath(workerFilename) {
   const basePath = typeof __dirname === "string"
     ? path.join(__dirname, workerFilename)
-    : require.resolve(`./${workerFilename}`);
+    : (typeof require.resolve === "function"
+      ? require.resolve(`./${workerFilename}`)
+      : path.resolve(process.cwd(), workerFilename));
   const asarSegment = `${path.sep}app.asar${path.sep}`;
   if (basePath.includes(asarSegment)) {
     const unpackedPath = basePath.replace(asarSegment, `${path.sep}app.asar.unpacked${path.sep}`);
@@ -256,37 +257,206 @@ function resolveWorkerScriptPath(workerFilename) {
   return basePath;
 }
 
-function runWorkerTask(workerFilename, workerData, timeoutMs = 5_000) {
-  const workerPath = resolveWorkerScriptPath(workerFilename);
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const worker = new Worker(workerPath, { workerData });
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      void worker.terminate();
-      reject(new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    timer.unref?.();
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) reject(err);
-      else resolve(value);
-    };
-    worker.once("message", (msg) => {
-      if (msg && msg.ok) finish(null, msg.result);
-      else finish(new Error(msg?.error || `Worker ${workerFilename} failed`));
+function createResidentSearchWorker(workerFilename, { buildCancelledResult } = {}) {
+  let worker = null;
+  let seq = 0;
+  let consecutiveTimeouts = 0;
+  const MAX_CONSECUTIVE_TIMEOUTS = 3;
+  const pending = new Map();
+  const activeByOwner = new Map();
+  const makeCancelled = typeof buildCancelledResult === "function"
+    ? buildCancelledResult
+    : (query) => ({ query: String(query || ""), results: [], truncated: false, cancelled: true });
+
+  const updateRefState = () => {
+    if (!worker) return;
+    if (pending.size === 0) worker.unref?.();
+    else worker.ref?.();
+  };
+
+  const failAllPending = (error) => {
+    for (const [reqId, entry] of Array.from(pending.entries())) {
+      pending.delete(reqId);
+      clearTimeout(entry.timer);
+      if (activeByOwner.get(entry.ownerKey) === reqId) {
+        activeByOwner.delete(entry.ownerKey);
+      }
+      entry.reject(error);
+    }
+    activeByOwner.clear();
+  };
+
+  const recycleWorker = (reasonError) => {
+    consecutiveTimeouts = 0;
+    const stale = worker;
+    worker = null;
+    if (stale) {
+      stale.removeAllListeners();
+      void stale.terminate().catch(() => {});
+    }
+    if (reasonError) failAllPending(reasonError);
+  };
+
+  const ensureWorker = () => {
+    if (worker) return worker;
+    const workerPath = resolveWorkerScriptPath(workerFilename);
+    const instance = new Worker(workerPath, { workerData: { resident: true } });
+    instance.unref?.();
+    instance.on("message", (msg) => {
+      if (!msg || typeof msg !== "object" || !msg.requestId) return;
+      const entry = pending.get(msg.requestId);
+      if (!entry) return;
+      if (msg.type === "chunk") {
+        if (typeof entry.onChunk === "function" && Array.isArray(msg.items)) {
+          try { entry.onChunk(msg.items); } catch { /* ignore chunk listener errors */ }
+        }
+        return;
+      }
+      consecutiveTimeouts = 0;
+      pending.delete(msg.requestId);
+      clearTimeout(entry.timer);
+      if (activeByOwner.get(entry.ownerKey) === msg.requestId) {
+        activeByOwner.delete(entry.ownerKey);
+      }
+      updateRefState();
+      if (msg.ok) entry.resolve(msg.result);
+      else entry.reject(new Error(msg.error || `Worker ${workerFilename} failed`));
     });
-    worker.once("error", (err) => finish(err));
-    worker.once("exit", (code) => {
-      if (!settled) finish(new Error(`Worker ${workerFilename} exited with code ${code}`));
+    instance.on("error", (err) => {
+      if (worker === instance) recycleWorker(err);
     });
-  });
+    instance.on("exit", (code) => {
+      if (worker === instance) {
+        recycleWorker(new Error(`Worker ${workerFilename} exited with code ${code}`));
+      }
+    });
+    worker = instance;
+    return instance;
+  };
+
+  const query = (payload, { ownerKey = "default", timeoutMs = 5_000, onChunk = null } = {}) => {
+    const instance = ensureWorker();
+    const prevId = activeByOwner.get(ownerKey);
+    if (prevId && pending.has(prevId)) {
+      const prev = pending.get(prevId);
+      pending.delete(prevId);
+      clearTimeout(prev.timer);
+      try {
+        instance.postMessage({ type: "cancel", requestId: prevId });
+      } catch { /* ignore */ }
+      prev.resolve(makeCancelled(prev.query));
+    }
+    const requestId = `req_${++seq}`;
+    activeByOwner.set(ownerKey, requestId);
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      try {
+        const scheduleFn = typeof setTimeout === "function" ? setTimeout : globalThis.setTimeout;
+        const clearFn = typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout;
+        timer = scheduleFn(() => {
+          if (!pending.has(requestId)) return;
+          pending.delete(requestId);
+          if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+          updateRefState();
+          const timeoutErr = new Error(`Worker ${workerFilename} timed out after ${timeoutMs}ms`);
+          // W10DW4-05: Isolate single-window timeout by cancelling only this requestId rather than
+          // terminating the shared worker and killing unrelated windows' active searches.
+          // Only recycle the worker if consecutive timeouts indicate a genuinely wedged thread.
+          consecutiveTimeouts += 1;
+          try {
+            if (worker === instance) instance.postMessage({ type: "cancel", requestId });
+          } catch { /* ignore */ }
+          if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && pending.size === 0) {
+            recycleWorker(null);
+          }
+          reject(timeoutErr);
+        }, timeoutMs);
+        timer?.unref?.();
+        pending.set(requestId, { resolve, reject, timer, ownerKey, query: payload?.query || "", onChunk });
+        updateRefState();
+        instance.postMessage({ type: "search", requestId, payload });
+      } catch (err) {
+        pending.delete(requestId);
+        if (timer !== null) {
+          try { (typeof clearTimeout === "function" ? clearTimeout : globalThis.clearTimeout)(timer); } catch {}
+        }
+        if (activeByOwner.get(ownerKey) === requestId) activeByOwner.delete(ownerKey);
+        recycleWorker(err);
+        reject(err);
+      }
+    });
+  };
+
+  const dispose = () => {
+    recycleWorker(new Error(`Worker ${workerFilename} disposed`));
+  };
+
+  return { query, dispose };
 }
 
-async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file") {
+const workspaceSearchWorker = createResidentSearchWorker("workspace-search-worker.js", {
+  buildCancelledResult: (query) => ({
+    query: String(query || ""),
+    results: [],
+    truncated: false,
+    cancelled: true,
+    visited_entries: 0,
+  }),
+});
+const chatSearchWorker = createResidentSearchWorker("chat-search-worker.js", {
+  buildCancelledResult: (query) => ({
+    query: String(query || ""),
+    results: [],
+    total: 0,
+    hasMore: false,
+    nextOffset: null,
+    cancelled: true,
+  }),
+});
+
+const linkDragTempDirs = [];
+const linkDragCleanupTimers = new Map();
+const MAX_LINK_DRAG_TEMP_DIRS = 16;
+
+function removeLinkDragTempDir(dragDir) {
+  if (!dragDir) return;
+  const timer = linkDragCleanupTimers.get(dragDir);
+  if (timer) {
+    clearTimeout(timer);
+    linkDragCleanupTimers.delete(dragDir);
+  }
+  const idx = linkDragTempDirs.indexOf(dragDir);
+  if (idx >= 0) linkDragTempDirs.splice(idx, 1);
+  try {
+    fs.rmSync(dragDir, { recursive: true, force: true });
+  } catch {
+    void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function cleanupLinkDragTempDirs() {
+  const dirs = linkDragTempDirs.splice(0, linkDragTempDirs.length);
+  for (const timer of linkDragCleanupTimers.values()) {
+    clearTimeout(timer);
+  }
+  linkDragCleanupTimers.clear();
+  for (const dir of dirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      void fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  return dirs.length;
+}
+
+function disposeSearchWorkers() {
+  workspaceSearchWorker.dispose();
+  chatSearchWorker.dispose();
+  cleanupLinkDragTempDirs();
+}
+
+async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file", ownerKey = "default") {
   const workspaceRoot = assertTrustedPath(rootPath, "Workspace root");
   if (!fs.existsSync(workspaceRoot)) {
     throw new Error(`Directory not found: ${rootPath}`);
@@ -298,11 +468,10 @@ async function searchWorkspaceFiles(rootPath, query, limit = 20, kind = "file") 
     return searchAbsoluteWorkspacePath(workspaceRoot, query, searchKind);
   }
   const payload = { workspaceRoot, query: String(query || ""), maxResults, searchKind };
-  try {
-    return await runWorkerTask("workspace-search-worker.js", payload, MAX_WORKSPACE_SEARCH_MS + 1_500);
-  } catch {
-    return runWorkspaceSearch(payload);
-  }
+  return workspaceSearchWorker.query(payload, {
+    ownerKey,
+    timeoutMs: MAX_WORKSPACE_SEARCH_MS + 1_500,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +667,18 @@ function registerIpcHandlers() {
     }
   };
   ipcMain.handle("minicode:quickChat:open", withMainSender("minicode:quickChat:open", () => ctx.miniQuickChat.open()));
+  ipcMain.handle("minicode:quickChat:toggle", withMainSender("minicode:quickChat:toggle", () => ctx.miniQuickChat.toggleFromHotkey()));
+  ipcMain.handle("minicode:quickChat:getHotkeyState", withMainSender("minicode:quickChat:getHotkeyState", () => ctx.miniQuickChat.getHotkeyState()));
+  ipcMain.handle("minicode:quickChat:setHotkey", withMainSender("minicode:quickChat:setHotkey", async (_event, hotkey) => {
+    const normalized = hotkey === null || hotkey === undefined ? null : String(hotkey).trim();
+    ctx.desktopPreferences.setPreferences({ miniQuickChatHotkey: normalized });
+    const state = typeof ctx.miniQuickChat.registerGlobalHotkeyAsync === "function"
+      ? await ctx.miniQuickChat.registerGlobalHotkeyAsync(normalized)
+      : ctx.miniQuickChat.registerGlobalHotkey(normalized);
+    const snapshot = await preferencesSnapshot();
+    for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
+    return state;
+  }));
   ipcMain.on("minicode:miniQuickChat:runtime", withMiniSyncSender("minicode:miniQuickChat:runtime", null, event => {
     event.returnValue = ctx.getRuntimeConfig(getMiniWin(event));
   }));
@@ -535,6 +716,24 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:appshots:cancelCapture", withMainSender("minicode:appshots:cancelCapture", (event, id) => ctx.appshots.cancelCapture(event.sender.id, id)));
 
+  ipcMain.handle("minicode:screenshot:getHotkeys", withMainSender("minicode:screenshot:getHotkeys", () => ctx.regionScreenshot?.getHotkeys?.() ?? {
+    hotkeys: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    status: {},
+    defaults: { screenshotToCurrentChat: "Control+Shift+4", screenshotToNewChat: "Control+Alt+Shift+4" },
+    platform: process.platform,
+  }));
+  ipcMain.handle("minicode:screenshot:setHotkeys", withMainSender("minicode:screenshot:setHotkeys", (_event, patch) => {
+    if (!ctx.regionScreenshot) throw new Error("Region screenshot controller is unavailable.");
+    return ctx.regionScreenshot.setHotkeys(patch);
+  }));
+  ipcMain.handle("minicode:screenshot:triggerSelection", withMainSender("minicode:screenshot:triggerSelection", (_event, payload = {}) => {
+    if (!ctx.regionScreenshot) throw new Error("Region screenshot controller is unavailable.");
+    return ctx.regionScreenshot.triggerSelection(payload?.destination, payload);
+  }));
+  ipcMain.handle("minicode:regionScreenshot:consumePendingSelection", withMainSender("minicode:regionScreenshot:consumePendingSelection", (event) => {
+    return ctx.regionScreenshot?.consumePendingSelection?.(event.sender.id) ?? null;
+  }));
+
   ipcMain.handle("minicode:settings:listHosts", withMainSender("minicode:settings:listHosts", () =>
     ctx.getRemoteDesktop().settingsHosts()));
   ipcMain.handle("minicode:settings:request", withMainSender("minicode:settings:request", (_event, hostId, action, payload) =>
@@ -545,12 +744,88 @@ function registerIpcHandlers() {
     ipcMain.handle(channel, withMainSender(channel, (event, payload) =>
       ctx.realtimeVoiceManager[action](getWindowRecord(getWin(event)), payload)));
   }
+  ipcMain.handle("minicode:realtimeVoice:controlActive", withMainSender("minicode:realtimeVoice:controlActive", (_event, command) =>
+    ctx.realtimeVoiceManager.controlActive(command)));
+  ipcMain.handle("minicode:realtimeVoice:setDictationActive", withMainSender("minicode:realtimeVoice:setDictationActive", (_event, active) =>
+    ctx.realtimeVoiceManager.setDictationActive(Boolean(active))));
+  ipcMain.handle("minicode:realtimeVoice:getState", withMainSender("minicode:realtimeVoice:getState", () =>
+    ctx.realtimeVoiceManager.getState()));
+
+  ipcMain.handle("minicode:help:openAbout", withMainSender("minicode:help:openAbout", () => {
+    ctx.aboutWindow?.open?.();
+    return true;
+  }));
+  ipcMain.handle("minicode:help:openTaskManager", withMainSender("minicode:help:openTaskManager", () => {
+    ctx.taskManager?.open?.();
+    return true;
+  }));
+  ipcMain.handle("minicode:help:getTaskMetrics", withMainSender("minicode:help:getTaskMetrics", () =>
+    ctx.taskManager?.getMetricsSnapshot?.() ?? { capturedAt: new Date().toISOString(), mainPid: process.pid, processes: [] }));
+  ipcMain.handle("minicode:help:traceToggle", withMainSender("minicode:help:traceToggle", () =>
+    ctx.traceController?.toggle?.() ?? { state: "idle" }));
+  ipcMain.handle("minicode:help:traceGetState", withMainSender("minicode:help:traceGetState", () =>
+    ctx.traceController?.getState?.() ?? { state: "idle" }));
+  ipcMain.handle("minicode:help:restartRecordStartup", withMainSender("minicode:help:restartRecordStartup", () =>
+    ctx.traceController?.restartAndRecordStartup?.() ?? { scheduled: false }));
 
   ipcMain.handle("minicode:pets:getState", withMainSender("minicode:pets:getState", async () => (await ctx.getPetManager()).getState()));
   ipcMain.handle("minicode:pets:refresh", withMainSender("minicode:pets:refresh", () => ctx.refreshPets()));
-  ipcMain.handle("minicode:pets:update", withMainSender("minicode:pets:update", async (_event, patch) => (await ctx.getPetManager()).update(patch)));
+  ipcMain.handle("minicode:pets:update", withMainSender("minicode:pets:update", async (_event, patch) => {
+    const manager = await ctx.getPetManager();
+    const state = await manager.update(patch);
+    if (patch && typeof patch === "object") {
+      const prefSync = {};
+      if (Object.hasOwn(patch, "petVisibility")) prefSync.petVisibility = state.petVisibility;
+      if (Object.hasOwn(patch, "openAvatarOverlayShortcut")) prefSync.openAvatarOverlayShortcut = state.openAvatarOverlayShortcut;
+      if (Object.keys(prefSync).length > 0 && typeof ctx.desktopPreferences?.setPreferences === "function") {
+        try {
+          ctx.desktopPreferences.setPreferences(prefSync);
+          const snapshot = await preferencesSnapshot();
+          for (const window of ctx.getPreferenceWindows?.() || []) window.webContents.send("minicode:preferences:changed", snapshot);
+        } catch { /* ignore secondary preference sync errors */ }
+      }
+    }
+    return state;
+  }));
+  ipcMain.handle("minicode:pets:setOpenAvatarOverlayShortcut", withMainSender("minicode:pets:setOpenAvatarOverlayShortcut", async (_event, shortcut) => {
+    const manager = await ctx.getPetManager();
+    const state = manager.setOpenAvatarOverlayShortcut(shortcut);
+    if (typeof ctx.desktopPreferences?.setPreferences === "function") {
+      try {
+        ctx.desktopPreferences.setPreferences({ openAvatarOverlayShortcut: state.openAvatarOverlayShortcut });
+        const snapshot = await preferencesSnapshot();
+        for (const window of ctx.getPreferenceWindows?.() || []) window.webContents.send("minicode:preferences:changed", snapshot);
+      } catch { /* ignore secondary preference sync errors */ }
+    }
+    return state;
+  }));
+  ipcMain.handle("minicode:pets:updateCustomPet", withMainSender("minicode:pets:updateCustomPet", async (_event, request) => (await ctx.getPetManager()).updateCustomPet(request)));
   ipcMain.handle("minicode:pets:toggleMini", withMainSender("minicode:pets:toggleMini", async () => (await ctx.getPetManager()).toggleMini()));
-  ipcMain.handle("minicode:pets:setNotificationMuted", withMainSender("minicode:pets:setNotificationMuted", async (_event, request) => (await ctx.getPetManager()).setNotificationMuted(request)));
+  ipcMain.handle("minicode:pets:setNotificationMuted", withMainSender("minicode:pets:setNotificationMuted", async (_event, request) => {
+    const state = await (await ctx.getPetManager()).setNotificationMuted(request);
+    if (request && typeof request.conversationId === "string" && request.conversationId.trim() && typeof request.muted === "boolean") {
+      try {
+        if (request.muted) {
+          ctx.desktopPreferences?.muteThread?.(request.conversationId);
+          if (typeof hideDesktopNotifications === "function") {
+            try { hideDesktopNotifications({ conversationId: request.conversationId.trim() }, null); } catch { /* ignore */ }
+          }
+        } else {
+          ctx.desktopPreferences?.unmuteThread?.(request.conversationId);
+        }
+        const mutedThreadIds = ctx.desktopPreferences?.getMutedThreadIds?.() ?? state.mutedConversationIds ?? [];
+        const windows = ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
+        for (const window of windows) {
+          window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
+        }
+        if (typeof ctx.desktopPreferences?.getPreferences === "function") {
+          const snapshot = await preferencesSnapshot();
+          for (const window of windows) window.webContents?.send?.("minicode:preferences:changed", snapshot);
+        }
+      } catch { /* ignore secondary preference sync errors */ }
+    }
+    return state;
+  }));
   ipcMain.handle("minicode:pets:openFolder", withMainSender("minicode:pets:openFolder", async () => (await ctx.getPetManager()).openFolder()));
   ipcMain.handle("minicode:pets:getSprite", withMainSender("minicode:pets:getSprite", async (_event, id) => (await ctx.getPetManager()).getSprite(id)));
   ipcMain.handle("minicode:pets:publishActivity", withMainSender("minicode:pets:publishActivity", async (event, activity) => {
@@ -595,35 +870,47 @@ function registerIpcHandlers() {
 
     if (kind === "file") {
       const rawPath = typeof payload.path === "string" ? payload.path.trim() : "";
-      const targetPathApi = source.remoteHostId
-        ? (source.runtime?.remoteHost?.platform === "win32" ? path.win32 : path.posix)
-        : path;
-      if (!rawPath || !targetPathApi.isAbsolute(rawPath)) {
+      const isRemoteTarget = Boolean(source.remoteHostId || payload.isRemote);
+      const remotePlatform = source.runtime?.remoteHost?.platform
+        || (typeof payload.remotePlatform === "string" ? payload.remotePlatform : null);
+      const normalized = normalizeRemoteOrLocalFilePath(rawPath, {
+        isRemote: isRemoteTarget,
+        remotePlatform,
+      });
+      if (!normalized) {
         throw new Error("Detach file target requires an absolute path.");
       }
       deepLinkTarget = {
         kind: "file",
-        path: source.remoteHostId ? targetPathApi.normalize(rawPath) : path.resolve(rawPath),
-        ...(source.remoteHostId ? { isRemote: true } : {}),
+        path: normalized.path,
+        ...(normalized.isRemote ? { isRemote: true } : {}),
       };
     } else if (kind === "browser") {
       const rawUrl = typeof payload.url === "string" ? payload.url.trim() : "";
-      let parsed;
-      try {
-        parsed = new URL(rawUrl);
-      } catch {
-        throw new Error("Detach browser target requires a valid HTTP(S) URL.");
+      const safeUrl = parseSafeHttpUrl(rawUrl);
+      if (!safeUrl) {
+        throw new Error("Detach browser target requires a valid HTTP(S) URL without credentials.");
       }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        throw new Error("Detach browser target only supports HTTP(S) URLs.");
-      }
-      browserViewId = typeof payload.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
       if (typeof payload.conversationId === "string" && payload.conversationId.trim()) {
         conversationId = payload.conversationId.trim();
       }
+      browserViewId = typeof payload.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+      if (
+        !browserViewId
+        && payload.reuseView !== false
+        && !source.remoteHostId
+        && typeof ctx.embeddedBrowserManager?.findTransferableViewForUrl === "function"
+      ) {
+        const matchedView = ctx.embeddedBrowserManager.findTransferableViewForUrl({
+          windowInstanceId: source.windowInstanceId,
+          url: safeUrl,
+          ...(conversationId ? { conversationId } : {}),
+        });
+        if (matchedView?.id) browserViewId = matchedView.id;
+      }
       deepLinkTarget = {
         kind: "browser",
-        url: parsed.href,
+        url: safeUrl,
         ...(browserViewId ? { viewId: browserViewId } : {}),
       };
     } else if (kind === "conversation") {
@@ -635,12 +922,18 @@ function registerIpcHandlers() {
       throw new Error(`Unsupported detach target kind: ${String(kind || "")}`);
     }
 
+    const detachedMode = payload.detached !== false;
     const win = await ctx.createNewWindow({
       ...(conversationId ? { conversationId } : {}),
       ...(workspaceRoot ? { initialWorkspaceRoot: workspaceRoot } : {}),
+      detached: detachedMode,
+      detachedKind: kind,
+      sourceWindowInstanceId: source.windowInstanceId,
+      ...(deepLinkTarget ? { detachedTarget: deepLinkTarget } : {}),
       ...(source.remoteHostId ? { remoteHostId: source.remoteHostId, runtime: source.runtime } : {}),
     });
     const record = getWindowRecord(win);
+    let transferredViewId = null;
     if (
       kind === "browser"
       && browserViewId
@@ -652,9 +945,15 @@ function registerIpcHandlers() {
           id: browserViewId,
           fromWindowInstanceId: source.windowInstanceId,
           toWindowInstanceId: record.windowInstanceId,
+          ...(conversationId ? { fromConversationId: conversationId } : {}),
           toConversationId: conversationId,
         });
-        if (!transferred && deepLinkTarget) delete deepLinkTarget.viewId;
+        if (transferred) {
+          transferredViewId = transferred.id || browserViewId;
+          if (deepLinkTarget) deepLinkTarget.viewId = transferredViewId;
+        } else if (deepLinkTarget) {
+          delete deepLinkTarget.viewId;
+        }
       } catch {
         if (deepLinkTarget) delete deepLinkTarget.viewId;
       }
@@ -663,10 +962,174 @@ function registerIpcHandlers() {
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
       ctx.dispatchDeepLink(deepLinkTarget, win);
     }
-    return { windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId };
+    return {
+      windowOwnerId: record.windowOwnerId,
+      windowInstanceId: record.windowInstanceId,
+      detached: Boolean(record.detached ?? detachedMode),
+      sourceWindowInstanceId: source.windowInstanceId,
+      ...(transferredViewId ? { viewId: transferredViewId, transferred: true } : {}),
+    };
   }));
 
-  for (const action of ["list", "discover", "save", "saveMany", "connect", "disconnect", "remove", "open"]) {
+  ipcMain.handle("minicode:window:focusSource", withMainSender("minicode:window:focusSource", (event) => {
+    const win = getWin(event);
+    if (typeof ctx.focusSourceWindow === "function") {
+      return Boolean(ctx.focusSourceWindow(win));
+    }
+    const record = getWindowRecord(win);
+    if (!record || (!record.detached && !record.sourceWindowInstanceId)) {
+      return false;
+    }
+    const expectedRemoteHostId = record.remoteHostId ?? null;
+    const sourceWin = record.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
+    if (sourceWin && !sourceWin.isDestroyed?.() && sourceWin !== win && (getWindowRecord(sourceWin)?.remoteHostId ?? null) === expectedRemoteHostId) {
+      ctx.focusMainWindow(sourceWin);
+      return true;
+    }
+    return false;
+  }));
+
+  ipcMain.handle("minicode:window:restoreDetachedTarget", withMainSender("minicode:window:restoreDetachedTarget", async (event, payload = {}) => {
+    const win = getWin(event);
+    const record = getWindowRecord(win);
+    if (!record || (!record.detached && !record.sourceWindowInstanceId)) {
+      throw new Error("Only a detached window can restore a detached target.");
+    }
+    const viewId = typeof payload?.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+    const rawUrl = typeof payload?.url === "string" ? payload.url.trim() : "";
+    const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
+    const conversationId = typeof payload?.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+
+    const normalizeHandoffUrl = (value) => {
+      if (typeof ctx.embeddedBrowserManager?.normalizeUrlForHandoffMatch === "function") {
+        return ctx.embeddedBrowserManager.normalizeUrlForHandoffMatch(value);
+      }
+      try {
+        const parsed = new URL(value);
+        const normalizedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+        return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${normalizedPath}${parsed.search}`;
+      } catch {
+        return String(value || "").trim();
+      }
+    };
+
+    // W10DW7-02: Validate target payload & view URL BEFORE transferring views or focusing/creating windows.
+    let deepLinkTarget = null;
+    let shouldTransferView = false;
+    if (rawUrl || viewId) {
+      let resolvedBrowserUrl = null;
+      if (rawUrl) {
+        resolvedBrowserUrl = parseSafeHttpUrl(rawUrl);
+        if (!resolvedBrowserUrl) {
+          throw new Error("Restore detached browser target requires a valid HTTP(S) URL without credentials.");
+        }
+      }
+      if (viewId && !record.remoteHostId) {
+        const hasViewInfoApi = typeof ctx.embeddedBrowserManager?.getTransferableViewInfo === "function";
+        const viewInfo = hasViewInfoApi
+          ? ctx.embeddedBrowserManager.getTransferableViewInfo({
+            id: viewId,
+            windowInstanceId: record.windowInstanceId,
+            ...(conversationId ? { conversationId } : {}),
+          })
+          : null;
+        if (hasViewInfoApi) {
+          if (viewInfo) {
+            const liveSafeUrl = parseSafeHttpUrl(viewInfo.liveUrl || viewInfo.url || "");
+            if (resolvedBrowserUrl && liveSafeUrl && normalizeHandoffUrl(resolvedBrowserUrl) !== normalizeHandoffUrl(liveSafeUrl)) {
+              throw new Error("Detached browser target URL does not match the active browser view.");
+            }
+            if (!resolvedBrowserUrl && liveSafeUrl) {
+              resolvedBrowserUrl = liveSafeUrl;
+            }
+            shouldTransferView = Boolean(resolvedBrowserUrl);
+          }
+        } else {
+          shouldTransferView = Boolean(resolvedBrowserUrl);
+        }
+      }
+      if (!resolvedBrowserUrl) {
+        throw new Error("Restore detached browser target requires a valid HTTP(S) URL.");
+      }
+      deepLinkTarget = { kind: "browser", url: resolvedBrowserUrl };
+    } else if (rawPath) {
+      const isRemoteTarget = Boolean(record.remoteHostId || payload?.isRemote);
+      const remotePlatform = record.runtime?.remoteHost?.platform
+        || (typeof payload?.remotePlatform === "string" ? payload.remotePlatform : null);
+      const normalizedFile = normalizeRemoteOrLocalFilePath(rawPath, {
+        isRemote: isRemoteTarget,
+        remotePlatform,
+      });
+      if (!normalizedFile) {
+        throw new Error("Restore detached file target requires an absolute path.");
+      }
+      deepLinkTarget = {
+        kind: "file",
+        path: normalizedFile.path,
+        ...(normalizedFile.isRemote ? { isRemote: true } : {}),
+      };
+    } else if (conversationId) {
+      deepLinkTarget = { kind: "conversation", conversationId };
+    } else {
+      return { restored: false };
+    }
+
+    const expectedRemoteHostId = record.remoteHostId ?? null;
+    const matchesHost = (candidate) => Boolean(
+      candidate
+      && candidate !== win
+      && !candidate.isDestroyed?.()
+      && (getWindowRecord(candidate)?.remoteHostId ?? null) === expectedRemoteHostId,
+    );
+    let targetWin = record.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
+    if (!matchesHost(targetWin)) {
+      targetWin = (ctx.getMainWindows?.() || []).find((candidate) => matchesHost(candidate)) || null;
+    }
+    if (!targetWin && typeof ctx.createNewWindow === "function") {
+      targetWin = await ctx.createNewWindow({
+        restoreLastConversation: true,
+        ...(record.remoteHostId ? { remoteHostId: record.remoteHostId, runtime: record.runtime } : {}),
+      });
+    }
+    if (!matchesHost(targetWin)) return { restored: false };
+    const targetRecord = getWindowRecord(targetWin);
+
+    let transferredViewId = null;
+    if (
+      shouldTransferView
+      && viewId
+      && !record.remoteHostId
+      && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
+    ) {
+      const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
+        id: viewId,
+        fromWindowInstanceId: record.windowInstanceId,
+        toWindowInstanceId: targetRecord.windowInstanceId,
+        ...(conversationId ? { fromConversationId: conversationId } : {}),
+        toConversationId: conversationId,
+      });
+      if (transferred) {
+        transferredViewId = transferred.id || viewId;
+        if (deepLinkTarget.kind === "browser") {
+          deepLinkTarget.viewId = transferredViewId;
+        }
+      }
+    }
+    ctx.focusMainWindow(targetWin);
+    if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
+      ctx.dispatchDeepLink(deepLinkTarget, targetWin);
+    }
+    if (payload?.closeWindow === true && !win.isDestroyed?.()) {
+      win.close?.();
+    }
+    return {
+      restored: true,
+      targetWindowInstanceId: targetRecord.windowInstanceId,
+      ...(transferredViewId ? { viewId: transferredViewId, transferred: true } : {}),
+    };
+  }));
+
+  for (const action of ["list", "discover", "save", "saveMany", "connect", "disconnect", "remove", "open", "logout", "authStatus", "validatePath"]) {
     const channel = `minicode:connections:${action}`;
     ipcMain.handle(channel, withMainSender(channel, async (_event, ...args) => {
       try {
@@ -674,7 +1137,12 @@ function registerIpcHandlers() {
         return { ok: true, value: ["connect", "disconnect", "open"].includes(action) ? undefined : value };
       } catch (error) {
         appendDesktopLog(`[desktop] ${channel}: ${error.message}`);
-        return { ok: false, error: error.message };
+        return {
+          ok: false,
+          error: error.message,
+          ...(error?.code ? { code: error.code } : {}),
+          ...(error?.details ? { details: error.details } : {}),
+        };
       }
     }));
   }
@@ -704,11 +1172,59 @@ function registerIpcHandlers() {
     return true;
   }));
   ipcMain.handle("minicode:window:state", withMainSender("minicode:window:state", event => ctx.getWindowState(getWin(event))));
+  ipcMain.handle("minicode:window:setTitle", withMainSender("minicode:window:setTitle", (event, title) => {
+    const win = getWin(event);
+    if (!win || win.isDestroyed()) return "";
+    if (typeof ctx.setWindowTitle === "function") {
+      return ctx.setWindowTitle(win, title);
+    }
+    const normalized = typeof title === "string" ? title.replace(/[\r\n\0]+/g, " ").trim().slice(0, 160) : "";
+    const nextTitle = normalized || "MiniCode";
+    win.setTitle?.(nextTitle);
+    return nextTitle;
+  }));
   ipcMain.handle("minicode:window:setAlwaysOnTop", withMainSender("minicode:window:setAlwaysOnTop", (event, flag) => {
     const win = getWin(event);
     if (!win || win.isDestroyed()) return false;
-    win.setAlwaysOnTop(Boolean(flag));
+    const pinned = Boolean(flag);
+    const record = getWindowRecord(win);
+    if (record?.popout && pinned) {
+      win.setAlwaysOnTop(true, "floating");
+    } else {
+      win.setAlwaysOnTop(pinned);
+    }
     return win.isAlwaysOnTop();
+  }));
+  ipcMain.handle("minicode:window:returnToMain", withMainSender("minicode:window:returnToMain", async (event, payload) => {
+    const win = getWin(event);
+    if (!win || win.isDestroyed()) return false;
+    const conversationId = typeof payload === "string"
+      ? payload.trim()
+      : (typeof payload?.conversationId === "string" ? payload.conversationId.trim() : null);
+    if (typeof ctx.returnPopoutToMain === "function") {
+      return Boolean(await ctx.returnPopoutToMain(win, { conversationId: conversationId || null }));
+    }
+    const record = getWindowRecord(win);
+    if (record?.popout) {
+      win.hide?.();
+      return true;
+    }
+    return false;
+  }));
+  ipcMain.on("minicode:window:initialAppearance", withMainSyncSender("minicode:window:initialAppearance", () => ({
+    theme: "dark",
+    systemThemeVariant: "dark",
+    opaque: false,
+    opaqueWindowSurfaceEnabled: false,
+    supportsTranslucency: false,
+    reducedMotionPreference: false,
+    platform: process.platform,
+    arch: process.arch || "",
+  }), (event) => {
+    event.returnValue = windowAppearance.getInitialAppearanceSnapshot(
+      getWin(event),
+      ctx.desktopPreferences?.getPreferences?.(),
+    );
   }));
   ipcMain.handle("minicode:window:appearance:get", withMainSender("minicode:window:appearance:get", event => windowAppearance.get(getWin(event))));
   ipcMain.handle("minicode:window:fontFamilies", withMainSender("minicode:window:fontFamilies", () => systemFonts.listFontFamilies()));
@@ -726,7 +1242,7 @@ function registerIpcHandlers() {
   ipcMain.on("minicode:sidebar:bootstrap", withMainSyncSender("minicode:sidebar:bootstrap", () => ({ hosts: [], threads: [] }), (event) => {
     event.returnValue = ctx.threadCatalogStore?.getInitialSidebarBootstrap?.() ?? { hosts: [], threads: [] };
   }));
-  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", (event, payload) => {
+  ipcMain.handle("minicode:threadCatalog:upsert", withMainSender("minicode:threadCatalog:upsert", async (event, payload) => {
     const store = ctx.threadCatalogStore;
     if (!store || !payload || typeof payload !== "object") return { upserted: 0 };
     const record = getWindowRecord(getWin(event));
@@ -736,35 +1252,56 @@ function registerIpcHandlers() {
     const hostKind = payload.hostKind || (record?.remoteHostId ? (record.runtime?.remoteHost?.kind || "ssh") : "local");
     const displayName = payload.displayName || record?.runtime?.remoteHost?.displayName || (hostId === "local" ? "Local" : hostId);
     const upserted = Array.isArray(payload.threads)
-      ? store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
+      ? await store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
       : 0;
     if (Array.isArray(payload.turnSummaries)) {
       for (const summary of payload.turnSummaries) {
         if (summary && typeof summary === "object") {
-          store.upsertTurnSummary({ hostId, ...summary });
+          await store.upsertTurnSummary({ hostId, ...summary });
         }
       }
     }
     return { upserted };
   }));
-  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", (_event, options) => {
-    return ctx.threadCatalogStore?.listCatalog?.(options || {}) ?? [];
+  ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", async (_event, options) => {
+    return (await ctx.threadCatalogStore?.listCatalog?.(options || {})) ?? [];
   }));
-  ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (_event, payload) => {
-    const dbPath = ctx.threadCatalogStore?.dbPath;
-    if (!dbPath) return { query: String(payload?.query || ""), results: [] };
+  ipcMain.handle("minicode:chatSearch:query", withMainSender("minicode:chatSearch:query", async (event, payload) => {
+    const store = ctx.threadCatalogStore;
+    const dbPath = store?.dbPath;
+    if (!dbPath) return { query: String(payload?.query || ""), results: [], total: 0, hasMore: false, nextOffset: null };
+    if (typeof store.ready === "function") {
+      await store.ready().catch(() => {});
+    }
+    const streamChunks = Boolean(payload?.streamChunks);
+    const searchId = typeof payload?.searchId === "string" && payload.searchId.trim()
+      ? payload.searchId.trim().slice(0, 128)
+      : null;
     const searchArgs = {
       dbPath,
       query: String(payload?.query || ""),
       hostIds: Array.isArray(payload?.hostIds) ? payload.hostIds : null,
       includeArchived: Boolean(payload?.includeArchived),
       limit: payload?.limit,
+      offset: payload?.offset,
+      maxScanRows: payload?.maxScanRows,
+      ...(streamChunks ? { streamChunks: true, chunkSize: payload?.chunkSize } : {}),
     };
-    try {
-      return await runWorkerTask("chat-search-worker.js", searchArgs, 5_000);
-    } catch {
-      return runChatSearch(searchArgs);
-    }
+    return chatSearchWorker.query(searchArgs, {
+      ownerKey: getWindowInstanceId(event) || "default",
+      timeoutMs: 5_000,
+      onChunk: streamChunks
+        ? (items) => {
+            if (!event.sender?.isDestroyed?.()) {
+              event.sender.send("minicode:chatSearch:chunk", {
+                searchId,
+                query: searchArgs.query,
+                items,
+              });
+            }
+          }
+        : null,
+    });
   }));
   ipcMain.handle("minicode:window:appearance:set", withMainSender("minicode:window:appearance:set", (event, options) => windowAppearance.set(getWin(event), options)));
 
@@ -809,6 +1346,49 @@ function registerIpcHandlers() {
     }
     return ctx.openNotificationSettings();
   }));
+  const syncThreadMuteState = async (conversationId, muted) => {
+    const id = typeof conversationId === "string" ? conversationId.trim() : "";
+    if (!id) throw new Error("Thread id is required.");
+    const mutedThreadIds = muted
+      ? (ctx.desktopPreferences?.muteThread?.(id) ?? [id])
+      : (ctx.desktopPreferences?.unmuteThread?.(id) ?? []);
+    if (typeof ctx.getPetManager === "function") {
+      try {
+        const manager = await ctx.getPetManager();
+        manager?.setNotificationMuted?.({ conversationId: id, muted });
+      } catch { /* pet manager may not be initialized in headless tests */ }
+    }
+    if (muted && typeof hideDesktopNotifications === "function") {
+      try { hideDesktopNotifications({ conversationId: id }, null); } catch { /* ignore */ }
+    }
+    const windows = ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || [];
+    for (const window of windows) {
+      window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", mutedThreadIds);
+    }
+    if (typeof ctx.desktopPreferences?.getPreferences === "function") {
+      const snapshot = await preferencesSnapshot();
+      for (const window of windows) window.webContents?.send?.("minicode:preferences:changed", snapshot);
+    }
+    return { conversationId: id, muted, mutedThreadIds };
+  };
+  ipcMain.handle("minicode:notifications:muteThread", withMainSender("minicode:notifications:muteThread", (_event, conversationId) => syncThreadMuteState(conversationId, true)));
+  ipcMain.handle("minicode:notifications:unmuteThread", withMainSender("minicode:notifications:unmuteThread", (_event, conversationId) => syncThreadMuteState(conversationId, false)));
+  ipcMain.handle("minicode:notifications:isThreadMuted", withMainSender("minicode:notifications:isThreadMuted", (_event, conversationId) => {
+    return Boolean(ctx.desktopPreferences?.isThreadMuted?.(conversationId));
+  }));
+  ipcMain.handle("minicode:notifications:getMutedThreads", withMainSender("minicode:notifications:getMutedThreads", () => {
+    return ctx.desktopPreferences?.getMutedThreadIds?.() ?? [];
+  }));
+  ipcMain.handle("minicode:shortcuts:checkConflicts", withMainSender("minicode:shortcuts:checkConflicts", (_event, payload = {}) => {
+    const keymap = payload?.keymap && typeof payload.keymap === "object"
+      ? payload.keymap
+      : (ctx.desktopPreferences?.getShortcutKeymap?.() ?? {});
+    const extraBindings = payload?.extraBindings && typeof payload.extraBindings === "object" ? payload.extraBindings : {};
+    return {
+      conflicts: ctx.desktopPreferences?.detectShortcutConflicts?.(keymap, { extraBindings }) ?? [],
+      coexistenceGroups: ctx.desktopPreferences?.SHORTCUT_COEXISTENCE_GROUPS ?? [],
+    };
+  }));
   const preferencesSnapshot = () => ({ ...ctx.desktopPreferences.getPreferences(), systemLocale: app.getLocale() });
   let discoveringPreferenceTargets;
   const preferenceTargets = () => {
@@ -828,6 +1408,16 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:taskPresence:update", withMainSender("minicode:taskPresence:update", (event, snapshot) => {
     const record = getWindowRecord(getWin(event));
     ctx.taskPresence.update(event.sender, snapshot, record.remoteHostId);
+  }));
+  ipcMain.handle("minicode:taskPresence:updateThreadTitle", withMainSender("minicode:taskPresence:updateThreadTitle", (event, conversationIdOrPayload, maybeTitle) => {
+    const record = getWindowRecord(getWin(event));
+    const conversationId = typeof conversationIdOrPayload === "object" && conversationIdOrPayload !== null
+      ? conversationIdOrPayload.conversationId
+      : conversationIdOrPayload;
+    const title = typeof conversationIdOrPayload === "object" && conversationIdOrPayload !== null
+      ? conversationIdOrPayload.title
+      : maybeTitle;
+    return Boolean(ctx.taskPresence.updateThreadTitle(record.remoteHostId ?? null, conversationId, title));
   }));
   ipcMain.handle("minicode:taskPresence:clear", withMainSender("minicode:taskPresence:clear", event => ctx.taskPresence.releaseOwner(event.sender.id)));
   ipcMain.handle("minicode:preferences:getTargets", withMainSender("minicode:preferences:getTargets", () => preferenceTargets()));
@@ -901,7 +1491,16 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:dictation:complete", withDictationSender("minicode:dictation:complete", (event, token) => ctx.dictationHotkeys.complete(event.sender.id, token)));
   ipcMain.handle("minicode:preferences:getStartupStatus", withMainSender("minicode:preferences:getStartupStatus", () => systemSettings.getStartupStatus(app)));
   ipcMain.handle("minicode:preferences:openStartupSettings", withMainSender("minicode:preferences:openStartupSettings", () => systemSettings.openStartupSettings(shell)));
-  ipcMain.handle("minicode:preferences:getOpenSourceLicenses", withMainSender("minicode:preferences:getOpenSourceLicenses", () => systemSettings.getOpenSourceLicenses(app)));
+  ipcMain.handle("minicode:preferences:getOpenSourceLicenses", withMainSender("minicode:preferences:getOpenSourceLicenses", async (_event, options) => {
+    if (typeof systemSettings.getOpenSourceLicensesAsync === "function") {
+      if (options && typeof options === "object") {
+        return systemSettings.getOpenSourceLicensesAsync(app, options);
+      }
+      const res = await systemSettings.getOpenSourceLicensesAsync(app, { full: true });
+      return res?.text ?? "";
+    }
+    return systemSettings.getOpenSourceLicenses(app);
+  }));
   ipcMain.handle("minicode:preferences:pickNotificationSound", withMainSender("minicode:preferences:pickNotificationSound", event => notificationSounds.pickSound(dialog, getWin(event))));
   ipcMain.handle("minicode:preferences:previewNotificationSound", withMainSender("minicode:preferences:previewNotificationSound", (_event, sound) => {
     if (!notificationSounds.isNotificationSound(sound)) throw new TypeError("Unsupported notification sound.");
@@ -915,12 +1514,83 @@ function registerIpcHandlers() {
     return snapshot;
   }));
   ipcMain.handle("minicode:preferences:set", withMainSender("minicode:preferences:set", async (_event, patch) => {
+    const previousPrefs = ctx.desktopPreferences.getPreferences();
     if ("popoutWindowShortcut" in patch) ctx.popoutWindow.update(patch);
     else ctx.desktopPreferences.setPreferences(patch);
     if ("dockIconPreference" in patch) ctx.dockIcon.sync();
     if ("localeOverride" in patch) ctx.onLocaleChanged();
     if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
     if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
+    if ("localHistoryCompression" in patch || "autoArchiveAfterDays" in patch) {
+      ctx.getGeneralMaintenance?.()?.syncPreferences?.(patch);
+    }
+    if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
+      const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
+      if (typeof ctx.miniQuickChat?.registerGlobalHotkeyAsync === "function") {
+        void ctx.miniQuickChat.registerGlobalHotkeyAsync(nextHotkey).catch(() => {});
+      } else {
+        ctx.miniQuickChat?.registerGlobalHotkey?.(nextHotkey);
+      }
+    }
+    if (("petVisibility" in patch || "openAvatarOverlayShortcut" in patch) && typeof ctx.getPetManager === "function") {
+      const manager = await ctx.getPetManager();
+      if (manager) {
+        const petPatch = {};
+        if ("petVisibility" in patch) petPatch.petVisibility = patch.petVisibility;
+        if ("openAvatarOverlayShortcut" in patch) petPatch.openAvatarOverlayShortcut = patch.openAvatarOverlayShortcut;
+        try {
+          await manager.update(petPatch);
+        } catch (error) {
+          const rollback = {};
+          if ("petVisibility" in patch) rollback.petVisibility = previousPrefs.petVisibility;
+          if ("openAvatarOverlayShortcut" in patch) rollback.openAvatarOverlayShortcut = previousPrefs.openAvatarOverlayShortcut;
+          try { ctx.desktopPreferences.setPreferences(rollback); } catch { /* ignore rollback error */ }
+          throw error;
+        }
+      }
+    }
+    if ("mutedThreadIds" in patch) {
+      const prevMutedSet = new Set(Array.isArray(previousPrefs.mutedThreadIds) ? previousPrefs.mutedThreadIds : []);
+      const nextMutedIds = ctx.desktopPreferences.getMutedThreadIds?.()
+        ?? ctx.desktopPreferences.getPreferences().mutedThreadIds
+        ?? [];
+      const nextMutedSet = new Set(nextMutedIds);
+      const addedMuted = nextMutedIds.filter((id) => !prevMutedSet.has(id));
+      const removedMuted = [...prevMutedSet].filter((id) => !nextMutedSet.has(id));
+      if (addedMuted.length > 0 || removedMuted.length > 0) {
+        if (typeof ctx.getPetManager === "function") {
+          try {
+            const manager = await ctx.getPetManager();
+            for (const id of addedMuted) {
+              manager?.setNotificationMuted?.({ conversationId: id, muted: true });
+            }
+            for (const id of removedMuted) {
+              manager?.setNotificationMuted?.({ conversationId: id, muted: false });
+            }
+          } catch { /* pet manager may not be initialized in headless tests */ }
+        }
+        if (typeof hideDesktopNotifications === "function") {
+          for (const id of addedMuted) {
+            try { hideDesktopNotifications({ conversationId: id }, null); } catch { /* ignore */ }
+          }
+        }
+        for (const window of ctx.getPreferenceWindows?.() || ctx.getMainWindows?.() || []) {
+          window.webContents?.send?.("minicode:notifications:mutedThreadsChanged", nextMutedIds);
+        }
+      }
+    }
+    if ("shortcutKeymap" in patch && patch.shortcutKeymap && typeof patch.shortcutKeymap === "object") {
+      if (typeof ctx.dictationHotkeys?.syncFromKeymap === "function") {
+        try {
+          await ctx.dictationHotkeys.syncFromKeymap(patch.shortcutKeymap, { replaceAll: true });
+        } catch (error) {
+          try {
+            ctx.desktopPreferences.setPreferences({ shortcutKeymap: previousPrefs.shortcutKeymap });
+          } catch { /* ignore rollback error */ }
+          throw error;
+        }
+      }
+    }
     const snapshot = await preferencesSnapshot();
     for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
     return snapshot;
@@ -935,7 +1605,9 @@ function registerIpcHandlers() {
     return snapshot;
   }));
   ipcMain.handle("minicode:browser:history", withMainSender("minicode:browser:history", (_event, query) => ctx.browserHistory.search(query)));
-  ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => ctx.browserHistory.remove(ids)));
+  ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => (
+    typeof ctx.browserHistory.removeAsync === "function" ? ctx.browserHistory.removeAsync(ids) : ctx.browserHistory.remove(ids)
+  )));
   ipcMain.handle("minicode:browser:bookmarks", withMainSender("minicode:browser:bookmarks", (_event, query) => ctx.browserBookmarks?.list?.(query) ?? []));
   ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => ctx.browserBookmarks?.add?.(item) ?? null));
   ipcMain.handle("minicode:browser:removeBookmarks", withMainSender("minicode:browser:removeBookmarks", (_event, ids) => ctx.browserBookmarks?.remove?.(ids) ?? false));
@@ -969,6 +1641,7 @@ function registerIpcHandlers() {
   if (typeof ipcMain.removeAllListeners === "function") {
     ipcMain.removeAllListeners("minicode:browserAnnotation:getPolicy");
     ipcMain.removeAllListeners("minicode:browserWebMcp:getPolicy");
+    ipcMain.removeAllListeners("minicode:browserWebMcp:toolChange");
   }
   ipcMain.on("minicode:browserAnnotation:getPolicy", (event, request) => {
     try {
@@ -988,6 +1661,9 @@ function registerIpcHandlers() {
     } catch {
       event.returnValue = { enabled: true, limits: { maxTools: 64, maxTotalDescriptorBytes: 262144 } };
     }
+  });
+  ipcMain.on("minicode:browserWebMcp:toolChange", (event, request) => {
+    try { ctx.embeddedBrowserManager?.handleWebMcpToolChange?.(event, request); } catch {}
   });
   ipcMain.handle("minicode:embeddedBrowser:removeSitePermissions", withMainSender("minicode:embeddedBrowser:removeSitePermissions", (_event, request) => ctx.embeddedBrowserManager.removeSitePermissions(request)));
   ipcMain.handle("minicode:mcpApp:prepare", withMainSender("minicode:mcpApp:prepare", (event, frameUrl, options) => {
@@ -1014,6 +1690,18 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:visualization:getDiagnostics", withMainSender("minicode:visualization:getDiagnostics", (event, id) => {
     return ctx.getVisualizationSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
   }));
+  ipcMain.handle("minicode:visualization:setNetworkPolicy", withMainSender("minicode:visualization:setNetworkPolicy", (event, id, policy) => {
+    return ctx.getVisualizationSandbox().setNetworkPolicy?.(event.sender.id, id, policy) ?? false;
+  }));
+  ipcMain.handle("minicode:visualization:setLifecycle", withMainSender("minicode:visualization:setLifecycle", (event, id, state) => {
+    return ctx.getVisualizationSandbox().setGuestLifecycle?.(event.sender.id, id, state) ?? { ok: false, reason: "unsupported" };
+  }));
+  ipcMain.handle("minicode:visualization:find", withMainSender("minicode:visualization:find", (event, id, text, options) => {
+    return ctx.getVisualizationSandbox().findInPage?.(event.sender.id, id, text, options) ?? { ok: false, requestId: null };
+  }));
+  ipcMain.handle("minicode:visualization:stopFind", withMainSender("minicode:visualization:stopFind", (event, id, action) => {
+    return ctx.getVisualizationSandbox().stopFindInPage?.(event.sender.id, id, action) ?? false;
+  }));
   ipcMain.handle("minicode:embeddedBrowser:getBrowsingDataSummary", withMainSender("minicode:embeddedBrowser:getBrowsingDataSummary", (_event, timeRange) => ctx.embeddedBrowserManager.getBrowsingDataSummary(timeRange)));
   ipcMain.handle("minicode:embeddedBrowser:clearBrowsingData", withMainSender("minicode:embeddedBrowser:clearBrowsingData", (_event, request) => ctx.embeddedBrowserManager.clearBrowsingData(request)));
   ipcMain.handle("minicode:embeddedBrowser:capture", withMainSender("minicode:embeddedBrowser:capture", (event, payload) => ctx.embeddedBrowserManager.capture(browserPayload(event, payload))));
@@ -1033,15 +1721,36 @@ function registerIpcHandlers() {
       if (shouldPersistPreferredTarget) await persistPreferredTarget();
       return { openInEditor: true, path: resolved };
     }
+    let nativePathTarget = null;
     if (options.targetId == null) {
       if (fs.statSync(resolved).isDirectory()) targetId = "fileManager";
-      else if (nativeFileExtensions.includes(path.extname(resolved).slice(1).toLowerCase())) targetId = "system";
+      else if (
+        typeof isNativeOpenFileExtension === "function"
+          ? isNativeOpenFileExtension(resolved)
+          : nativeFileExtensions.includes(path.extname(resolved).slice(1).toLowerCase())
+      ) {
+        targetId = "system";
+        if (typeof resolveFileOpenTargetForPath === "function") {
+          nativePathTarget = await resolveFileOpenTargetForPath(resolved).catch(() => null);
+        }
+      }
     }
     const opener = await ctx.desktopPreferences.fileOpenTarget(targetId);
     if (!opener) throw new Error("The selected file application is no longer installed.");
     if (shouldPersistPreferredTarget) await persistPreferredTarget();
     await openInTarget(opener, resolved, line, options.column);
-    return { openInEditor: false, path: resolved };
+    return {
+      openInEditor: false,
+      path: resolved,
+      ...(nativePathTarget?.recommendedTargetId ? {
+        recommendedTarget: {
+          id: nativePathTarget.recommendedTargetId,
+          bundleId: nativePathTarget.bundleId || null,
+          label: nativePathTarget.label,
+          appPath: nativePathTarget.appPath || null,
+        },
+      } : {}),
+    };
   }));
 
   ipcMain.handle("minicode:saveFile", withMainSender("minicode:saveFile", async (event, filename, bytes) => {
@@ -1372,8 +2081,18 @@ function registerIpcHandlers() {
     shell.showItemInFolder(logPath);
     return true;
   }));
-  ipcMain.handle("minicode:diagnostics:export", withMainSender("minicode:diagnostics:export", () => {
-    return typeof exportDesktopDiagnostics === "function" ? exportDesktopDiagnostics() : {};
+  ipcMain.handle("minicode:startup:dismissed", withMainSender("minicode:startup:dismissed", (event) => {
+    ctx.onStartupScreenDismissed?.(getWin(event));
+    return true;
+  }));
+  ipcMain.handle("minicode:diagnostics:export", withMainSender("minicode:diagnostics:export", (event, options) => {
+    return typeof exportDesktopDiagnostics === "function" ? exportDesktopDiagnostics(options, getWin(event)) : {};
+  }));
+  ipcMain.handle("minicode:diagnostics:reveal", withMainSender("minicode:diagnostics:reveal", (_event, archivePath) => {
+    if (typeof ctx.revealDiagnosticArchive !== "function") {
+      throw new Error("Reveal diagnostic archive action unavailable.");
+    }
+    return ctx.revealDiagnosticArchive(archivePath);
   }));
 
   // -----------------------------------------------------------------------
@@ -1447,6 +2166,9 @@ function registerIpcHandlers() {
     return embeddedBrowser?.runNavigationAction(browserPayload(_event, payload), { manualNavigation: true }) ?? false;
   }));
   ipcMain.handle("minicode:embeddedBrowser:pageCommand", withMainSender("minicode:embeddedBrowser:pageCommand", (event, payload) => embeddedBrowser.runPageCommand(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:commentOverlay", withMainSender("minicode:embeddedBrowser:commentOverlay", (event, payload) => embeddedBrowser.commentOverlay(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:designOverlay", withMainSender("minicode:embeddedBrowser:designOverlay", (event, payload) => embeddedBrowser.designOverlay(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:recover", withMainSender("minicode:embeddedBrowser:recover", (event, payload) => embeddedBrowser.recover(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:downloads", withMainSender("minicode:embeddedBrowser:downloads", () => embeddedBrowser.listDownloads()));
   ipcMain.handle("minicode:embeddedBrowser:downloadAction", withMainSender("minicode:embeddedBrowser:downloadAction", (_event, payload) => embeddedBrowser.runDownloadAction(payload)));
   ipcMain.handle("minicode:embeddedBrowser:inspect", withMainSender("minicode:embeddedBrowser:inspect", async (_event, payload) => {
@@ -1481,6 +2203,62 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:embeddedBrowser:closeConversation", withMainSender("minicode:embeddedBrowser:closeConversation", (_event, conversationId) => {
     return embeddedBrowser?.closeConversation(conversationId, getWindowInstanceId(_event)) ?? 0;
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:cursorArrived", withMainSender("minicode:embeddedBrowser:cursorArrived", (event, payload) => {
+    return embeddedBrowser?.acknowledgeBrowserUseCursorArrived?.(browserPayload(event, payload)) ?? { ok: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setCursorState", withMainSender("minicode:embeddedBrowser:setCursorState", (event, payload) => {
+    return embeddedBrowser?.setBrowserUseCursorState?.(browserPayload(event, payload)) ?? { ok: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setViewport", withMainSender("minicode:embeddedBrowser:setViewport", (event, payload) => {
+    return embeddedBrowser?.setBrowserUseViewport?.(browserPayload(event, payload)) ?? { ok: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:releaseAgentControl", withMainSender("minicode:embeddedBrowser:releaseAgentControl", (event, payload) => {
+    return embeddedBrowser?.releaseAgentControl?.(browserPayload(event, payload)) ?? 0;
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:listExtensions", withMainSender("minicode:embeddedBrowser:listExtensions", () => {
+    return embeddedBrowser?.listExtensions?.() ?? { supported: false, toolbarVisible: true, extensions: [] };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:loadExtension", withMainSender("minicode:embeddedBrowser:loadExtension", (_event, payload) => {
+    if (payload?.allowFileAccess === true) {
+      throw new Error("Enabling file:// access for browser extensions is not permitted.");
+    }
+    return embeddedBrowser?.loadExtension?.({ path: payload?.path ?? payload?.extensionPath });
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:removeExtension", withMainSender("minicode:embeddedBrowser:removeExtension", (_event, payload) => {
+    return embeddedBrowser?.removeExtension?.(payload);
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setExtensionEnabled", withMainSender("minicode:embeddedBrowser:setExtensionEnabled", (_event, payload) => {
+    return embeddedBrowser?.setExtensionEnabled?.(payload);
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:setExtensionsToolbarVisible", withMainSender("minicode:embeddedBrowser:setExtensionsToolbarVisible", (_event, payload) => {
+    return embeddedBrowser?.setExtensionsToolbarVisible?.(payload);
+  }));
+
+  // -----------------------------------------------------------------------
+  // CUA / Browser automation Picture-in-Picture floating monitor
+  // -----------------------------------------------------------------------
+
+  ipcMain.handle("minicode:cuaPip:show", withMainSender("minicode:cuaPip:show", (_event, payload) => {
+    return ctx.cuaPipWindow?.show?.(payload) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:hide", withMainSender("minicode:cuaPip:hide", () => {
+    return ctx.cuaPipWindow?.hide?.() ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:pushFrame", withMainSender("minicode:cuaPip:pushFrame", (_event, frame) => {
+    return ctx.cuaPipWindow?.pushFrame?.(frame) ?? { delivered: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:getState", withMainSender("minicode:cuaPip:getState", () => {
+    return ctx.cuaPipWindow?.getState?.() ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:setHiddenGlobally", withMainSender("minicode:cuaPip:setHiddenGlobally", (_event, hidden) => {
+    return ctx.cuaPipWindow?.setHiddenGlobally?.(Boolean(hidden)) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:setHiddenForChat", withMainSender("minicode:cuaPip:setHiddenForChat", (_event, payload) => {
+    return ctx.cuaPipWindow?.setHiddenForChat?.(payload?.conversationId, payload?.hidden !== false) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:cuaPip:togglePosition", withMainSender("minicode:cuaPip:togglePosition", () => {
+    return ctx.cuaPipWindow?.togglePosition?.() ?? { visible: false };
   }));
 
   // -----------------------------------------------------------------------
@@ -1543,13 +2321,32 @@ function registerIpcHandlers() {
     };
   }));
 
-  ipcMain.handle("minicode:fs:searchFiles", withMainSender("minicode:fs:searchFiles", async (_event, rootPath, query, limit, kind) => {
-    return searchWorkspaceFiles(rootPath, query, limit, kind);
+  ipcMain.handle("minicode:fs:searchFiles", withMainSender("minicode:fs:searchFiles", async (event, rootPath, query, limit, kind) => {
+    return searchWorkspaceFiles(rootPath, query, limit, kind, getWindowInstanceId(event) || "default");
   }));
 
   const DRAG_ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const FALLBACK_DRAG_ICON_PATH = typeof __dirname === "string" ? path.join(__dirname, "build", "icon.png") : "";
   const dragIconCache = new Map();
   const MAX_DRAG_ICON_CACHE = 64;
+  let cachedFallbackDragIcon = null;
+
+  function getFallbackDragIcon() {
+    if (cachedFallbackDragIcon) return cachedFallbackDragIcon;
+    try {
+      if (typeof nativeImage.createFromPath === "function" && fs.existsSync(FALLBACK_DRAG_ICON_PATH)) {
+        const loaded = nativeImage.createFromPath(FALLBACK_DRAG_ICON_PATH);
+        if (loaded && (typeof loaded.isEmpty !== "function" || !loaded.isEmpty())) {
+          cachedFallbackDragIcon = typeof loaded.resize === "function"
+            ? loaded.resize({ width: 32, height: 32 })
+            : loaded;
+          return cachedFallbackDragIcon;
+        }
+      }
+    } catch {}
+    cachedFallbackDragIcon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    return cachedFallbackDragIcon;
+  }
 
   function cacheDragIcon(resolvedPath, icon) {
     if (!icon || (typeof icon.isEmpty === "function" && icon.isEmpty())) return;
@@ -1573,7 +2370,11 @@ function registerIpcHandlers() {
   }
 
   function resolveLocalDraggableFile(event, payload) {
-    const record = ctx.windowManager?.getWindowRecordByContents?.(event.sender);
+    if (payload?.hostId !== undefined && payload.hostId !== null && payload.hostId !== "" && payload.hostId !== "local") {
+      return null;
+    }
+    const win = getWin(event);
+    const record = win ? getWindowRecord(win) : null;
     if (record?.remoteHostId) return null;
     const rawPath = typeof payload?.path === "string" ? payload.path.trim() : "";
     if (!rawPath || !path.isAbsolute(rawPath)) return null;
@@ -1593,9 +2394,6 @@ function registerIpcHandlers() {
       return false;
     }
   }));
-
-  const linkDragTempDirs = [];
-  const MAX_LINK_DRAG_TEMP_DIRS = 16;
 
   function escapeXmlText(value) {
     return String(value || "")
@@ -1656,14 +2454,13 @@ function registerIpcHandlers() {
     linkDragTempDirs.push(dragDir);
     while (linkDragTempDirs.length > MAX_LINK_DRAG_TEMP_DIRS) {
       const oldest = linkDragTempDirs.shift();
-      if (oldest) void fs.promises.rm(oldest, { recursive: true, force: true }).catch(() => {});
+      if (oldest) removeLinkDragTempDir(oldest);
     }
     const cleanupTimer = setTimeout(() => {
-      const idx = linkDragTempDirs.indexOf(dragDir);
-      if (idx >= 0) linkDragTempDirs.splice(idx, 1);
-      void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+      removeLinkDragTempDir(dragDir);
     }, 5 * 60_000);
     cleanupTimer.unref?.();
+    linkDragCleanupTimers.set(dragDir, cleanupTimer);
     return { dragDir, filePath };
   }
 
@@ -1676,7 +2473,7 @@ function registerIpcHandlers() {
     let icon = dragIconCache.get(resolvedPath);
     if (!icon) {
       void warmDragIcon(resolvedPath);
-      icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+      icon = getFallbackDragIcon();
     }
     event.sender.startDrag({ file: resolvedPath, icon });
     event.returnValue = true;
@@ -1694,13 +2491,13 @@ function registerIpcHandlers() {
       return;
     }
     const title = typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : parsed.hostname || parsed.href;
-    const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL);
+    const icon = getFallbackDragIcon();
     const { dragDir, filePath } = createTemporaryLinkDragFile(parsed, title);
     try {
       event.sender.startDrag({ file: filePath, icon });
       event.returnValue = true;
     } catch (error) {
-      void fs.promises.rm(dragDir, { recursive: true, force: true }).catch(() => {});
+      removeLinkDragTempDir(dragDir);
       throw error;
     }
   }));
@@ -1712,6 +2509,14 @@ function registerIpcHandlers() {
     }
     const image = ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
     event.returnValue = image;
+  }));
+
+  ipcMain.handle("minicode:fs:readDraggedImageAsync", withMainSender("minicode:fs:readDraggedImageAsync", async (event, rawUrl) => {
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+    if (typeof ctx.embeddedBrowserManager?.readDraggedImageForOwnerAsync === "function") {
+      return ctx.embeddedBrowserManager.readDraggedImageForOwnerAsync(event.sender.id, rawUrl.trim());
+    }
+    return ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
   }));
 
   ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath) => {
@@ -1768,8 +2573,8 @@ function registerIpcHandlers() {
   // PTY
   // -----------------------------------------------------------------------
 
-  ipcMain.handle("minicode:pty:spawn", withMainSender("minicode:pty:spawn", (_event, cwd, conversationId) => {
-    return ptyManager.spawnSession(cwd, conversationId, getWindowInstanceId(_event));
+  ipcMain.handle("minicode:pty:spawn", withMainSender("minicode:pty:spawn", (_event, cwd, conversationId, options) => {
+    return ptyManager.spawnSession(cwd, conversationId, getWindowInstanceId(_event), options);
   }));
 
   ipcMain.handle("minicode:pty:write", withMainSender("minicode:pty:write", (_event, sessionId, data, conversationId) => {
@@ -1804,7 +2609,13 @@ function registerIpcHandlers() {
     return ptyManager.clearSession(sessionId, conversationId, getWindowInstanceId(_event));
   }));
 
-  ipcMain.handle("minicode:deepLink:pending", withMainSender("minicode:deepLink:pending", (event) => ctx.getPendingDeepLink(getWin(event))));
+  ipcMain.handle("minicode:deepLink:pending", withMainSender("minicode:deepLink:pending", (event) => {
+    const win = getWin(event);
+    if (typeof ctx.getPendingDeepLinks === "function") {
+      return ctx.getPendingDeepLinks(win);
+    }
+    return ctx.getPendingDeepLink(win);
+  }));
 
   ipcMain.handle("minicode:deepLink:ack", withMainSender("minicode:deepLink:ack", (_event, id) => {
     return typeof ctx.acknowledgeDeepLink === "function" ? ctx.acknowledgeDeepLink(id, getWin(_event)) : false;
@@ -1819,6 +2630,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle("minicode:pty:ackExit", withMainSender("minicode:pty:ackExit", (_event, sessionId, conversationId) => {
     return ptyManager.acknowledgeExitedSession(sessionId, conversationId, getWindowInstanceId(_event));
+  }));
+
+  ipcMain.handle("minicode:pty:ackOutput", withMainSender("minicode:pty:ackOutput", (_event, sessionId, ack, conversationId) => {
+    return ptyManager.ackOutput(sessionId, ack, conversationId, getWindowInstanceId(_event));
   }));
 
   // -----------------------------------------------------------------------
@@ -1850,14 +2665,70 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:image:contextMenu", withMainSender("minicode:image:contextMenu", (event, items, position) => {
     return popupImageContextMenu(Menu, items, position, getWin(event));
   }));
+  ipcMain.handle("minicode:menu:showContextMenu", withMainSender("minicode:menu:showContextMenu", (event, items, position) => {
+    return showContextMenu(Menu, items, position, getWin(event));
+  }));
+  ipcMain.handle("minicode:host:tabDragPreview", withMainSender("minicode:host:tabDragPreview", (_event, payload) => {
+    return ctx.updateTabDragPreview?.(payload) ?? { visible: false };
+  }));
+  ipcMain.handle("minicode:host:getKeyboardLayout", withMainSender("minicode:host:getKeyboardLayout", () => {
+    return ctx.getKeyboardLayoutInfo?.() ?? { platform: process.platform, locale: app.getLocale?.() || "en-US", layout: "default", revision: 0 };
+  }));
+  ipcMain.handle("minicode:host:openConfigToml", withMainSender("minicode:host:openConfigToml", async (event) => {
+    const win = getWin(event);
+    const record = win ? getWindowRecord(win) : null;
+    if (record?.remoteHostId) {
+      throw new Error("Opening local config.toml is only supported on local windows.");
+    }
+    const configRoot = process.env.MINICODE_CONFIG_DIR || path.join(app.getPath("home"), ".minicode");
+    const configPath = path.join(configRoot, "config.toml");
+    fs.mkdirSync(configRoot, { recursive: true });
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, "# MiniCode configuration\n", { encoding: "utf8", mode: 0o600 });
+    }
+    const openedError = await shell.openPath(configPath);
+    if (openedError) {
+      throw new Error(openedError);
+    }
+    return { ok: true, path: configPath };
+  }));
+  ipcMain.handle("minicode:host:setUnsentReviewComments", withMainSender("minicode:host:setUnsentReviewComments", (event, payload) => {
+    return ctx.setUnsentReviewComments?.(getWin(event), payload) ?? { count: 0, conversationId: "", summary: "" };
+  }));
   ipcMain.handle("minicode:menu:setState", withMainSender("minicode:menu:setState", (event, state) => {
-    const keys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
-    if (!state || Object.keys(state).length !== keys.length + 5 || keys.some(key => typeof state[key] !== "boolean") || typeof state.shortcutRecording !== "boolean" || typeof state.workspaceRoot !== "string"
+    const requiredBoolKeys = ["terminalEnabled", "bottomPanelToggleEnabled", "newProjectEnabled", "editorFocused", "imagePreviewOpen"];
+    const optionalBoolKeys = ["terminalFocused", "editableFocused", "textInputFocused"];
+    const allowedKeys = new Set([
+      ...requiredBoolKeys,
+      ...optionalBoolKeys,
+      "shortcutRecording",
+      "workspaceRoot",
+      "accelerators",
+      "acceleratorBindings",
+      "shortcutOverrides",
+      "activeConversationId",
+      "sessionId",
+    ]);
+    const isValidOptionalSessionId = (value) => (
+      value === null
+      || (typeof value === "string" && value.length <= 256 && !/[\0-\x1f\x7f]/.test(value))
+    );
+    const stateKeys = state && typeof state === "object" && !Array.isArray(state) ? Object.keys(state) : null;
+    if (
+      !stateKeys
+      || stateKeys.some(key => !allowedKeys.has(key))
+      || requiredBoolKeys.some(key => typeof state[key] !== "boolean")
+      || optionalBoolKeys.some(key => key in state && typeof state[key] !== "boolean")
+      || typeof state.shortcutRecording !== "boolean"
+      || typeof state.workspaceRoot !== "string"
+      || ("activeConversationId" in state && !isValidOptionalSessionId(state.activeConversationId))
+      || ("sessionId" in state && !isValidOptionalSessionId(state.sessionId))
       || !state.accelerators || typeof state.accelerators !== "object" || Array.isArray(state.accelerators)
       || Object.values(state.accelerators).some(value => value !== null && typeof value !== "string")
       || !state.acceleratorBindings || typeof state.acceleratorBindings !== "object" || Array.isArray(state.acceleratorBindings)
       || Object.values(state.acceleratorBindings).some(value => !Array.isArray(value) || value.some(chord => typeof chord !== "string"))
-      || !Array.isArray(state.shortcutOverrides) || state.shortcutOverrides.some(value => typeof value !== "string")) {
+      || !Array.isArray(state.shortcutOverrides) || state.shortcutOverrides.some(value => typeof value !== "string")
+    ) {
       throw new TypeError("Native menu state requires capability fields, the current accelerator map and its recording state.");
     }
     return setApplicationMenuState(getWin(event), state);
@@ -1865,6 +2736,101 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:menu:execute", withMainSender("minicode:menu:execute", (event, action) => {
     if (typeof action !== "string") throw new TypeError("Native menu command must be an action id.");
     return executeApplicationMenuAction(getWin(event), action);
+  }));
+
+  // -----------------------------------------------------------------------
+  // Artifact Session CRDT Host & Presentation Slideshow (W11SET-03)
+  // -----------------------------------------------------------------------
+  const requireArtifactHost = () => {
+    if (!ctx.artifactSessionHost) {
+      throw new Error("Artifact session host is unavailable.");
+    }
+    return ctx.artifactSessionHost;
+  };
+  ipcMain.handle("minicode:artifactSession:ensureHost", withMainSender("minicode:artifactSession:ensureHost", async () => {
+    const host = requireArtifactHost();
+    await host.start();
+    // Never expose adminToken or mcpToken to renderer — only viewerToken + socketPath + generation.
+    return host.getViewerBootstrap();
+  }));
+  ipcMain.handle("minicode:artifactSession:create", withMainSender("minicode:artifactSession:create", async (_event, payload = {}) => {
+    const host = requireArtifactHost();
+    await host.start();
+    return host.createSession(payload);
+  }));
+  ipcMain.handle("minicode:artifactSession:get", withMainSender("minicode:artifactSession:get", (_event, sessionId) => {
+    return requireArtifactHost().getSession(sessionId);
+  }));
+  ipcMain.handle("minicode:artifactSession:list", withMainSender("minicode:artifactSession:list", () => {
+    return requireArtifactHost().listSessions();
+  }));
+  ipcMain.handle("minicode:artifactSession:applyOps", withMainSender("minicode:artifactSession:applyOps", (_event, payload = {}) => {
+    const host = requireArtifactHost();
+    return host.applyOps({ ...payload, actorId: payload?.actorId || "viewer:renderer" });
+  }));
+  ipcMain.handle("minicode:artifactSession:export", withMainSender("minicode:artifactSession:export", (_event, payload = {}) => {
+    return requireArtifactHost().exportSession(payload);
+  }));
+  ipcMain.handle("minicode:artifactSession:markSaved", withMainSender("minicode:artifactSession:markSaved", (_event, sessionId) => {
+    return requireArtifactHost().markSaved({ sessionId });
+  }));
+  ipcMain.handle("minicode:artifactSession:retrySync", withMainSender("minicode:artifactSession:retrySync", (_event, sessionId) => {
+    return requireArtifactHost().retrySync({ sessionId });
+  }));
+  ipcMain.handle("minicode:artifactSession:close", withMainSender("minicode:artifactSession:close", (_event, sessionId) => {
+    ctx.closePresentationSlideshow?.(sessionId);
+    return requireArtifactHost().destroySession({ sessionId });
+  }));
+  ipcMain.handle("minicode:artifactSession:openSlideshow", withMainSender("minicode:artifactSession:openSlideshow", (event, payload = {}) => {
+    if (typeof ctx.openPresentationSlideshowWindow !== "function") {
+      throw new Error("Presentation slideshow window action is unavailable.");
+    }
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
+    let slides = Array.isArray(payload?.slides) ? payload.slides : null;
+    let title = typeof payload?.title === "string" ? payload.title : "";
+    if ((!slides || !title) && sessionId && ctx.artifactSessionHost) {
+      try {
+        const session = ctx.artifactSessionHost.getSession(sessionId);
+        if (!slides && Array.isArray(session?.state?.slides)) slides = session.state.slides;
+        if (!title && session?.title) title = session.title;
+      } catch { /* allow direct payload slides */ }
+    }
+    return ctx.openPresentationSlideshowWindow({
+      ...payload,
+      sessionId,
+      title: title || "Presentation",
+      slides: slides || [],
+      ownerWindow: getWin(event),
+    });
+  }));
+  ipcMain.handle("minicode:artifactSession:syncSlideshow", withMainSender("minicode:artifactSession:syncSlideshow", (_event, payload = {}) => {
+    if (typeof ctx.syncPresentationSlideshow !== "function") {
+      throw new Error("Presentation slideshow sync action is unavailable.");
+    }
+    return ctx.syncPresentationSlideshow(payload?.sessionId, payload);
+  }));
+  ipcMain.handle("minicode:artifactSession:closeSlideshow", withMainSender("minicode:artifactSession:closeSlideshow", (_event, sessionId) => {
+    if (typeof ctx.closePresentationSlideshow !== "function") {
+      return { closed: false, sessionId: String(sessionId || "") };
+    }
+    return ctx.closePresentationSlideshow(sessionId);
+  }));
+
+  // -----------------------------------------------------------------------
+  // codex_app Native Pipe Relay (W10APP-01)
+  // -----------------------------------------------------------------------
+  ipcMain.handle("minicode:appTools:response", withMainSender("minicode:appTools:response", (event, payload = {}) => {
+    if (!ctx.codexAppPipe || typeof ctx.codexAppPipe.handleRendererResponse !== "function") {
+      return false;
+    }
+    return ctx.codexAppPipe.handleRendererResponse(event.sender.id, payload);
+  }));
+  ipcMain.handle("minicode:appTools:getStatus", withMainSender("minicode:appTools:getStatus", () => {
+    if (!ctx.codexAppPipe || typeof ctx.codexAppPipe.getPublicStatus !== "function") {
+      return { running: false, toolCount: 0, relaySupported: false, pendingRelays: 0 };
+    }
+    // Never leak auth token or pipe path to renderer.
+    return ctx.codexAppPipe.getPublicStatus();
   }));
 }
 
@@ -1875,4 +2841,6 @@ function registerIpcHandlers() {
 module.exports = {
   init,
   registerIpcHandlers,
+  disposeSearchWorkers,
+  cleanupLinkDragTempDirs,
 };

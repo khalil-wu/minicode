@@ -830,7 +830,7 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-next-edit-actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .mc-next-edit-btn-accept,
 .mc-next-edit-btn-dismiss { padding: 2px 8px; border-radius: 4px; font-size: var(--text-xs); cursor: pointer; border: 1px solid var(--border-subtle); }
-.mc-next-edit-btn-accept { background: var(--accent-primary); color: var(--surface-base); border-color: var(--accent-primary); }
+.mc-next-edit-btn-accept { background: var(--accent-primary); color: var(--text-on-accent); border-color: var(--accent-primary); }
 .mc-next-edit-btn-dismiss { background: var(--surface-base); color: var(--text-secondary); }
 .mc-debug-breakpoint { cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .mc-debug-breakpoint::before { content: ""; display: block; width: 9px; height: 9px; border-radius: 9999px; background: var(--state-danger, #ef4444); box-sizing: border-box; }

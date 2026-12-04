@@ -4,42 +4,140 @@ const { ipcRenderer } = require("electron");
 const editedPasswords = new WeakSet();
 
 document.addEventListener("click", event => {
-  if (!event.isTrusted || event.defaultPrevented || event.button !== 0
-    || !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) return;
-  const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement || node instanceof SVGAElement);
-  if (!anchor) return;
-  const svg = anchor instanceof SVGAElement;
-  if (svg ? !anchor.hasAttribute("href") && !anchor.hasAttributeNS("http://www.w3.org/1999/xlink", "href") : !anchor.hasAttribute("href")) return;
-  const url = svg ? URL.parse(anchor.href.baseVal, anchor.baseURI)?.href : anchor.href;
-  if (!url || !/^https?:/i.test(url)) return;
-  const accepted = ipcRenderer.sendSync("minicode:browserLink:click", {
-    documentUrl: location.href,
-    url,
-    modifiers: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey },
-  });
-  if (accepted) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
+  if (!event.isTrusted || event.button !== 0) return;
+  if (!event.defaultPrevented && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) {
+    const anchor = typeof event.composedPath === "function"
+      ? event.composedPath().find(node => (
+          (typeof HTMLAnchorElement === "function" && node instanceof HTMLAnchorElement)
+          || (typeof HTMLAreaElement === "function" && node instanceof HTMLAreaElement)
+          || (typeof SVGAElement === "function" && node instanceof SVGAElement)
+        ))
+      : null;
+    if (anchor) {
+      const svg = typeof SVGAElement === "function" && anchor instanceof SVGAElement;
+      if (svg ? (anchor.hasAttribute("href") || anchor.hasAttributeNS("http://www.w3.org/1999/xlink", "href")) : anchor.hasAttribute("href")) {
+        const url = svg ? URL.parse(anchor.href.baseVal, anchor.baseURI)?.href : anchor.href;
+        if (url && /^https?:/i.test(url)) {
+          const accepted = ipcRenderer.sendSync("minicode:browserLink:click", {
+            documentUrl: location.href,
+            url,
+            modifiers: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey },
+          });
+          if (accepted) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+          }
+        }
+      }
+    }
+  }
+  // SPA / fetch-based login capture: when a user clicks an explicit submit control
+  // without firing native <form> submit. Strictly exclude non-submit buttons such as
+  // password visibility toggles (eye icons), reset/clear/cancel buttons, and type="button".
+  if (typeof document.querySelectorAll === "function") {
+    const target = event.target;
+    if (target && typeof target === "object") {
+      const buttonLike = typeof target.closest === "function"
+        ? target.closest("button, input[type='submit'], [role='button']")
+        : null;
+      if (buttonLike && isLikelyPasswordSubmitControl(buttonLike) && typeof setTimeout === "function") {
+        const container = buttonLike.form || document;
+        setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+      }
+    }
   }
 }, true);
 
+const NON_SUBMIT_BUTTON_LABEL_RE = /\b(?:show|hide|toggle|reveal|eye|visibility|visible|mask|unmask|clear|reset|cancel|close|back|forgot|help)\b/i;
+
+function isLikelyPasswordSubmitControl(el) {
+  if (!el || typeof el !== "object") return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  const rawType = typeof el.getAttribute === "function"
+    ? el.getAttribute("type")
+    : el.type;
+  const type = String(rawType || "").trim().toLowerCase();
+  // Explicitly reject button/reset controls (e.g. eye-icon visibility toggles).
+  if (tag === "BUTTON" && (type === "button" || type === "reset")) return false;
+  if (tag === "INPUT" && type !== "submit") return false;
+  // Reject toggle buttons with aria-pressed / aria-expanded.
+  const ariaPressed = typeof el.getAttribute === "function" ? el.getAttribute("aria-pressed") : el.ariaPressed;
+  const ariaExpanded = typeof el.getAttribute === "function" ? el.getAttribute("aria-expanded") : el.ariaExpanded;
+  if (ariaPressed != null && ariaPressed !== "") return false;
+  if (ariaExpanded != null && ariaExpanded !== "") return false;
+  // Reject controls whose accessible label/title/name/id/class indicates show/hide/clear/etc.
+  const metaParts = [
+    typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : el.ariaLabel,
+    typeof el.getAttribute === "function" ? el.getAttribute("title") : el.title,
+    el.name,
+    el.id,
+    typeof el.className === "string" ? el.className : "",
+  ].filter(Boolean).join(" ");
+  if (metaParts && NON_SUBMIT_BUTTON_LABEL_RE.test(metaParts)) return false;
+  if (tag === "INPUT" && type === "submit") return true;
+  if (tag === "BUTTON") {
+    // HTML <button> without type attribute defaults to submit inside a form, or explicit type="submit".
+    return type === "submit" || type === "";
+  }
+  // Custom [role="button"] elements must carry explicit submit/login semantics.
+  const text = String(el.textContent || "").trim();
+  return /\b(?:sign\s*in|log\s*in|login|submit|continue|next|enter)\b|登录|提交|继续/i.test(`${text} ${metaParts}`);
+}
+
 // This runs in the sandboxed isolated preload world. No IPC function or saved
 // credential data is exposed to the page. Programmatic DOM input is excluded.
+let lastPasswordSubmittedKey = "";
+let lastPasswordSubmittedAt = 0;
+
+function collectAndEmitPasswordSubmission(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return false;
+  if (!["http:", "https:"].includes(location.protocol)) return false;
+  const inputs = [...container.querySelectorAll("input")];
+  const passwords = inputs.filter(input => input.type === "password" && !input.disabled && editedPasswords.has(input) && input.value);
+  const password = passwords.find(input => input.autocomplete === "new-password") ?? passwords[0];
+  if (!password) return false;
+  const username = inputs.find(input => input.autocomplete === "username" && !input.disabled)
+    ?? inputs.slice(0, inputs.indexOf(password)).findLast(input => !input.disabled && ["email", "text"].includes(input.type));
+  const oldPassword = password.autocomplete === "new-password"
+    ? inputs.find(input => input.type === "password" && input.autocomplete === "current-password")?.value
+    : undefined;
+  const usernameVal = username?.value ?? "";
+  const dedupKey = `${location.origin}\0${usernameVal}\0${password.value}`;
+  const now = Date.now();
+  if (dedupKey === lastPasswordSubmittedKey && now - lastPasswordSubmittedAt < 2500) return false;
+  lastPasswordSubmittedKey = dedupKey;
+  lastPasswordSubmittedAt = now;
+  ipcRenderer.send("minicode:browserPassword:submitted", {
+    origin: location.origin,
+    documentUrl: location.href,
+    username: usernameVal,
+    password: password.value,
+    ...(oldPassword ? { oldPassword } : {}),
+  });
+  return true;
+}
+
 document.addEventListener("input", event => {
   if (event.isTrusted && event.target instanceof HTMLInputElement && event.target.type === "password") editedPasswords.add(event.target);
 }, true);
 
 document.addEventListener("submit", event => {
   if (!event.isTrusted || !(event.target instanceof HTMLFormElement) || !["http:", "https:"].includes(location.protocol)) return;
-  const inputs = [...event.target.querySelectorAll("input")];
-  const passwords = inputs.filter(input => input.type === "password" && !input.disabled && editedPasswords.has(input) && input.value);
-  const password = passwords.find(input => input.autocomplete === "new-password") ?? passwords[0];
-  if (!password) return;
-  const username = inputs.find(input => input.autocomplete === "username" && !input.disabled)
-    ?? inputs.slice(0, inputs.indexOf(password)).findLast(input => !input.disabled && ["email", "text"].includes(input.type));
-  const oldPassword = password.autocomplete === "new-password" ? inputs.find(input => input.type === "password" && input.autocomplete === "current-password")?.value : undefined;
-  ipcRenderer.send("minicode:browserPassword:submitted", { origin: location.origin, documentUrl: location.href, username: username?.value ?? "", password: password.value,
-    ...(oldPassword ? { oldPassword } : {}) });
+  collectAndEmitPasswordSubmission(event.target);
+}, true);
+
+// SPA / fetch-based login capture: when a user submits a trusted edited password
+// via Enter key without firing a native <form> submit (button clicks are handled
+// in the unified capture click listener above).
+document.addEventListener("keydown", event => {
+  if (!event.isTrusted || event.key !== "Enter") return;
+  if (!(event.target instanceof HTMLInputElement) || event.target.type !== "password" || !editedPasswords.has(event.target)) return;
+  const container = event.target.form || (typeof document.querySelectorAll === "function" ? document : null);
+  if (!container) return;
+  if (typeof setTimeout === "function") {
+    setTimeout(() => { collectAndEmitPasswordSubmission(container); }, 0);
+  }
 }, true);
 
 // ---------------------------------------------------------------------------
@@ -66,18 +164,53 @@ if (sideButtonTarget && typeof sideButtonTarget.addEventListener === "function")
 }
 
 // ---------------------------------------------------------------------------
-// Web image drag capture for dragging page images into composer (BROWSER-03)
+// Web image drag capture for dragging page images into composer (BROWSER-03 / W8DT1-04)
 // ---------------------------------------------------------------------------
+let imageDragSequence = 0;
+let activeImageDragId = "";
+const MAX_INLINE_DRAG_IMAGE_PIXELS = 4096 * 4096;
+const MAX_INLINE_DRAG_DATA_URL_CHARS = 8 * 1024 * 1024;
+
+function captureInlineImageDataUrl(img) {
+  try {
+    if (!img || typeof document === "undefined" || typeof document.createElement !== "function") return "";
+    const src = img.currentSrc || img.src || "";
+    if (/^data:image\//i.test(src)) return src.length <= MAX_INLINE_DRAG_DATA_URL_CHARS ? src : "";
+    const width = Number(img.naturalWidth || img.width || 0);
+    const height = Number(img.naturalHeight || img.height || 0);
+    if (!img.complete || width <= 0 || height <= 0 || width * height > MAX_INLINE_DRAG_IMAGE_PIXELS) return "";
+    const canvas = document.createElement("canvas");
+    if (!canvas || typeof canvas.getContext !== "function" || typeof canvas.toDataURL !== "function") return "";
+    canvas.width = width;
+    canvas.height = height;
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d || typeof ctx2d.drawImage !== "function") return "";
+    ctx2d.drawImage(img, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL("image/png");
+    return typeof dataUrl === "string" && dataUrl.startsWith("data:image/") && dataUrl.length <= MAX_INLINE_DRAG_DATA_URL_CHARS
+      ? dataUrl
+      : "";
+  } catch {
+    // Cross-origin tainted canvases throw SecurityError; fall back to main-process session.fetch.
+    return "";
+  }
+}
+
 document.addEventListener("dragstart", event => {
   if (!event.isTrusted || typeof HTMLImageElement === "undefined") return;
   const img = event.target instanceof HTMLImageElement
     ? event.target
-    : event.composedPath().find(node => node instanceof HTMLImageElement);
+    : (typeof event.composedPath === "function" ? event.composedPath().find(node => node instanceof HTMLImageElement) : null);
   if (!img) return;
   const src = img.currentSrc || img.src || "";
   if (!src || !/^(?:https?|data|blob):/i.test(src)) return;
+  const dragId = `drag_${++imageDragSequence}_${Date.now()}`;
+  activeImageDragId = dragId;
+  const dataUrl = captureInlineImageDataUrl(img);
   ipcRenderer.send("minicode:browserImageDrag:started", {
+    dragId,
     url: src,
+    ...(dataUrl ? { dataUrl } : {}),
     alt: img.alt || "",
     documentUrl: location.href,
     width: img.naturalWidth || img.width || 0,
@@ -87,17 +220,48 @@ document.addEventListener("dragstart", event => {
 
 document.addEventListener("dragend", event => {
   if (!event.isTrusted) return;
-  ipcRenderer.send("minicode:browserImageDrag:ended", { documentUrl: location.href });
+  const dragId = activeImageDragId;
+  activeImageDragId = "";
+  ipcRenderer.send("minicode:browserImageDrag:ended", {
+    ...(dragId ? { dragId } : {}),
+    documentUrl: location.href,
+  });
 }, true);
 
 // ---------------------------------------------------------------------------
-// Preload-level WebMCP policy query (Codex get-browser-webmcp-policy)
+// Preload-level WebMCP policy query & toolchange event relay (W8DT1-03)
 // ---------------------------------------------------------------------------
 if (typeof window !== "undefined") {
   try {
     const webMcpPolicy = ipcRenderer.sendSync("minicode:browserWebMcp:getPolicy", { origin: location.origin });
     if (webMcpPolicy && typeof webMcpPolicy === "object") {
       globalThis.__miniCodeWebMcpPolicy = webMcpPolicy;
+    }
+  } catch {}
+  let lastToolChangeSentAt = 0;
+  const emitWebMcpToolChange = (detail = null) => {
+    const now = Date.now();
+    if (now - lastToolChangeSentAt < 25) return;
+    lastToolChangeSentAt = now;
+    try {
+      ipcRenderer.send("minicode:browserWebMcp:toolChange", {
+        origin: (detail && typeof detail.origin === "string" && detail.origin) || location.origin,
+        documentUrl: (detail && typeof detail.documentUrl === "string" && detail.documentUrl) || location.href,
+      });
+    } catch {}
+  };
+  document.addEventListener("minicode:webmcp-toolchange", event => {
+    emitWebMcpToolChange(event && "detail" in event ? event.detail : null);
+  }, true);
+  try {
+    const contexts = [
+      typeof navigator !== "undefined" ? navigator.modelContext : null,
+      typeof document !== "undefined" ? document.modelContext : null,
+    ].filter(Boolean);
+    for (const ctx of new Set(contexts)) {
+      if (typeof ctx.addEventListener === "function") {
+        ctx.addEventListener("toolchange", () => emitWebMcpToolChange());
+      }
     }
   } catch {}
 }
@@ -124,19 +288,52 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
   let markersLayer = null;
   let activeScrub = null;
 
-  const cssSelectorFor = el => {
+  const escapeCssIdent = value => {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
+    return String(value).replace(/([^\w-])/g, "\\$1");
+  };
+
+  const getParentAcrossShadow = node => {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const rootNode = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+    if (rootNode && rootNode !== document && rootNode.host instanceof Element) {
+      return rootNode.host;
+    }
+    return null;
+  };
+
+  const resolveDeepTarget = event => {
+    if (event && typeof event.composedPath === "function") {
+      const path = event.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (!(node instanceof Element)) continue;
+          if (overlayHost && (node === overlayHost || (typeof overlayHost.contains === "function" && overlayHost.contains(node)))) {
+            return null;
+          }
+          return node;
+        }
+      }
+    }
+    const target = event?.target instanceof Element ? event.target : null;
+    if (!target || target === overlayHost) return null;
+    return target;
+  };
+
+  const cssSelectorInTree = el => {
     if (!el || !(el instanceof Element)) return "";
-    if (el.id) return `#${CSS.escape(el.id)}`;
+    if (el.id) return `#${escapeCssIdent(el.id)}`;
     const parts = [];
     let cur = el;
     let depth = 0;
     while (cur && cur instanceof Element && cur !== document.documentElement && depth < 6) {
       let part = cur.tagName.toLowerCase();
       if (cur.classList && cur.classList.length > 0) {
-        part += "." + Array.from(cur.classList).slice(0, 2).map(c => CSS.escape(c)).join(".");
+        part += "." + Array.from(cur.classList).slice(0, 2).map(c => escapeCssIdent(c)).join(".");
       }
       const parent = cur.parentElement;
-      if (parent) {
+      if (parent && parent.children) {
         const siblings = Array.from(parent.children).filter(s => s.tagName === cur.tagName);
         if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
       }
@@ -147,16 +344,43 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
     return parts.join(" > ");
   };
 
+  const cssSelectorFor = el => {
+    if (!el || !(el instanceof Element)) return "";
+    const segments = [];
+    let cur = el;
+    let shadowDepth = 0;
+    while (cur && cur instanceof Element && shadowDepth < 6) {
+      segments.unshift(cssSelectorInTree(cur));
+      const rootNode = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      if (rootNode && rootNode !== document && rootNode.host instanceof Element) {
+        cur = rootNode.host;
+        shadowDepth++;
+      } else {
+        break;
+      }
+    }
+    return segments.filter(Boolean).join(" >>> ");
+  };
+
   const readAnnotationMetadata = el => {
     let cur = el instanceof Element ? el : null;
     while (cur) {
-      const raw = cur.getAttribute("oai-annotation-metadata");
+      const raw = typeof cur.getAttribute === "function" ? cur.getAttribute("oai-annotation-metadata") : null;
       if (raw) {
         try { return JSON.parse(raw); } catch { return { raw }; }
       }
-      cur = cur.parentElement;
+      cur = getParentAcrossShadow(cur);
     }
     return null;
+  };
+
+  const isAnnotatableElement = el => {
+    let cur = el instanceof Element ? el : null;
+    while (cur) {
+      if (typeof cur.hasAttribute === "function" && cur.hasAttribute("oai-annotatable")) return true;
+      cur = getParentAcrossShadow(cur);
+    }
+    return false;
   };
 
   const ensureOverlay = () => {
@@ -259,8 +483,8 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       return;
     }
     if (mode === "off" || screenshotHidden) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target || target === overlayHost) return;
+    const target = resolveDeepTarget(event);
+    if (!target) return;
     if (!ensureOverlay() || !highlightBox || !highlightBadge) return;
     const rect = target.getBoundingClientRect();
     highlightBox.dataset.mode = mode;
@@ -281,8 +505,8 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
 
   document.addEventListener("click", event => {
     if (mode === "off" || !event.isTrusted) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target || target === overlayHost) return;
+    const target = resolveDeepTarget(event);
+    if (!target) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const rect = target.getBoundingClientRect();
@@ -309,7 +533,7 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       textSnippet: (selectionPayload?.text || target.textContent || "").trim().slice(0, 240),
       rect: selectionPayload?.rect || { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
       metadata: readAnnotationMetadata(target),
-      annotatable: target.hasAttribute("oai-annotatable") || Boolean(target.closest("[oai-annotatable]")),
+      annotatable: isAnnotatableElement(target),
       multiSelect: Boolean(policy.canUseAnnotationMultiSelect && event.shiftKey),
       documentUrl: location.href,
     });
@@ -362,6 +586,50 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
         requestId: command.requestId || null,
         selection: captureTextSelection(),
       });
+      return;
+    }
+    if (command.type === "highlight-anchor") {
+      if (!ensureOverlay() || !highlightBox || !highlightBadge) return;
+      let rect = null;
+      let labelText = command.label || "";
+      if (typeof command.selector === "string" && command.selector.trim()) {
+        try {
+          const el = document.querySelector(command.selector.trim());
+          if (el) {
+            const box = el.getBoundingClientRect();
+            rect = { x: box.left, y: box.top, width: box.width, height: box.height };
+            if (!labelText) labelText = el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "");
+          }
+        } catch {}
+      }
+      if (!rect && command.rect && typeof command.rect === "object") {
+        rect = {
+          x: Number(command.rect.x) || 0,
+          y: Number(command.rect.y) || 0,
+          width: Math.max(0, Number(command.rect.width) || 0),
+          height: Math.max(0, Number(command.rect.height) || 0),
+        };
+      }
+      if (!rect) return;
+      highlightBox.dataset.mode = command.mode === "design" ? "design" : "comment";
+      highlightBox.style.display = "block";
+      highlightBox.style.left = `${rect.x}px`;
+      highlightBox.style.top = `${rect.y}px`;
+      highlightBox.style.width = `${rect.width}px`;
+      highlightBox.style.height = `${rect.height}px`;
+      if (labelText) {
+        highlightBadge.style.display = "block";
+        highlightBadge.textContent = labelText;
+        highlightBadge.style.left = `${Math.max(4, rect.x)}px`;
+        highlightBadge.style.top = `${Math.max(4, rect.y - 22)}px`;
+      } else {
+        highlightBadge.style.display = "none";
+      }
+      return;
+    }
+    if (command.type === "clear-highlight") {
+      if (highlightBox) highlightBox.style.display = "none";
+      if (highlightBadge) highlightBadge.style.display = "none";
       return;
     }
     if (command.type === "start-design-scrub" && typeof command.selector === "string" && typeof command.property === "string") {

@@ -28,12 +28,12 @@
     {
       "upstream": "codex-rs/execpolicy/src/amend.rs",
       "vendored": "vendor/execpolicy/src/amend.rs",
-      "sha256": "3d2ad0d8b95a03094571695894bcdb34b561a17b678a7927cbbbc3116c34378a"
+      "sha256": "10e968141670a0d230ae60fbe6d1638809cc6d90a0df0635e1fc03e70685ff27"
     },
     {
       "upstream": "codex-rs/execpolicy/src/decision.rs",
       "vendored": "vendor/execpolicy/src/decision.rs",
-      "sha256": "b0b82fff854a73c4ab95b330d51cfa65e77f4a13ab4d5eaa9e01e08e70ed59c2"
+      "sha256": "b2709e88a4d1827253483755ebc97dc810c1bc7d48a17bc71494ea58d64de7d9"
     },
     {
       "upstream": "codex-rs/execpolicy/src/error.rs",
@@ -53,7 +53,7 @@
     {
       "upstream": "codex-rs/execpolicy/src/lib.rs",
       "vendored": "vendor/execpolicy/src/lib.rs",
-      "sha256": "19f8f32a51e03209fd329edcf5f775f9fe97bf124d421192a64f0fcee1788bd9"
+      "sha256": "0ea3130b1fc759e2b251532bebfa1c3a4bb69bde37689c1366e5559ec4e43dbf"
     },
     {
       "upstream": "codex-rs/execpolicy/src/main.rs",
@@ -63,17 +63,17 @@
     {
       "upstream": "codex-rs/execpolicy/src/parser.rs",
       "vendored": "vendor/execpolicy/src/parser.rs",
-      "sha256": "65b14d66705593ea90e50dce12cb2c29ea5264a334b06ffbbf378e882453bb91"
+      "sha256": "764aa7918737f0b07c7517ca30486f799f70f9e52738c99a6839d0770cd82a1f"
     },
     {
       "upstream": "codex-rs/execpolicy/src/policy.rs",
       "vendored": "vendor/execpolicy/src/policy.rs",
-      "sha256": "193ea680acdfeb0583e7836dec0600491d459215e27d430f54631b929427339e"
+      "sha256": "ea1de339ea49db241850aa3286fb55673a46c7b3bf86e300e27c59565959abc9"
     },
     {
       "upstream": "codex-rs/execpolicy/src/rule.rs",
       "vendored": "vendor/execpolicy/src/rule.rs",
-      "sha256": "9c10d246a857a22b37ba94ea720642c7c7dd39c3fd431eb5f1af6ef7014fcada"
+      "sha256": "2e4dae74501cc5b6eca3f54f51170c71629688e987918e1972fb83fc2824c845"
     },
     {
       "upstream": "codex-rs/execpolicy/src/sandbox_migration.rs",
@@ -88,7 +88,7 @@
     {
       "upstream": "codex-rs/execpolicy/tests/basic.rs",
       "vendored": "vendor/execpolicy/tests/basic.rs",
-      "sha256": "61adb1eab4d26232b1a623978a0ba283e78a2eea4fec065fadaf3f98c8132c26"
+      "sha256": "cb8487068b743251bd483a8ec6d69ee298c7514d8a424665340bafa493e67443"
     },
     {
       "upstream": "codex-rs/utils/absolute-path/BUILD.bazel",
@@ -178,7 +178,7 @@
     {
       "upstream": "codex-rs/config/src/requirements_exec_policy.rs",
       "vendored": "vendor/source-config/requirements_exec_policy.rs",
-      "sha256": "104054793994ef54b29a4d7c95c01ece48d7e348f02726ec342c4fe82a0261ef"
+      "sha256": "599fab4fc75b30e7dc0a06c4e7cd043e115a54c0af41ba1e333e0de5887833e5"
     }
   ],
   "adapted_sources": [
@@ -251,6 +251,15 @@
         "scrub_non_inheritable_env_vars"
       ],
       "changes": "unchanged extracted constants and functions, compiled only for Source PowerShell subprocess test oracle; crate self alias resolves original Source test path"
+    },
+    {
+      "upstream": "codex-rs/execpolicy/src/rule.rs",
+      "output": "vendor/execpolicy/src/canonical_unicode.rs",
+      "output_sha256": "632e68b8f6f4ca1e9232afa8bc11d7a49e35a429f519340397fd74436fd7b9c5",
+      "algorithms": [
+        "canonicalize_unicode_nfd_casefold_nfd"
+      ],
+      "changes": "zero-dependency exact Unicode NFD + Default Case Folding + NFD tables for canonical_matching while preserving Cargo.lock --locked --offline compatibility"
     }
   ]
 }

@@ -33,7 +33,8 @@ def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[d
     # Runtime and task context keep their exact text and role, outside the
     # actual accepted input. A heartbeat remains one original InputText.
     text_parts = message.user_text_parts()
-    runtime = text_parts[0] if len(text_parts) > 1 else ""
+    prefix_parts = text_parts[:-1] if len(text_parts) > 1 else []
+    runtime = "".join(prefix_parts)
     body = text_parts[-1] if text_parts else ""
     prefix, suffix = runtime, ""
     content = item["content"]
@@ -44,11 +45,11 @@ def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[d
         prefix += body[:start]
         suffix = body[end:]
         parts = [{"type": "input_text", "text": body[start:end]}]
-    elif runtime:
-        parts = parts[1:]
+    elif prefix_parts:
+        parts = parts[len(prefix_parts):]
 
     metadata: dict[str, Any] = {"turn_id": facts["turn_id"]}
-    kinds = {"input_text": "user.text", "input_image": "user.image"}
+    kinds = {"input_text": "user.text", "input_image": "user.image", "input_file": "user.file"}
     if all(part["type"] in kinds for part in parts):
         metadata["content_item_kinds"] = [kinds[part["type"]] for part in parts]
         if message.input_origin == "heartbeat" and facts["single_text"] and len(parts) == 1:
@@ -67,9 +68,15 @@ def prepare_content_item_kinds(items: list[dict[str, Any]], *, enabled: bool) ->
     prepared = []
     for item in items:
         metadata = item.get("internal_chat_message_metadata_passthrough")
-        if metadata is not None and "content_item_kinds" in metadata:
+        if isinstance(metadata, dict) and (
+            "content_item_kinds" in metadata or "content_item_metadata" in metadata
+        ):
             item = dict(item)
-            metadata = {key: value for key, value in metadata.items() if key not in {"content_item_kinds", "content_item_metadata"}}
+            metadata = {
+                key: value
+                for key, value in metadata.items()
+                if key not in {"content_item_kinds", "content_item_metadata"}
+            }
             if metadata:
                 item["internal_chat_message_metadata_passthrough"] = metadata
             else:
@@ -104,7 +111,7 @@ def _responses_normalize_function_arguments(value: Any) -> str:
         try:
             parsed = json.loads(value or "{}")
         except (TypeError, json.JSONDecodeError):
-            return str(value or "")[:20_000]
+            return str(value or "")
     else:
         parsed = value if value is not None else {}
     try:
@@ -112,15 +119,16 @@ def _responses_normalize_function_arguments(value: Any) -> str:
             parsed, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
     except (TypeError, ValueError):
-        return str(value or "")[:20_000]
+        return str(value or "")
 
 
 def _responses_function_call_input_item(tc: ToolCallEvent) -> dict[str, Any]:
     if tc.native_type == "tool_search_call":
         return {"type": "tool_search_call", "call_id": tc.id, "execution": "client", "arguments": deepcopy(tc.arguments)}
+    item_id = tc.id if isinstance(tc.id, str) and tc.id.startswith("fc") else None
     return {
         "type": "function_call",
-        "id": tc.id,
+        **({"id": item_id} if item_id is not None else {}),
         "call_id": tc.id,
         "name": tc.native_name or tc.name,
         **({"namespace": tc.native_namespace} if tc.native_namespace else {}),

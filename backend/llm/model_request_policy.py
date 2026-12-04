@@ -10,6 +10,103 @@ from typing import Any
 _SOURCE_MODELS = json.loads(Path(__file__).with_name("source-model-request-capabilities.json").read_text(encoding="utf-8"))["models"]
 
 
+_VALID_WEB_SEARCH_CONTEXT_SIZES = frozenset({"low", "medium", "high"})
+
+
+@dataclass(frozen=True)
+class WebSearchLocation:
+    country: str | None = None
+    region: str | None = None
+    city: str | None = None
+    timezone: str | None = None
+
+    def to_user_location(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"type": "approximate"}
+        if self.country:
+            payload["country"] = self.country
+        if self.region:
+            payload["region"] = self.region
+        if self.city:
+            payload["city"] = self.city
+        if self.timezone:
+            payload["timezone"] = self.timezone
+        return payload
+
+
+@dataclass(frozen=True)
+class WebSearchConfig:
+    allowed_domains: tuple[str, ...] = ()
+    user_location: WebSearchLocation | None = None
+    search_context_size: str | None = None
+    search_content_types: tuple[str, ...] = ()
+
+
+def resolve_web_search_config(config: Any) -> WebSearchConfig | None:
+    """Resolve Codex ``[tools.web_search]`` configuration from effective config layers."""
+    if config is None:
+        return None
+    stack = getattr(config, "config_layer_stack", None)
+    effective = stack.effective_config() if stack is not None else {}
+    if not isinstance(effective, dict):
+        return None
+    tools_cfg = effective.get("tools")
+    raw = tools_cfg.get("web_search") if isinstance(tools_cfg, dict) else None
+    if not isinstance(raw, dict):
+        return None
+
+    context_size_raw = raw.get("context_size")
+    if context_size_raw is None:
+        context_size_raw = raw.get("search_context_size")
+    context_size = (
+        str(context_size_raw).strip().lower()
+        if isinstance(context_size_raw, str)
+        and str(context_size_raw).strip().lower() in _VALID_WEB_SEARCH_CONTEXT_SIZES
+        else None
+    )
+
+    raw_domains = raw.get("allowed_domains")
+    if raw_domains is None and isinstance(raw.get("filters"), dict):
+        raw_domains = raw["filters"].get("allowed_domains")
+    allowed_domains = tuple(
+        str(item).strip()
+        for item in (raw_domains if isinstance(raw_domains, list) else ())
+        if isinstance(item, str) and item.strip()
+    )
+
+    raw_loc = raw.get("location")
+    if raw_loc is None:
+        raw_loc = raw.get("user_location")
+    location: WebSearchLocation | None = None
+    if isinstance(raw_loc, dict):
+        country = str(raw_loc.get("country") or "").strip() or None
+        region = str(raw_loc.get("region") or "").strip() or None
+        city = str(raw_loc.get("city") or "").strip() or None
+        timezone = str(raw_loc.get("timezone") or "").strip() or None
+        if any((country, region, city, timezone)):
+            location = WebSearchLocation(
+                country=country,
+                region=region,
+                city=city,
+                timezone=timezone,
+            )
+
+    raw_content_types = raw.get("search_content_types")
+    content_types = tuple(
+        str(item).strip().lower()
+        for item in (raw_content_types if isinstance(raw_content_types, list) else ())
+        if isinstance(item, str) and item.strip().lower() in {"text", "image"}
+    )
+
+    if not allowed_domains and location is None and context_size is None and not content_types:
+        return None
+    return WebSearchConfig(
+        allowed_domains=allowed_domains,
+        user_location=location,
+        search_context_size=context_size,
+        search_content_types=content_types,
+    )
+
+
 def resolve_web_search_mode(config: Any, *, permission_mode: str = "") -> str:
     """Source config resolution; cached access never means a live API search."""
     effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}

@@ -63,6 +63,71 @@ export interface GcpDiscoveryPayload {
   message?: string | null;
 }
 
+export function normalizeGcpDiscovery(raw: unknown): GcpDiscoveryPayload {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const gcloudAvailable =
+    typeof obj.gcloud_available === "boolean"
+      ? obj.gcloud_available
+      : typeof obj.gcloudAvailable === "boolean"
+        ? obj.gcloudAvailable
+        : undefined;
+  const adcAvailable =
+    typeof obj.adc_configured === "boolean"
+      ? obj.adc_configured
+      : typeof obj.adcAvailable === "boolean"
+        ? obj.adcAvailable
+        : undefined;
+  const projectId =
+    typeof obj.env_project === "string" && obj.env_project.trim()
+      ? obj.env_project.trim()
+      : typeof obj.projectId === "string" && obj.projectId.trim()
+        ? obj.projectId.trim()
+        : null;
+  const location =
+    typeof obj.env_location === "string" && obj.env_location.trim()
+      ? obj.env_location.trim()
+      : typeof obj.location === "string" && obj.location.trim()
+        ? obj.location.trim()
+        : null;
+  const credentialsPath =
+    typeof obj.credential_file_path === "string" && obj.credential_file_path.trim()
+      ? obj.credential_file_path.trim()
+      : typeof obj.credentialsPath === "string" && obj.credentialsPath.trim()
+        ? obj.credentialsPath.trim()
+        : null;
+  const credentialFileValid =
+    typeof obj.credential_file_valid === "boolean"
+      ? obj.credential_file_valid
+      : typeof obj.credentialFileValid === "boolean"
+        ? obj.credentialFileValid
+        : null;
+  const rawDiag =
+    typeof obj.diagnostic_code === "string" && obj.diagnostic_code.trim()
+      ? obj.diagnostic_code.trim()
+      : typeof obj.diagnostic === "string" && obj.diagnostic.trim()
+        ? obj.diagnostic.trim()
+        : null;
+  const diagnostic =
+    rawDiag === "ok"
+      ? null
+      : rawDiag === "missing_gcloud_and_adc"
+        ? "gcloud CLI not found and ADC not configured; install Google Cloud SDK or select a Service Account JSON credential file."
+        : rawDiag === "credential_file_invalid"
+          ? "Configured Google Cloud credential JSON file is missing or invalid."
+          : rawDiag;
+  const message = typeof obj.message === "string" && obj.message.trim() ? obj.message.trim() : null;
+  return {
+    gcloudAvailable,
+    adcAvailable,
+    projectId,
+    location,
+    credentialsPath,
+    credentialFileValid,
+    diagnostic,
+    message,
+  };
+}
+
 export interface ConfigLayerSourcePayload {
   type?: string;
   display?: string;
@@ -471,7 +536,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
       }
 
       if (gcpRes && gcpRes.ok) {
-        const discoveredGcp = (await gcpRes.json()) as GcpDiscoveryPayload;
+        const discoveredGcp = normalizeGcpDiscovery(await gcpRes.json());
         if (!signal?.aborted) {
           setGcpDiscovery(discoveredGcp);
           if (discoveredGcp.projectId) {
@@ -552,6 +617,20 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
     for (const entry of payload.provider_history ?? []) {
       const key = entry.profile_id || entry.provider_id || `${entry.provider || "custom"}:${entry.base_url || ""}:${entry.model || ""}`;
       pushEntry(key, entry);
+    }
+    const gcpSection = (payload as LLMSettingsPayload & { gcp?: Record<string, unknown> }).gcp;
+    if (gcpSection && typeof gcpSection === "object" && (gcpSection.base_url || gcpSection.project_id)) {
+      pushEntry("gcp", {
+        provider: "gcp",
+        profile_id: "gcp",
+        provider_id: "gcp",
+        display_name: typeof gcpSection.display_name === "string" && gcpSection.display_name.trim()
+          ? gcpSection.display_name.trim()
+          : "Google Cloud Vertex AI",
+        base_url: typeof gcpSection.base_url === "string" ? gcpSection.base_url : "",
+        model: typeof gcpSection.model === "string" ? gcpSection.model : GCP_MODELS[0],
+        wire_api: "responses",
+      });
     }
     if (items.length === 0 && payload.custom?.base_url) {
       pushEntry(payload.custom.profile_id || "custom-default", { ...payload.custom, provider: "custom" });

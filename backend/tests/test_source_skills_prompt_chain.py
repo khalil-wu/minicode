@@ -69,6 +69,9 @@ def test_agent_plugin_schema_to_snapshot_direct_children_and_actual_skill_payloa
     skill(root / "skills" / "nested", "hidden")
     monkeypatch.setenv("MINICODE_PLUGINS_DIR", str(root.parent))
     stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user"), {"plugins": {"agent@local": {"enabled": True}}}),))
+    from backend.workspace.trust import trust_created_task_directory
+
+    trust_created_task_directory(tmp_path)
     assert validate_plugin_directory(root)["ok"]
     assert Path(package_plugin_directory(root, tmp_path / "packages")["package"]["path"]).is_file()
     snapshot = PluginManager(plugin_roots=[root.parent], config_stack=stack).snapshot()

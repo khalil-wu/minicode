@@ -4,8 +4,15 @@ from __future__ import annotations
 import re
 from html.parser import HTMLParser
 
-_NOISE_ELEMENTS = {"script", "style", "svg", "canvas", "noscript", "template", "header", "nav", "footer", "aside"}
+_ALWAYS_NOISE_ELEMENTS = {"script", "style", "svg", "canvas", "noscript", "template", "nav", "aside"}
+_LANDMARK_NOISE_ELEMENTS = {"header", "footer"}
+_NOISE_ELEMENTS = _ALWAYS_NOISE_ELEMENTS | _LANDMARK_NOISE_ELEMENTS
 _BLOCK_NOISE_ELEMENTS = {"header", "nav", "footer", "aside"}
+_CONTENT_CONTAINERS = {"article", "section", "main"}
+_VOID_ELEMENTS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+}
 _BLOCK_ELEMENTS = {
     "title", "head", "body", "main",
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -13,40 +20,111 @@ _BLOCK_ELEMENTS = {
     "table", "thead", "tbody", "tfoot", "tr", "caption",
     "article", "section", "pre", "blockquote",
     "figure", "figcaption", "details", "summary", "address",
-    "form", "fieldset", "legend", "hr",
+    "form", "fieldset", "legend", "hr", "header", "footer",
 }
+
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+    re.IGNORECASE,
+)
+_DANGEROUS_HREF_SCHEMES = ("javascript:", "vbscript:", "data:", "blob:", "file:")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MAX_HREF_LEN = 2_048
+
+
+def _is_hidden_attrs(attrs_map: dict[str, str | None]) -> bool:
+    if "hidden" in attrs_map:
+        return True
+    aria_hidden = attrs_map.get("aria-hidden")
+    if aria_hidden is not None and aria_hidden.strip().lower() == "true":
+        return True
+    style = attrs_map.get("style")
+    if style and _HIDDEN_STYLE_RE.search(style):
+        return True
+    return False
+
+
+def _sanitize_href(raw_href: str | None) -> str:
+    if not raw_href:
+        return ""
+    cleaned = _CONTROL_CHARS_RE.sub("", raw_href).strip()
+    if not cleaned or len(cleaned) > _MAX_HREF_LEN:
+        return ""
+    # Strip whitespace inside scheme prefix checks (e.g. "java\tscript:").
+    scheme_probe = re.sub(r"\s+", "", cleaned).lower()
+    if any(scheme_probe.startswith(scheme) for scheme in _DANGEROUS_HREF_SCHEMES):
+        return ""
+    return cleaned
 
 
 class _ReadableHTMLParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self._ignored_depth = 0
+        self._ignored_stack: list[str] = []
+        self._content_containers: list[str] = []
         self._links: list[str] = []
         self._in_title = False
         self.has_body_text = False
 
+    def _unwind_unclosed_landmarks_for(self, tag: str) -> None:
+        """Recover when malformed pages leave <header>/<nav>/<aside> unclosed before <main>/<article>."""
+        if tag not in {"main", "article", "body"}:
+            return
+        while self._ignored_stack and self._ignored_stack[-1] in _BLOCK_NOISE_ELEMENTS:
+            self._ignored_stack.pop()
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _NOISE_ELEMENTS:
-            if not self._ignored_depth and tag in _BLOCK_NOISE_ELEMENTS:
+        tag = tag.lower()
+        if self._ignored_stack:
+            self._unwind_unclosed_landmarks_for(tag)
+        if self._ignored_stack:
+            if tag == self._ignored_stack[-1] and tag not in _VOID_ELEMENTS:
+                self._ignored_stack.append(tag)
+            return
+
+        attrs_map = {k.lower(): v for k, v in attrs}
+        is_noise = (
+            tag in _ALWAYS_NOISE_ELEMENTS
+            or (tag in _LANDMARK_NOISE_ELEMENTS and not self._content_containers)
+            or (tag not in _VOID_ELEMENTS and _is_hidden_attrs(attrs_map))
+        )
+        if is_noise:
+            if tag in _BLOCK_NOISE_ELEMENTS or tag in _BLOCK_ELEMENTS:
                 self.parts.append("\n")
-            self._ignored_depth += 1
+            if tag not in _VOID_ELEMENTS:
+                self._ignored_stack.append(tag)
             return
-        if self._ignored_depth:
-            return
+
+        if tag in _CONTENT_CONTAINERS:
+            self._content_containers.append(tag)
         if tag == "title":
             self._in_title = True
         if tag == "br" or tag in _BLOCK_ELEMENTS:
             self.parts.append("\n")
         elif tag == "a":
-            self._links.append(dict(attrs).get("href") or "")
+            self._links.append(_sanitize_href(attrs_map.get("href")))
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in _NOISE_ELEMENTS and self._ignored_depth:
-            self._ignored_depth -= 1
+        tag = tag.lower()
+        if self._ignored_stack:
+            # Match ONLY an open tag on the stack — mismatched end tags such as
+            # `</nav>` inside `<aside>` must never prematurely end suppression.
+            for idx in range(len(self._ignored_stack) - 1, -1, -1):
+                if self._ignored_stack[idx] == tag:
+                    del self._ignored_stack[idx:]
+                    return
+            if tag in {"body", "html"} and all(
+                entry not in {"script", "style"} for entry in self._ignored_stack
+            ):
+                self._ignored_stack.clear()
             return
-        if self._ignored_depth:
-            return
+
+        if tag in _CONTENT_CONTAINERS:
+            for idx in range(len(self._content_containers) - 1, -1, -1):
+                if self._content_containers[idx] == tag:
+                    del self._content_containers[idx:]
+                    break
         if tag == "title":
             self._in_title = False
         if tag == "a" and self._links:
@@ -59,11 +137,24 @@ class _ReadableHTMLParser(HTMLParser):
             self.parts.append(" | ")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
+        tag_lower = tag.lower()
+        if self._ignored_stack:
+            return
+        attrs_map = {k.lower(): v for k, v in attrs}
+        is_noise = (
+            tag_lower in _ALWAYS_NOISE_ELEMENTS
+            or (tag_lower in _LANDMARK_NOISE_ELEMENTS and not self._content_containers)
+            or _is_hidden_attrs(attrs_map)
+        )
+        if is_noise:
+            if tag_lower in _BLOCK_NOISE_ELEMENTS or tag_lower in _BLOCK_ELEMENTS:
+                self.parts.append("\n")
+            return
+        if tag_lower == "br" or tag_lower in _BLOCK_ELEMENTS:
+            self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
-        if not self._ignored_depth:
+        if not self._ignored_stack:
             self.parts.append(data)
             if not self._in_title and data.strip():
                 self.has_body_text = True

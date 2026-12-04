@@ -243,3 +243,11 @@ test("browser profile importer enforces chromeHistoryApprovalMode disabled gate 
   assert.equal(combined.bookmarks.imported, 1);
   assert.equal(gatedHistory.search({ text: "" }).length, 0);
 });
+
+test("BROWSER-02 & W9FDR-08: preload exposes browserImport.importData alongside browserProfileImport wired to real IPC handlers", () => {
+  const preloadSource = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
+  assert.match(preloadSource, /browserImport:\s*\{[\s\S]*importData:\s*\(request\)\s*=>\s*ipcRenderer\.invoke\("minicode:browserProfileImport:import",\s*request\)/);
+  assert.match(preloadSource, /isAllowed:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("minicode:browserProfileImport:isAllowed"\)/);
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /createBrowserProfileImporter\(\{[\s\S]*bookmarks:\s*browserBookmarks[\s\S]*isImportAllowed:/);
+});

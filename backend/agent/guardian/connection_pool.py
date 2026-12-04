@@ -7,21 +7,37 @@ from contextlib import aclosing
 from dataclasses import dataclass
 
 import httpx
-from websockets.exceptions import InvalidHandshake
+from websockets.exceptions import WebSocketException
 from websockets.protocol import State
 
+from backend.application_network import (
+    ApplicationNetworkDenied,
+    application_network_policy,
+    application_websocket_connect,
+)
 from backend.llm.base import emit_provider_lifecycle_response
 from backend.ids import new_uuid7 as new_classification_id
 from backend.llm.provider_contracts import ProviderRegistrationError
-from backend.llm.responses_websocket import WEBSOCKET_BETA, connect
+from backend.llm.responses_websocket import (
+    RESPONSES_WEBSOCKET_MAX_FRAME_BYTES,
+    RESPONSES_WEBSOCKET_MAX_MESSAGE_BYTES,
+    WEBSOCKET_BETA,
+    connect,
+)
 
 
 INITIAL_WEBSOCKET_CONNECTIONS = 8
 MAX_CONCURRENT_REQUESTS = 16
+MAX_CONCURRENT_OPENS = 4
+REFILL_LOW_WATERMARK = INITIAL_WEBSOCKET_CONNECTIONS // 2
 CONNECT_COOLDOWN = 5 * 60
 MAX_WEBSOCKET_AGE = 55 * 60
 WEBSOCKET_CONNECT_TIMEOUT = 15.0
 STREAM_IDLE_TIMEOUT = 300.0
+
+
+def _effective_low_watermark() -> int:
+    return min(REFILL_LOW_WATERMARK, INITIAL_WEBSOCKET_CONNECTIONS // 2)
 
 
 @dataclass
@@ -77,11 +93,18 @@ class GuardianConnectionLease:
         if self.closed:
             return
         self.closed = True
-        self.pool.active.remove(self)
+        self.pool.active.discard(self)
         connection, self.connection = self.connection, None
         try:
             if connection is not None:
-                if self.completed and not self.pool.closed:
+                can_reuse = (
+                    self.completed
+                    and not self.pool.closed
+                    and connection.socket.state == State.OPEN
+                    and self.pool.clock() < connection.expires_at
+                    and len(self.pool.idle) < INITIAL_WEBSOCKET_CONNECTIONS
+                )
+                if can_reuse:
                     self.pool.idle.append(connection)
                 else:
                     await self.pool.close_connection(connection)
@@ -121,53 +144,151 @@ class GuardianConnectionPool:
         return task
 
     def _replenished(self, task):
-        self.replenishing = None
+        if self.replenishing is task:
+            self.replenishing = None
         if not task.cancelled() and task.exception() is not None:
             self.audit.append({"operation": "prewarm", "status": "failed", "error": str(task.exception())})
 
-    async def _replenish(self, context):
-        while len(self.idle) < INITIAL_WEBSOCKET_CONNECTIONS and not self.sockets.locked():
-            await self.sockets.acquire()
-            socket = None
-            retained = False
-            started = self.clock()
-            try:
-                thread_id = new_classification_id()
-                setup = await self.setup_source(context, thread_id)
-                socket = await connect(setup.url, additional_headers={**setup.headers, "OpenAI-Beta": WEBSOCKET_BETA},
-                    proxy=setup.proxy, max_size=None, max_queue=1,
-                    open_timeout=self.connect_timeout, close_timeout=1)
-                await emit_provider_lifecycle_response(_context_metadata(context), socket.response.status_code, socket.response.headers)
-                self.idle.append(PooledConnection(socket, thread_id, setup.key,
-                    setup.classifier_route, self.clock() + MAX_WEBSOCKET_AGE))
+    async def _open_one(self, context) -> bool:
+        socket = None
+        retained = False
+        started = self.clock()
+        try:
+            thread_id = new_classification_id()
+            setup = await self.setup_source(context, thread_id)
+            policy = getattr(setup.adapter, "_network_policy", None) or application_network_policy()
+            socket = await application_websocket_connect(
+                setup.url,
+                connect,
+                policy=policy,
+                proxy_resolver=lambda _url: setup.proxy,
+                additional_headers={**setup.headers, "OpenAI-Beta": WEBSOCKET_BETA},
+                max_size=(RESPONSES_WEBSOCKET_MAX_MESSAGE_BYTES, RESPONSES_WEBSOCKET_MAX_FRAME_BYTES),
+                max_queue=1,
+                open_timeout=self.connect_timeout,
+                close_timeout=1,
+            )
+            await emit_provider_lifecycle_response(
+                _context_metadata(context),
+                socket.response.status_code,
+                socket.response.headers,
+            )
+            if not self.closed and len(self.idle) < INITIAL_WEBSOCKET_CONNECTIONS:
+                self.idle.append(
+                    PooledConnection(
+                        socket,
+                        thread_id,
+                        setup.key,
+                        setup.classifier_route,
+                        self.clock() + MAX_WEBSOCKET_AGE,
+                    )
+                )
                 socket = None
                 retained = True
-                self.retry_after = None
-                self.audit.append({"operation": "prewarm", "status": "completed", "duration_ms": int((self.clock() - started) * 1000)})
-            except (TimeoutError, httpx.TransportError, InvalidHandshake, OSError, ProviderRegistrationError) as error:
-                if isinstance(error, TimeoutError):
-                    self.retry_after = self.clock() + CONNECT_COOLDOWN
-                self.audit.append({"operation": "prewarm", "status": "failed", "error": str(error),
-                    "duration_ms": int((self.clock() - started) * 1000)})
-                return
-            finally:
+            self.audit.append(
+                {
+                    "operation": "prewarm",
+                    "status": "completed",
+                    "duration_ms": int((self.clock() - started) * 1000),
+                }
+            )
+            return True
+        except (
+            TimeoutError,
+            httpx.TransportError,
+            WebSocketException,
+            ApplicationNetworkDenied,
+            OSError,
+            ProviderRegistrationError,
+        ) as error:
+            if isinstance(error, TimeoutError):
+                self.retry_after = self.clock() + CONNECT_COOLDOWN
+            self.audit.append(
+                {
+                    "operation": "prewarm",
+                    "status": "failed",
+                    "error": str(error),
+                    "duration_ms": int((self.clock() - started) * 1000),
+                }
+            )
+            return False
+        finally:
+            try:
                 if socket is not None:
-                    await socket.close()
+                    try:
+                        await socket.close()
+                    except BaseException:
+                        pass
+            finally:
                 # Only an idle connection takes ownership of the socket permit.
                 if not retained:
                     self.sockets.release()
 
+    async def _replenish(self, context):
+        self.retry_after = None
+        opening: set[asyncio.Task[bool]] = set()
+        failed = False
+        try:
+            while True:
+                while (
+                    not failed
+                    and not self.closed
+                    and len(self.idle) + len(opening) < INITIAL_WEBSOCKET_CONNECTIONS
+                    and len(opening) < MAX_CONCURRENT_OPENS
+                    and not self.sockets.locked()
+                ):
+                    await self.sockets.acquire()
+                    try:
+                        opening.add(asyncio.create_task(self._open_one(context)))
+                    except BaseException:
+                        self.sockets.release()
+                        raise
+                if not opening:
+                    break
+                done, opening = await asyncio.wait(opening, return_when=asyncio.FIRST_COMPLETED)
+                for finished in done:
+                    try:
+                        ok = finished.result()
+                    except Exception as error:
+                        failed = True
+                        self.audit.append({"operation": "prewarm", "status": "failed", "error": str(error)})
+                    else:
+                        if not ok:
+                            failed = True
+        finally:
+            if opening:
+                for task in opening:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*opening, return_exceptions=True)
+
     async def lease(self, context):
+        if self.closed:
+            raise RuntimeError("Guardian connection pool is closed")
         await self.classifications.acquire()
         try:
+            if self.closed:
+                raise RuntimeError("Guardian connection pool is closed")
             thread_id = new_classification_id()
             setup = await self.setup_source(context, thread_id)
+            if self.closed:
+                raise RuntimeError("Guardian connection pool is closed")
             while self.idle:
                 connection = self.idle.pop()
-                if (connection.key == setup.key and self.clock() < connection.expires_at
-                        and connection.socket.state == State.OPEN):
-                    setup.headers.update({"thread_id": connection.thread_id,
-                        "x-codex-window-id": f"{connection.thread_id}:0", "x-client-request-id": connection.thread_id})
+                if (
+                    connection.key == setup.key
+                    and self.clock() < connection.expires_at
+                    and connection.socket.state == State.OPEN
+                ):
+                    if len(self.idle) <= _effective_low_watermark():
+                        self.replenish(context)
+                    setup.headers.update(
+                        {
+                            "thread_id": connection.thread_id,
+                            "x-codex-window-id": f"{connection.thread_id}:0",
+                            "x-client-request-id": connection.thread_id,
+                        }
+                    )
                     return GuardianConnectionLease(self, setup, connection.thread_id, connection)
                 await self.close_connection(connection)
             self.replenish(context)
@@ -179,10 +300,17 @@ class GuardianConnectionPool:
     async def close_connection(self, connection):
         try:
             await connection.socket.close()
+        except Exception:
+            pass
         finally:
             self.sockets.release()
 
     async def prewarm(self, context):
+        if self.closed:
+            return
+        existing = self.replenishing
+        if existing is not None:
+            await asyncio.shield(existing)
         task = self.replenish(context)
         if task is not None:
             await task
@@ -194,8 +322,11 @@ class GuardianConnectionPool:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         idle, self.idle = self.idle, []
-        await asyncio.gather(*(lease.aclose() for lease in tuple(self.active)),
-            *(self.close_connection(connection) for connection in idle))
+        await asyncio.gather(
+            *(lease.aclose() for lease in tuple(self.active)),
+            *(self.close_connection(connection) for connection in idle),
+            return_exceptions=True,
+        )
 
 
 def _context_metadata(context):

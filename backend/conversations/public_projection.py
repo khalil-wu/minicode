@@ -955,6 +955,61 @@ def turn_diff_file_summaries(diff: str) -> list[dict[str, Any]]:
     return files
 
 
+def build_structured_turn_error(
+    message: str,
+    *,
+    error_type: str = "",
+    provider_error_type: str = "",
+    error_code: str = "",
+    provider_error_code: str = "",
+    status_code: int | None = None,
+    request_id: str = "",
+    cf_ray: str = "",
+    additional_details: str | None = None,
+    turn_kind: str = "",
+    codex_error_info: Any = None,
+) -> dict[str, Any]:
+    """Build a Codex v2 ``TurnError`` dict (`{message, codexErrorInfo, additionalDetails}`)."""
+    from backend.app_server.protocol import classify_codex_error_info
+
+    clean_message = public_text(message, max_chars=12_000) or "Turn failed"
+    code = str(provider_error_code or error_code or "").strip().lower()
+    http_status: int | None = None
+    if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+        http_status = status_code
+
+    resolved_codex_error_info = classify_codex_error_info(
+        clean_message,
+        error_type=error_type,
+        provider_error_type=provider_error_type,
+        error_code=error_code,
+        provider_error_code=provider_error_code,
+        status_code=http_status,
+        turn_kind=turn_kind,
+        explicit_codex_error_info=codex_error_info,
+    )
+
+    detail_parts: list[str] = []
+    if additional_details and str(additional_details).strip():
+        detail_parts.append(str(additional_details).strip())
+    if code:
+        detail_parts.append(f"code={code}")
+    if http_status is not None:
+        detail_parts.append(f"status={http_status}")
+    if str(request_id or "").strip():
+        detail_parts.append(f"request_id={str(request_id).strip()}")
+    if str(cf_ray or "").strip():
+        detail_parts.append(f"cf_ray={str(cf_ray).strip()}")
+
+    turn_error: dict[str, Any] = {
+        "message": clean_message,
+        "codexErrorInfo": resolved_codex_error_info,
+    }
+    if detail_parts:
+        turn_error["additionalDetails"] = public_text("; ".join(detail_parts), max_chars=4_096)
+    return turn_error
+
+
 def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = False) -> dict[str, Any]:
     source = _with_tool_artifact_ownership(value) if isinstance(value, Mapping) else {}
     data_url_budget = [_MAX_PUBLIC_DATA_URL_CHARS]

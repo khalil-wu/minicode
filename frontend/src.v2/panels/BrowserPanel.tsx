@@ -17,6 +17,8 @@ import {
   Minus,
   MoreHorizontal,
   Network,
+  PanelRight,
+  Pin,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -29,6 +31,8 @@ import {
   Star,
   Trash2,
   TerminalSquare,
+  Volume2,
+  VolumeX,
   X,
 } from "../lib/icons";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -51,6 +55,7 @@ import {
   onEmbeddedBrowserEvent,
   onEmbeddedBrowserSettingsChanged,
   openExternal,
+  runtime,
   type BrowserCrashInfo,
   type BrowserHistoryVisit,
   type BrowserLoadError,
@@ -125,7 +130,26 @@ interface BrowserTab {
   loadError?: BrowserLoadError | null;
   unresponsive?: boolean;
   crashed?: BrowserCrashInfo | null;
+  audioMuted?: boolean;
+  audible?: boolean;
 }
+
+const parseOriginSafe = (url: string): string | null => {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+};
+
+const isDetachedBrowserWindow = (): boolean => {
+  const nav = window.__MINICODE_RUNTIME__?.initialNavigation as {
+    detached?: boolean;
+    sourceWindowInstanceId?: string;
+  } | undefined;
+  return Boolean(nav?.detached || nav?.sourceWindowInstanceId);
+};
 
 type InspectorKind = "console" | "network";
 
@@ -361,12 +385,19 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
     loadError: event.type === "error" ? (event.loadError ?? tab.loadError ?? null) : (event.loadError ?? null),
     unresponsive: event.unresponsive ?? false,
     crashed: event.crashed ?? null,
+    audioMuted: typeof (event as { audioMuted?: unknown }).audioMuted === "boolean"
+      ? (event as { audioMuted?: boolean }).audioMuted
+      : tab.audioMuted,
+    audible: typeof (event as { audible?: unknown }).audible === "boolean"
+      ? (event as { audible?: boolean }).audible
+      : tab.audible,
   };
 };
 
 export interface BrowserPanelHandle {
   activate: (id: string) => void;
   close: (id: string) => Promise<boolean>;
+  toggleMute?: (id: string) => Promise<void>;
 }
 
 export interface BrowserPanelProps {
@@ -403,7 +434,27 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const isConnected = useAppStore((state) => state.isConnected);
   const [tabs, setRenderedTabs] = useState<BrowserTab[]>(() => [blankTab()]);
   const [activeId, setActiveId] = useState(() => tabs[0].id);
-  useEffect(() => { onTabsChanged?.(tabs.map(({ id, title, url, loading, faviconUrl }) => ({ id, title, url, loading, faviconUrl, active: id === activeId }))); }, [onTabsChanged, tabs, activeId]);
+  const [perTabAudioMuted, setPerTabAudioMuted] = useState<Record<string, boolean>>({});
+  const [blockedAudioOrigins, setBlockedAudioOrigins] = useState<Set<string>>(() => new Set());
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const isTabAudioMuted = useCallback((tab: BrowserTab): boolean => {
+    if (Object.hasOwn(perTabAudioMuted, tab.id)) return Boolean(perTabAudioMuted[tab.id]);
+    if (typeof tab.audioMuted === "boolean") return tab.audioMuted;
+    const origin = parseOriginSafe(tab.url);
+    return origin ? blockedAudioOrigins.has(origin) : false;
+  }, [blockedAudioOrigins, perTabAudioMuted]);
+  useEffect(() => {
+    onTabsChanged?.(tabs.map((tab) => ({
+      id: tab.id,
+      title: tab.title,
+      url: tab.url,
+      loading: tab.loading,
+      faviconUrl: tab.faviconUrl,
+      active: tab.id === activeId,
+      audioMuted: isTabAudioMuted(tab),
+      audible: tab.audible,
+    })));
+  }, [onTabsChanged, tabs, activeId, isTabAudioMuted]);
   const placeholderTab = useRef(tabs[0].id);
   const [hydratedConversationId, setHydratedConversationId] = useState<string | null>(null);
   const browserHydrated = hydratedConversationId === conversationId;
@@ -499,11 +550,36 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   );
   useEffect(() => {
     if (!isDesktop()) return;
+    let cancelled = false;
+    const applyBlockedFromPolicy = (policy: { origins?: Record<string, Record<string, string>>; sites?: Array<{ origin: string; settings?: Record<string, string> }> } | null | undefined) => {
+      if (!policy) return;
+      const blocked = new Set<string>();
+      if (policy.origins && typeof policy.origins === "object") {
+        for (const [origin, settings] of Object.entries(policy.origins)) {
+          if (settings?.sound === "block") blocked.add(origin);
+        }
+      }
+      if (Array.isArray(policy.sites)) {
+        for (const site of policy.sites) {
+          if (site?.origin && site.settings?.sound === "block") blocked.add(site.origin);
+        }
+      }
+      if (!cancelled) setBlockedAudioOrigins(blocked);
+    };
     void embeddedBrowserGetSettings("")!.then(settings => {
       alwaysShowDeviceToolbar.current = settings!.deviceToolbarAlwaysOnNewTabs!;
+      applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } } | undefined)?.sitePolicy);
       setDevicePreferenceLoaded(true);
     });
-    return onEmbeddedBrowserSettingsChanged(settings => { alwaysShowDeviceToolbar.current = settings.deviceToolbarAlwaysOnNewTabs; });
+    const getSitePolicy = desktop()?.embeddedBrowser?.getSitePolicy;
+    if (typeof getSitePolicy === "function") {
+      void Promise.resolve(getSitePolicy()).then((policy) => applyBlockedFromPolicy(policy as unknown as { sites?: Array<{ origin: string; settings?: Record<string, string> }> })).catch(() => {});
+    }
+    const stop = onEmbeddedBrowserSettingsChanged(settings => {
+      alwaysShowDeviceToolbar.current = settings.deviceToolbarAlwaysOnNewTabs;
+      applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } }).sitePolicy);
+    });
+    return () => { cancelled = true; stop?.(); };
   }, []);
   const { summary: turnChanges, openReview } = useTurnChanges({
     conversationId: serverConversationId, tab: "browser", url: activeTab.url, targetId: activeTab.id,
@@ -1478,6 +1554,37 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       if (request.kind === "open") {
         if (request.targetId) {
+          const existingById = tabsRef.current.find((tab) => tab.id === request.targetId);
+          if (existingById) {
+            setTabs((current) => current.map((tab) => (
+              tab.id === request.targetId
+                ? { ...tab, url: request.url, draftUrl: request.url, pendingNavigationUrl: request.url, loading: true, error: undefined }
+                : tab
+            )));
+            activeIdRef.current = request.targetId;
+            setActiveId(request.targetId);
+            void performNativeNavigation(request.targetId, request.url);
+            return;
+          }
+          const soleBlank = tabsRef.current.length === 1 && !tabsRef.current[0].url && !visibleIdsRef.current.has(tabsRef.current[0].id)
+            ? tabsRef.current[0]
+            : null;
+          if (soleBlank) {
+            const transferredTab: BrowserTab = {
+              ...blankTab(request.targetId),
+              url: request.url,
+              draftUrl: request.url,
+              pendingNavigationUrl: request.url,
+              loading: true,
+              error: undefined,
+            };
+            setTabs([transferredTab]);
+            setViewports(current => ({ ...current, [request.targetId!]: alwaysShowDeviceToolbar.current ? { ...DEFAULT_DEVICE_VIEWPORT } : null }));
+            activeIdRef.current = request.targetId;
+            setActiveId(request.targetId);
+            void performNativeNavigation(request.targetId, request.url);
+            return;
+          }
           openTab(request.url, request.targetId);
           return;
         }
@@ -1573,7 +1680,118 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     return true;
   };
 
-  useImperativeHandle(ref, () => ({ close: closeTab, activate: id => { useAppStore.getState().setRightStackTab("browser"); setActiveId(id); } }));
+  const toggleTabAudioMute = useCallback(async (tabId: string) => {
+    const targetTab = tabsRef.current.find((item) => item.id === tabId);
+    if (!targetTab || !targetTab.url) return;
+    const currentlyMuted = isTabAudioMuted(targetTab);
+    const nextMuted = !currentlyMuted;
+    const eb = desktop()?.embeddedBrowser as (NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"] & {
+      setAudioMuted?: (viewId: string, muted: boolean) => Promise<unknown> | unknown;
+    }) | undefined;
+    try {
+      if (typeof eb?.setAudioMuted === "function") {
+        await Promise.resolve(eb.setAudioMuted(targetTab.id, nextMuted));
+        setPerTabAudioMuted((current) => ({ ...current, [targetTab.id]: nextMuted }));
+        setTabs((current) => current.map((item) => (
+          item.id === targetTab.id ? { ...item, audioMuted: nextMuted } : item
+        )));
+        return;
+      }
+      const origin = parseOriginSafe(targetTab.url);
+      if (origin && typeof eb?.setSitePolicy === "function") {
+        await eb.setSitePolicy({ origin, category: "sound", setting: nextMuted ? "block" : "allow" });
+        setBlockedAudioOrigins((current) => {
+          const next = new Set(current);
+          if (nextMuted) next.add(origin);
+          else next.delete(origin);
+          return next;
+        });
+        setPerTabAudioMuted((current) => ({ ...current, [targetTab.id]: nextMuted }));
+        setTabs((current) => current.map((item) => (
+          item.id === targetTab.id ? { ...item, audioMuted: nextMuted } : item
+        )));
+        return;
+      }
+      pushToast(locale === "en-US" ? "Tab audio mute is unavailable in this runtime." : "当前运行环境不支持标签页静音控制。", "error");
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  }, [isTabAudioMuted, locale, setTabs]);
+
+  const detachTab = useCallback((tab: BrowserTab) => {
+    const controls = desktop()?.windowControls as {
+      detachTarget?: (payload: Record<string, unknown>) => Promise<{ transferred?: boolean; viewId?: string; detached?: boolean } | void>;
+    } | undefined;
+    const detach = controls?.detachTarget;
+    if (!detach || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
+    const workspaceRoot = useAppStore.getState().workingDirectory || "";
+    const remoteHostId = runtime()?.remoteHost?.id;
+    void Promise.resolve(detach({
+      kind: "browser",
+      url: tab.url,
+      workspaceRoot,
+      viewId: tab.id,
+      conversationId: ownerRef.current || undefined,
+      ...(remoteHostId ? { remoteHostId } : {}),
+    })).then((result) => {
+      if (result && typeof result === "object" && (result as { transferred?: boolean }).transferred === true) {
+        removeClosedTab(tab.id);
+      } else {
+        void closeTab(tab.id);
+      }
+    }).catch((error) => {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    });
+  }, [closeTab, removeClosedTab]);
+
+  const restoreDetachedTab = useCallback((tab: BrowserTab) => {
+    const controls = desktop()?.windowControls as {
+      restoreDetachedTarget?: (payload: {
+        viewId?: string;
+        url?: string;
+        conversationId?: string;
+        closeWindow?: boolean;
+      }) => Promise<{ restored?: boolean; transferred?: boolean } | void>;
+    } | undefined;
+    const restore = controls?.restoreDetachedTarget;
+    if (!restore || !tab.url) return;
+    const shouldCloseWindow = tabsRef.current.length <= 1;
+    void Promise.resolve(restore({
+      viewId: tab.id,
+      url: tab.url,
+      conversationId: ownerRef.current || undefined,
+      closeWindow: shouldCloseWindow,
+    })).then((result) => {
+      if (!result || result.restored === false) {
+        pushToast(locale === "en-US" ? "Unable to move tab back to sidebar." : "无法将标签页移回侧栏。", "error");
+        return;
+      }
+      if (!shouldCloseWindow) {
+        if (result.transferred) removeClosedTab(tab.id);
+        else void closeTab(tab.id);
+      }
+    }).catch((error) => {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    });
+  }, [closeTab, locale, removeClosedTab]);
+
+  const handleToggleAlwaysOnTop = useCallback(async () => {
+    const setPin = desktop()?.windowControls?.setAlwaysOnTop;
+    if (typeof setPin !== "function") return;
+    const desired = !alwaysOnTop;
+    try {
+      const confirmed = await Promise.resolve(setPin(desired));
+      setAlwaysOnTop(typeof confirmed === "boolean" ? confirmed : desired);
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  }, [alwaysOnTop]);
+
+  useImperativeHandle(ref, () => ({
+    close: closeTab,
+    activate: id => { useAppStore.getState().setRightStackTab("browser"); setActiveId(id); },
+    toggleMute: toggleTabAudioMute,
+  }));
 
   const openRecentArtifact = (item: NewTabRecentArtifact, replaceTabId: string, owner: string) => {
     const state = useAppStore.getState();
@@ -1915,16 +2133,11 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {
             const canDetach = Boolean(tab.url && /^https?:\/\//i.test(tab.url) && desktop()?.windowControls?.detachTarget);
-            const detachTab = () => {
-              const detach = desktop()?.windowControls?.detachTarget;
-              if (!detach || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
-              const workspaceRoot = useAppStore.getState().workingDirectory || "";
-              void detach({ kind: "browser", url: tab.url, workspaceRoot }).then(() => closeTab(tab.id));
-            };
+            const muted = isTabAudioMuted(tab);
             return (
               <BrowserTabFace
                 key={tab.id}
-                tab={{ ...tab, active: tab.id === activeId }}
+                tab={{ ...tab, active: tab.id === activeId, audioMuted: muted }}
                 selected={tab.id === activeId}
                 interactions={{
                   draggable: canDetach,
@@ -1938,7 +2151,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                       || event.clientY < -margin
                       || event.clientY > window.innerHeight + margin
                     ) {
-                      detachTab();
+                      detachTab(tab);
                     }
                   },
                   onContextMenu: (event) => {
@@ -1948,6 +2161,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                 }}
                 onActivate={() => setActiveId(tab.id)}
                 onClose={() => void closeTab(tab.id)}
+                onToggleAudioMute={() => void toggleTabAudioMute(tab.id)}
               />
             );
           })}
@@ -1957,21 +2171,31 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       {tabMenu && (() => {
         const targetTab = tabs.find(item => item.id === tabMenu.id);
         if (!targetTab) return null;
-        const canDetach = Boolean(targetTab.url && /^https?:\/\//i.test(targetTab.url) && desktop()?.windowControls?.detachTarget);
+        const detachedWindow = isDetachedBrowserWindow();
+        const canDetach = Boolean(!detachedWindow && targetTab.url && /^https?:\/\//i.test(targetTab.url) && desktop()?.windowControls?.detachTarget);
+        const canRestore = Boolean(detachedWindow && targetTab.url && (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget);
+        const targetMuted = isTabAudioMuted(targetTab);
         return (
           <ContextMenu
             position={tabMenu}
             ariaLabel={t("标签页操作")}
             onClose={() => setTabMenu(null)}
             items={[
+              ...(targetTab.url ? [{
+                label: targetMuted
+                  ? (locale === "en-US" ? "Unmute tab" : "取消静音标签页")
+                  : (locale === "en-US" ? "Mute tab" : "静音标签页"),
+                icon: targetMuted ? <Volume2 size={15} /> : <VolumeX size={15} />,
+                onClick: () => { void toggleTabAudioMute(targetTab.id); },
+              }] : []),
+              ...(canRestore ? [{
+                label: locale === "en-US" ? "Move to sidebar" : "移回侧栏",
+                icon: <PanelRight size={15} />,
+                onClick: () => { restoreDetachedTab(targetTab); },
+              }] : []),
               ...(canDetach ? [{
                 label: t("在新窗口中打开"),
-                onClick: () => {
-                  const detach = desktop()?.windowControls?.detachTarget;
-                  if (!detach || !targetTab.url) return;
-                  const workspaceRoot = useAppStore.getState().workingDirectory || "";
-                  void detach({ kind: "browser", url: targetTab.url, workspaceRoot }).then(() => closeTab(targetTab.id));
-                },
+                onClick: () => { detachTab(targetTab); },
               }] : []),
               { label: t("关闭"), onClick: () => { void closeTab(targetTab.id); } },
             ]}
@@ -2111,6 +2335,54 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             </div>
           )}
         </form>
+        {activeTab.url && (
+          <button
+            type="button"
+            className="mc-browser-audio-toggle"
+            data-browser-audio-toggle="true"
+            data-muted={isTabAudioMuted(activeTab) ? "true" : "false"}
+            aria-pressed={isTabAudioMuted(activeTab)}
+            aria-label={isTabAudioMuted(activeTab)
+              ? (locale === "en-US" ? "Unmute tab" : "取消静音标签页")
+              : (locale === "en-US" ? "Mute tab" : "静音标签页")}
+            title={isTabAudioMuted(activeTab)
+              ? (locale === "en-US" ? "Unmute tab" : "取消静音标签页")
+              : (locale === "en-US" ? "Mute tab" : "静音标签页")}
+            onClick={() => void toggleTabAudioMute(activeTab.id)}
+          >
+            {isTabAudioMuted(activeTab) ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
+        )}
+        {isDetachedBrowserWindow() && typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
+          <button
+            type="button"
+            className="mc-browser-always-on-top"
+            data-browser-always-on-top="true"
+            aria-pressed={alwaysOnTop}
+            aria-label={alwaysOnTop
+              ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
+              : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
+            title={alwaysOnTop
+              ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
+              : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
+            onClick={() => void handleToggleAlwaysOnTop()}
+          >
+            <Pin size={15} />
+          </button>
+        )}
+        {isDetachedBrowserWindow() && activeTab.url && typeof (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget === "function" && (
+          <button
+            type="button"
+            className="mc-browser-move-to-sidebar"
+            data-browser-move-to-sidebar="true"
+            aria-label={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
+            title={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
+            onClick={() => restoreDetachedTab(activeTab)}
+          >
+            <PanelRight size={15} />
+            <span>{locale === "en-US" ? "Move to sidebar" : "移回侧栏"}</span>
+          </button>
+        )}
         <button
           type="button"
           className="mc-browser-annotate-toggle"

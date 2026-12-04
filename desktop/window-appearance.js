@@ -15,33 +15,72 @@ function supportsTranslucency() {
     && app.getGPUFeatureStatus().gpu_compositing === "enabled";
 }
 
+function getSystemThemeVariant() {
+  return nativeTheme.shouldUseDarkColors ? "dark" : "light";
+}
+
 function appearanceState(window, options) {
   const supported = supportsTranslucency();
+  const systemThemeVariant = getSystemThemeVariant();
   const dark = options.themeMode === "system" ? nativeTheme.shouldUseDarkColors : options.themeMode === "dark";
-  const bounds = window.getBounds();
+  const bounds = window && typeof window.getBounds === "function"
+    ? window.getBounds()
+    : { x: 0, y: 0, width: 1200, height: 800 };
   const scale = process.platform === "darwin" ? screen.getDisplayMatching(bounds).scaleFactor : 1;
   const largeMacWindow = process.platform === "darwin"
     && Math.max(bounds.width, bounds.height) * scale >= 3840
     && Math.min(bounds.width, bounds.height) * scale >= 2160;
+  const focused = window && typeof window.isFocused === "function" ? window.isFocused() : true;
   return {
     supportsTranslucency: supported,
     opaque: options.opaqueWindows || !supported
-      || process.platform === "darwin" && (!window.isFocused() || largeMacWindow),
+      || process.platform === "darwin" && (!focused || largeMacWindow),
     theme: dark ? "dark" : "light",
+    systemThemeVariant,
+  };
+}
+
+function getInitialAppearanceSnapshot(window, preferences = {}) {
+  const record = window ? appearances.get(window) : null;
+  const options = record?.options ?? {
+    themeMode: ["system", "light", "dark"].includes(preferences?.themeMode) ? preferences.themeMode : "system",
+    opaqueWindows: Boolean(preferences?.opaqueWindows),
+  };
+  const state = appearanceState(window, options);
+  return {
+    theme: state.theme,
+    systemThemeVariant: state.systemThemeVariant,
+    opaque: state.opaque,
+    opaqueWindowSurfaceEnabled: state.opaque,
+    supportsTranslucency: state.supportsTranslucency,
+    reducedMotionPreference: Boolean(preferences?.reducedMotion || nativeTheme.prefersReducedTransparency),
+    platform: process.platform,
+    arch: process.arch || "",
   };
 }
 
 function apply(window) {
   const record = appearances.get(window);
+  if (!record || !window || window.isDestroyed?.()) return null;
   const state = appearanceState(window, record.options);
-  if (record.state && record.state.opaque === state.opaque
-    && record.state.theme === state.theme
-    && record.state.supportsTranslucency === state.supportsTranslucency) return state;
+  const prevState = record.state;
+  if (prevState && prevState.opaque === state.opaque
+    && prevState.theme === state.theme
+    && prevState.systemThemeVariant === state.systemThemeVariant
+    && prevState.supportsTranslucency === state.supportsTranslucency) return state;
   window.setBackgroundColor(state.opaque ? state.theme === "dark" ? "#000000" : "#f9f9f9" : "#00000000");
   if (process.platform === "win32") window.setBackgroundMaterial(state.opaque ? "none" : "mica");
   if (process.platform === "darwin") window.setVibrancy(state.opaque ? null : "menu");
   record.state = state;
   window.webContents.send("minicode:window:appearance", state);
+  if (!prevState || prevState.theme !== state.theme || prevState.systemThemeVariant !== state.systemThemeVariant) {
+    window.webContents.send("minicode:window:systemThemeVariantUpdated", {
+      theme: state.theme,
+      systemThemeVariant: state.systemThemeVariant,
+      opaque: state.opaque,
+      supportsTranslucency: state.supportsTranslucency,
+    });
+  }
   return state;
 }
 
@@ -72,4 +111,4 @@ function get(window) {
   return appearanceState(window, appearances.get(window)?.options ?? { themeMode: "system", opaqueWindows: false });
 }
 
-module.exports = { set, get };
+module.exports = { set, get, getSystemThemeVariant, getInitialAppearanceSnapshot };

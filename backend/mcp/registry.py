@@ -279,14 +279,19 @@ class MCPToolProxy(BaseTool):
             if stack is not None:
                 from backend.plugins.app_connectors import AppToolPolicyEvaluator
 
-                app_policy = AppToolPolicyEvaluator(stack).policy(
+                tool_title = ann.get("title") if isinstance(ann.get("title"), str) else getattr(tool_def, "title", None)
+                raw_link_id = meta.get("link_id") or meta.get("linkId")
+                link_id = raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
+                evaluator = AppToolPolicyEvaluator(stack)
+                explicit_app_approval, _is_managed = evaluator.resolve_explicit_approval(
                     connector_id=self._connector_id,
                     tool_name=tool_def.name,
-                    destructive_hint=self._destructive_hint if isinstance(self._destructive_hint, bool) else None,
-                    open_world_hint=self._open_world_hint if isinstance(self._open_world_hint, bool) else None,
+                    tool_title=tool_title if isinstance(tool_title, str) and tool_title.strip() else None,
+                    link_id=link_id,
                 )
-                if approval_mode == "auto":
-                    approval_mode = app_policy.approval
+                # Managed/per-tool/per-app/link app policy takes precedence over generic codex_apps server default.
+                if explicit_app_approval is not None:
+                    approval_mode = explicit_app_approval
         self._approval_mode = approval_mode
         self._approval_config = copy.deepcopy(server_config)
         runtime = getattr(manager, "environment_runtime", None)

@@ -159,9 +159,10 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
         if (!scope && approvalHome && await native('lookup_app_approval', { app_id: result.app_id }, owner)) scope = 'always';
         if (!scope) {
           const choice = await approve(result, message, signal);
-          if (choice?.action !== 'accept' || !persistModes.includes(choice.content?.persist)) throw new Error('Computer Use app access was not approved');
+          const persistScope = choice?._meta?.persist ?? choice?.content?.persist;
+          if (choice?.action !== 'accept' || !persistModes.includes(persistScope)) throw new Error('Computer Use app access was not approved');
           signal?.throwIfAborted();
-          scope = choice.content.persist;
+          scope = persistScope;
           if (scope === 'always') await native('grant_app_approval', { target: result.target }, owner);
           else grants.add(key);
         }

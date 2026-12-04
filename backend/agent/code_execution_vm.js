@@ -51,6 +51,7 @@
   }
   function image(value, detailOverride) {
     const artifact = typeof value?.artifact_id === "string" ? { artifact_id: value.artifact_id } : {};
+    const sourceCall = resultSources.has(value) ? { tool_call_id: resultSources.get(value) } : {};
     const override = detailValue(detailOverride);
     const imageUrl = mediaUrl(value, "image", imageExpects);
     if (!imageUrl) throw new TypeError(imageExpects);
@@ -63,7 +64,7 @@
       : validDetails.includes(value?._meta?.["codex/imageDetail"]) ? value._meta["codex/imageDetail"] : undefined;
     const detail = (override ?? embedded ?? "high").toLowerCase();
     if (!validDetails.includes(detail)) throw new TypeError("image detail must be one of: auto, low, high, original");
-    emit({ kind: "image", image_url: imageUrl, detail, ...artifact });
+    emit({ kind: "image", image_url: imageUrl, detail, ...artifact, ...sourceCall });
   }
   function audio(value) {
     const audioUrl = mediaUrl(value, "audio", audioExpects);

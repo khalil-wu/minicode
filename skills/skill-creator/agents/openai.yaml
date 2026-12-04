@@ -4,3 +4,4 @@ interface:
   icon_small: "./assets/skill-creator.svg"
   icon_large: "./assets/skill-creator.svg"
   brand_color: "#8b5cf6"
+  default_prompt: "Use $skill-creator to design, write, and validate a new Agent Skill."

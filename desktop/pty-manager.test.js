@@ -695,14 +695,13 @@ test("restartSession accepts an optional cwd override, validates directory exist
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const spawnedCwds = [];
-  let pid = 700;
   manager.init({
     pty: {
       spawn: (_shell, _args, opts) => {
         spawnedCwds.push(opts.cwd);
         let onExitCb;
         return {
-          pid: pid++,
+          pid: 0,
           process: "sh",
           write: () => {},
           resize: () => {},
@@ -766,4 +765,141 @@ test("restartSession accepts an optional cwd override, validates directory exist
   const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
   assert.match(preloadSrc, /restart:\s*\(sessionId,\s*conversationId,\s*options\)\s*=>/);
   assert.match(ipcSrc, /ipcMain\.handle\("minicode:pty:restart",[\s\S]*?\(_event,\s*sessionId,\s*conversationId,\s*options\)\s*=>/);
+});
+
+test("PERF-12: ackOutput enforces renderer-driven backpressure with immediate low-water resume and auto-timeout safety fallback", async (t) => {
+  let onData;
+  let onExit;
+  let pausedCount = 0;
+  let resumedCount = 0;
+  const sent = [];
+
+  manager.init({
+    pty: {
+      spawn: () => ({
+        pid: 0,
+        process: "sh",
+        write: () => true,
+        resize: () => {},
+        pause: () => { pausedCount += 1; },
+        resume: () => { resumedCount += 1; },
+        kill: () => { onExit?.({ exitCode: 0 }); },
+        onData: (cb) => { onData = cb; },
+        onExit: (cb) => { onExit = cb; },
+      }),
+    },
+    assertTrustedPath: (target) => path.resolve(target),
+    getWindowByInstanceId: () => ({
+      isDestroyed: () => false,
+      webContents: { send: (channel, payload) => sent.push({ channel, payload }) },
+    }),
+    outputBatchMs: 0,
+    outputBatchFlushChars: 16 * 1024,
+    backpressureHighWaterChars: 32 * 1024,
+    backpressureLowWaterChars: 8 * 1024,
+    backpressureAckTimeoutMs: 120,
+    legacyAckTimeoutMs: 80,
+  });
+
+  const conv = "conv_perf12_ack";
+  const win = "win_perf12_ack";
+  const spawned = manager.spawnSession(process.cwd(), conv, win);
+  t.after(async () => {
+    await manager.killSession(spawned.session_id, conv, win);
+  });
+
+  // Activate explicit renderer ack flow and verify cross-owner rejection
+  assert.equal(manager.ackOutput(spawned.session_id, 10, "wrong-conv", win).ok, false);
+  assert.equal(manager.ackOutput(spawned.session_id, 10, conv, "wrong-win").ok, false);
+  const initialAck = manager.ackOutput(spawned.session_id, 0, conv, win);
+  assert.equal(initialAck.ok, true);
+  assert.equal(initialAck.paused, false);
+
+  // Send 40KB directly to renderer (exceeding 32KB high water even with pendingChars=0)
+  onData("A".repeat(40 * 1024));
+  assert.equal(pausedCount, 1, "unackedChars >= highWater must pause PTY");
+  assert.equal(resumedCount, 0);
+
+  // Partial ack (16KB) leaves 24KB unacked (> 8KB lowWater), so PTY stays paused
+  const partial = manager.ackOutput(spawned.session_id, 16 * 1024, conv, win);
+  assert.equal(partial.ok, true);
+  assert.equal(partial.paused, true);
+  assert.equal(partial.unackedChars, 24 * 1024);
+  assert.equal(resumedCount, 0);
+
+  // Cursor ack up to 36KB leaves 4KB unacked (<= 8KB lowWater), resuming immediately
+  const resumed = manager.ackOutput(spawned.session_id, { endCursor: 36 * 1024 }, conv, win);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.paused, false);
+  assert.equal(resumed.unackedChars, 4 * 1024);
+  assert.equal(resumedCount, 1);
+
+  // Second burst without any ack must auto-resume after backpressureAckTimeoutMs (no deadlock)
+  onData("B".repeat(40 * 1024));
+  assert.equal(pausedCount, 2);
+  assert.equal(resumedCount, 1);
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(resumedCount, 2, "stalled renderer must auto-resume via safety timer without deadlocking");
+
+  // Verify IPC + preload + security wiring
+  const preloadSrc = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
+  const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  assert.match(preloadSrc, /ackOutput:\s*\(sessionId,\s*ack,\s*conversationId\)\s*=>\s*ipcRenderer\.invoke\("minicode:pty:ackOutput"/);
+  assert.match(ipcSrc, /ipcMain\.handle\("minicode:pty:ackOutput"/);
+});
+
+test("TERMINAL-08: pty-manager honors explicit shellProfile override and preserves it across restartSession", async () => {
+  const spawnedCalls = [];
+  const resolvedOverrides = [];
+  const managerBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "pty-manager.js"), "utf8"), {
+    module: managerBox, process, console, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "./preferences") {
+        return {
+          resolveTerminalShell(profileOverride) {
+            resolvedOverrides.push(profileOverride ?? null);
+            if (profileOverride === "bash") return { id: "bash", executable: "/bin/bash", args: ["-l"] };
+            return { id: "zsh", executable: "/bin/zsh", args: ["-l"] };
+          },
+        };
+      }
+      return require(name);
+    },
+  });
+  const isolated = managerBox.exports;
+  isolated.init({
+    pty: {
+      spawn(executable, args) {
+        spawnedCalls.push({ executable, args });
+        let exitCb = null;
+        return {
+          pid: 100 + spawnedCalls.length,
+          process: path.basename(executable),
+          write() {},
+          resize() {},
+          kill() { exitCb?.({ exitCode: 0, signal: 0 }); },
+          onData() {},
+          onExit(cb) { exitCb = cb; },
+        };
+      },
+    },
+    assertTrustedPath: v => v,
+    sanitizedPtyEnv: () => ({}),
+    getWindowByInstanceId: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
+  });
+
+  const s1 = isolated.spawnSession(__dirname, "conv_shell_profile", "win_shell_profile", { shellProfile: "bash" });
+  assert.equal(s1.shell_profile, "bash");
+  assert.equal(spawnedCalls[0].executable, "/bin/bash");
+  assert.deepEqual(spawnedCalls[0].args, ["-l"]);
+
+  const restarted = await isolated.restartSession(s1.session_id, "conv_shell_profile", "win_shell_profile");
+  assert.equal(restarted.shell_profile, "bash");
+  assert.equal(spawnedCalls[1].executable, "/bin/bash");
+  assert.deepEqual(resolvedOverrides, ["bash", "bash"]);
+
+  // W10DW6-06: session.shell_profile records the actually resolved target.id (never a bogus unvalidated string)
+  const s2 = isolated.spawnSession(__dirname, "conv_shell_profile", "win_shell_profile", { shellProfile: "default" });
+  assert.equal(s2.shell_profile, "zsh", "shell_profile must record resolved target.id rather than raw alias");
 });

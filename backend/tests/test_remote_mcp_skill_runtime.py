@@ -670,7 +670,7 @@ async def test_source_wire_config_read_http_mcp_resources_keep_original_json_met
                     result = {"sessionId": "source-contract-session", "environmentInfo": info}
                 elif method == "environment/info":
                     result = info
-                elif method == "environment/config/read":
+                elif method == "environmentConfig/read":
                     assert message["params"] == {"cwd": tmp_path.as_uri(), "configPaths": [["mcp_servers"]], "requirementsPaths": [["mcp_servers"]]}
                     result = {"userHomeDir": tmp_path.as_uri(), "codexHomeDir": tmp_path.as_uri(), "hostname": "executor.example.test",
                         "config": {"layers": [{"source": "owned-test", "baseDir": tmp_path.as_uri(), "toml": config_text}], "cloudInsertionIndex": 0},
@@ -718,7 +718,7 @@ async def test_source_wire_config_read_http_mcp_resources_keep_original_json_met
         assert json.loads(read.native_tool_output) == {"server": "remote_http", "uri": "docs://first", "contents": [
             {"uri": "docs://first", "text": "真实原始内容😀", "_meta": {"part": "kept"}}], "_meta": {"request": "kept"}}
         assert {"initialize", "tools/list", "resources/list", "resources/read", "resources/templates/list"} <= {call["method"] for call in calls}
-        assert {"environment/config/read", "http/request"} <= {call["method"] for call in wire_calls}
+        assert {"environmentConfig/read", "http/request"} <= {call["method"] for call in wire_calls}
     finally:
         if prepared is not None:
             await prepared.aclose()
@@ -743,10 +743,10 @@ async def test_installed_source_config_read_native_interoperability_probe(tmp_pa
         if not info["capabilities"].get("environmentConfigRead", False):
             pytest.skip("Installed Codex executor does not advertise environmentConfigRead")
         try:
-            result = await (await lease.environment.get_client()).request("environment/config/read", {"cwd": tmp_path.as_uri(),
+            result = await (await lease.environment.get_client()).request("environmentConfig/read", {"cwd": tmp_path.as_uri(),
                 "configPaths": [["mcp_servers"]], "requirementsPaths": [["mcp_servers"]]})
         except ExecutorRpcError as error:
-            if "stub does not implement `environment/config/read` yet" in str(error):
+            if "stub does not implement `environmentConfig/read` yet" in str(error):
                 pytest.skip("Installed Codex 26.1007 advertises environmentConfigRead but implements only a stub; checkout-pin wire consumption is tested separately")
             raise
         assert "config" in result and "requirements" in result

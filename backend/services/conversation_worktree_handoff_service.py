@@ -8,7 +8,7 @@ import subprocess
 from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import sanitized_git_env, worktree_safe_git_prefix
 from backend.services.git_settings_service import generated_branch_name, validate_git_branch_name
 from backend.services.workspace_service import readonly_git_policy, run_readonly_git
 from backend.workspace.worktree import isolated_worktree_root
@@ -20,13 +20,25 @@ if TYPE_CHECKING:
 
 def _git(root: Path, *args: str) -> tuple[bool, str]:
     """Explicit worktree control-plane writes, not readonly UI snapshots."""
+    env = sanitized_git_env(root)
+    env["LC_ALL"] = "C"
+    env["LC_MESSAGES"] = "C"
+    env["LANGUAGE"] = "C"
     try:
         result = subprocess.run(
-            ["git", *args], cwd=root, env=sanitized_git_env(), stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, encoding="utf-8", timeout=10, check=True,
+            [*worktree_safe_git_prefix(), *args],
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=True,
         )
         return True, (result.stdout or "").strip()
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         return False, str(getattr(exc, "stderr", "") or exc)
 
 
@@ -86,7 +98,9 @@ def _workspace_snapshot(
         elif record and not record.startswith("# "):
             changes.append(record)
             if record.startswith("2 "):
-                changes.append(next(records))
+                orig = next(records, None)
+                if orig is not None:
+                    changes.append(orig)
     return HandoffGitSnapshot("\0".join(changes), head, branch, ignored)
 
 
@@ -201,11 +215,22 @@ def build_handoff_preflight(
 
     if direction == "worktree_to_local" or reuse_branch:
         shared = []
+        resolved_base = base_root.resolve()
+        resolved_isolated_root = isolated_worktree_root(base_root).resolve()
         for item in conversation_repo.list_conversations(include_attached=True):
             if str(getattr(item, "id", "")) == conversation_id or getattr(item, "archived", False) or getattr(item, "git_isolated", False):
                 continue
             candidate = str(getattr(item, "workspace_root", "") or "").strip()
-            if candidate and Path(candidate).resolve() == base_root:
+            if not candidate:
+                continue
+            try:
+                candidate_path = Path(candidate).resolve()
+            except OSError:
+                continue
+            if (
+                (candidate_path == resolved_base or candidate_path.is_relative_to(resolved_base))
+                and not candidate_path.is_relative_to(resolved_isolated_root)
+            ):
                 shared.append(str(getattr(item, "id", "")))
         if shared:
             checks.append(_check("target.shared", "blocking", "Another active task uses the local checkout; switching its branch would affect that task.", conversation_ids=shared))
@@ -271,18 +296,49 @@ def stash_workspace_changes(root: Path, *, label: str) -> tuple[bool, str]:
         revision, _, subject = entry.partition("\x00")
         if subject.endswith(f": {marker}"):
             return True, revision
+    status_ok, status_out = _git(root, "status", "--porcelain")
+    if status_ok and not status_out.strip():
+        return True, ""
     return False, "The handoff stash could not be identified."
 
 
 def restore_workspace_stash(root: Path, stash_ref: str) -> tuple[bool, str]:
-    # An immutable object id survives unrelated stashes in every worktree.
-    # Retain the recovery entry: deleting a moving stash index can delete
-    # another Git client's work between reflog lookup and removal.
-    return _git(root, "stash", "apply", "--index", stash_ref)
+    # Try preserving staged index state first; if index/worktree overlap causes
+    # ``--index`` to fail, fall back to a standard ``git stash apply`` before
+    # reporting a conflict.
+    ok, output = _git(root, "stash", "apply", "--index", stash_ref)
+    if ok:
+        return True, output
+    fallback_ok, fallback_output = _git(root, "stash", "apply", stash_ref)
+    if fallback_ok:
+        return True, fallback_output
+    return False, output or fallback_output
+
+
+def drop_workspace_stash(root: Path, stash_ref: str) -> tuple[bool, str]:
+    """Remove only the exact immutable handoff stash object after a clean restore."""
+    clean_ref = str(stash_ref or "").strip()
+    if not clean_ref:
+        return True, ""
+    ok, entries = _git(root, "stash", "list", "--format=%gd%x00%H")
+    if not ok:
+        return False, entries
+    matched_selector = ""
+    for entry in entries.splitlines():
+        selector, _, revision = entry.partition("\x00")
+        if revision.strip() == clean_ref:
+            matched_selector = selector.strip()
+            break
+    if not matched_selector:
+        return True, ""
+    verify_ok, verified_sha = _git(root, "rev-parse", "--verify", matched_selector)
+    if not verify_ok or verified_sha.strip() != clean_ref:
+        return False, "Handoff stash index moved concurrently; skipping drop."
+    return _git(root, "stash", "drop", matched_selector)
 
 
 def switch_main_checkout(base_root: Path, branch: str) -> tuple[bool, str]:
-    return _git(base_root, "switch", "--no-overwrite-ignore", branch)
+    return _git(base_root, "switch", "--no-overwrite-ignore", "--end-of-options", branch)
 
 
 def restore_main_checkout(
@@ -293,10 +349,10 @@ def restore_main_checkout(
 ) -> tuple[bool, str]:
     clean_branch = str(branch or "").strip()
     if clean_branch:
-        return _git(base_root, "switch", "--no-overwrite-ignore", clean_branch)
+        return _git(base_root, "switch", "--no-overwrite-ignore", "--end-of-options", clean_branch)
     clean_head = str(head or "").strip()
     if clean_head:
-        return _git(base_root, "switch", "--no-overwrite-ignore", "--detach", clean_head)
+        return _git(base_root, "switch", "--no-overwrite-ignore", "--detach", "--end-of-options", clean_head)
     return False, "The previous local checkout could not be identified"
 
 
@@ -304,4 +360,4 @@ def delete_local_branch(base_root: Path, branch: str) -> tuple[bool, str]:
     clean_branch = str(branch or "").strip()
     if not clean_branch:
         return True, ""
-    return _git(base_root, "branch", "-D", clean_branch)
+    return _git(base_root, "branch", "-D", "--", clean_branch)

@@ -184,7 +184,7 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByRole('menuitem', { name: '清理工作区' })).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: '复制', exact: true }))
     expect(screen.getAllByRole('menuitem').filter(item => item.closest('[role="menu"]')?.getAttribute('aria-label') === '复制').map(item => item.querySelector('.mc-menu-content')!.textContent))
-      .toEqual(['复制深度链接', '复制为 Markdown', '复制工作目录'])
+      .toEqual(['复制深度链接', '复制会话 ID', '复制为 Markdown', '复制工作目录'])
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
     readerUnchanged()
   })
@@ -203,9 +203,14 @@ describe('ConversationsTab project navigation', () => {
     }).mockResolvedValueOnce({
       type: 'command.result', command: 'conversation.worktree.handoff.execute', level: 'success', message: 'Other task moved', data: { completed: true },
     })
-    showConfirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
     render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
     await clickOtherMenuAction('移到本地工作区')
+    const modal = await screen.findByTestId('thread-handoff-modal')
+    expect(within(modal).getByText('检测到未提交改动')).toBeTruthy()
+    fireEvent.click(within(modal).getByRole('button', { name: '暂存后继续' }))
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(within(modal).getByText(/Untracked files will be restored/)).toBeTruthy())
+    fireEvent.click(within(modal).getByRole('button', { name: '移动任务' }))
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(3))
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(1, {
       type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local',
@@ -213,10 +218,6 @@ describe('ConversationsTab project navigation', () => {
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
       type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local', dirty_action: 'stash',
     }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(showConfirmMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ title: '检测到未提交改动', confirmLabel: '暂存后继续', danger: true }))
-    expect(showConfirmMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      title: '将“Other isolated task”移到本地检出？', message: expect.stringContaining('Untracked files will be restored'),
-    }))
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(3, {
       type: 'conversation.worktree.handoff.execute', conversation_id: 'conv-other', target: 'local',
       fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash',
@@ -1021,5 +1022,77 @@ describe('ConversationsTab project navigation', () => {
       'conversation.project.set',
       expect.objectContaining({ silent: true }),
     ))
+  })
+
+  it('W10UX-11: supports undo and redo after batch archiving priority chats', async () => {
+    const { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } = await import('../composer/queued-message-undo')
+    resetQueuedMessageHistoryForTests()
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const outbox = await import('../protocol/ws-outbox')
+    const awaitResult = vi.mocked(outbox.sendClientCommandAwaitResult)
+    awaitResult.mockClear()
+    awaitResult.mockResolvedValue({ type: 'command.result', command: 'conversation.archive', level: 'success', message: '', data: {} } as never)
+    showConfirmMock.mockResolvedValueOnce(true)
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-idle',
+      conversationStreaming: {},
+      conversations: [
+        { id: 'conv-p1', title: 'Priority 1', updatedAt: today, hasUnreadTurn: true, readState: { revision: 'r1' } as never },
+        { id: 'conv-p2', title: 'Priority 2', updatedAt: today, hasUnreadTurn: true, readState: { revision: 'r2' } as never },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-idle" activityView onSetConfirmDialog={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+      await waitFor(() => expect(awaitResult).toHaveBeenCalledTimes(2))
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p1', archived: true }), 'conversation.archive')
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p2', archived: true }), 'conversation.archive')
+
+      awaitResult.mockClear()
+      expect(dispatchQueuedMessageHistory('undo')).toBe(true)
+      await act(async () => { await waitForQueuedMessageHistory() })
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.unarchive', conversation_id: 'conv-p1', archived: false }), 'conversation.unarchive')
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.unarchive', conversation_id: 'conv-p2', archived: false }), 'conversation.unarchive')
+
+      awaitResult.mockClear()
+      expect(dispatchQueuedMessageHistory('redo')).toBe(true)
+      await act(async () => { await waitForQueuedMessageHistory() })
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p1', archived: true }), 'conversation.archive')
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p2', archived: true }), 'conversation.archive')
+    } finally {
+      resetQueuedMessageHistoryForTests()
+    }
+  })
+
+  it('W9FDR-16 (W10FW9B-01): renders and clears sidebar unread dot on desktop dot notification delivered/cleared events', async () => {
+    const { applyDesktopDotNotificationEvent, resetDotUnreadForTests } = await import('../chat/completionNotifications')
+    resetDotUnreadForTests()
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-active',
+      conversations: [
+        { id: 'conv-active', title: 'Active chat', updatedAt: today, hasUnreadTurn: false },
+        { id: 'conv-bg-dot', title: 'Background dot chat', updatedAt: today, hasUnreadTurn: false },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-active" onSetConfirmDialog={vi.fn()} />)
+      const bgRow = screen.getByRole('button', { name: 'Background dot chat' }).closest('[data-session-row="true"]') as HTMLElement
+      expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
+
+      act(() => {
+        applyDesktopDotNotificationEvent({ status: 'delivered', dotId: 'dot-bg-1', conversationId: 'conv-bg-dot' }, { isWindowFocused: true })
+      })
+      expect(bgRow.querySelector('.mc-session-unread-dot[data-dot-notification="true"]')).toBeTruthy()
+
+      act(() => {
+        applyDesktopDotNotificationEvent({ status: 'cleared', dotId: 'dot-bg-1', conversationId: 'conv-bg-dot' }, { isWindowFocused: true })
+      })
+      expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
+    } finally {
+      resetDotUnreadForTests()
+    }
   })
 })

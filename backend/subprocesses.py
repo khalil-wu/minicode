@@ -12,6 +12,8 @@ from typing import Any, Callable
 
 import psutil
 
+from backend.atomic_io import await_task_despite_cancellation
+
 logger = logging.getLogger(__name__)
 
 
@@ -207,6 +209,54 @@ async def spawn_shell(
     return await asyncio.create_subprocess_shell(command, **kwargs)
 
 
+def _proc_returncode(
+    proc: asyncio.subprocess.Process | subprocess.Popen[Any],
+) -> int | None:
+    if isinstance(proc, asyncio.subprocess.Process):
+        return proc.returncode
+    if hasattr(proc, "poll"):
+        with suppress(Exception):
+            return proc.poll()
+    return getattr(proc, "returncode", None)
+
+
+async def _wait_direct_child(
+    proc: asyncio.subprocess.Process | subprocess.Popen[Any],
+    *,
+    timeout: float,
+) -> bool:
+    if _proc_returncode(proc) is not None:
+        return True
+    if isinstance(proc, asyncio.subprocess.Process) or inspect.iscoroutinefunction(
+        getattr(proc, "wait", None)
+    ):
+        try:
+            await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=max(0.0, timeout))
+            return True
+        except Exception:
+            return _proc_returncode(proc) is not None
+    # Poll synchronous Popen handles on the event loop instead of spawning
+    # uninterruptible worker threads blocked inside proc.wait().
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, timeout)
+    while True:
+        if _proc_returncode(proc) is not None:
+            return True
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(min(0.02, max(0.0, deadline - loop.time())))
+
+
+def _unix_pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+
+
 async def terminate_process_tree(
     proc: asyncio.subprocess.Process | subprocess.Popen[Any],
 ) -> bool:
@@ -217,6 +267,7 @@ async def terminate_process_tree(
     completed teardown.
     """
     pid = getattr(proc, "pid", None)
+    direct_returncode = _proc_returncode(proc)
     tree_reaped = True
     try:
         if pid is None:
@@ -225,17 +276,15 @@ async def terminate_process_tree(
             # their direct-child kill hook when no process-tree identity is
             # available; real spawned processes always take the tree/group
             # path below.
-            returncode = (
-                proc.returncode
-                if isinstance(proc, asyncio.subprocess.Process)
-                else proc.poll()
-                if hasattr(proc, "poll")
-                else getattr(proc, "returncode", None)
-            )
-            if returncode is None:
+            if direct_returncode is None:
                 with suppress(Exception):
                     proc.kill()
         elif os.name == "nt":
+            if direct_returncode is not None:
+                # Direct child already exited and was reaped; never taskkill a
+                # PID that the OS may have reused for an unrelated process.
+                return True
+
             def kill_windows_tree() -> bool:
                 try:
                     parent = psutil.Process(pid)
@@ -274,6 +323,11 @@ async def terminate_process_tree(
 
             tree_reaped = await asyncio.to_thread(kill_windows_tree)
         else:
+            if direct_returncode is not None:
+                # If the direct child was already reaped and the PID now belongs
+                # to a live process, the OS reused that PID — never signal it.
+                if _unix_pid_exists(pid) or not signal_process_group(pid, 0):
+                    return True
             # Pi and Codex give cooperative processes a bounded grace period
             # before forcing the process group down. This lets git, databases,
             # and build tools flush their own transactional state.
@@ -286,58 +340,55 @@ async def terminate_process_tree(
 
             signal_process_group(pid, signal.SIGTERM)
             deadline = loop.time() + 3.0
-            while loop.time() < deadline:
-                await asyncio.sleep(0.05)
-                _poll_direct_child()
-                if not signal_process_group(pid, 0):
-                    break
-            else:
-                signal_process_group(pid, signal.SIGKILL)
-                with suppress(Exception):
-                    if isinstance(proc, asyncio.subprocess.Process) or inspect.iscoroutinefunction(proc.wait):
-                        await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=0.2)
-                    else:
-                        await asyncio.wait_for(asyncio.to_thread(proc.wait), timeout=0.2)
-                kill_deadline = loop.time() + 0.5
-                while True:
+            try:
+                while loop.time() < deadline:
+                    await asyncio.sleep(0.05)
                     _poll_direct_child()
                     if not signal_process_group(pid, 0):
                         break
-                    if loop.time() >= kill_deadline:
-                        tree_reaped = False
-                        break
-                    await asyncio.sleep(0.02)
+                else:
+                    signal_process_group(pid, signal.SIGKILL)
+                    with suppress(Exception):
+                        await _wait_direct_child(proc, timeout=0.2)
+                    kill_deadline = loop.time() + 0.5
+                    while True:
+                        _poll_direct_child()
+                        if not signal_process_group(pid, 0):
+                            break
+                        if loop.time() >= kill_deadline:
+                            tree_reaped = False
+                            break
+                        await asyncio.sleep(0.02)
+            except asyncio.CancelledError:
+                # Cancellation during the SIGTERM grace period or SIGKILL drain
+                # must NEVER abandon the process tree alive: immediately escalate
+                # to SIGKILL and attempt direct child reaping before re-raising.
+                with suppress(ProcessLookupError, PermissionError, OSError):
+                    signal_process_group(pid, signal.SIGKILL)
+                _poll_direct_child()
+                if _proc_returncode(proc) is None:
+                    with suppress(Exception):
+                        proc.kill()
+                    _poll_direct_child()
+                raise
     except ProcessLookupError:
         # The group is already gone; only the direct child still needs reaping.
         pass
     except (PermissionError, OSError):
         tree_reaped = False
-        returncode = (
-            proc.returncode
-            if isinstance(proc, asyncio.subprocess.Process)
-            else proc.poll()
-            if hasattr(proc, "poll")
-            else getattr(proc, "returncode", None)
-        )
-        if returncode is None:
+        if _proc_returncode(proc) is None:
             with suppress(ProcessLookupError):
                 proc.kill()
     child_reaped = False
-    with suppress(Exception):
-        if isinstance(proc, asyncio.subprocess.Process) or inspect.iscoroutinefunction(proc.wait):
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
-        else:
-            await asyncio.wait_for(asyncio.to_thread(proc.wait), timeout=2.0)
-        child_reaped = True
-    if not child_reaped:
-        returncode = (
-            proc.returncode
-            if isinstance(proc, asyncio.subprocess.Process)
-            else proc.poll()
-            if hasattr(proc, "poll")
-            else getattr(proc, "returncode", None)
-        )
-        child_reaped = returncode is not None
+    try:
+        child_reaped = await _wait_direct_child(proc, timeout=2.0)
+    except asyncio.CancelledError:
+        if _proc_returncode(proc) is None:
+            with suppress(Exception):
+                proc.kill()
+        raise
+    except Exception:
+        child_reaped = _proc_returncode(proc) is not None
     if not (tree_reaped and child_reaped):
         # Logged here so an unfinished teardown leaves evidence even for callers
         # whose own error path already reported a timeout or cancellation.
@@ -349,6 +400,31 @@ async def terminate_process_tree(
             child_reaped,
         )
     return tree_reaped and child_reaped
+
+
+async def _terminate_and_drain_operation(
+    proc: asyncio.subprocess.Process,
+    operation: asyncio.Task[Any],
+    *,
+    cancel_first: bool,
+) -> bool:
+    """Finish process-tree termination and operation drain even across repeated cancellations."""
+    reaped = await await_task_despite_cancellation(
+        asyncio.create_task(terminate_process_tree(proc))
+    )
+    if cancel_first and not operation.done():
+        operation.cancel()
+    with suppress(asyncio.CancelledError, Exception):
+        await await_task_despite_cancellation(
+            asyncio.create_task(asyncio.wait_for(asyncio.shield(operation), timeout=2.0))
+        )
+    if not operation.done():
+        operation.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await await_task_despite_cancellation(
+                asyncio.create_task(asyncio.wait_for(asyncio.shield(operation), timeout=1.0))
+            )
+    return reaped
 
 
 async def communicate(
@@ -366,22 +442,12 @@ async def communicate(
         done, _ = await asyncio.wait({operation}, timeout=max(0.0, timeout))
         if operation in done:
             return operation.result()
-        reaped = await asyncio.shield(terminate_process_tree(proc))
-        with suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(asyncio.shield(operation), timeout=2.0)
-        if not operation.done():
-            operation.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await operation
+        reaped = await _terminate_and_drain_operation(proc, operation, cancel_first=False)
         timed_out = SubprocessTimeoutError()
         record_unproven_cleanup(timed_out, reaped=reaped, proc=proc)
         raise timed_out
     except asyncio.CancelledError as exc:
-        reaped = await asyncio.shield(terminate_process_tree(proc))
-        if not operation.done():
-            operation.cancel()
-        with suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(operation, timeout=2.0)
+        reaped = await _terminate_and_drain_operation(proc, operation, cancel_first=True)
         record_unproven_cleanup(exc, reaped=reaped, proc=proc)
         raise
 
@@ -508,28 +574,16 @@ async def communicate_bounded(
         done, _ = await asyncio.wait({operation}, timeout=max(0.0, timeout))
         if operation in done:
             return operation.result()
-        reaped = await asyncio.shield(terminate_process_tree(proc))
-        with suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(asyncio.shield(operation), timeout=2.0)
-        if not operation.done():
-            operation.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await operation
+        reaped = await _terminate_and_drain_operation(proc, operation, cancel_first=False)
         timed_out = SubprocessTimeoutError()
         record_unproven_cleanup(timed_out, reaped=reaped, proc=proc)
         raise timed_out
     except SubprocessOutputLimitError as exc:
-        reaped = await asyncio.shield(terminate_process_tree(proc))
-        with suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(asyncio.shield(operation), timeout=2.0)
+        reaped = await _terminate_and_drain_operation(proc, operation, cancel_first=False)
         record_unproven_cleanup(exc, reaped=reaped, proc=proc)
         raise
     except asyncio.CancelledError as exc:
-        reaped = await asyncio.shield(terminate_process_tree(proc))
-        if not operation.done():
-            operation.cancel()
-        with suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(operation, timeout=2.0)
+        reaped = await _terminate_and_drain_operation(proc, operation, cancel_first=True)
         record_unproven_cleanup(exc, reaped=reaped, proc=proc)
         raise
 

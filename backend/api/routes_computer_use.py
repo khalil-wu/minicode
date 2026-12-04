@@ -6,17 +6,34 @@ from typing import Annotated, Literal
 from backend.api import _state
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.services.computer_use_settings import (
-    get_computer_use_settings, remove_computer_use_app_approval, selected_computer_use_plugin_control,
+    capture_ws_session_state,
+    get_computer_use_settings,
+    remove_computer_use_app_approval,
+    selected_computer_use_plugin_control,
 )
 
 router = APIRouter()
 
 
 @router.get("/api/settings/computer-use")
-def get_settings(response: Response, session_id: str, conversation_id: str | None = None, workspace_root: str | None = None):
+async def get_settings(response: Response, session_id: str, conversation_id: str | None = None, workspace_root: str | None = None):
     response.headers["Cache-Control"] = "no-store"
-    return get_computer_use_settings(_state.ws_manager, session_id=session_id,
-        conversation_id=conversation_id, workspace_root=workspace_root)
+    session_state = capture_ws_session_state(_state.ws_manager, session_id)
+    payload = await to_thread_cancel_safe(
+        get_computer_use_settings,
+        _state.ws_manager,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        workspace_root=workspace_root,
+        session_state=session_state,
+        verify_session_state=session_state,
+    )
+    # Re-verify session identity on the event loop after off-loop probe work.
+    latest_state = capture_ws_session_state(_state.ws_manager, session_id)
+    if latest_state["active"] != session_state["active"] or latest_state["root"] != session_state["root"]:
+        from fastapi import HTTPException
+        raise HTTPException(409, "The settings conversation or workspace has changed")
+    return payload
 
 
 class RemoveAppApproval(BaseModel):
@@ -30,9 +47,21 @@ class RemoveAppApproval(BaseModel):
 
 
 @router.post("/api/settings/computer-use/app-approvals/remove")
-def remove_approval(request: RemoveAppApproval, response: Response):
+async def remove_approval(request: RemoveAppApproval, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return remove_computer_use_app_approval(_state.ws_manager, **request.model_dump())
+    session_state = capture_ws_session_state(_state.ws_manager, request.session_id)
+    payload = await to_thread_cancel_safe(
+        remove_computer_use_app_approval,
+        _state.ws_manager,
+        session_state=session_state,
+        verify_session_state=session_state,
+        **request.model_dump(),
+    )
+    latest_state = capture_ws_session_state(_state.ws_manager, request.session_id)
+    if latest_state["active"] != session_state["active"] or latest_state["root"] != session_state["root"]:
+        from fastapi import HTTPException
+        raise HTTPException(409, "The settings conversation or workspace has changed")
+    return payload
 
 
 class PluginControlOwner(BaseModel):
@@ -63,8 +92,13 @@ async def mutate_plugin_control(request: PluginControlAction, response: Response
 
     response.headers["Cache-Control"] = "no-store"
     values = request.model_dump()
-    control = await to_thread_cancel_safe(selected_computer_use_plugin_control, _state.ws_manager,
-        **{key: value for key, value in values.items() if key != "enabled"})
+    session_state = capture_ws_session_state(_state.ws_manager, request.session_id)
+    control = await to_thread_cancel_safe(
+        selected_computer_use_plugin_control,
+        _state.ws_manager,
+        session_state=session_state,
+        **{key: value for key, value in values.items() if key != "enabled"},
+    )
     if request.action == "install":
         mutation = await routes_skills.install_plugin_api(routes_skills.PluginInstallRequest(
             plugin_name=control["plugin_name"], marketplace=control["marketplace"], refresh_marketplace=False,
@@ -72,8 +106,16 @@ async def mutate_plugin_control(request: PluginControlAction, response: Response
     else:
         mutation = await routes_skills.update_plugin_state_api(control["plugin_id"],
             routes_skills.PluginStateUpdateRequest(enabled=request.enabled, workspace_root=request.workspace_root or ""), response)
-    result = await to_thread_cancel_safe(get_computer_use_settings, _state.ws_manager, session_id=request.session_id,
-        conversation_id=request.conversation_id, workspace_root=request.workspace_root)
+    post_state = capture_ws_session_state(_state.ws_manager, request.session_id)
+    result = await to_thread_cancel_safe(
+        get_computer_use_settings,
+        _state.ws_manager,
+        session_id=request.session_id,
+        conversation_id=request.conversation_id,
+        workspace_root=request.workspace_root,
+        session_state=post_state,
+        verify_session_state=post_state,
+    )
     if "runtime_refresh" in mutation:
         result["runtime_refresh"] = mutation["runtime_refresh"]
     return result

@@ -26,9 +26,47 @@ function createPopoutWindow({ globalShortcut, preferences, createNewWindow, getF
     return creating;
   };
   const callback = () => { void toggle().catch(onError); };
+  const isPopoutWindow = (candidate) => Boolean(candidate && window && candidate === window && !window.isDestroyed?.());
+  const setAlwaysOnTop = (flag, level = "floating") => {
+    if (!window || window.isDestroyed?.()) return false;
+    const pinned = Boolean(flag);
+    if (typeof window.setAlwaysOnTop === "function") {
+      if (pinned) window.setAlwaysOnTop(true, level);
+      else window.setAlwaysOnTop(false);
+    }
+    return typeof window.isAlwaysOnTop === "function" ? Boolean(window.isAlwaysOnTop()) : pinned;
+  };
+  const returnToMain = async ({ sourceWindow = null, conversationId = null, dispatchToMain = null } = {}) => {
+    const popoutWin = sourceWindow && isPopoutWindow(sourceWindow) ? sourceWindow : (window && !window.isDestroyed?.() ? window : null);
+    let targetMain = lastWindow && !lastWindow.isDestroyed?.() && lastWindow !== popoutWin ? lastWindow : null;
+    if (!targetMain) {
+      const focused = getFocusedMainWindow?.();
+      if (focused && !focused.isDestroyed?.() && focused !== popoutWin) {
+        targetMain = focused;
+      }
+    }
+    if (!targetMain) {
+      targetMain = await createNewWindow({
+        restoreLastConversation: !conversationId,
+        ...(conversationId ? { conversationId } : {}),
+      });
+    } else if (conversationId && typeof dispatchToMain === "function") {
+      dispatchToMain(targetMain, { kind: "conversation", conversationId });
+    }
+    focusMainWindow(targetMain);
+    if (popoutWin && !popoutWin.isDestroyed?.()) {
+      popoutWin.hide?.();
+    }
+    return true;
+  };
   return {
     toggle,
-    noteFocusedWindow(value) { lastWindow = value; },
+    isPopoutWindow,
+    setAlwaysOnTop,
+    returnToMain,
+    noteFocusedWindow(value) {
+      if (value && value !== window) lastWindow = value;
+    },
     initialize() {
       const shortcut = preferences.getPreferences().popoutWindowShortcut;
       if (shortcut === registeredShortcut) return;

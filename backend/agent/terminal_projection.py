@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.atomic_io import await_task_despite_cancellation
+
+logger = logging.getLogger(__name__)
 
 from backend.agent.message import AgentEvent
 from backend.agent.run_context import is_turn_suspension_cancel
@@ -167,16 +170,20 @@ def terminal_status_and_reason(
 
 async def finish_loop_resources(state: Any, run_context: Any) -> None:
     """Release the loop's code resources after its terminal boundary settles."""
-    if state.terminal_status != "completed" and (
-        state.stopped_reason in {"user_interrupted", "interrupted", "user_regenerated"}
+    if run_context is None:
+        return
+    terminal_status = getattr(state, "terminal_status", "") if state is not None else ""
+    stopped_reason = getattr(state, "stopped_reason", "") if state is not None else ""
+    if terminal_status != "completed" and (
+        stopped_reason in {"user_interrupted", "interrupted", "user_regenerated"}
         or getattr(run_context, "cancel_reason", "") in {"user_interrupted", "user_regenerated"}
     ) and getattr(run_context, "code_store", None) is not None:
         await await_task_despite_cancellation(asyncio.ensure_future(run_context.code_store.interrupt_active_cells()))
-    if run_context.code_execution is not None:
-        if state.terminal_status == "completed":
+    if getattr(run_context, "code_execution", None) is not None:
+        if terminal_status == "completed":
             run_context.code_execution.finish_turn()
         else:
-            await run_context.code_execution.aclose()
+            await await_task_despite_cancellation(asyncio.ensure_future(run_context.code_execution.aclose()))
 
 
 async def terminal_boundary_events(
@@ -203,7 +210,10 @@ async def terminal_boundary_events(
     if is_user_interrupt and code_store is not None:
         await await_task_despite_cancellation(asyncio.ensure_future(code_store.interrupt_active_cells()))
     if code_execution is not None and status != "completed":
-        await code_execution.aclose()
+        try:
+            await await_task_despite_cancellation(asyncio.ensure_future(code_execution.aclose()))
+        except Exception:
+            logger.warning("Failed while closing code execution runtime at terminal boundary", exc_info=True)
 
     checkpoint_status = await to_thread_cancel_safe(turn_kernel.finalize_checkpoint,
         session_id=session_id,

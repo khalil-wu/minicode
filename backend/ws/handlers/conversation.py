@@ -714,6 +714,12 @@ def _side_chat_source_fields(session: "WebSocketSession", request: Any, data: di
         )
         snapshot["extension_cursor"] = {}
     _, copied_plan_path = copy_plan_for_fork(snapshot, snapshot, workspace or None)
+    snapshot["side_conversation_boundary_index"] = len(snapshot.get("history", []))
+    snapshot["side_conversation_mode"] = (
+        "attached"
+        if str(data.get("side_conversation_mode") or "").strip().lower() == "attached"
+        else "temporary"
+    )
     return {
         "transcript": copy.deepcopy(source.transcript), "context_snapshot": snapshot,
         "summary": source.summary, "workspace_root": workspace if source.workspace_root else "", "execution_cwd": workspace,
@@ -915,7 +921,10 @@ async def handle_conversation_create(
             })
             return True
     if request.git_isolated and not source_fields and not created.worktree_path:
-        isolated = await session.create_isolated_conversation_worktree(created)
+        isolated = await session.create_isolated_conversation_worktree(
+            created,
+            base_branch=request.base_branch,
+        )
         if isolated is None:
             # The isolation request failed and the lifecycle owner already
             # reported the concrete error.  Do not continue with a shared
@@ -1543,9 +1552,23 @@ async def handle_conversation_list(session: "WebSocketSession", data: dict[str, 
 
 
 async def handle_conversation_rename(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    from backend.agent.side_conversation import is_temporary_side_chat_record
     from backend.services.conversation_payload_service import parse_conversation_rename_request
 
     request = parse_conversation_rename_request(data)
+    existing = await to_thread_cancel_safe(
+        session.conversation_repo.get_conversation_summary, request.conversation_id
+    )
+    if is_temporary_side_chat_record(existing):
+        from backend.ws.command_results import emit_command_error
+
+        await emit_command_error(
+            session,
+            "conversation.rename",
+            "Temporary side conversations cannot be renamed.",
+            data={"conversation_id": request.conversation_id, "reason": "temporary_side_chat"},
+        )
+        return True
     try:
         updated = await to_thread_cancel_safe(
             session.conversation_repo.rename_conversation, request.conversation_id, request.title,
@@ -2701,6 +2724,7 @@ async def _handle_conversation_worktree_handoff_claimed(
     from backend.services.conversation_payload_service import create_isolated_worktree_binding
     from backend.services.conversation_worktree_handoff_service import (
         delete_local_branch,
+        drop_workspace_stash,
         restore_main_checkout,
         restore_workspace_stash,
         stash_workspace_changes,
@@ -2798,13 +2822,44 @@ async def _handle_conversation_worktree_handoff_claimed(
         )
         if not creation.created:
             rollback_errors: list[str] = []
+            retained_removed = True
+            retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+            if retained_path:
+                try:
+                    cleanup_manager = await to_thread_cancel_safe(WorktreeManager, base_root)
+                    retained_removed = bool(
+                        await to_thread_cancel_safe(
+                            cleanup_manager.remove_worktree,
+                            Path(retained_path).resolve(),
+                            force=True,
+                            run_environment=False,
+                        )
+                    )
+                except Exception as exc:
+                    retained_removed = False
+                    rollback_errors.append(f"remove_retained_worktree:{exc}")
+                if not retained_removed and not any(
+                    err.startswith("remove_retained_worktree:") for err in rollback_errors
+                ):
+                    rollback_errors.append("remove_retained_worktree:failed")
+                if retained_removed and not reuse_branch and getattr(creation, "git_branch", ""):
+                    branch_deleted, branch_error = await to_thread_cancel_safe(
+                        delete_local_branch,
+                        base_root,
+                        creation.git_branch,
+                    )
+                    if not branch_deleted:
+                        rollback_errors.append(f"delete_created_branch:{branch_error}")
             checkout_restored = True
             if reuse_branch:
-                checkout_restored, checkout_error = await to_thread_cancel_safe(
-                    restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
-                )
-                if not checkout_restored:
-                    rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                if retained_removed:
+                    checkout_restored, checkout_error = await to_thread_cancel_safe(
+                        restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
+                    )
+                    if not checkout_restored:
+                        rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                else:
+                    checkout_restored = False
                 projection_errors = await _switch_active_sessions_to_conversation_workspace(
                     session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_create",
                 )
@@ -2921,6 +2976,8 @@ async def _handle_conversation_worktree_handoff_claimed(
                     "stash_error": error,
                     "workspace_root": creation.workspace_root,
                 }
+            else:
+                await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)
     else:
         base_root = await to_thread_cancel_safe(session.main_worktree_root, source_path)
         branch = str(getattr(conversation, "git_branch", "") or "").strip()
@@ -3128,6 +3185,8 @@ async def _handle_conversation_worktree_handoff_claimed(
                     "stash_error": error,
                     "workspace_root": str(base_root),
                 }
+            else:
+                await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)
 
     projection_errors = await _switch_active_sessions_to_conversation_workspace(
         session,
@@ -3566,6 +3625,16 @@ async def handle_conversation_truncate(session: "WebSocketSession", data: dict[s
     if target is None:
         await emit_conversation_not_found(session, request.conversation_id)
         return True
+    from backend.agent.side_conversation import is_temporary_side_chat_record
+
+    if is_temporary_side_chat_record(target):
+        await session.emit_command_result(
+            "conversation.truncate",
+            "Temporary side conversations cannot rewind or edit inherited history.",
+            level="error",
+            data={"conversation_id": request.conversation_id, "reason": "temporary_side_chat"},
+        )
+        return True
     mutation_claim = _try_claim_conversation_mutation(
         session,
         request.conversation_id,
@@ -3731,7 +3800,35 @@ async def _handle_conversation_truncate_claimed(
             )
 
     # Truncation removes transcript content like delete/clear/archive do;
-    # forgetting follows the same unconditional scheduling they use.
+    # prune orphaned attachments no longer referenced in the rewound transcript
+    # and schedule forgetting.
+    from backend.services.chat_api_service import transcript_attachment_ids
+
+    dropped_attachment_ids = (
+        transcript_attachment_ids(getattr(target, "transcript", []))
+        - transcript_attachment_ids(getattr(updated, "transcript", []))
+    )
+    if dropped_attachment_ids and getattr(session, "attachment_store", None) is not None:
+        truncate_ws = str(
+            session.session_lifecycle.workspace_root_for_conversation(updated) or ""
+        )
+        truncate_art_store = getattr(session, "artifact_store", None)
+        for orphan_id in dropped_attachment_ids:
+            with suppress(Exception):
+                await asyncio.to_thread(
+                    session.attachment_store.delete_one,
+                    orphan_id,
+                    conversation_id=request.conversation_id,
+                    workspace_root=truncate_ws,
+                )
+            if truncate_art_store is not None and callable(getattr(truncate_art_store, "delete_one", None)):
+                with suppress(Exception):
+                    await asyncio.to_thread(
+                        truncate_art_store.delete_one,
+                        orphan_id,
+                        conversation_id=request.conversation_id,
+                        workspace_root=truncate_ws,
+                    )
     _schedule_long_term_memory_forgetting(session, updated)
 
     projection_errors = await _broadcast_conversation_lists(session)

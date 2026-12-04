@@ -182,10 +182,22 @@ LAYOUT_GUIDE_SAFE_MARGIN_Y = 16
 
 
 def slugify(value: str) -> str:
-    value = value.strip().lower()
-    value = re.sub(r"[^a-z0-9]+", "-", value)
-    value = re.sub(r"-{2,}", "-", value)
-    return value.strip("-")
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.lower())
+    slug = re.sub(r"-{2,}", "-", slug).strip("-")
+    if not slug:
+        import hashlib
+
+        slug = f"pet-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:8]}"
+    if len(slug) > 64:
+        slug = slug[:64].rstrip("-")
+    if not slug or not slug[0].isalnum():
+        import hashlib
+
+        slug = f"pet-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:8]}"
+    return slug
 
 
 def display_from_slug(value: str) -> str:
@@ -260,12 +272,12 @@ def infer_description(args: argparse.Namespace, reference_paths: list[Path]) -> 
     if args.description.strip():
         return sentence(args.description)
     if args.pet_notes.strip():
-        return sentence(f"A compact Codex pet: {args.pet_notes}")
+        return sentence(f"A compact MiniCode pet: {args.pet_notes}")
     if args.brand_name.strip():
-        return sentence(f"A compact Codex pet inspired by {args.brand_name}")
+        return sentence(f"A compact MiniCode pet inspired by {args.brand_name}")
     if reference_paths:
-        return "A compact Codex pet based on the provided reference image."
-    return "A compact original Codex pet ready for animation."
+        return "A compact MiniCode pet based on the provided reference image."
+    return "A compact original MiniCode pet ready for animation."
 
 
 def infer_pet_notes(args: argparse.Namespace, reference_paths: list[Path]) -> str:
@@ -277,7 +289,7 @@ def infer_pet_notes(args: argparse.Namespace, reference_paths: list[Path]) -> st
         return f"a compact mascot inspired by {args.brand_name.strip()}"
     if reference_paths:
         return "the pet shown in the reference image(s)"
-    return "a compact original Codex pet"
+    return "a compact original MiniCode pet"
 
 
 def default_output_dir(pet_id: str) -> Path:
@@ -286,7 +298,7 @@ def default_output_dir(pet_id: str) -> Path:
 
 
 def rel(path: Path, root: Path) -> str:
-    return str(path.resolve().relative_to(root.resolve()))
+    return path.resolve().relative_to(root.resolve()).as_posix()
 
 
 def image_metadata(path: Path) -> dict[str, object]:
@@ -976,7 +988,8 @@ def main() -> None:
             raise SystemExit(f"reference not found: {source}")
         suffix = source.suffix.lower() or ".png"
         copied = ref_dir / f"reference-{index:02d}{suffix}"
-        shutil.copy2(source, copied)
+        if source.resolve() != copied.resolve():
+            shutil.copy2(source, copied)
         meta = image_metadata(copied)
         meta["source_path"] = str(source)
         meta["copied_path"] = str(copied)
@@ -987,7 +1000,8 @@ def main() -> None:
         if not raw_brand_discovery_path.is_file():
             raise SystemExit(f"brand discovery file not found: {raw_brand_discovery_path}")
         copied_discovery = run_dir / BRAND_DISCOVERY_PATH
-        shutil.copy2(raw_brand_discovery_path, copied_discovery)
+        if raw_brand_discovery_path.resolve() != copied_discovery.resolve():
+            shutil.copy2(raw_brand_discovery_path, copied_discovery)
         brand_discovery_path = rel(copied_discovery, run_dir)
 
     layout_guides = create_layout_guides(run_dir)

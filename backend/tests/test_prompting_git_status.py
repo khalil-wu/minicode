@@ -271,7 +271,9 @@ def test_prompt_git_launch_review_real_fsmonitor_and_cancel(tmp_path, monkeypatc
     result = asyncio.run(prompting.build_git_status_context_async(root, context=context))
     assert "M tracked.py" in result
     status = next(entry for entry in observed if entry[0][1] == "status")
-    assert b"PROMPT_GIT_FSMONITOR_ATTEMPTED" in status[2].stderr
+    # Hardened git argv disables repository-configured core.fsmonitor so untrusted
+    # repository hooks cannot execute during prompt status inspection.
+    assert b"PROMPT_GIT_FSMONITOR_ATTEMPTED" not in status[2].stderr
     assert all(entry[1]["sandbox_policy"] is snapshot for entry in observed)
     assert not (outside / "marker").exists()
     assert not context.pending_cleanup_tasks
@@ -279,6 +281,11 @@ def test_prompt_git_launch_review_real_fsmonitor_and_cancel(tmp_path, monkeypatc
     monitor.write_text("#!/bin/sh\nprintf started > prompt-hook-started\nsleep 60\nprintf late > prompt-hook-late\nprintf 'token\\0'\n",
                        encoding="utf-8", newline="\n")
     writable = readable_host_git_policy(SandboxPolicy.workspace_default(root))
+    async def run_with_explicit_slow_hook(argv, **kwargs):
+        if len(argv) >= 2 and argv[1] == "status":
+            argv = [argv[0], "-c", "core.fsmonitor=./fsmonitor.sh", *argv[1:]]
+        return await original(argv, **kwargs)
+    monkeypatch.setattr(git_support, "_run_git", run_with_explicit_slow_hook)
     async def cancel_actual():
         context, _loans = _prompt_git_launch_review_context(root, writable)
         context.cancel_event = asyncio.Event()

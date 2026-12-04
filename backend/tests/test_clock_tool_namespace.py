@@ -208,9 +208,9 @@ def test_clock_responses_api_serialization_and_code_mode_shape(
 async def test_clock_tool_execute_returns_utc_and_code_mode_result() -> None:
     result = await CurrentTimeTool().execute({})
     assert not result.is_error
-    parsed = json.loads(result.content)
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", parsed["current_time"])
-    assert result.runtime_metadata["code_mode_result"] == parsed
+    code_mode = result.runtime_metadata["code_mode_result"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", code_mode["current_time"])
+    assert result.content == f"It is {code_mode['current_time']}."
 
 
 @pytest.mark.asyncio

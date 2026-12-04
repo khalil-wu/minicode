@@ -212,8 +212,11 @@ class GitDiffTool(BaseTool):
             from backend.workspace.executor_git import executor_git_tool
             return await executor_git_tool(self, args, context)
         file_path = args.get("file_path")
-        staged = args.get("staged", False)
-        context_lines = args.get("context_lines", 3)
+        staged = bool(args.get("staged", False))
+        try:
+            context_lines = max(0, int(args.get("context_lines", 3)))
+        except (TypeError, ValueError):
+            return self._error_result("context_lines 必须是非负整数")
         root = _workspace_root(context, self._workspace_root)
         if root is None:
             return self._error_result("Git diff requires an open workspace.")
@@ -223,14 +226,25 @@ class GitDiffTool(BaseTool):
             cmd.append("--staged")
 
         try:
+            normalized_file_path: str | None = None
             if file_path:
-                if not (root / file_path).is_dir() and _is_denied_path(context, str(file_path)):
+                raw_target = Path(str(file_path))
+                resolved_target = (raw_target if raw_target.is_absolute() else (root / raw_target)).resolve()
+                if not resolved_target.is_relative_to(root):
+                    return self._error_result(f"路径 {file_path} 超出工作区边界 ({root})")
+                rel_target = resolved_target.relative_to(root).as_posix()
+                normalized_file_path = "." if rel_target == "." else rel_target
+                if not resolved_target.is_dir() and (
+                    _is_denied_path(context, str(file_path))
+                    or _is_denied_path(context, normalized_file_path)
+                    or _is_denied_path(context, str(resolved_target))
+                ):
                     return self._error_result(
                         f"路径 '{file_path}' 属于受保护的敏感路径，git_diff 不会输出其内容。"
                     )
                 # "--" terminates option parsing so a path like "--output=..." is
                 # treated as a pathspec, not a git flag (which could write files).
-                cmd.extend(["--", f":(literal){file_path}"])
+                cmd.extend(["--", f":(literal){normalized_file_path}"])
             else:
                 # A bare diff would print denylisted contents verbatim. Ask the
                 # permission checker about each concretely changed path and
@@ -238,7 +252,7 @@ class GitDiffTool(BaseTool):
                 # negation rule (".env.example") is not silently hidden.
                 cmd.append("--")
 
-            denied_or_result = await self._denied_changed_paths(root, staged, context, file_path=file_path)
+            denied_or_result = await self._denied_changed_paths(root, staged, context, file_path=normalized_file_path)
             if isinstance(denied_or_result, ToolResult):
                 return denied_or_result
             cmd.extend(f":(exclude,literal){path}" for path in denied_or_result)
@@ -364,9 +378,12 @@ class GitLogTool(BaseTool):
         if uses_executor_io(context):
             from backend.workspace.executor_git import executor_git_tool
             return await executor_git_tool(self, args, context)
-        limit = args.get("limit", 10)
+        try:
+            limit = max(0, int(args.get("limit", 10)))
+        except (TypeError, ValueError):
+            return self._error_result("limit 必须是非负整数")
         file_path = args.get("file_path")
-        oneline = args.get("oneline", False)
+        oneline = bool(args.get("oneline", False))
         root = _workspace_root(context, self._workspace_root)
         if root is None:
             return self._error_result("Git log requires an open workspace.")
@@ -379,7 +396,20 @@ class GitLogTool(BaseTool):
             cmd.extend(["--pretty=format:%h - %an, %ar : %s"])
 
         if file_path:
-            cmd.extend(["--", file_path])
+            raw_target = Path(str(file_path))
+            resolved_target = (raw_target if raw_target.is_absolute() else (root / raw_target)).resolve()
+            if not resolved_target.is_relative_to(root):
+                return self._error_result(f"路径 {file_path} 超出工作区边界 ({root})")
+            rel_target = resolved_target.relative_to(root).as_posix()
+            if (
+                _is_denied_path(context, str(file_path))
+                or _is_denied_path(context, rel_target)
+                or _is_denied_path(context, str(resolved_target))
+            ):
+                return self._error_result(
+                    f"路径 '{file_path}' 属于受保护的敏感路径，git_log 不会输出其历史。"
+                )
+            cmd.extend(["--", f":(literal){rel_target}"])
 
         try:
             proc = await _run_git(cmd, root=root, context=context)

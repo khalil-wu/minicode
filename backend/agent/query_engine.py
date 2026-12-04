@@ -401,7 +401,7 @@ class QueryEngine:
         try:
             turn_ctx = self._setup_query(submission)
         except QuerySetupError as exc:
-            for event in self._setup_failure_events(submission, exc):
+            for event in await self._setup_failure_events(submission, exc):
                 yield event
             return
         session = turn_ctx.session
@@ -688,7 +688,7 @@ class QueryEngine:
                     finally:
                         turn_ctx.run_context.extension_actions.close()
 
-    def _setup_failure_events(
+    async def _setup_failure_events(
         self,
         submission: QuerySubmission,
         error: QuerySetupError,
@@ -721,7 +721,8 @@ class QueryEngine:
         if completion is not None:
             events.append(completion)
         try:
-            record_setup_failure(
+            await to_thread_cancel_safe(
+                record_setup_failure,
                 error.run_context.execution_journal,
                 conversation_id=error.conversation_id,
                 completion_event=completion,

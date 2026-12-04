@@ -6,6 +6,89 @@ const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { shell } = require("electron");
 const { pathToFileURL, URL } = require("node:url");
+const nativeOpenFileExtensions = require("./native-open-file-extensions.json");
+
+// Codex ebH: macOS recommended native application bundle IDs per non-code file
+// extension. Paired with native-open-file-extensions.json (+ "html") so non-code
+// files resolve to concrete native macOS applications with dynamic app icons.
+const NATIVE_EXTENSION_MAC_BUNDLE_IDS = new Map([
+  ["pdf", ["com.apple.Preview"]],
+  ["png", ["com.apple.Preview"]],
+  ["jpg", ["com.apple.Preview"]],
+  ["jpeg", ["com.apple.Preview"]],
+  ["gif", ["com.apple.Preview"]],
+  ["bmp", ["com.apple.Preview"]],
+  ["tiff", ["com.apple.Preview"]],
+  ["ico", ["com.apple.Preview"]],
+  ["webp", ["com.apple.Preview"]],
+  ["mov", ["com.apple.QuickTimePlayerX"]],
+  ["mp4", ["com.apple.QuickTimePlayerX"]],
+  ["m4v", ["com.apple.QuickTimePlayerX"]],
+  ["avi", ["com.apple.QuickTimePlayerX"]],
+  ["mkv", ["com.apple.QuickTimePlayerX"]],
+  ["webm", ["com.apple.QuickTimePlayerX"]],
+  ["mpg", ["com.apple.QuickTimePlayerX"]],
+  ["mpeg", ["com.apple.QuickTimePlayerX"]],
+  ["mp3", ["com.apple.QuickTimePlayerX"]],
+  ["wav", ["com.apple.QuickTimePlayerX"]],
+  ["m4a", ["com.apple.QuickTimePlayerX"]],
+  ["aac", ["com.apple.QuickTimePlayerX"]],
+  ["aiff", ["com.apple.QuickTimePlayerX"]],
+  ["aif", ["com.apple.QuickTimePlayerX"]],
+  ["flac", ["com.apple.QuickTimePlayerX"]],
+  ["caf", ["com.apple.QuickTimePlayerX"]],
+  ["zip", ["com.apple.archiveutility"]],
+  ["tar", ["com.apple.archiveutility"]],
+  ["gz", ["com.apple.archiveutility"]],
+  ["tgz", ["com.apple.archiveutility"]],
+  ["bz2", ["com.apple.archiveutility"]],
+  ["tbz", ["com.apple.archiveutility"]],
+  ["xz", ["com.apple.archiveutility"]],
+  ["txz", ["com.apple.archiveutility"]],
+  ["7z", ["com.apple.archiveutility"]],
+  ["rar", ["com.apple.archiveutility"]],
+  ["sketch", ["com.bohemiancoding.sketch3"]],
+  ["fig", ["com.figma.Desktop"]],
+  ["psd", ["com.adobe.Photoshop"]],
+  ["ai", ["com.adobe.illustrator"]],
+  ["indd", ["com.adobe.InDesign"]],
+  ["xd", ["com.adobe.xd"]],
+  ["doc", ["com.microsoft.Word", "com.apple.iWork.Pages"]],
+  ["docx", ["com.microsoft.Word", "com.apple.iWork.Pages"]],
+  ["xls", ["com.microsoft.Excel", "com.apple.iWork.Numbers"]],
+  ["xlsm", ["com.microsoft.Excel", "com.apple.iWork.Numbers"]],
+  ["xlsx", ["com.microsoft.Excel", "com.apple.iWork.Numbers"]],
+  ["csv", ["com.microsoft.Excel", "com.apple.iWork.Numbers"]],
+  ["ppt", ["com.microsoft.Powerpoint", "com.apple.iWork.Keynote"]],
+  ["pptx", ["com.microsoft.Powerpoint", "com.apple.iWork.Keynote"]],
+  ["key", ["com.apple.iWork.Keynote"]],
+  ["pages", ["com.apple.iWork.Pages"]],
+  ["numbers", ["com.apple.iWork.Numbers"]],
+]);
+
+const NATIVE_OPEN_FILE_EXTENSION_SET = new Set(
+  Array.isArray(nativeOpenFileExtensions)
+    ? nativeOpenFileExtensions.map(ext => String(ext || "").trim().toLowerCase()).filter(Boolean)
+    : [...NATIVE_EXTENSION_MAC_BUNDLE_IDS.keys(), "html"],
+);
+
+const MAC_NATIVE_BUNDLE_APPS = {
+  "com.apple.Preview": { id: "preview", label: "Preview", bundles: ["/System/Applications/Preview.app", "/Applications/Preview.app"] },
+  "com.apple.QuickTimePlayerX": { id: "quickTimePlayer", label: "QuickTime Player", bundles: ["/System/Applications/QuickTime Player.app", "/Applications/QuickTime Player.app"] },
+  "com.apple.archiveutility": { id: "archiveUtility", label: "Archive Utility", bundles: ["/System/Library/CoreServices/Applications/Archive Utility.app"] },
+  "com.bohemiancoding.sketch3": { id: "sketch", label: "Sketch", bundles: ["/Applications/Sketch.app"] },
+  "com.figma.Desktop": { id: "figma", label: "Figma", bundles: ["/Applications/Figma.app"] },
+  "com.adobe.Photoshop": { id: "photoshop", label: "Adobe Photoshop", bundles: ["/Applications/Adobe Photoshop.app"], prefix: "Adobe Photoshop" },
+  "com.adobe.illustrator": { id: "illustrator", label: "Adobe Illustrator", bundles: ["/Applications/Adobe Illustrator.app"], prefix: "Adobe Illustrator" },
+  "com.adobe.InDesign": { id: "indesign", label: "Adobe InDesign", bundles: ["/Applications/Adobe InDesign.app"], prefix: "Adobe InDesign" },
+  "com.adobe.xd": { id: "adobeXd", label: "Adobe XD", bundles: ["/Applications/Adobe XD.app"], prefix: "Adobe XD" },
+  "com.microsoft.Word": { id: "microsoftWord", label: "Microsoft Word", bundles: ["/Applications/Microsoft Word.app"] },
+  "com.apple.iWork.Pages": { id: "pages", label: "Pages", bundles: ["/Applications/Pages.app", "/System/Applications/Pages.app"] },
+  "com.microsoft.Excel": { id: "microsoftExcel", label: "Microsoft Excel", bundles: ["/Applications/Microsoft Excel.app"] },
+  "com.apple.iWork.Numbers": { id: "numbers", label: "Numbers", bundles: ["/Applications/Numbers.app", "/System/Applications/Numbers.app"] },
+  "com.microsoft.Powerpoint": { id: "microsoftPowerPoint", label: "Microsoft PowerPoint", bundles: ["/Applications/Microsoft PowerPoint.app"] },
+  "com.apple.iWork.Keynote": { id: "keynote", label: "Keynote", bundles: ["/Applications/Keynote.app", "/System/Applications/Keynote.app"] },
+};
 
 // Target availability and launch arguments follow the installed Codex
 // open-in-targets catalog. Each platform advertises only detected applications.
@@ -430,7 +513,7 @@ const macBundledIconTargets = new Set(["vscode", "vscodeInsiders", "cursor", "su
   "androidStudio", "intellij", "rider", "pycharm", "webstorm", "phpstorm"]);
 
 async function fileOpenTarget(id) {
-  if (id === "minicode") return { id, label: "MiniCode", kind: "editor", hidden: true };
+  if (id === "minicode") return { id, label: "MiniCode", kind: "editor", hidden: true, icon: "favicon.svg", iconPath: null };
   if (id === "system") return { id, label: "Default app", kind: "systemDefault", hidden: true, icon: "apps/file-explorer.png" };
   const target = platformTargets.find(target => target.id === id);
   if (!target) return null;
@@ -439,6 +522,82 @@ async function fileOpenTarget(id) {
   const bundledIcon = process.platform === "darwin" && (macBundledIconTargets.has(id) || target.kind === "terminal");
   const iconPath = bundledIcon ? null : target.iconPath ? await target.iconPath(executable) : process.platform === "darwin" ? macIconPath(executable) : executable;
   return { ...target, executable, icon: `apps/${target.icon}`, iconPath };
+}
+
+function normalizedExtension(filePathOrExt) {
+  if (typeof filePathOrExt !== "string") return "";
+  const trimmed = filePathOrExt.trim();
+  if (!trimmed) return "";
+  const base = path.basename(trimmed);
+  if (base.includes(".")) {
+    const ext = path.extname(base).slice(1).toLowerCase();
+    return ext;
+  }
+  return trimmed.replace(/^\.+/, "").toLowerCase();
+}
+
+function isNativeOpenFileExtension(filePathOrExt) {
+  const ext = normalizedExtension(filePathOrExt);
+  return Boolean(ext && NATIVE_OPEN_FILE_EXTENSION_SET.has(ext));
+}
+
+function recommendedMacBundleIdsForExtension(filePathOrExt) {
+  const ext = normalizedExtension(filePathOrExt);
+  return [...(NATIVE_EXTENSION_MAC_BUNDLE_IDS.get(ext) || [])];
+}
+
+async function resolveMacBundleAppPath(bundleId, pathExists = exists) {
+  const entry = MAC_NATIVE_BUNDLE_APPS[bundleId];
+  if (!entry) return null;
+  const candidates = entry.bundles.flatMap(macVariants);
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return candidate;
+  }
+  if (entry.prefix) {
+    const discovered = await macBundle(entry.prefix);
+    if (discovered && await pathExists(discovered)) return discovered;
+  }
+  return null;
+}
+
+async function resolveFileOpenTargetForPath(filePath, { platform = process.platform, pathExists = exists } = {}) {
+  const extension = normalizedExtension(filePath);
+  if (!extension || !NATIVE_OPEN_FILE_EXTENSION_SET.has(extension)) return null;
+  const bundleIds = recommendedMacBundleIdsForExtension(extension);
+  if (platform === "darwin") {
+    for (const bundleId of bundleIds) {
+      const appPath = await resolveMacBundleAppPath(bundleId, pathExists);
+      if (appPath) {
+        const meta = MAC_NATIVE_BUNDLE_APPS[bundleId];
+        return {
+          id: "system",
+          recommendedTargetId: meta.id,
+          bundleId,
+          label: meta.label,
+          kind: "systemDefault",
+          hidden: true,
+          icon: "apps/file-explorer.png",
+          iconPath: appPath,
+          appPath,
+          extension,
+          isNativeExtension: true,
+        };
+      }
+    }
+  }
+  return {
+    id: "system",
+    recommendedTargetId: "system",
+    bundleIds,
+    label: "Default app",
+    kind: "systemDefault",
+    hidden: true,
+    icon: "apps/file-explorer.png",
+    iconPath: typeof filePath === "string" ? filePath : null,
+    appPath: null,
+    extension,
+    isNativeExtension: true,
+  };
 }
 
 async function fileOpenTargets() {
@@ -482,4 +641,14 @@ async function launchTarget(target, file, line, column) {
   });
 }
 
-module.exports = { FILE_OPEN_TARGET_IDS, fileOpenTarget, fileOpenTargets, openInTarget };
+module.exports = {
+  FILE_OPEN_TARGET_IDS,
+  NATIVE_EXTENSION_MAC_BUNDLE_IDS,
+  MAC_NATIVE_BUNDLE_APPS,
+  fileOpenTarget,
+  fileOpenTargets,
+  isNativeOpenFileExtension,
+  recommendedMacBundleIdsForExtension,
+  resolveFileOpenTargetForPath,
+  openInTarget,
+};

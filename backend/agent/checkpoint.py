@@ -26,6 +26,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass
 from itertools import islice
@@ -72,36 +73,44 @@ _WINDOWS_RESERVED_NAMES = {
     *(f"LPT{index}" for index in range(1, 10)),
 }
 
+class _CheckpointLock:
+    """Weak-referenceable wrapper around threading.RLock for session lock cleanup."""
+
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._lock.release()
+
+
 _CHECKPOINT_THREAD_LOCK_GUARD = threading.Lock()
-_CHECKPOINT_THREAD_LOCKS: dict[str, threading.RLock] = {}
+_CHECKPOINT_THREAD_LOCKS: weakref.WeakValueDictionary[str, _CheckpointLock] = weakref.WeakValueDictionary()
 
 
 @contextmanager
 def _checkpoint_write_lock(checkpoint_dir: Path):
     """Serialize sequence allocation and publication for one session.
 
-    Run checkpoints are written by independent conversation tasks that share
-    one session directory.  A timestamp plus an unlocked directory scan lets
-    two writers select the same sequence and overwrite one another.  Keep the
-    lock file beside the session checkpoints so separate backend processes
-    observe the same fence, while the in-process RLock avoids unnecessary
-    file-lock churn for the common case.
+    Keep the lock file alongside the session directory (in its parent) rather
+    than inside ``checkpoint_dir`` so ``checkpoint_dir.rmdir()`` succeeds cleanly
+    when all checkpoints for a session are cleared.
     """
 
     key = canonical_file_path_key(checkpoint_dir)
     with _CHECKPOINT_THREAD_LOCK_GUARD:
         thread_lock = _CHECKPOINT_THREAD_LOCKS.get(key)
         if thread_lock is None:
-            thread_lock = threading.RLock()
+            thread_lock = _CheckpointLock()
             _CHECKPOINT_THREAD_LOCKS[key] = thread_lock
+    checkpoint_dir.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = checkpoint_dir.parent / f".{checkpoint_dir.name}.checkpoints.lock"
     with thread_lock:
-        # A bounded wait, matching every other cross-process lock in the repo
-        # (execution_journal, parent_notification_outbox, atomic_io). The
-        # cancellation and terminal paths take this lock synchronously on the
-        # event loop, so an unbounded wait would stall the loop, the drain
-        # budget and the WebSocket pump. turn_kernel projects the resulting
-        # failure as save_failed / clear_failed.
-        with FileLock(str(checkpoint_dir / ".checkpoints.lock"), timeout=60):
+        with FileLock(str(lock_path), timeout=60):
             yield
 
 
@@ -433,37 +442,76 @@ def _compute_checksum(data: dict[str, Any]) -> str:
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+        default=str,
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _conversation_filename_tag(conversation_id: str) -> str:
+    clean = str(conversation_id or "").strip()
+    if not clean:
+        return ""
+    return "c_" + hashlib.sha256(clean.encode("utf-8")).hexdigest()[:8]
+
+
+def _parse_checkpoint_filename(path: Path) -> tuple[int, int, str]:
+    """Return ``(sequence, ts_ms, conv_tag)`` from a checkpoint filename."""
+    stem = path.stem
+    parts = stem.split("-")
+    conv_tag = ""
+    if len(parts) >= 3 and parts[-1].startswith("c_") and len(parts[-1]) == 10:
+        conv_tag = parts[-1]
+        parts = parts[:-1]
+    if len(parts) >= 2 and parts[-1].isdigit():
+        seq = int(parts[-1])
+        ts_ms = int(parts[0]) if parts[0].isdigit() else 0
+        return seq, ts_ms, conv_tag
+    if len(parts) == 1 and parts[0].isdigit():
+        return int(parts[0]), 0, conv_tag
+    return 0, 0, conv_tag
 
 
 def _next_sequence(checkpoint_dir: Path) -> int:
     highest = 0
     for path in checkpoint_dir.glob("*.json"):
-        stem = path.stem
-        # Prefer trailing -<seq> when present.
-        if "-" in stem:
-            tail = stem.rsplit("-", 1)[-1]
-            if tail.isdigit():
-                highest = max(highest, int(tail))
-                continue
-        if stem.isdigit():
-            highest = max(highest, int(stem))
+        seq, _ts, _tag = _parse_checkpoint_filename(path)
+        highest = max(highest, seq)
     return highest + 1
 
 
 def _prune_checkpoints(checkpoint_dir: Path, *, keep: int = MAX_RETAINED_CHECKPOINTS) -> None:
-    paths = sorted(
-        [path for path in checkpoint_dir.glob("*.json") if path.is_file()],
-        key=lambda item: item.stat().st_mtime,
-        reverse=True,
-    )
+    """Retain the newest ``keep`` checkpoints per conversation inside a session directory."""
+    by_conversation: dict[str, list[Path]] = {}
+    for path in checkpoint_dir.glob("*.json"):
+        if not path.is_file():
+            continue
+        _seq, _ts, conv_tag = _parse_checkpoint_filename(path)
+        owner_key = conv_tag
+        if not owner_key:
+            try:
+                raw_payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw_payload, dict):
+                    owner_key = str(raw_payload.get("conversation_id") or "")
+            except (OSError, ValueError, json.JSONDecodeError):
+                owner_key = ""
+        by_conversation.setdefault(owner_key, []).append(path)
+
     failures: list[str] = []
-    for stale in paths[max(0, keep):]:
-        try:
-            stale.unlink()
-        except OSError as exc:
-            failures.append(f"{stale.name}: {type(exc).__name__}: {exc}")
+    for paths in by_conversation.values():
+        ordered = sorted(
+            paths,
+            key=lambda item: (
+                _parse_checkpoint_filename(item)[0],
+                _parse_checkpoint_filename(item)[1],
+                item.stat().st_mtime if item.exists() else 0.0,
+            ),
+            reverse=True,
+        )
+        for stale in ordered[max(0, keep):]:
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError as exc:
+                failures.append(f"{stale.name}: {type(exc).__name__}: {exc}")
     if failures:
         raise RuntimeError(
             "Checkpoint cleanup failed: " + "; ".join(failures)
@@ -558,14 +606,31 @@ def save_checkpoint(
             "checksum": "",
         }, authoritative_snapshot=authoritative_snapshot)
         payload.pop("messages")
+        if not authoritative_snapshot and not (
+            isinstance(payload.get("context_snapshot"), dict)
+            and isinstance(payload["context_snapshot"].get("history"), list)
+        ):
+            # Never publish a degraded empty `{}` snapshot that poisons future
+            # recovery; fall back to a minimal valid bounded snapshot instead.
+            payload["context_snapshot"] = {
+                "history": [],
+                "context_schema_version": context_schema_version,
+                "context_revision": "0" * 64,
+            }
         _refresh_context_snapshot_revision(payload)
         payload["checksum"] = _compute_checksum(payload)
 
         ts_ms = int(now * 1000)
-        checkpoint_path = checkpoint_dir / f"{ts_ms}-{sequence:06d}.json"
+        conv_tag = _conversation_filename_tag(conversation_id)
+        suffix = f"-{conv_tag}" if conv_tag else ""
+        checkpoint_path = checkpoint_dir / f"{ts_ms}-{sequence:06d}{suffix}.json"
+        if not _verify_checkpoint_payload(payload, checkpoint_path):
+            raise RuntimeError(
+                f"Refusing to publish invalid checkpoint payload: {checkpoint_path.name}"
+            )
         atomic_write_text(
             checkpoint_path,
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str),
         )
         _prune_checkpoints(checkpoint_dir)
     logger.info(f"Checkpoint saved: {checkpoint_path}")
@@ -645,6 +710,9 @@ def _verify_checkpoint_payload(data: dict[str, Any], path: Path) -> bool:
     ):
         logger.warning("Rejecting checkpoint without context snapshot %s", path)
         return False
+    if schema_version >= 10 and not isinstance(snapshot.get("history"), list):
+        logger.warning("Rejecting schema v%s checkpoint without list history %s", schema_version, path)
+        return False
     if isinstance(snapshot, dict) and snapshot:
         expected_revision = str(
             data.get("context_revision")
@@ -661,6 +729,15 @@ def _verify_checkpoint_payload(data: dict[str, Any], path: Path) -> bool:
     return True
 
 
+def _raw_text_explicitly_other_conversation(raw_text: str, conversation_id: str) -> bool:
+    """Return True if a corrupt legacy file unmistakably names a different conversation_id."""
+    match = re.search(r'"conversation_id"\s*:\s*"([^"]*)"', raw_text)
+    if match is None:
+        return False
+    found = match.group(1)
+    return bool(found) and found != conversation_id
+
+
 def load_latest_checkpoint(
     session_id: str,
     base_dir: Path | None = None,
@@ -669,42 +746,68 @@ def load_latest_checkpoint(
 ) -> AgentCheckpoint | None:
     """Load the latest incomplete checkpoint for this session."""
     checkpoint_dir = get_checkpoint_dir(session_id, base_dir)
-    checkpoints = sorted(checkpoint_dir.glob("*.json"), reverse=True)
-    if not checkpoints:
-        return None
+    expected_tag = _conversation_filename_tag(conversation_id) if conversation_id else ""
+    with _checkpoint_write_lock(checkpoint_dir):
+        checkpoints = sorted(
+            [p for p in checkpoint_dir.glob("*.json") if p.is_file()],
+            key=lambda item: (
+                _parse_checkpoint_filename(item)[0],
+                _parse_checkpoint_filename(item)[1],
+                item.name,
+            ),
+            reverse=True,
+        )
+        if not checkpoints:
+            return None
 
-    for path in checkpoints:
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                raise CheckpointCorruptionError(
-                    f"Checkpoint payload is not an object: {path.name}"
-                )
-            # Ownership before integrity: checkpoint directories are
-            # session-scoped and shared by every conversation in that session,
-            # so a corrupt checkpoint owned by another conversation must not
-            # abort this one's resume. clear_checkpoints filters the same way.
-            if (
-                conversation_id is not None
-                and str(data.get("conversation_id") or "") != conversation_id
-            ):
+        for path in checkpoints:
+            _seq, _ts, file_tag = _parse_checkpoint_filename(path)
+            if conversation_id is not None and file_tag and expected_tag and file_tag != expected_tag:
+                # Filename ownership proves this checkpoint belongs to a different
+                # conversation in the shared session directory; skip before reading
+                # so corruption in another conversation never aborts this resume.
                 continue
-            if not _verify_checkpoint_payload(data, path):
+            try:
+                raw_text = path.read_text(encoding="utf-8")
+                data = json.loads(raw_text)
+            except FileNotFoundError:
+                continue
+            except Exception as exc:
+                if conversation_id is not None:
+                    try:
+                        partial_text = path.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        partial_text = ""
+                    if partial_text and _raw_text_explicitly_other_conversation(partial_text, conversation_id):
+                        continue
                 raise CheckpointCorruptionError(
-                    f"Checkpoint verification failed: {path.name}"
-                )
-            checkpoint = _checkpoint_from_dict(data)
-            if checkpoint.stopped_reason == "completed":
-                return None
-            if checkpoint.stopped_reason not in ("completed", None):
-                return checkpoint
-        except CheckpointCorruptionError:
-            raise
-        except Exception as exc:
-            raise CheckpointCorruptionError(
-                f"Checkpoint is unreadable: {path.name}"
-            ) from exc
+                    f"Checkpoint is unreadable: {path.name}"
+                ) from exc
+            try:
+                if not isinstance(data, dict):
+                    raise CheckpointCorruptionError(
+                        f"Checkpoint payload is not an object: {path.name}"
+                    )
+                if (
+                    conversation_id is not None
+                    and str(data.get("conversation_id") or "") != conversation_id
+                ):
+                    continue
+                if not _verify_checkpoint_payload(data, path):
+                    raise CheckpointCorruptionError(
+                        f"Checkpoint verification failed: {path.name}"
+                    )
+                checkpoint = _checkpoint_from_dict(data)
+                if checkpoint.stopped_reason == "completed":
+                    return None
+                if checkpoint.stopped_reason not in ("completed", None):
+                    return checkpoint
+            except CheckpointCorruptionError:
+                raise
+            except Exception as exc:
+                raise CheckpointCorruptionError(
+                    f"Checkpoint is unreadable: {path.name}"
+                ) from exc
     return None
 
 
@@ -729,17 +832,28 @@ def clear_checkpoints(
 ) -> None:
     """Delete checkpoints for this session, optionally scoped to a conversation."""
     checkpoint_dir = get_checkpoint_dir(session_id, base_dir)
+    expected_tag = _conversation_filename_tag(conversation_id) if conversation_id else ""
     with _checkpoint_write_lock(checkpoint_dir):
         for cp in checkpoint_dir.glob("*.json"):
             if conversation_id is not None:
+                _seq, _ts, file_tag = _parse_checkpoint_filename(cp)
+                if file_tag and expected_tag and file_tag != expected_tag:
+                    continue
                 try:
-                    with cp.open(encoding="utf-8") as handle:
-                        data = json.load(handle)
+                    raw_text = cp.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Cannot verify checkpoint ownership before clear: {cp.name}"
+                    ) from exc
+                try:
+                    data = json.loads(raw_text)
                     if not isinstance(data, dict):
                         raise ValueError("checkpoint payload is not an object")
                     if str(data.get("conversation_id") or "") != conversation_id:
                         continue
-                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                except (ValueError, json.JSONDecodeError) as exc:
+                    if _raw_text_explicitly_other_conversation(raw_text, conversation_id):
+                        continue
                     # A scoped clear cannot claim success while an unreadable
                     # file remains in the same session directory: it may be
                     # the exact stale checkpoint that would be resumed later.
@@ -769,14 +883,26 @@ def clear_checkpoints_for_conversation(
     if not checkpoint_root.is_dir():
         return 0
     removed = 0
+    expected_tag = _conversation_filename_tag(owner)
     for session_dir in checkpoint_root.iterdir():
         if not session_dir.is_dir():
             continue
         with _checkpoint_write_lock(session_dir):
             for checkpoint_path in session_dir.glob("*.json"):
+                _seq, _ts, file_tag = _parse_checkpoint_filename(checkpoint_path)
+                if file_tag and expected_tag and file_tag != expected_tag:
+                    continue
                 try:
-                    payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
+                    raw_text = checkpoint_path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Cannot verify checkpoint ownership before clear: {checkpoint_path.name}"
+                    ) from exc
+                try:
+                    payload = json.loads(raw_text)
+                except json.JSONDecodeError as exc:
+                    if _raw_text_explicitly_other_conversation(raw_text, owner):
+                        continue
                     # A conversation-scoped delete cannot claim completion
                     # while an unreadable record remains in the shared session
                     # directory.  It may still be the recovery boundary for
@@ -793,6 +919,8 @@ def clear_checkpoints_for_conversation(
                         f"Failed to clear checkpoint {checkpoint_path.name}"
                     ) from exc
                 removed += 1
+            legacy_lock = session_dir / ".checkpoints.lock"
+            legacy_lock.unlink(missing_ok=True)
             try:
                 session_dir.rmdir()
             except OSError:

@@ -947,6 +947,11 @@ class TurnKernel:
                     "Failed to persist the steered user message before delivery"
                 ) from exc
         self.schedule_user_input(item.content, item.attachments, steer=item)
+        if item.original_command is not None and not any(
+            existing is item.original_command
+            for existing in self.run_context.staged_pending_turn_inputs
+        ):
+            self.run_context.staged_pending_turn_inputs.append(item.original_command)
 
     async def take_boundary_input(self, *, initial_turn_pending: bool) -> TurnBoundaryInput:
         if (
@@ -986,6 +991,12 @@ class TurnKernel:
         item = boundary_input.consumed_steer
         if item is None:
             return
+        if item.original_command is not None:
+            self.run_context.staged_pending_turn_inputs = [
+                existing
+                for existing in self.run_context.staged_pending_turn_inputs
+                if existing is not item.original_command
+            ]
         acknowledge = self.run_context.acknowledge_consumed_turn_input
         if not callable(acknowledge):
             return

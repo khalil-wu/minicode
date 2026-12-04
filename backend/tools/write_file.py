@@ -208,6 +208,16 @@ class WriteFileTool(BaseTool):
             return self._error_result("Missing file_path argument")
 
         bypass_mode = _is_bypass_mode(context)
+        from backend.tools.edit_file import _candidate_has_symlink, _plan_trusted_roots, _unresolved_candidate_path
+
+        raw_candidate = _unresolved_candidate_path(file_path, context)
+        ws_root_raw = (
+            Path(context.workspace_root)
+            if context is not None and getattr(context, "workspace_root", None)
+            else None
+        )
+        trusted_roots = _plan_trusted_roots(context, ws_root_raw)
+        raw_is_symlink = _candidate_has_symlink(raw_candidate, ws_root_raw, trusted_roots=trusted_roots)
         try:
             path = _resolve_path(
                 file_path,
@@ -221,8 +231,12 @@ class WriteFileTool(BaseTool):
         # Protected paths stay guarded even in bypass mode, except an active non-symlink session plan file.
         from backend.agent.plans import is_current_plan_file
 
-        plan_file_target = not path.is_symlink() and is_current_plan_file(path, context)
-        if not plan_file_target and is_protected_write_path(path, state_roots=context.permission.protected_state_roots if context else ()):
+        is_plan_path = is_current_plan_file(path, context) or is_current_plan_file(raw_candidate, context)
+        if raw_is_symlink and is_plan_path:
+            return self._error_result(f"Refusing to write through a plan-file symlink: {file_path}")
+        plan_file_target = not raw_is_symlink and is_plan_path
+        state_roots = context.permission.protected_state_roots if context else ()
+        if not plan_file_target and is_protected_write_path(path, state_roots=state_roots):
             return self._error_result(
                 f"Refusing to write protected path: {file_path}. "
                 "Repository and agent configuration files must be edited manually."
@@ -230,23 +244,15 @@ class WriteFileTool(BaseTool):
 
         try:
             file_existed_before_write = path.exists()
-            # Symlink + parent boundary check before write
-            if path.exists() and path.is_symlink():
-                from backend.agent.plans import is_current_plan_file
-
-                if is_current_plan_file(path, context):
-                    return self._error_result(f"Refusing to write through a plan-file symlink: {file_path}")
-                if not bypass_mode:
-                    real_target = path.resolve()
-                    workspace_root = Path(context.workspace_root).resolve() if context and getattr(context, 'workspace_root', None) else Path.cwd().resolve()
-                    try:
-                        real_target.relative_to(workspace_root)
-                    except ValueError:
-                        return self._error_result(f"Refusing to write through symlink that escapes workspace: {file_path}")
-            parent_resolved = path.parent.resolve()
             workspace_root = Path(context.workspace_root).resolve() if context and getattr(context, 'workspace_root', None) else Path.cwd().resolve()
-            from backend.agent.plans import is_current_plan_file
-            plan_file = is_current_plan_file(path, context)
+            # Symlink + parent boundary check before write (checked against raw unresolved path!)
+            if raw_is_symlink and not bypass_mode:
+                try:
+                    path.relative_to(workspace_root)
+                except ValueError:
+                    return self._error_result(f"Refusing to write through symlink that escapes workspace: {file_path}")
+            parent_resolved = path.parent.resolve()
+            plan_file = plan_file_target
             if not bypass_mode and not plan_file:
                 try:
                     parent_resolved.relative_to(workspace_root)
@@ -260,6 +266,15 @@ class WriteFileTool(BaseTool):
             # committing, and also makes two simultaneous creates deterministic.
             def commit_write():
                 with file_mutation_locks([path]):
+                    locked_symlink = _candidate_has_symlink(raw_candidate, ws_root_raw, trusted_roots=trusted_roots)
+                    locked_plan = is_current_plan_file(path, context) or is_current_plan_file(raw_candidate, context)
+                    if locked_symlink and locked_plan:
+                        raise ValueError(f"Refusing to write through a plan-file symlink: {file_path}")
+                    if not (not locked_symlink and locked_plan) and is_protected_write_path(path, state_roots=state_roots):
+                        raise ValueError(
+                            f"Refusing to write protected path: {file_path}. "
+                            "Repository and agent configuration files must be edited manually."
+                        )
                     _validate_expected_hash(path, args.get("expected_hash"))
                     existed = path.exists()
                     raw = path.read_bytes() if existed else None

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use minicode_network::{Executions, Peer};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -19,18 +19,56 @@ async fn main() -> Result<()> {
         let line = tokio::select! {
             line = lines.next_line() => line?,
             result = requests.join_next(), if !requests.is_empty() => {
-                result.context("native network request task missing")???;
+                match result {
+                    Some(Ok(Ok(()))) => {}
+                    Some(Ok(Err(error))) => {
+                        tracing::error!("native network response send failed: {error:#}");
+                    }
+                    Some(Err(join_error)) => {
+                        tracing::error!("native network request task failed: {join_error:#}");
+                    }
+                    None => {}
+                }
                 continue;
             }
         };
         let Some(line) = line else { break };
-        let message: Value = serde_json::from_str(&line)?;
-        if message.get("method").is_none() {
-            peer.response(message)?;
+        if line.trim().is_empty() {
             continue;
         }
-        let method = message["method"].as_str().context("native network request method is not a string")?.to_string();
-        let id = message.get("id").context("native network request has no id")?.clone();
+        let message: Value = match serde_json::from_str(&line) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!("ignoring malformed native network JSON-RPC line: {error:#}");
+                let _ = peer.send(json!({
+                    "id": Value::Null,
+                    "error": {"code": -32700, "message": format!("malformed JSON-RPC frame: {error:#}")}
+                })).await;
+                continue;
+            }
+        };
+        if message.get("method").is_none() {
+            if let Err(error) = peer.response(message) {
+                tracing::warn!("ignoring invalid native network response frame: {error:#}");
+            }
+            continue;
+        }
+        let id = message.get("id").cloned();
+        let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_string) else {
+            let _ = peer.send(json!({
+                "id": id.unwrap_or(Value::Null),
+                "error": {"code": -32600, "message": "native network request method is not a string"}
+            })).await;
+            continue;
+        };
+        let Some(id) = id else {
+            tracing::warn!("ignoring native network request without id for method `{method}`");
+            let _ = peer.send(json!({
+                "id": Value::Null,
+                "error": {"code": -32600, "message": "native network request has no id"}
+            })).await;
+            continue;
+        };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let peer = Arc::clone(&peer);
         let executions = Arc::clone(&executions);
@@ -44,7 +82,11 @@ async fn main() -> Result<()> {
     }
     peer.close();
     while let Some(result) = requests.join_next().await {
-        result??;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!("native network shutdown response failed: {error:#}"),
+            Err(join_error) => tracing::error!("native network shutdown task failed: {join_error:#}"),
+        }
     }
     minicode_network::close(&executions).await
 }

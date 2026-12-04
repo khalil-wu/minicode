@@ -4,13 +4,74 @@ from __future__ import annotations
 from dataclasses import replace
 from contextlib import asynccontextmanager
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
+import shutil
 
 from backend.llm.command_auth import CommandBearerAuth, command_auth_config
 
 
 GCP_MODELS = ("gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna")
+
+
+def default_adc_credentials_path() -> Path:
+    if os.name == "nt":
+        appdata = os.getenv("APPDATA", "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "gcloud" / "application_default_credentials.json"
+    return Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
+
+
+def _validate_credential_file(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(raw, dict) and bool(str(raw.get("type") or "").strip())
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def discover_gcp(credentials_path: str | None = None) -> dict:
+    """Read-only probe for local gcloud CLI and ADC availability without leaking secrets."""
+    gcloud_cmd = "gcloud.cmd" if os.name == "nt" else "gcloud"
+    gcloud_available = shutil.which(gcloud_cmd) is not None
+    env_project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+    env_location = os.getenv("GOOGLE_CLOUD_LOCATION", "").strip()
+    explicit_path = str(credentials_path or "").strip()
+    env_cred_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    default_path = default_adc_credentials_path()
+
+    selected_path = ""
+    if explicit_path:
+        selected_path = str(Path(explicit_path).expanduser())
+    elif env_cred_path:
+        selected_path = str(Path(env_cred_path).expanduser())
+    elif default_path.exists():
+        selected_path = str(default_path)
+
+    credential_file_valid = bool(selected_path) and _validate_credential_file(Path(selected_path))
+    adc_configured = credential_file_valid
+
+    if adc_configured:
+        diagnostic_code = "ready"
+    elif selected_path and not credential_file_valid:
+        diagnostic_code = "invalid_credential_file"
+    elif gcloud_available:
+        diagnostic_code = "gcloud_available_no_adc"
+    else:
+        diagnostic_code = "missing_gcloud_and_adc"
+
+    return {
+        "gcloud_available": gcloud_available,
+        "adc_configured": adc_configured,
+        "env_project": env_project,
+        "env_location": env_location,
+        "credential_file_path": selected_path,
+        "credential_file_valid": credential_file_valid,
+        "diagnostic_code": diagnostic_code,
+    }
 
 
 def provider_config(settings) -> dict:

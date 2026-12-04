@@ -167,21 +167,64 @@ class SessionApprovalRuntimeMixin:
         payload: dict[str, Any] | None = None,
     ) -> str:
         """Build a policy-scoped key from the immutable approval request."""
+        from backend.permissions.approval_store import canonicalize_command_for_approval
+
         request_payload = payload or {}
-        captured_identity = str(request_payload.get("policy_identity") or request_payload.get("request", {}).get("policy_identity") or tool_name)
+        nested_req = request_payload.get("request") if isinstance(request_payload.get("request"), dict) else {}
+        captured_identity = str(request_payload.get("policy_identity") or nested_req.get("policy_identity") or tool_name)
         request_digest = str(
             request_payload.get("request_digest")
-            or request_payload.get("request", {}).get("request_digest")
+            or nested_req.get("request_digest")
             or ""
         ).strip()
-        args_str = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        args_map = dict(args or {})
+        raw_sandbox_perms = str(args_map.get("sandbox_permissions") or "").strip().lower()
+        raw_escalation = args_map.get("with_escalated_permissions")
+        legacy_escalated = raw_escalation is True or (
+            isinstance(raw_escalation, str)
+            and raw_escalation.strip().lower() in {"1", "true", "yes", "on"}
+        )
+        if raw_sandbox_perms:
+            sandbox_permissions = raw_sandbox_perms
+        elif legacy_escalated:
+            sandbox_permissions = "require_escalated"
+        else:
+            sandbox_permissions = "use_default"
+        additional_permissions = args_map.get("additional_permissions")
+        tty = bool(args_map.get("tty", False))
+        environment_id = str(
+            request_payload.get("environment_id")
+            or nested_req.get("environment_id")
+            or "local"
+        ).strip() or "local"
+        policy_fingerprint = str(
+            request_payload.get("policy_fingerprint")
+            or nested_req.get("policy_fingerprint")
+            or ""
+        ).strip()
+        canonical_cmd: list[str] | None = None
+        if tool_name == "run_command":
+            raw_cmd = nested_req.get("command") or args_map.get("command")
+            if isinstance(raw_cmd, (list, tuple)) and raw_cmd:
+                canonical_cmd = list(canonicalize_command_for_approval(raw_cmd))
+            elif isinstance(raw_cmd, str) and raw_cmd.strip():
+                canonical_cmd = list(canonicalize_command_for_approval(raw_cmd))
+        args_envelope: dict[str, Any] = {
+            "args": args_map,
+            "sandbox_permissions": sandbox_permissions,
+            "additional_permissions": additional_permissions,
+            "tty": tty,
+        }
+        if canonical_cmd is not None:
+            args_envelope["canonical_command"] = canonical_cmd
+        args_str = json.dumps(args_envelope, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
         args_digest = hashlib.sha256(args_str.encode("utf-8")).hexdigest()
         session_id = str(getattr(self, "session_id", "") or "").strip()
         if not request_digest:
             canonical = json.dumps(
                 {
                     "tool_name": captured_identity,
-                    "arguments": dict(args or {}),
+                    "arguments": args_map,
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -199,15 +242,10 @@ class SessionApprovalRuntimeMixin:
         workspace_root = str(request_payload.get("workspace_root") or "").strip()
         permission_mode = str(request_payload.get("permission_mode") or "").strip()
         workspace_scope = str(request_payload.get("workspace_scope") or "").strip()
-        raw_escalation = args.get("with_escalated_permissions")
-        escalation_requested = raw_escalation is True or (
-            isinstance(raw_escalation, str)
-            and raw_escalation.strip().lower() in {"1", "true", "yes", "on"}
-        )
-        capability = "escalated" if escalation_requested else "ordinary"
         return (
             f"{session_id}::{conversation_id}::{workspace_root}::{permission_mode}::"
-            f"{workspace_scope}::{capability}::{captured_identity}::{request_digest}::{args_digest}"
+            f"{workspace_scope}::{environment_id}::{sandbox_permissions}::{policy_fingerprint}::"
+            f"{captured_identity}::{request_digest}::{args_digest}"
         )
 
     def _is_session_approved(self, tool_name: str, args: dict[str, Any], *, payload: dict[str, Any] | None = None) -> bool:
@@ -225,32 +263,64 @@ class SessionApprovalRuntimeMixin:
         while len(self._session_approval_cache) > self._approval_cache_max:
             self._session_approval_cache.popitem(last=False)
 
-    def _diff_review_session_key(self, payload: dict[str, Any] | None = None) -> str:
-        """Build a conversation-scoped session approval key for 'Allow all edits'."""
+    def _diff_review_file_keys(self, payload: dict[str, Any] | None = None) -> tuple[str, ...]:
+        """Build per-file approval keys `(session, conversation, env, normalized_path)` for subset matching."""
+        from backend.permissions.approval_store import (
+            extract_file_change_target_paths,
+            normalize_approval_file_path,
+        )
+
         request_payload = payload or {}
+        nested_req = request_payload.get("request") if isinstance(request_payload.get("request"), dict) else {}
+        tool_name = str(nested_req.get("tool_name") or request_payload.get("tool_name") or "").strip()
+        args = nested_req.get("input") if isinstance(nested_req.get("input"), dict) else {}
+        diff = nested_req.get("diff") if isinstance(nested_req.get("diff"), dict) else (
+            request_payload.get("diff") if isinstance(request_payload.get("diff"), dict) else {}
+        )
+        workspace_root = str(request_payload.get("workspace_root") or "").strip()
+        target_paths = extract_file_change_target_paths(tool_name, args, diff=diff)
+        if not target_paths:
+            return ()
         session_id = str(getattr(self, "session_id", "") or "").strip()
         conversation_id = str(
             request_payload.get("conversation_id")
             or getattr(self, "active_conversation_id", "")
             or ""
         ).strip()
-        workspace_root = str(request_payload.get("workspace_root") or "").strip()
         permission_mode = str(request_payload.get("permission_mode") or "").strip()
         workspace_scope = str(request_payload.get("workspace_scope") or "").strip()
-        return (
-            f"diff_review::{session_id}::{conversation_id}::{workspace_root}::"
-            f"{permission_mode}::{workspace_scope}"
-        )
+        environment_id = str(
+            request_payload.get("environment_id")
+            or nested_req.get("environment_id")
+            or "local"
+        ).strip() or "local"
+        keys: list[str] = []
+        seen: set[str] = set()
+        for raw_path in target_paths:
+            norm_path = normalize_approval_file_path(raw_path, workspace_root=workspace_root or None)
+            if not norm_path:
+                continue
+            key = (
+                f"diff_review_file::{session_id}::{conversation_id}::{workspace_root}::"
+                f"{permission_mode}::{workspace_scope}::{environment_id}::{norm_path}"
+            )
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+        return tuple(keys)
 
     def _is_diff_review_session_approved(self, payload: dict[str, Any] | None = None) -> bool:
         self._init_approval_cache()
-        return self._diff_review_session_key(payload) in self._session_approval_cache
+        file_keys = self._diff_review_file_keys(payload)
+        if not file_keys:
+            return False
+        return all(key in self._session_approval_cache for key in file_keys)
 
     def _mark_diff_review_session_approved(self, payload: dict[str, Any] | None = None) -> None:
         self._init_approval_cache()
-        key = self._diff_review_session_key(payload)
-        self._session_approval_cache[key] = None
-        self._session_approval_cache.move_to_end(key)
+        for key in self._diff_review_file_keys(payload):
+            self._session_approval_cache[key] = None
+            self._session_approval_cache.move_to_end(key)
         while len(self._session_approval_cache) > self._approval_cache_max:
             self._session_approval_cache.popitem(last=False)
 
@@ -461,7 +531,12 @@ class SessionApprovalRuntimeMixin:
             if str(request.get("subtype") or "").strip() != "can_use_tool":
                 continue
             tool_name = str(request.get("tool_name") or "").strip()
-            if tool_name == "exit_plan_mode" or request.get("strict_auto_review"):
+            if (
+                tool_name == "exit_plan_mode"
+                or request.get("strict_auto_review")
+                or request.get("requires_human_approval")
+                or request.get("is_retry")
+            ):
                 continue
             if not self._pending_tool_payload_is_auto_allowed(payload):
                 continue
@@ -492,7 +567,12 @@ class SessionApprovalRuntimeMixin:
             return False
         # Source pending_approvals hold the issuing StepContext's one-shot
         # response. Changing session defaults never reauthorizes that request.
-        if "available_decisions" in request or "mcp_approval" in request:
+        if (
+            "available_decisions" in request
+            or "mcp_approval" in request
+            or request.get("requires_human_approval")
+            or request.get("is_retry")
+        ):
             return False
         tool_name = str(request.get("tool_name") or "").strip()
         args = self.turn_wait_state.pending_approval_inputs.get(str(payload.get("request_id") or ""))
@@ -608,6 +688,8 @@ class SessionApprovalRuntimeMixin:
             is_diff_payload
             and tool_name != "exit_plan_mode"
             and not request.get("strict_auto_review")
+            and not request.get("requires_human_approval")
+            and not request.get("is_retry")
             and "mcp_approval" not in request
             and "available_decisions" not in request
         )
@@ -630,6 +712,8 @@ class SessionApprovalRuntimeMixin:
                 and subtype == "can_use_tool"
                 and tool_name != "exit_plan_mode"
                 and not request.get("strict_auto_review")
+                and not request.get("requires_human_approval")
+                and not request.get("is_retry")
                 and "mcp_approval" not in request
                 and "available_decisions" not in request
             )
@@ -1254,8 +1338,19 @@ class SessionApprovalRuntimeMixin:
             request["strict_auto_review"] = True
         if "mcp_approval" in event.data:
             request["mcp_approval"] = self._clone_json_dict(event.data["mcp_approval"])
-        for key in ("command", "cwd", "proposed_execpolicy_amendment", "available_decisions",
-                    "network_approval_context", "proposed_network_policy_amendments"):
+        for key in (
+            "command",
+            "cwd",
+            "proposed_execpolicy_amendment",
+            "available_decisions",
+            "network_approval_context",
+            "proposed_network_policy_amendments",
+            "approval_kind",
+            "requires_human_approval",
+            "approval_id",
+            "is_retry",
+            "retry_reason",
+        ):
             if key in event.data:
                 request[key] = event.data[key]
         if "command" in event.data:

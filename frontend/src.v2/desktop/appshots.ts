@@ -12,7 +12,7 @@ const escapeAttribute = (value: string) => value.replaceAll("&", "&amp;").replac
 export function formatAppshotContext(context: AppshotContext): string {
   const attributes = [`app="${escapeAttribute(context.appName)}"`, `bundle-identifier="${escapeAttribute(context.bundleIdentifier)}"`];
   if (context.windowTitle?.trim()) attributes.push(`window-title="${escapeAttribute(context.windowTitle.trim())}"`);
-  attributes.push(`image="${escapeAttribute(context.imageName)}"`);
+  if (context.imageName?.trim()) attributes.push(`image="${escapeAttribute(context.imageName)}"`);
   const tree = context.axTree.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   return [`<appshot ${attributes.join(" ")}>`, tree, "</appshot>"].join("\n");
 }

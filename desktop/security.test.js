@@ -782,3 +782,644 @@ test("linux bwrap protected read metadata names match exact cross-layer contract
     "settings.local.json",
   ]);
 });
+
+test("DESKTOP-02: minicode:fs:startDrag enforces trusted paths, blocks remote windows, caches real file icons, and returns sync booleans", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-drag-sec-"));
+  const trusted = path.join(tempRoot, "trusted");
+  const outside = path.join(tempRoot, "outside");
+  fs.mkdirSync(trusted);
+  fs.mkdirSync(outside);
+  const trustedFile = path.join(trusted, "note.md");
+  const outsideFile = path.join(outside, "secret.txt");
+  fs.writeFileSync(trustedFile, "hello");
+  fs.writeFileSync(outsideFile, "secret");
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+
+  const originalRoots = [...security.getTrustedWorkspaceRoots()];
+  security.init({ initialRoots: new Set([trusted]) });
+  t.after(() => security.init({ initialRoots: new Set(originalRoots) }));
+
+  const syncHandlers = new Map();
+  const asyncHandlers = new Map();
+  const startedDrags = [];
+  const iconQueries = [];
+  const mainFrame = {};
+  const webContents = {
+    id: 501,
+    mainFrame,
+    startDrag: (arg) => startedDrags.push(arg),
+  };
+  const win = { webContents, isDestroyed: () => false };
+  const record = { windowInstanceId: "drag-win", remoteHostId: null };
+  const fakeRealIcon = { kind: "os-file-icon", isEmpty: () => false };
+  const fakeFallbackIcon = { kind: "fallback-icon", isEmpty: () => false };
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox,
+    process,
+    console,
+    __dirname,
+    URL,
+    Buffer,
+    setTimeout,
+    clearTimeout,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          ipcMain: {
+            on: (channel, handler) => syncHandlers.set(channel, handler),
+            handle: (channel, handler) => asyncHandlers.set(channel, handler),
+          },
+          app: {
+            getFileIcon: async (filePath) => {
+              iconQueries.push(filePath);
+              return fakeRealIcon;
+            },
+          },
+          nativeImage: {
+            createFromPath: () => fakeFallbackIcon,
+            createFromDataURL: () => fakeFallbackIcon,
+          },
+          dialog: {},
+          shell: {},
+          Menu: {},
+        };
+      }
+      return require(name);
+    },
+  });
+  moduleBox.exports.init({
+    getWindowForSender: (sender) => (sender === webContents ? win : null),
+    getWindowRecord: () => record,
+    getMainWindows: () => [win],
+    getRemoteDesktop: () => ({ invokes: () => false }),
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  // 1. Untrusted outside path is rejected with boolean false and never invokes startDrag
+  const untrustedEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(untrustedEvent, { path: outsideFile });
+  assert.equal(untrustedEvent.returnValue, false);
+  assert.equal(startedDrags.length, 0);
+
+  // 2. Trusted path warms real OS icon via prepareDrag and passes it to startDrag returning true
+  const prepared = await asyncHandlers.get("minicode:fs:prepareDrag")(
+    { sender: webContents, senderFrame: mainFrame },
+    { path: trustedFile },
+  );
+  assert.equal(prepared, true);
+  assert.equal(iconQueries.length, 1);
+
+  const trustedEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(trustedEvent, { path: trustedFile });
+  assert.equal(trustedEvent.returnValue, true);
+  assert.equal(startedDrags.length, 1);
+  assert.equal(startedDrags[0].icon, fakeRealIcon);
+
+  // 3. Remote window (record.remoteHostId set) or non-local hostId is strictly blocked from reading local disk
+  record.remoteHostId = "ssh-lab";
+  const remoteWinEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(remoteWinEvent, { path: trustedFile });
+  assert.equal(remoteWinEvent.returnValue, false);
+  assert.equal(startedDrags.length, 1);
+  assert.equal(
+    await asyncHandlers.get("minicode:fs:prepareDrag")({ sender: webContents, senderFrame: mainFrame }, { path: trustedFile }),
+    false,
+  );
+  record.remoteHostId = null;
+
+  const remotePayloadEvent = { sender: webContents, senderFrame: mainFrame, returnValue: undefined };
+  syncHandlers.get("minicode:fs:startDrag")(remotePayloadEvent, { path: trustedFile, hostId: "ssh-lab" });
+  assert.equal(remotePayloadEvent.returnValue, false);
+  assert.equal(startedDrags.length, 1);
+});
+
+test("W11DESK-06: deep-link.js parses all 6 Codex local protocol route families and strictly rejects invalid or duplicate query parameters", () => {
+  const { normalizeDeepLinkTarget, isConnectorOAuthCallbackUrl } = require("./deep-link");
+
+  // 1. threads/wake/:conversationId
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc-123"), {
+    kind: "wake_thread",
+    conversationId: "conv_abc-123",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc?extra=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/conv_abc/extra"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/wake/"), null);
+
+  // 2. codex-app/apply-config & minicode-app/apply-config
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://codex-app/apply-config"), { kind: "apply_config" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://minicode-app/apply-config"), { kind: "apply_config" });
+  assert.equal(normalizeDeepLinkTarget("minicode://codex-app/apply-config?bad=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://codex-app/unknown"), null);
+
+  // 3. connector/oauth_callback?returnTo=...
+  const oauthUrl = "minicode://connector/oauth_callback?code=auth123&state=st456&returnTo=%2Fsettings%2Fconnectors";
+  assert.equal(isConnectorOAuthCallbackUrl(oauthUrl), true);
+  assert.deepEqual(normalizeDeepLinkTarget(oauthUrl), {
+    kind: "connector_oauth_callback",
+    fullRedirectUrl: oauthUrl,
+    returnTo: "/settings/connectors",
+    code: "auth123",
+    state: "st456",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?returnTo=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?returnTo=//evil.example"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?code=1&code=2"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://connector/oauth_callback?unknown=1"), null);
+
+  // 4. mcp-app/:server/:toolName + settings/mcp-app/... + settings/plugins/...
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?hostId=ssh-1"), {
+    kind: "mcp_app",
+    server: "github",
+    toolName: "list_prs",
+    hostId: "ssh-1",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/mcp-app/linear/search_issues"), {
+    kind: "mcp_app",
+    server: "linear",
+    toolName: "search_issues",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/plugins/install/my-plugin?marketplace=official"), {
+    kind: "plugins",
+    action: "install",
+    pluginId: "my-plugin",
+    marketplace: "official",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/plugins/my-plugin/mcp-app/srv/tool"), {
+    kind: "mcp_app",
+    pluginId: "my-plugin",
+    server: "srv",
+    toolName: "tool",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?injected=1"), null);
+
+  // 5. settings/personal-vault, settings/computer-use/:app, settings/connections/ssh & devices with strict allowlists
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&name=OPENAI_KEY"), {
+    kind: "settings",
+    section: "local-environments",
+    params: { view: "personal-vault", type: "env", name: "OPENAI_KEY" },
+    search: "?view=personal-vault&type=env&name=OPENAI_KEY",
+  });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/personal-vault"), {
+    kind: "settings",
+    section: "local-environments",
+    params: { view: "personal-vault" },
+    search: "?view=personal-vault",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&unknown=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/personal-vault?type=env&type=dup&name=k"), null);
+
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://settings/computer-use/google-chrome"), {
+    kind: "settings",
+    section: "computer-use",
+    subpath: "chrome",
+    sectionPath: "computer-use/chrome",
+    app: "chrome",
+  });
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/computer-use/chrome/extra"), null);
+
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod-box&projectPath=%2Fsrv%2Fapp&enabled=true&activate=false"),
+    {
+      kind: "settings",
+      section: "connections",
+      subpath: "ssh",
+      sectionPath: "connections/ssh",
+      params: { name: "prod-box", projectPath: "/srv/app", enabled: "true", activate: "false" },
+      search: "?name=prod-box&projectPath=%2Fsrv%2Fapp&enabled=true&activate=false",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&enabled=yes"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&name=dup"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/ssh?name=prod&evil=1"), null);
+
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&projectPath=%2Frepo&activate=true"),
+    {
+      kind: "settings",
+      section: "connections",
+      subpath: "devices",
+      sectionPath: "connections/devices",
+      params: { pairingCode: "PAIR-99", projectPath: "/repo", activate: "true" },
+      search: "?pairingCode=PAIR-99&projectPath=%2Frepo&activate=true",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&activate=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/connections/devices?pairingCode=PAIR-99&extra=foo"), null);
+
+  // 6. threads/:id with strictly validated browserTabId, browserActive, threadAccess
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com%2Fdocs&browserTabId=tab_42&browserActive=true&threadAccess=shared"),
+    {
+      kind: "conversation",
+      conversationId: "conv-9",
+      browserUrl: "https://example.com/docs",
+      browserTabId: "tab_42",
+      browserActive: true,
+      threadAccess: "shared",
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserTabId=tab_42"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserActive=true"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?browserUrl=https%3A%2F%2Fexample.com&browserTabId=bad%20id"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?threadAccess=root_admin"), null);
+
+  // W10DW2-06: mcp_app preserves view/tab/params (URL and object forms), unknown local routes fail closed,
+  // duplicate/unknown params are rejected in general settings & threads/:id, and codex:// is recognized by second-instance.
+  const { isLocalDeepLinkUrl } = require("./deep-link");
+  assert.deepEqual(
+    normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?view=diff&tab=files&params=%7B%22pr%22%3A1%7D"),
+    {
+      kind: "mcp_app",
+      server: "github",
+      toolName: "list_prs",
+      view: "diff",
+      tab: "files",
+      params: '{"pr":1}',
+    },
+  );
+  assert.deepEqual(
+    normalizeDeepLinkTarget({ kind: "mcp_app", server: "github", toolName: "list_prs", view: "diff", tab: "files", params: '{"pr":1}' }),
+    {
+      kind: "mcp_app",
+      server: "github",
+      toolName: "list_prs",
+      view: "diff",
+      tab: "files",
+      params: '{"pr":1}',
+    },
+  );
+  assert.equal(normalizeDeepLinkTarget("minicode://mcp-app/github/list_prs?params=a&params=b"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://unknown-host/foo/bar"), null);
+  assert.equal(normalizeDeepLinkTarget("codex://unknown-host/foo"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings/general?a=1&a=2"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?unknown=1"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/conv-9?prompt=a&prompt=b"), null);
+  assert.equal(isLocalDeepLinkUrl("minicode://threads/conv-9"), true);
+  assert.equal(isLocalDeepLinkUrl("codex://threads/wake/conv-9"), true);
+  assert.equal(isLocalDeepLinkUrl("https://example.com"), false);
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSource, /app\.on\("second-instance"[\s\S]*isLocalDeepLinkUrl/);
+});
+
+test("W9FDR-02: prepareDrag, startLinkDrag, readDraggedImageAsync enforce security contracts and cleanupLinkDragTempDirs removes temp link artifacts", async (t) => {
+  const vm = require("node:vm");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w9fdr02-drag-"));
+  const trustedFile = path.join(root, "note.txt");
+  fs.writeFileSync(trustedFile, "hello", "utf8");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  security.init({ initialRoots: [root] });
+
+  const handles = new Map();
+  const listeners = new Map();
+  const startedDrags = [];
+  const mainFrame = { url: "file:///app/index.html" };
+  const trustedSender = {
+    id: 601,
+    mainFrame,
+    getURL: () => "file:///app/index.html",
+    startDrag: (item) => startedDrags.push(item),
+  };
+  const trustedWin = { isDestroyed: () => false, webContents: trustedSender };
+  let isRemoteWindow = false;
+
+  const fakeElectron = {
+    app: {
+      getPath: () => root,
+      getFileIcon: async () => ({ isEmpty: () => false }),
+    },
+    dialog: {},
+    ipcMain: {
+      handle: (ch, fn) => handles.set(ch, fn),
+      on: (ch, fn) => listeners.set(ch, fn),
+      removeAllListeners() {},
+    },
+    Menu: {},
+    nativeImage: {
+      createFromDataURL: () => ({ isEmpty: () => false }),
+      createFromPath: () => ({ isEmpty: () => true }),
+    },
+    shell: {},
+  };
+
+  const filename = require.resolve("./ipc-handlers");
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, "utf8"), {
+    module: mod,
+    exports: mod.exports,
+    __dirname: path.dirname(filename),
+    __filename: filename,
+    process,
+    console,
+    Buffer,
+    URL,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") return fakeElectron;
+      return require(name);
+    },
+  }, { filename });
+
+  const ipcHandlers = mod.exports;
+  ipcHandlers.init({
+    getWindowForSender: (sender) => (sender === trustedSender ? trustedWin : null),
+    getWindowRecord: () => ({ windowInstanceId: "win-w9fdr02", remoteHostId: isRemoteWindow ? "ssh-remote" : null }),
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    embeddedBrowserManager: {
+      readDraggedImageForOwnerAsync: async (_ownerId, url) => (
+        url === "https://cdn.example/img.png" ? { type: "image/png", bytes: new Uint8Array([1, 2, 3]) } : null
+      ),
+    },
+    appendDesktopLog: () => {},
+  });
+  ipcHandlers.registerIpcHandlers();
+  t.after(() => ipcHandlers.cleanupLinkDragTempDirs());
+
+  const trustedEvent = { sender: trustedSender, senderFrame: mainFrame };
+
+  // prepareDrag accepts trusted local file, rejects untrusted path and remote windows
+  assert.equal(await handles.get("minicode:fs:prepareDrag")(trustedEvent, { path: trustedFile }), true);
+  assert.equal(await handles.get("minicode:fs:prepareDrag")(trustedEvent, { path: "/etc/passwd" }), false);
+  isRemoteWindow = true;
+  assert.equal(await handles.get("minicode:fs:prepareDrag")(trustedEvent, { path: trustedFile }), false);
+  isRemoteWindow = false;
+
+  // startLinkDrag rejects dangerous protocols & writes a real temp link file cleaned by cleanupLinkDragTempDirs
+  const badProtoEv = { sender: trustedSender, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(badProtoEv, { url: "javascript:alert(1)", title: "Bad" });
+  assert.equal(badProtoEv.returnValue, false);
+  const fileProtoEv = { sender: trustedSender, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(fileProtoEv, { url: "file:///etc/passwd", title: "File" });
+  assert.equal(fileProtoEv.returnValue, false);
+
+  const okEv = { sender: trustedSender, senderFrame: mainFrame };
+  listeners.get("minicode:fs:startLinkDrag")(okEv, { url: "https://example.org/guide", title: "Guide" });
+  assert.equal(okEv.returnValue, true);
+  assert.equal(startedDrags.length, 1);
+  const createdFile = startedDrags[0].file;
+  assert.ok(createdFile && fs.existsSync(createdFile));
+  assert.equal(ipcHandlers.cleanupLinkDragTempDirs(), 1);
+  assert.equal(fs.existsSync(createdFile), false, "cleanupLinkDragTempDirs must remove temporary link drag files");
+
+  // readDraggedImageAsync resolves awaited image payload for trusted owner
+  const asyncImg = await handles.get("minicode:fs:readDraggedImageAsync")(trustedEvent, "https://cdn.example/img.png");
+  assert.equal(asyncImg?.type, "image/png");
+  assert.equal(await handles.get("minicode:fs:readDraggedImageAsync")(trustedEvent, ""), null);
+});
+
+test("W10DW5-03: unified managed network policy blocks trailing-dot bypasses, exempts IPv6/IPv4 loopback, and avoids clobbering dedicated/in-memory partition handlers", () => {
+  assert.equal(security.normalizeHostnameForPolicy(" [::1] "), "::1");
+  assert.equal(security.normalizeHostnameForPolicy("Evil.COM..."), "evil.com");
+  assert.equal(security.isLoopbackHost("[::1]"), true);
+  assert.equal(security.isLoopbackHost("0:0:0:0:0:0:0:1"), true);
+  assert.equal(security.isLoopbackHost("127.0.0.1"), true);
+  assert.equal(security.isLoopbackHost("127.12.34.56"), true);
+  assert.equal(security.isLoopbackHost("localhost."), true);
+  assert.equal(security.isLoopbackHost("mcp-app-abc.localhost"), true);
+  assert.equal(security.isLoopbackHost("evil.com"), false);
+
+  const rules = ["evil.com", "*.blocked.corp"];
+  assert.equal(security.isManagedBlockedUrl("https://evil.com./exfil", rules), true, "trailing dot must not bypass managed block");
+  assert.equal(security.isManagedBlockedUrl("wss://api.blocked.corp./ws", rules), true, "wildcard trailing dot must be blocked");
+  assert.equal(security.isManagedBlockedUrl("http://[::1]:8000/api/health", ["[::1]", "::1", "evil.com"]), false, "IPv6 loopback must stay exempt");
+  assert.equal(security.isManagedBlockedUrl("http://127.0.0.1:8000/api", ["127.0.0.1"]), false, "IPv4 loopback must stay exempt");
+  assert.equal(security.isManagedBlockedUrl("https://allowed.example/ok", rules), false);
+
+  // markManagedNetworkSession prevents main.js applyGlobalManagedSessionPolicy from overwriting dedicated handlers
+  const dedicatedSession = { id: "viz-mem" };
+  assert.equal(security.isManagedNetworkSession(dedicatedSession), false);
+  security.markManagedNetworkSession(dedicatedSession);
+  assert.equal(security.isManagedNetworkSession(dedicatedSession), true);
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSrc, /if \(security\.isManagedNetworkSession\(createdSession\)\) return;/);
+  assert.match(mainSrc, /if \(rawStoragePath === null\) return;/);
+});
+
+test("DESKTOP-04, W7FE4-02, UI13-10 & WORKER-01: deep-link rejects malicious protocols/params, preload exposes webUtils.getPathForFile & sidebar bootstrap, and window setTitle/returnToMain are capability-gated", () => {
+  const { normalizeDeepLinkTarget } = require("./deep-link");
+  // Valid Codex routes
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://skills/code-review"), { kind: "skills", skillId: "code-review" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://automations/auto-42"), { kind: "automations", automationId: "auto-42" });
+  assert.deepEqual(normalizeDeepLinkTarget("minicode://review?pr=https://github.com/org/repo/pull/12"), {
+    kind: "review",
+    pullRequest: "https://github.com/org/repo/pull/12",
+  });
+  // Reject malicious protocol / invalid params / duplicate params / control chars
+  assert.equal(normalizeDeepLinkTarget("minicode://review?pr=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://launch?originUrl=javascript:alert(1)"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://file?path=/tmp/foo.ts&line=-5"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://file?path=/tmp/foo.ts&side=evil"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://settings?section=../../../etc"), null);
+  assert.equal(normalizeDeepLinkTarget("minicode://threads/abc?a=1&a=2"), null);
+
+  // Capabilities registered in security.js
+  assert.equal(security.assertIpcCapability("minicode:window:setTitle"), "minicode:window:setTitle");
+  assert.equal(security.assertIpcCapability("minicode:window:returnToMain"), "minicode:window:returnToMain");
+
+  // Preload exposes safe webUtils.getPathForFile, getInitialSidebarBootstrap, setTitle, returnToMain, and pty.spawn options
+  let exposedRuntime = null;
+  const invokeCalls = [];
+  const syncCalls = [];
+  const fakeFile = { name: "note.md" };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require(name) {
+      if (name === "electron") {
+        return {
+          ipcRenderer: {
+            sendSync(ch, ...args) {
+              syncCalls.push([ch, ...args]);
+              if (ch === "minicode:sidebar:bootstrap") return { hosts: [], threads: [] };
+              return { apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000" };
+            },
+            on() {},
+            invoke(ch, ...args) { invokeCalls.push([ch, ...args]); return Promise.resolve({ ok: true }); },
+          },
+          contextBridge: { exposeInMainWorld(_k, v) { exposedRuntime = v; } },
+          webUtils: { getPathForFile: (f) => (f === fakeFile ? "/safe/note.md" : "") },
+        };
+      }
+      return require(name);
+    },
+    process: { env: {}, argv: [], contextIsolated: true, platform: "darwin", arch: "arm64" },
+    window: {},
+    console,
+  });
+
+  assert.equal(exposedRuntime.desktop.fs.getPathForFile(fakeFile), "/safe/note.md");
+  assert.equal(exposedRuntime.desktop.webUtils.getPathForFile(fakeFile), "/safe/note.md");
+  assert.equal(exposedRuntime.desktop.fs.getPathForFile(null), "");
+  assert.deepEqual(exposedRuntime.desktop.getInitialSidebarBootstrap(), { hosts: [], threads: [] });
+  exposedRuntime.desktop.windowControls.setTitle("Thread Alpha — MiniCode");
+  exposedRuntime.desktop.windowControls.returnToMain({ conversationId: "c-1" });
+  exposedRuntime.desktop.pty.spawn("/ws", "c-1", { shellProfile: "zsh" });
+  assert.deepEqual(invokeCalls[0], ["minicode:window:setTitle", "Thread Alpha — MiniCode"]);
+  assert.deepEqual(invokeCalls[1], ["minicode:window:returnToMain", { conversationId: "c-1" }]);
+  assert.deepEqual(invokeCalls[2], ["minicode:pty:spawn", "/ws", "c-1", { shellProfile: "zsh" }]);
+});
+
+test("NAT-03: native-execpolicy resolves 6 platform/arch triples, degrades gracefully without crashing when arch binary is missing, decodes non-UTF8 stderr safely, and supports cross-target build plans", async (t) => {
+  const {
+    SUPPORTED_ARCH_TRIPLES,
+    resolveExecPolicyBinary,
+    createNativeExecPolicyRuntime,
+    decodeUtf8Lossy,
+  } = require("./native-execpolicy");
+  const { resolveBuildPlan, parseCliArgs } = require("./scripts/build-native-execpolicy");
+  const { inspectExecPolicyPackagingStatus } = require("./scripts/verify-release-before-pack");
+
+  // 1) All 6 required platform/arch triples are declared
+  assert.deepEqual(
+    [...SUPPORTED_ARCH_TRIPLES].sort(),
+    ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"],
+  );
+
+  // 2) Missing host-arch binary degrades gracefully (0 uncaught ENOENT crash) and recommends Python fallback
+  const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-nat03-empty-"));
+  t.after(() => fs.rmSync(emptyRoot, { recursive: true, force: true }));
+  for (const [platform, arch, expectedTriple] of [
+    ["darwin", "x64", "darwin-x64"],
+    ["linux", "x64", "linux-x64"],
+    ["win32", "arm64", "win32-arm64"],
+  ]) {
+    const rt = createNativeExecPolicyRuntime({ platform, arch, desktopDir: emptyRoot, env: {} });
+    const status = rt.getStatus();
+    assert.equal(status.available, false);
+    assert.equal(status.fallbackReason, "missing-arch-binary");
+    assert.equal(status.archTriple, expectedTriple);
+    assert.equal(status.pythonFallbackRecommended, true);
+    const invoked = await rt.invoke({ operation: "identity" });
+    assert.equal(invoked.ok, false);
+    assert.equal(invoked.available, false);
+    assert.equal(invoked.fallback, true);
+    assert.equal(invoked.fallbackReason, "missing-arch-binary");
+    assert.equal(invoked.archTriple, expectedTriple);
+  }
+
+  // 3) Flat directory binary with mismatched runtime.json target is skipped (never executes wrong-arch binary)
+  const stagedRoot = path.join(emptyRoot, "execpolicy-runtime");
+  fs.mkdirSync(stagedRoot, { recursive: true });
+  fs.writeFileSync(path.join(stagedRoot, "minicode-execpolicy"), "fake-arm64-bin");
+  fs.writeFileSync(path.join(stagedRoot, "runtime.json"), JSON.stringify({ target: "aarch64-apple-darwin" }));
+  const wrongArchProbe = resolveExecPolicyBinary({ platform: "darwin", arch: "x64", desktopDir: emptyRoot, env: {} });
+  assert.equal(wrongArchProbe.available, false);
+  assert.equal(wrongArchProbe.fallbackReason, "missing-arch-binary");
+
+  // Arch-specific subdirectory binary resolves cleanly
+  const x64Dir = path.join(stagedRoot, "darwin-x64");
+  fs.mkdirSync(x64Dir, { recursive: true });
+  fs.writeFileSync(path.join(x64Dir, "minicode-execpolicy"), "fake-x64-bin");
+  const matchedProbe = resolveExecPolicyBinary({ platform: "darwin", arch: "x64", desktopDir: emptyRoot, env: {} });
+  assert.equal(matchedProbe.available, true);
+  assert.equal(matchedProbe.binaryPath, path.join(x64Dir, "minicode-execpolicy"));
+
+  // 4) Non-UTF8 stderr (e.g. GBK Windows bytes) decodes safely without throwing UnicodeDecodeError
+  const gbkBytes = Buffer.from([0xb4, 0xed, 0xce, 0xf3, 0xff, 0xfe]);
+  const decoded = decodeUtf8Lossy(gbkBytes);
+  assert.equal(typeof decoded, "string");
+  assert.ok(decoded.length > 0);
+
+  // W10DW8-07: Timeout escalates SIGTERM -> SIGKILL cleanly; external SIGTERM is classified as process-signal (not timeout);
+  // exit code 1 with structured JSON error is classified as policy-error (fallback: false).
+  const { EventEmitter } = require("node:events");
+  const makeMockSpawn = (behavior) => () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = { on() {}, end() { behavior(child); } };
+    child.signals = [];
+    child.kill = (sig) => { child.signals.push(sig); };
+    return child;
+  };
+
+  let timeoutChild;
+  const timeoutRt = createNativeExecPolicyRuntime({
+    platform: "darwin",
+    arch: "x64",
+    desktopDir: emptyRoot,
+    env: {},
+    killGraceMs: 25,
+    spawnImpl: (bin, args, opts) => {
+      timeoutChild = makeMockSpawn((c) => {
+        c.stderr.emit("data", gbkBytes);
+        // Never exits on SIGTERM; wait for SIGKILL escalation
+      })(bin, args, opts);
+      return timeoutChild;
+    },
+  });
+  const timeoutRes = await timeoutRt.invoke({ operation: "inspect" }, { timeoutMs: 50 });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.fallback, true);
+  assert.equal(timeoutRes.fallbackReason, "timeout");
+  assert.deepEqual(timeoutChild.signals, ["SIGTERM", "SIGKILL"]);
+
+  const externalSignalRt = createNativeExecPolicyRuntime({
+    platform: "darwin",
+    arch: "x64",
+    desktopDir: emptyRoot,
+    env: {},
+    spawnImpl: makeMockSpawn((c) => {
+      queueMicrotask(() => c.emit("close", null, "SIGTERM"));
+    }),
+  });
+  const sigRes = await externalSignalRt.invoke({ operation: "inspect" }, { timeoutMs: 2000 });
+  assert.equal(sigRes.fallback, false);
+  assert.equal(sigRes.fallbackReason, "process-signal");
+  assert.equal(sigRes.signal, "SIGTERM");
+
+  const policyErrRt = createNativeExecPolicyRuntime({
+    platform: "darwin",
+    arch: "x64",
+    desktopDir: emptyRoot,
+    env: {},
+    spawnImpl: makeMockSpawn((c) => {
+      queueMicrotask(() => {
+        c.stdout.emit("data", Buffer.from(JSON.stringify({ ok: false, error: { code: "parse_error", message: "invalid Starlark" } })));
+        c.emit("close", 1, null);
+      });
+    }),
+  });
+  const policyErrRes = await policyErrRt.invoke({ operation: "inspect" });
+  assert.equal(policyErrRes.ok, false);
+  assert.equal(policyErrRes.fallback, false);
+  assert.equal(policyErrRes.fallbackReason, "policy-error");
+  assert.equal(policyErrRes.exitCode, 1);
+  assert.equal(policyErrRes.policyError.message, "invalid Starlark");
+
+  // 5) W10DW8-06: build-native-execpolicy.js aligns default output with backend/permissions/resources/execpolicy/<rustTarget>
+  const cliPlan = resolveBuildPlan(parseCliArgs(["--target", "linux-arm64", "--dry-run"], {}), { desktopDir: emptyRoot });
+  assert.equal(cliPlan.archTriple, "linux-arm64");
+  assert.equal(cliPlan.rustTarget, "aarch64-unknown-linux-gnu");
+  assert.equal(
+    cliPlan.outputDirectory,
+    path.resolve(emptyRoot, "..", "backend", "permissions", "resources", "execpolicy", "aarch64-unknown-linux-gnu"),
+  );
+
+  const envPlan = resolveBuildPlan(parseCliArgs(["--dry-run"], { MINICODE_EXECPOLICY_TARGET: "x86_64-pc-windows-msvc" }), { desktopDir: emptyRoot });
+  assert.equal(envPlan.archTriple, "win32-x64");
+  assert.equal(envPlan.binaryName, "minicode-execpolicy.exe");
+
+  // Real repo discovery: darwin-arm64 and win32-x64 MUST find the actual staged backend/permissions/resources/execpolicy binaries
+  const realMacProbe = resolveExecPolicyBinary({ platform: "darwin", arch: "arm64", desktopDir: __dirname, env: {} });
+  assert.equal(realMacProbe.available, true, "real repo darwin-arm64 execpolicy binary must be discovered");
+  assert.ok(realMacProbe.binaryPath.endsWith(path.join("backend", "permissions", "resources", "execpolicy", "aarch64-apple-darwin", "minicode-execpolicy")));
+  assert.equal(realMacProbe.binaryDir, path.dirname(realMacProbe.binaryPath));
+
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    const realRt = createNativeExecPolicyRuntime({ desktopDir: __dirname, env: {} });
+    const identityRes = await realRt.invoke({ operation: "identity" });
+    assert.equal(identityRes.ok, true);
+    assert.equal(identityRes.result.identity, "minicode-execpolicy");
+  }
+
+  // Verify main.js injects MINICODE_EXECPOLICY_DIR for backend/permissions/native_execpolicy.py
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.ok(mainSource.includes("MINICODE_EXECPOLICY_DIR"));
+
+  // 6) verify-release-before-pack inspects multi-arch packaging status without crashing
+  const packStatus = inspectExecPolicyPackagingStatus({ platform: "darwin", arch: "universal", desktopDir: emptyRoot });
+  assert.equal(packStatus.targets.length, 2);
+  assert.equal(packStatus.degradedFallbackAllowed, true);
+});

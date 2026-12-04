@@ -66,16 +66,26 @@ def sample_model_config(request, model_runtime, params):
     if provider == "openai" and info.get("supports_reasoning_effort_updates") and params.effort is not None:
         effort = "off" if params.effort == "none" else params.effort
     config = replace(request.config, llm=replace(request.config.llm, provider=provider, model=model, reasoning_effort=effort))
+    if params.interrupt_on_cancel is not None and getattr(config, "feature_flags", None) is not None:
+        current_flags = config.feature_flags
+        updated_values = {**dict(getattr(current_flags, "values", {}) or {}), "interrupt_on_cancel": params.interrupt_on_cancel}
+        updated_sources = {**dict(getattr(current_flags, "sources", {}) or {}), "interrupt_on_cancel": "thread_sample"}
+        config = replace(config, feature_flags=replace(current_flags, values=updated_values, sources=updated_sources))
     config = config_with_model_budget(config, model_runtime=model_runtime, provider=provider, model=model)
     return config, definition, info
 
 
 async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, deadline: float) -> dict[str, Any]:
+    def _check_stopped() -> None:
+        if cancel.is_set() or asyncio.get_running_loop().time() >= deadline:
+            raise SampleError("sample canceled" if cancel.is_set() else "sample timed out")
+
     execution = session.ws_manager.execution_contexts.context_for(params.thread_id) if session.ws_manager is not None else None
     if execution is None:
         raise SampleError("thread/sample requires a loaded source", invalid_request=True)
     host, thread = execution.host, execution.thread_runtime
     record = await asyncio.to_thread(host.conversation_repo.get_conversation, params.thread_id)
+    _check_stopped()
     check_source(execution, record, params.expected_turn_id)
     revision = source_history(record, thread)
     request = host.capture_agent_run_request(params.thread_id, config=thread.model_config)
@@ -96,6 +106,7 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
         if sample_memory_policy["enabled"] and sample_memory_policy["use_memories"]
         else None
     )
+    _check_stopped()
     sample_tool_registry = memory_tools_for_run(
         request.tool_registry,
         sample_memory_manager.file_memory
@@ -113,6 +124,7 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
         scope.push_async_callback(run.close_environment_snapshots)
         if thread.thread_environments is not None:
             run.inherited_turn_environments = await thread.thread_environments.snapshot()
+        _check_stopped()
         # The operation task is shielded by the connection owner. Startup is
         # allowed to settle so every acquired resource has a cleanup owner.
         temp = scope.enter_context(TemporaryDirectory(prefix="minicode-sample-"))
@@ -120,11 +132,13 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
         runtime = await asyncio.to_thread(AgentRuntime, metrics_file=root / "metrics.jsonl",
             swarm_store_dir=root / "swarm", runtime_instance_id=sample_id)
         scope.push_async_callback(runtime.aclose)
+        _check_stopped()
         artifacts = ArtifactStore(storage_dir=root / "artifacts")
         scope.push_async_callback(artifacts.aclose)
         adapter = await asyncio.to_thread(create_session_llm, config, provider_override=config.llm.provider,
             model_override=config.llm.model, model_runtime=model_runtime)
         scope.push_async_callback(adapter.aclose)
+        _check_stopped()
         effort = apply_model_thinking_level(adapter, definition, config.llm.reasoning_effort)
         run.model_execution = ModelExecutionSnapshot(config=config, llm=adapter, provider=config.llm.provider,
             model=config.llm.model, thinking_level=effort, model_runtime=model_runtime, model_info=definition)
@@ -132,15 +146,18 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
         retained = thread.model_context
         builder = ContextBuilder(token_budget=config.token_budget, agent_settings=config.agent,
             llm=adapter, conversation_id=sample_id, workspace_root=request.workspace_root,
+            base_instructions=config.base_instructions,
             developer_instructions=config.developer_instructions,
             skill_manager=request.skill_manager, skill_executor=request.skill_executor,
             memory_manager=sample_memory_manager)
         await asyncio.to_thread(builder.load_snapshot, record.context_snapshot)
+        _check_stopped()
         builder.auto_compaction_disabled = True
         run.mcp_servers_disabled = params.disable_mcp and bool(model_info.get("use_responses_lite")) and any(
             item.get("type") == "additional_tools" for message in builder._history for item in message.provider_items)
         agent = AgentSession(llm=adapter, tool_registry=sample_tool_registry, artifact_store=artifacts,
-            permission_checker=PermissionChecker(config.permissions), agent_settings=config.agent, token_budget=config.token_budget,
+            permission_checker=PermissionChecker(config.permissions, workspace_root=request.workspace_root),
+            agent_settings=config.agent, token_budget=config.token_budget,
             context_builder=builder, approval_handler=capture.reject_interaction)
         active = host._extension_runtime_states.get(params.thread_id, {}).get("active_tool_names")
         agent.active_tool_names = tuple(active) if active is not None else None
@@ -155,13 +172,22 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
         from backend.mcp.client import sample_interaction_handler
         interaction_token = sample_interaction_handler.set(capture.reject_interaction)
         scope.callback(sample_interaction_handler.reset, interaction_token)
+        interrupt_on_cancel = (
+            params.interrupt_on_cancel
+            if params.interrupt_on_cancel is not None
+            else (
+                config.feature_flags.enabled("interrupt_on_cancel")
+                if getattr(config, "feature_flags", None) is not None
+                else False
+            )
+        )
         metadata = {"conversation_id": sample_id, "query_source": "thread_sample", "agent_mode": request.agent_mode,
             "memory_settings": sample_memory_policy,
+            "interrupt_on_cancel": interrupt_on_cancel,
             "input_origin": user_input_origin_from_trigger(params.turn_trigger),
             "_source_responses_metadata": {**(params.responsesapi_client_metadata or {}), "thread_source": params.thread_source,
                 **({"turn_trigger": params.turn_trigger} if params.turn_trigger is not None else {})}}
-        if cancel.is_set() or asyncio.get_running_loop().time() >= deadline:
-            raise SampleError("sample canceled" if cancel.is_set() else "sample timed out")
+        _check_stopped()
         result = await sample_turn(QuerySubmission(user_message=params.prompt, session=agent,
             state=AgentState(user_message=params.prompt, conversation_id=sample_id, workspace_root=request.workspace_root),
             runtime=AgentLoopSessionContext(run_context=run, metadata=metadata, session_id=sample_id,
@@ -207,7 +233,7 @@ class ThreadSampleRequests:
         self.requests[key] = SampleRequest(cancel, task)
         retain_cleanup_task(task, self.session.cleanup_tasks)
         def settled(completed):
-            self.requests.pop(key)
+            self.requests.pop(key, None)
             if not completed.cancelled():
                 completed.exception()
         task.add_done_callback(settled)
@@ -220,9 +246,10 @@ class ThreadSampleRequests:
         except asyncio.CancelledError:
             cancel.set()
             # Disconnect may cancel the RPC while fork startup is suspended.
-            # Its owner must finish startup and drain the private thread.
+            # Its owner must finish startup and drain the private thread;
+            # never let a secondary cleanup exception mask CancelledError.
             try:
                 await await_task_despite_cancellation(task)
-            except SampleError:
-                pass  # No response is delivered to a retired connection.
+            except Exception:
+                pass
             raise

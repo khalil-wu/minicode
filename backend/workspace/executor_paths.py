@@ -71,7 +71,7 @@ class ExecutorPath:
                     segments.append("")
                 continue
             if dot in {"..", ".%2e", "%2e.", "%2e%2e"}:
-                anchor = int(not host and bool(segments) and bool(re.fullmatch(r"[A-Za-z]:", segments[0])))
+                anchor = int(not host and bool(segments) and bool(_DRIVE.fullmatch(segments[0])))
                 if len(segments) > anchor:
                     segments.pop()
                 if index == len(input_segments) - 1:
@@ -145,7 +145,7 @@ class ExecutorPath:
             return cls.resolve(value[1:].lstrip("/\\" if windows else "/"), cwd_uri=user_home_uri, platform_os=platform_os)
         if not value:
             return base
-        if not windows and re.match(r"[A-Za-z]:[\\/]|[\\/]{2}", value):
+        if not windows and (re.match(r"[A-Za-z]:[\\/]", value) or value.startswith("\\\\")):
             raise ValueError("A Windows absolute path does not belong to this POSIX executor cwd")
         parsed = urlsplit(base.uri)
         parts = [part for part in parsed.path.split("/") if part]
@@ -155,7 +155,7 @@ class ExecutorPath:
         if windows and native.startswith(("//?/", "//./")):
             if native.startswith("//?/") and re.match(r"[A-Za-z]:/", native[4:]):
                 native = native[4:]
-            elif native.startswith("//?/UNC/"):
+            elif native[:8].upper() == "//?/UNC/":
                 native = "//" + native[8:]
             else:
                 return cls.parse(_opaque(value, convention), platform_os=platform_os)
@@ -211,10 +211,15 @@ class ExecutorPath:
 
     @cached_property
     def _path_identity(self):
-        if self.convention == "windows" and _opaque_bytes(self.uri) is None:
+        if _opaque_bytes(self.uri) is not None:
+            return self.uri
+        parsed = urlsplit(self.uri)
+        if self.convention == "windows":
             if not any(b"/" in part or b"\\" in part for part in self._decoded_segments):
-                return urlsplit(self.uri).netloc, self._decoded_path.lower()
-        return self.uri
+                decoded = self._decoded_path.rstrip(b"/") or b"/"
+                return parsed.netloc, decoded.lower()
+        normalized_path = parsed.path.rstrip("/") or "/"
+        return urlunsplit(("file", parsed.netloc, normalized_path, "", ""))
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, ExecutorPath) and self._identity() == other._identity()

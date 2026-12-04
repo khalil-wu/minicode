@@ -25,7 +25,7 @@ from backend.async_cleanup import (
     cancel_and_drain_receipt,
 )
 from backend.tools.base import (
-    BaseTool, PermissionLevel, ToolCallAborted, ToolCallBlocked,
+    BaseTool, FatalToolError, PermissionLevel, ToolCallAborted, ToolCallBlocked,
     ToolCallCompleted, ToolCallFailed, ToolCallOutcome, ToolResult,
     execution_exception_result, validate_tool_input,
 )
@@ -932,6 +932,9 @@ class CapabilityRegistry:
             _publish_registry_cleanup_receipt(context, name, receipt, reason=cancel_reason)
             _record_goal_tool_outcome(context, tool, ToolCallAborted())
             raise
+        except FatalToolError:
+            _record_goal_tool_outcome(context, tool, ToolCallFailed(handler_executed=True))
+            raise
         except Exception as exc:
             result = execution_exception_result(exc, label=f"Tool '{name}' execution")
             if context is not None:
@@ -1028,6 +1031,18 @@ class CapabilityRegistry:
             "deferred_bridge": deferred_bridge,
             "skill_catalog": bool(self._skills),
         }
+
+    async def aclose(self) -> None:
+        """Close any registered tools that hold async network/client resources."""
+        for tool in list(self._tools.values()):
+            closer = getattr(tool, "aclose", None)
+            if callable(closer):
+                try:
+                    maybe = closer()
+                    if asyncio.iscoroutine(maybe) or hasattr(maybe, "__await__"):
+                        await maybe
+                except Exception:
+                    logger.debug("Tool %s aclose() failed", getattr(tool, "name", tool), exc_info=True)
 
     def _touch(self) -> None:
         self._version += 1

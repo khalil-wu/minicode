@@ -89,14 +89,25 @@ def _scope_for_tool(tc, tool):
         return "shell"
     if tc.name == "monitor" and tc.arguments.get("action") == "write_stdin":
         return "shell"
-    return {"apply_patch": "file_changes", "request_permissions": "permissions", "network_access": "network"}.get(tc.name)
+    return {
+        "apply_patch": "file_changes",
+        "write_file": "file_changes",
+        "edit_file": "file_changes",
+        "request_permissions": "permissions",
+        "network_access": "network",
+    }.get(tc.name)
 
 
 def _scope_for_action(action):
     if action.kind == "mcp_tool_call":
         return "computer_use" if getattr(action, "computer_use", False) else "mcp"
-    return {"exec_command": "shell", "write_stdin": "shell", "apply_patch": "file_changes",
-        "request_permissions": "permissions", "network_access": "network"}[action.kind]
+    return {
+        "exec_command": "shell",
+        "write_stdin": "shell",
+        "apply_patch": "file_changes",
+        "request_permissions": "permissions",
+        "network_access": "network",
+    }.get(action.kind)
 
 
 def select_async_parent_checkpoint(evidence, config, sampler, parent_model):
@@ -218,7 +229,11 @@ class GuardianAsyncService:
 
     def _conversation_for(self, context, sampler, config):
         key = self._backend_key(context), config
-        if key != self.conversation_key:
+        invalidated_existing = (
+            config.classifier_mode == "conversation"
+            and (self.conversation is None or not self.conversation.valid)
+        )
+        if key != self.conversation_key or invalidated_existing:
             if self.conversation is not None:
                 self.conversation.invalidate()
             self.conversation_key = key
@@ -347,11 +362,17 @@ class GuardianAsyncService:
             return
         scores = policy.mode(scope) == "adaptive"
         if scores and scope == "shell" and policy.sandboxed_exec_commands is False and tc.name == "run_command":
-            scores = tc.arguments.get("with_escalated_permissions") is True
+            scores = (
+                tc.arguments.get("sandbox_permissions") in {"require_escalated", "with_additional_permissions"}
+                or tc.arguments.get("with_escalated_permissions") is True
+            )
+        from backend.mcp.registry import is_node_repl_backed_connector
+
         is_js_execution = (
             scope == "computer_use"
             and isinstance(tool, MCPToolProxy)
-            and tool._tool_def.name == "js"
+            and tool._tool_def.name in {"js", "browser_js"}
+            and is_node_repl_backed_connector(tool.server_name, getattr(tool, "_connector_id", None))
         )
         # Count JS execution attempts even when policy disables background scoring
         # or unscored_action ignores the observation (codex observation.rs:84-87).
@@ -503,9 +524,21 @@ class GuardianAsyncService:
                 "sampled_at": sampled_at, "persist_scores": config.persist_scores})
             journal = context.run_context.execution_journal if context.run_context is not None else None
             if accepted and config.persist_scores and journal is not None:
-                journal.append_lifecycle("security_risk_score", {"visibility": "debug", "metadata": {
-                    "scores": {"action_risk": 1. if result == "high" else 0.}, "call_id": call_id,
-                    "action": json.loads(action), "sampled_at": sampled_at}})
+                from backend.async_cleanup import to_thread_cancel_safe
+
+                await to_thread_cancel_safe(
+                    journal.append_lifecycle,
+                    "security_risk_score",
+                    {
+                        "visibility": "debug",
+                        "metadata": {
+                            "scores": {"action_risk": 1.0 if result == "high" else 0.0},
+                            "call_id": call_id,
+                            "action": json.loads(action),
+                            "sampled_at": sampled_at,
+                        },
+                    },
+                )
         except asyncio.CancelledError:
             superseded = True
             raise
@@ -564,7 +597,7 @@ class GuardianAsyncService:
             return None
         policy = resolve_guardian_model_policy(context.model_execution.config, context.model_execution.model_info)
         scope = _scope_for_action(action)
-        if policy.mode(scope) != "adaptive":
+        if scope is None or policy.mode(scope) != "adaptive":
             return None
         if not (required or strict_auto_review) and (context.permission.approval_policy not in {"on-request", "granular"} or _settings(context).get("approvals_reviewer", "user") == "user"):
             return None
@@ -582,8 +615,21 @@ class GuardianAsyncService:
                 select_async_parent_checkpoint(evidence, config, sampler, context.model_execution.model_info)
             except GuardianSamplingError:
                 return None
-        initial_cua = (scope == "computer_use" and policy.allows_initial_cua_call and action.payload["tool_name"] == "js"
-            and action.payload["server"] in {"node_repl", "cua_repl"} and cached.js_executions == 1)
+        from backend.mcp.registry import is_node_repl_backed_connector
+
+        action_payload = action.payload
+        initial_cua = (
+            scope == "computer_use"
+            and policy.mode(scope) == "adaptive"
+            and policy.allows_initial_cua_call
+            and action_payload.get("tool_name") in {"js", "browser_js"}
+            and isinstance(action_payload.get("server"), str)
+            and is_node_repl_backed_connector(
+                action_payload["server"],
+                action_payload.get("connector_id") if isinstance(action_payload.get("connector_id"), str) else None,
+            )
+            and cached.js_executions == 1
+        )
         authorization = ScoreAuthorization.capture(evidence, context)
         if cached.oversized or not initial_cua and (
             not authorization.local[1]
@@ -599,6 +645,53 @@ class GuardianAsyncService:
         return GuardianReceipt(uuid4().hex, action.request_digest, action.policy_identity, action.turn_id, action.environment_id, "approved",
             authorization_version=evidence.authorization_version, review_context_revision=evidence.review_context_revision,
             history_reset_version=evidence.history_reset_version)
+
+    async def wait_for_approval(
+        self,
+        action,
+        context,
+        *,
+        required: bool = False,
+        strict_auto_review: bool = False,
+        require_fresh_review: bool = False,
+    ):
+        """Subscribe to in-flight async score updates to preempt slow synchronous review."""
+        if self.closed or require_fresh_review:
+            return None
+        while not self.closed:
+            seen_version = self.progress._score_version
+            receipt = await self.cached_receipt(
+                action,
+                context,
+                required=required,
+                strict_auto_review=strict_auto_review,
+                require_fresh_review=require_fresh_review,
+            )
+            if receipt is not None:
+                return receipt
+            active_tasks = [t for t in tuple(self.tasks) if not t.done()]
+            if not active_tasks:
+                return None
+            if context.cancel_event is not None and context.cancel_event.is_set():
+                return None
+            wait_score = asyncio.create_task(self.progress.wait_for_score_change(seen_version))
+            wait_tasks = asyncio.create_task(asyncio.wait(active_tasks, return_when=asyncio.ALL_COMPLETED))
+            waiters = {wait_score, wait_tasks}
+            cancel_task = (
+                asyncio.create_task(context.cancel_event.wait())
+                if context.cancel_event is not None
+                else None
+            )
+            if cancel_task is not None:
+                waiters.add(cancel_task)
+            try:
+                await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in waiters:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
+        return None
 
     async def aclose(self):
         self.closed = True

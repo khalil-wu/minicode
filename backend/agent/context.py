@@ -928,6 +928,8 @@ class ContextBuilder:
         self._read_file_hashes: dict[str, str] = {}
         self._executor_read_file_hashes: dict[str, str] = {}
         self._executor_observed_files: dict[str, dict[str, Any]] = {}
+        self._side_conversation_boundary_index: int | None = None
+        self._side_conversation_mode: str = "temporary"
         self._turn_admissions: dict[str, dict[str, Any]] = {}
         self._reference_context_item: dict[str, Any] | None = None
         self._turn_context_items: list[dict[str, Any]] = []
@@ -2504,8 +2506,6 @@ class ContextBuilder:
                 collab_block = self._build_collaboration_mode_block(state)
                 self._pending_prefix_collaboration_mode = collab_block
             messages.append(LLMMessage(role="developer", content=collab_block))
-        if state.prompt_context.get("conversation_type") == "side_chat":
-            messages.append(LLMMessage(role="developer", content=codex_side_chat_instructions()))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -2546,11 +2546,52 @@ class ContextBuilder:
         supports_images = capabilities_for_adapter(self._llm).vision is not False
         supports_pdf = supports_native_pdf_input(self._llm)
         history = self._get_history_within_budget()
+        side_emit_messages: list[LLMMessage] = []
+        side_split_pos = 0
+        if state.prompt_context.get("conversation_type") == "side_chat":
+            from backend.agent.side_conversation import (
+                SIDE_CONVERSATION_BOUNDARY_KIND,
+                SIDE_CONVERSATION_POLICY_KIND,
+                has_side_conversation_boundary,
+                has_side_conversation_policy,
+                side_conversation_boundary_text,
+            )
+
+            mode = "attached" if self._side_conversation_mode == "attached" else "temporary"
+            if not has_side_conversation_policy(history):
+                side_emit_messages.append(
+                    LLMMessage(
+                        role="developer",
+                        content=codex_side_chat_instructions(mode),
+                        content_kind=SIDE_CONVERSATION_POLICY_KIND,
+                    )
+                )
+            if not has_side_conversation_boundary(history):
+                side_emit_messages.append(
+                    LLMMessage(
+                        role="user",
+                        content=side_conversation_boundary_text(),
+                        content_kind=SIDE_CONVERSATION_BOUNDARY_KIND,
+                    )
+                )
+            if self._side_conversation_boundary_index is not None:
+                clamped = max(0, min(len(self._history), int(self._side_conversation_boundary_index)))
+                active_identities = {id(item) for item in self._history[clamped:]}
+                side_split_pos = next(
+                    (idx for idx, item in enumerate(history) if id(item) in active_identities),
+                    len(history),
+                )
+            else:
+                side_split_pos = 0
         attachment_tokens_left = max(
             0, self._budget.total - self._budget.reserved_response_tokens
-            - sum(self._estimate_history_message(message) for message in messages + history),
+            - sum(self._estimate_history_message(message) for message in messages + history + side_emit_messages),
         ) if not supports_pdf and any(message.documents for message in history) else 0
-        for message in history:
+        side_fragments_inserted = False
+        for idx, message in enumerate(history):
+            if side_emit_messages and not side_fragments_inserted and idx == side_split_pos:
+                messages.extend(side_emit_messages)
+                side_fragments_inserted = True
             if message.timestamp_ms in self._withheld_media_timestamps:
                 references = ", ".join(
                     f"read_artifact('{ref['artifact_id']}')"
@@ -2613,6 +2654,8 @@ class ContextBuilder:
                 ] or [unsupported_image_hint("Image")]) if message.images else []
                 message = message.without_image_inputs(image_hints=hints)
             messages.append(message)
+        if side_emit_messages and not side_fragments_inserted:
+            messages.extend(side_emit_messages)
         if plugin_instructions.strip():
             # Emit turn-scoped plugin selection after history so it enters API
             # input without mutating leading cached instructions.
@@ -5454,6 +5497,11 @@ class ContextBuilder:
             max(0, int(cloned._history_frozen_count)),
             len(cloned._history),
         )
+        if cloned._side_conversation_boundary_index is not None:
+            cloned._side_conversation_boundary_index = min(
+                max(0, int(cloned._side_conversation_boundary_index)),
+                len(cloned._history),
+            )
         cloned._history_store.rebuild_token_cache()
         cloned._last_actual_prompt_tokens = 0
         cloned._last_estimated_prompt_tokens = 0
@@ -5729,6 +5777,8 @@ class ContextBuilder:
         self._history_store.append(LLMMessage(role="user", content=self._build_environment_context_xml(state)))
         self._history_frozen_count = 0
         self._pending_hydration_frozen_prefix_count = 0
+        if self._side_conversation_boundary_index is not None:
+            self._side_conversation_boundary_index = 0
         self._turn_admissions.clear()
         # This is provider read provenance, not filesystem/environment state.
         # Never authorize a later guarded write from discarded active items.
@@ -5884,6 +5934,15 @@ class ContextBuilder:
         self._baseline_conditional_rules = None
         self._pending_turn_conditional_rules = ""
         self._history = history
+        if self._side_conversation_boundary_index is not None:
+            summary_count = max(0, len(history) - max(0, int(recent_count)))
+            if self._side_conversation_boundary_index <= removed_prefix:
+                self._side_conversation_boundary_index = summary_count
+            else:
+                self._side_conversation_boundary_index = min(
+                    len(history),
+                    summary_count + (self._side_conversation_boundary_index - removed_prefix),
+                )
         # A summary alone cannot establish the initial-context baseline. The
         # next receiving build records it after rendering the full context.
         self._turn_context_items.clear()
@@ -6245,6 +6304,8 @@ class ContextBuilder:
         self._request_usage_accepted = False
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
+        self._side_conversation_boundary_index = None
+        self._side_conversation_mode = "temporary"
 
     def export_snapshot(
         self,
@@ -6455,6 +6516,21 @@ class ContextBuilder:
             **({"history_notes_hint": deepcopy(self._history_notes_hint)} if self._history_notes_hint else {}),
             **({"baseline_conditional_rules": self._baseline_conditional_rules} if self._baseline_conditional_rules is not None else {}),
             **({"inherited_user_instructions": self._inherited_user_instructions} if self._use_inherited_user_instructions else {}),
+            **(
+                {
+                    "side_conversation_boundary_index": max(
+                        0,
+                        min(
+                            len(sanitized_history),
+                            int(self._side_conversation_boundary_index)
+                            - (omitted_prefix_count if max_messages is not None or max_chars is not None else 0),
+                        ),
+                    ),
+                    "side_conversation_mode": self._side_conversation_mode,
+                }
+                if self._side_conversation_boundary_index is not None
+                else {}
+            ),
         }
 
     def export_inherited_user_instructions(self) -> str:
@@ -6913,6 +6989,17 @@ class ContextBuilder:
             0,
             int(snapshot.get("consecutive_autocompact_failures", 0) or 0),
         )
+        raw_side_boundary = snapshot.get("side_conversation_boundary_index")
+        try:
+            self._side_conversation_boundary_index = (
+                max(0, int(raw_side_boundary))
+                if raw_side_boundary is not None and not isinstance(raw_side_boundary, bool)
+                else None
+            )
+        except (TypeError, ValueError):
+            self._side_conversation_boundary_index = None
+        raw_side_mode = str(snapshot.get("side_conversation_mode") or "").strip().lower()
+        self._side_conversation_mode = "attached" if raw_side_mode == "attached" else "temporary"
         raw_hashes = snapshot.get("read_file_hashes")
         if isinstance(raw_hashes, dict):
             from backend.atomic_io import canonical_file_path_key

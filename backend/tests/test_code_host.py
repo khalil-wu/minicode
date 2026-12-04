@@ -196,7 +196,10 @@ async def test_host_uses_isolated_python_and_scrubs_provider_credentials(monkeyp
         result = await start(session.cell(), "text([typeof process,typeof require,typeof fetch,typeof console]);")
         assert json.loads(result["output"][0]["text"]) == ["undefined"] * 4
         args, environment = captured[0]
-        assert args[0] == sys.executable and args[1] == "-I"
+        py_index = args.index(sys.executable)
+        assert args[py_index + 1] == "-I"
+        if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file():
+            assert args[0] == "/usr/bin/sandbox-exec"
         inherited_secrets = {"OPENAI_API_KEY", "MINICODE_DESKTOP_TOKEN"} & environment.keys()
         assert not inherited_secrets
     finally:
@@ -205,16 +208,18 @@ async def test_host_uses_isolated_python_and_scrubs_provider_credentials(monkeyp
 
 @pytest.mark.asyncio
 async def test_process_cell_limit_releases_capacity_when_the_actual_cell_closes():
+    from backend.agent.code_host_worker import MAX_ACTIVE_CELLS
+
     session = CodeHostSession()
-    cells = [session.cell() for _ in range(129)]
+    cells = [session.cell() for _ in range(MAX_ACTIVE_CELLS + 1)]
     try:
-        for vm in cells[:128]:
+        for vm in cells[:MAX_ACTIVE_CELLS]:
             await vm._prepare()
         with pytest.raises(CodeHostError, match="too many active cells"):
-            await cells[128]._prepare()
+            await cells[MAX_ACTIVE_CELLS]._prepare()
         await cells[0].aclose()
-        await cells[128]._prepare()
-        assert (await start(cells[128]))["output"][0]["text"] == "42"
+        await cells[MAX_ACTIVE_CELLS]._prepare()
+        assert (await start(cells[MAX_ACTIVE_CELLS]))["output"][0]["text"] == "42"
     finally:
         await session.aclose()
 

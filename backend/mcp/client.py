@@ -28,6 +28,12 @@ from typing import Any, Awaitable, Callable
 import anyio
 import httpx
 from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.session import (
+    SUPPORTED_PROTOCOL_VERSIONS as _SDK_SUPPORTED_PROTOCOL_VERSIONS,
+    _default_elicitation_callback,
+    _default_list_roots_callback,
+    _default_sampling_callback,
+)
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
@@ -71,9 +77,51 @@ _HEADERS_HELPER_ENV = ("MINICODE_MCP_SERVER_NAME", "MINICODE_MCP_SERVER_URL")
 _request_owner: ContextVar[dict[str, Any] | None] = ContextVar("mcp_request_owner", default=None)
 sample_interaction_handler: ContextVar[Any] = ContextVar("mcp_sample_interaction_handler", default=None)
 _NativeCallToolResult = RootModel[dict[str, Any]]
+_CustomClientRequest = RootModel[dict[str, Any]]
+_CustomClientResult = RootModel[Any]
 _callback_owner: ContextVar[tuple[bool, dict[str, Any] | None] | None] = ContextVar("mcp_callback_owner", default=None)
 _active_server_request: ContextVar["_ConcurrentServerRequest | None"] = ContextVar("mcp_active_server_request", default=None)
 _current_request_id_sink: ContextVar[list[Any] | None] = ContextVar("mcp_current_request_id_sink", default=None)
+
+CODEX_MCP_PROTOCOL_VERSION = "2026-07-28"
+LEGACY_MCP_PROTOCOL_VERSION = "2025-06-18"
+LEASE_CAPABILITY = "codex/connection-lease"
+LEASE_META_KEY = "codex/connectionLease"
+STREAMABLE_HTTP_RETRY_DELAYS: tuple[float, ...] = (0.25, 1.0)
+JSON_RPC_INTERNAL_ERROR_CODE = -32603
+_RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_NON_RETRYABLE_HTTP_STATUS_CODES = frozenset({400, 401, 403, 404, 405, 422})
+_SUPPORTED_INITIALIZE_PROTOCOL_VERSIONS = frozenset(
+    (*_SDK_SUPPORTED_PROTOCOL_VERSIONS, CODEX_MCP_PROTOCOL_VERSION)
+)
+
+
+class MCPProtocolMode(str, Enum):
+    """MCP protocol compatibility policy (1:1 with codex-rs/rmcp-client/src/protocol_mode.rs)."""
+
+    LEGACY = "legacy"
+    V20260728 = "2026-07-28"
+    DISCOVER_LOCAL_STDIO = "discover_local_stdio"
+
+    def preferred_protocol_version(self) -> str:
+        if self is MCPProtocolMode.LEGACY:
+            return LEGACY_MCP_PROTOCOL_VERSION
+        return CODEX_MCP_PROTOCOL_VERSION
+
+    def stdio_mode(self, requested_version: str | None) -> "MCPProtocolMode":
+        """Select the stdio handshake mode from client policy and server opt-in marker."""
+        if self is MCPProtocolMode.LEGACY:
+            return MCPProtocolMode.LEGACY
+        if requested_version is None or requested_version == "":
+            if self is MCPProtocolMode.DISCOVER_LOCAL_STDIO:
+                return MCPProtocolMode.DISCOVER_LOCAL_STDIO
+            return MCPProtocolMode.LEGACY
+        if requested_version == CODEX_MCP_PROTOCOL_VERSION:
+            return MCPProtocolMode.V20260728
+        raise ValueError(
+            f"unsupported CODEX_MCP_PROTOCOL_VERSION `{requested_version}` for stdio MCP server; "
+            f"expected `{CODEX_MCP_PROTOCOL_VERSION}`"
+        )
 
 
 class _ServerRequestCancelled(BaseException):
@@ -251,6 +299,9 @@ class _LifecycleClientSession(ClientSession):
         cancellation_tasks: set[asyncio.Task[Any]],
         initialization_timeout: timedelta | None = None,
         default_read_timeout_seconds: float | None = None,
+        protocol_mode: MCPProtocolMode = MCPProtocolMode.LEGACY,
+        advertise_connection_lease: bool = False,
+        on_startup_elicitation: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> None:
         kwargs["read_timeout_seconds"] = None
@@ -259,6 +310,10 @@ class _LifecycleClientSession(ClientSession):
         self._cancellation_tasks = cancellation_tasks
         self._initialization_timeout = initialization_timeout
         self._default_read_timeout_seconds = default_read_timeout_seconds
+        self._protocol_mode = protocol_mode
+        self._advertise_connection_lease = advertise_connection_lease
+        self._on_startup_elicitation = on_startup_elicitation
+        self._initialized_complete = False
         self._request_owners: dict[Any, dict[str, Any]] = {}
         self._inflight_request_tasks: dict[Any, asyncio.Task[Any]] = {}
         self._retired_request_ids: dict[Any, float] = {}
@@ -269,6 +324,130 @@ class _LifecycleClientSession(ClientSession):
         self._request_elicitation_clocks: dict[Any, ElicitationService] = {}
         self._owner_server_requests: dict[Any, set[_ConcurrentServerRequest]] = {}
         self._shield_response_drain = False
+
+    def _build_initialize_capabilities(self, *, advertise_lease: bool) -> types.ClientCapabilities:
+        from backend.mcp.app_ui import MCP_APP_EXTENSION, MCP_APP_MIME_TYPES
+
+        sampling = (
+            (self._sampling_capabilities or types.SamplingCapability())
+            if self._sampling_callback is not _default_sampling_callback
+            else None
+        )
+        elicitation = (
+            types.ElicitationCapability(
+                form=types.FormElicitationCapability(),
+                url=types.UrlElicitationCapability(),
+            )
+            if self._elicitation_callback is not _default_elicitation_callback
+            else None
+        )
+        roots = (
+            types.RootsCapability(listChanged=True)
+            if self._list_roots_callback is not _default_list_roots_callback
+            else None
+        )
+        extensions: dict[str, Any] = {
+            MCP_APP_EXTENSION: {"mimeTypes": list(MCP_APP_MIME_TYPES)},
+        }
+        if advertise_lease:
+            extensions[LEASE_CAPABILITY] = {}
+        return types.ClientCapabilities(
+            sampling=sampling,
+            elicitation=elicitation,
+            experimental=None,
+            roots=roots,
+            tasks=self._task_handlers.build_capability(),
+        ).model_copy(update={"extensions": extensions})
+
+    async def initialize(self) -> types.InitializeResult:
+        """Negotiate MCP 2026-07-28 with automatic fallback to 2025-06-18 when configured."""
+        auto_negotiate = self._protocol_mode in (
+            MCPProtocolMode.V20260728,
+            MCPProtocolMode.DISCOVER_LOCAL_STDIO,
+        )
+        versions_to_try: tuple[tuple[str, bool], ...] = (
+            (
+                (CODEX_MCP_PROTOCOL_VERSION, self._advertise_connection_lease),
+                (LEGACY_MCP_PROTOCOL_VERSION, False),
+            )
+            if auto_negotiate
+            else ((LEGACY_MCP_PROTOCOL_VERSION, False),)
+        )
+
+        last_error: BaseException | None = None
+        result: types.InitializeResult | None = None
+        for idx, (requested_version, advertise_lease) in enumerate(versions_to_try):
+            capabilities = self._build_initialize_capabilities(advertise_lease=advertise_lease)
+            try:
+                candidate = await self.send_request(
+                    types.ClientRequest(
+                        types.InitializeRequest(
+                            params=types.InitializeRequestParams(
+                                protocolVersion=requested_version,
+                                capabilities=capabilities,
+                                clientInfo=self._client_info,
+                            ),
+                        )
+                    ),
+                    types.InitializeResult,
+                )
+            except McpError as exc:
+                # Only fall back from 2026-07-28 to 2025-06-18 on protocol/param rejection
+                # (never swallow auth, HTTP 404 Session terminated, or internal server errors).
+                has_fallback = idx + 1 < len(versions_to_try)
+                is_http_404_terminated = (
+                    exc.error.code == 32600
+                    or exc.error.message == "Session terminated"
+                )
+                if (
+                    has_fallback
+                    and not _is_authentication_error(exc)
+                    and not is_http_404_terminated
+                    and exc.error.code not in {JSON_RPC_INTERNAL_ERROR_CODE, types.CONNECTION_CLOSED, 408}
+                ):
+                    last_error = exc
+                    continue
+                raise
+
+            if candidate.protocolVersion not in _SUPPORTED_INITIALIZE_PROTOCOL_VERSIONS:
+                has_fallback = idx + 1 < len(versions_to_try)
+                if has_fallback:
+                    last_error = RuntimeError(
+                        f"Unsupported protocol version from the server: {candidate.protocolVersion}"
+                    )
+                    continue
+                raise RuntimeError(
+                    f"Unsupported protocol version from the server: {candidate.protocolVersion}"
+                )
+            result = candidate
+            break
+
+        if result is None:
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("MCP initialize did not produce a result")
+
+        self._server_capabilities = result.capabilities
+        self._initialized_complete = True
+        await self.send_notification(types.ClientNotification(types.InitializedNotification()))
+        return result
+
+    async def send_custom_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        active_timeout_seconds: float | None = None,
+    ) -> Any:
+        payload: dict[str, Any] = {"method": method}
+        if params is not None:
+            payload["params"] = params
+        result = await self.send_request(
+            _CustomClientRequest(payload),
+            _CustomClientResult,
+            active_timeout_seconds=active_timeout_seconds,
+        )
+        return result.root if isinstance(result, RootModel) else result
 
     def _in_flight_keys(self, request_id: Any) -> tuple[Any, ...]:
         normalized = self._normalize_request_id(request_id)
@@ -385,8 +564,14 @@ class _LifecycleClientSession(ClientSession):
         if isinstance(request.root, types.InitializeRequest):
             from backend.mcp.app_ui import MCP_APP_EXTENSION, MCP_APP_MIME_TYPES
 
-            request.root.params.capabilities = request.root.params.capabilities.model_copy(update={
-                "extensions": {MCP_APP_EXTENSION: {"mimeTypes": list(MCP_APP_MIME_TYPES)}}})
+            existing_extensions = getattr(request.root.params.capabilities, "extensions", None)
+            merged_extensions: dict[str, Any] = (
+                dict(existing_extensions) if isinstance(existing_extensions, dict) else {}
+            )
+            merged_extensions.setdefault(MCP_APP_EXTENSION, {"mimeTypes": list(MCP_APP_MIME_TYPES)})
+            request.root.params.capabilities = request.root.params.capabilities.model_copy(
+                update={"extensions": merged_extensions}
+            )
             if self._initialization_timeout is not None:
                 kwargs["request_read_timeout_seconds"] = self._initialization_timeout
         elif active_timeout_seconds is not None:
@@ -573,6 +758,9 @@ class _LifecycleClientSession(ClientSession):
             else None
         )
         if isinstance(responder.request.root, types.ElicitRequest):
+            if not self._initialized_complete and self._on_startup_elicitation is not None:
+                with suppress(Exception):
+                    self._on_startup_elicitation()
             owner_request_id = (
                 related_norm
                 if related_norm is not None
@@ -894,6 +1082,73 @@ def _is_benign_shutdown_stream_error(exc: BaseException) -> bool:
     return isinstance(exc, (anyio.BrokenResourceError, anyio.ClosedResourceError))
 
 
+def is_retryable_streamable_http_initialize_error(
+    exc: BaseException,
+    *,
+    last_http_status: int | None = None,
+) -> bool:
+    """Classify retryable Streamable HTTP initialize failures (1:1 with streamable_http_retry.rs)."""
+    if isinstance(exc, asyncio.CancelledError):
+        return False
+    if _is_authentication_error(exc):
+        return False
+    if last_http_status is not None:
+        if last_http_status in _NON_RETRYABLE_HTTP_STATUS_CODES:
+            return False
+        if last_http_status in _RETRYABLE_HTTP_STATUS_CODES:
+            return True
+
+    for item in _iter_exceptions(exc):
+        if isinstance(item, (MCPAuthenticationError, MCPAuthenticationRequired, asyncio.CancelledError)):
+            return False
+        if isinstance(item, httpx.HTTPStatusError):
+            code = getattr(item.response, "status_code", None)
+            if code in _RETRYABLE_HTTP_STATUS_CODES:
+                return True
+            if code in _NON_RETRYABLE_HTTP_STATUS_CODES:
+                return False
+        if isinstance(item, McpError):
+            if item.error.code == JSON_RPC_INTERNAL_ERROR_CODE:
+                return True
+            if item.error.code == types.CONNECTION_CLOSED:
+                return last_http_status is None or last_http_status in _RETRYABLE_HTTP_STATUS_CODES
+            return False
+        if isinstance(
+            item,
+            (
+                httpx.ConnectError,
+                httpx.ReadError,
+                httpx.WriteError,
+                httpx.RemoteProtocolError,
+                httpx.PoolTimeout,
+                httpx.ConnectTimeout,
+                httpx.ReadTimeout,
+                anyio.BrokenResourceError,
+                anyio.ClosedResourceError,
+                anyio.EndOfStream,
+                ConnectionResetError,
+                BrokenPipeError,
+                ConnectionRefusedError,
+            ),
+        ):
+            return True
+        text = str(item)
+        if text.startswith("HTTP "):
+            digits = ""
+            for ch in text[5:]:
+                if ch.isdigit():
+                    digits += ch
+                else:
+                    break
+            if digits.isdigit():
+                code = int(digits)
+                if code in _RETRYABLE_HTTP_STATUS_CODES:
+                    return True
+                if code in _NON_RETRYABLE_HTTP_STATUS_CODES:
+                    return False
+    return False
+
+
 def _positive_timeout(value: Any, field: str) -> float:
     if (
         not isinstance(value, (int, float))
@@ -964,6 +1219,7 @@ class MCPClient:
         oauth_credential_name: str | None = None,
         feature_flags=None,
         requires_read_only_tools: bool = False,
+        protocol_mode: MCPProtocolMode | None = None,
     ) -> None:
         self.server_name = server_name
         self._command = command
@@ -982,6 +1238,11 @@ class MCPClient:
         self._execution_lease_released = False
         self._feature_flags = feature_flags
         self._requires_read_only_tools = requires_read_only_tools
+        self._requested_protocol_mode = (
+            protocol_mode
+            if isinstance(protocol_mode, MCPProtocolMode)
+            else MCPProtocolMode.V20260728
+        )
         self._bearer_token_env_var = bearer_token_env_var
         self._oauth_credential_name = oauth_credential_name if oauth_credential_name is not None else server_name
         # Roots are owned by the client instance.  A client must never resolve
@@ -1034,6 +1295,9 @@ class MCPClient:
         self._connected = False
         self._server_capabilities = MCPServerCapabilities()
         self._raw_server_capabilities: dict[str, Any] | None = None
+        self._negotiated_protocol_version: str | None = None
+        self._supports_connection_lease = False
+        self._startup_elicitation_occurred = False
         self._server_info: dict[str, Any] = {}
         self._instructions = ""
         self._subscribed_resources: set[str] = set()
@@ -1061,6 +1325,8 @@ class MCPClient:
         self._http_expired_generations: set[int] = set()
         self._http_404_requests: set[tuple[int, Any]] = set()
         self._http_error_responses: dict[tuple[int, Any], str] = {}
+        self._http_init_last_status_code: dict[int, int] = {}
+        self._preflight_oauth_provider: Any = None
         self._http_dispatched_requests: set[tuple[int, Any]] = set()
         self._http_counted_inflight: set[tuple[int, Any]] = set()
         self._http_inflight_post_counts: dict[int, int] = {}
@@ -1107,6 +1373,29 @@ class MCPClient:
         return copy.deepcopy(self._raw_server_capabilities) if isinstance(self._raw_server_capabilities, dict) else None
 
     @property
+    def negotiated_protocol_version(self) -> str | None:
+        return self._negotiated_protocol_version
+
+    @property
+    def supports_connection_lease(self) -> bool:
+        return self._supports_connection_lease
+
+    @property
+    def startup_elicitation_occurred(self) -> bool:
+        return self._startup_elicitation_occurred
+
+    @property
+    def protocol_mode(self) -> MCPProtocolMode:
+        return self._resolve_effective_protocol_mode()
+
+    def _resolve_effective_protocol_mode(self) -> MCPProtocolMode:
+        if self._transport == MCPTransport.STDIO:
+            return self._requested_protocol_mode.stdio_mode(
+                self._env.get("CODEX_MCP_PROTOCOL_VERSION")
+            )
+        return self._requested_protocol_mode
+
+    @property
     def server_info(self) -> dict[str, Any]:
         return dict(self._server_info)
 
@@ -1133,11 +1422,120 @@ class MCPClient:
             return
         if self._cleanup_pending:
             raise RuntimeError(f"MCP server '{self.server_name}' still owns pending cleanup")
+        # Validate stdio CODEX_MCP_PROTOCOL_VERSION marker before spawning.
+        self._resolve_effective_protocol_mode()
         self._closing = False
         self._disconnect_notified = False
+        self._startup_elicitation_occurred = False
         await self._start_sdk_lifecycle(timeout=self._startup_timeout)
 
+    def _make_oauth_refresh_client_factory(self) -> Callable[[], httpx.AsyncClient]:
+        binding = self._execution_binding
+        if binding is not None and binding.environment_id != "local":
+            from backend.mcp.executor_http import executor_mcp_http_client_factory
+
+            base_factory = executor_mcp_http_client_factory(
+                binding.lease,
+                bearer_token_env_var=binding.bearer_token_env_var,
+            )
+        else:
+            base_factory = create_mcp_http_client
+
+        def _create() -> httpx.AsyncClient:
+            return base_factory(timeout=httpx.Timeout(45.0))
+
+        return _create
+
     async def _start_sdk_lifecycle(self, *, timeout: float) -> None:
+        if self._transport != MCPTransport.HTTP:
+            await self._start_sdk_lifecycle_once(timeout=timeout)
+            return
+
+        retry_deadline = time.monotonic() + timeout
+        schedule: tuple[float | None, ...] = (*STREAMABLE_HTTP_RETRY_DELAYS, None)
+        max_attempts = len(schedule)
+        for attempt, retry_delay in enumerate(schedule):
+            self._closing = False
+            if self._token_store is not None and self._url and self._oauth_login is None:
+                provider = await self._http_oauth_auth()
+                if provider is not None and hasattr(provider, "refresh_if_needed"):
+                    if hasattr(provider, "set_refresh_client_factory"):
+                        provider.set_refresh_client_factory(self._make_oauth_refresh_client_factory())
+                    self._preflight_oauth_provider = provider
+                    try:
+                        # OAuth refresh has its own lock and provider request bounds.
+                        # Exclude its duration from the MCP handshake timeout budget.
+                        _, refresh_elapsed = await provider.refresh_if_needed()
+                        if refresh_elapsed > 0:
+                            retry_deadline += refresh_elapsed
+                    except asyncio.CancelledError:
+                        self._preflight_oauth_provider = None
+                        await self._close_oauth_callback()
+                        raise
+                    except Exception:
+                        logger.warning(
+                            "[MCP:%s] pre-handshake OAuth refresh failed; continuing to initialize",
+                            self.server_name,
+                            exc_info=True,
+                        )
+            remaining = retry_deadline - time.monotonic()
+            if remaining <= 0:
+                self._preflight_oauth_provider = None
+                await self._close_oauth_callback()
+                raise TimeoutError(
+                    f"Timed out handshaking with MCP server '{self.server_name}' after {timeout:.2f}s"
+                )
+            attempt_generation_before = self._pending_http_generation
+            try:
+                await self._start_sdk_lifecycle_once(timeout=remaining)
+                return
+            except asyncio.CancelledError:
+                self._preflight_oauth_provider = None
+                await self._close_oauth_callback()
+                raise
+            except BaseException as exc:
+                self._preflight_oauth_provider = None
+                attempt_gen = self._pending_http_generation
+                last_status = (
+                    self._http_init_last_status_code.get(attempt_gen)
+                    if attempt_gen is not None and attempt_gen != attempt_generation_before
+                    else (
+                        self._http_init_last_status_code.get(attempt_gen)
+                        if attempt_gen is not None
+                        else None
+                    )
+                )
+                if (
+                    retry_delay is not None
+                    and not self._cleanup_pending
+                    and is_retryable_streamable_http_initialize_error(
+                        exc,
+                        last_http_status=last_status,
+                    )
+                ):
+                    logger.warning(
+                        "[MCP:%s] Streamable HTTP initialize attempt %d/%d failed with retryable error (%s); retrying in %.2fs",
+                        self.server_name,
+                        attempt + 1,
+                        max_attempts,
+                        exc,
+                        retry_delay,
+                    )
+                    sleep_remaining = retry_deadline - time.monotonic()
+                    if sleep_remaining <= 0:
+                        raise TimeoutError(
+                            f"Timed out handshaking with MCP server '{self.server_name}' after {timeout:.2f}s"
+                        ) from exc
+                    if retry_delay >= sleep_remaining:
+                        await asyncio.sleep(sleep_remaining)
+                        raise TimeoutError(
+                            f"Timed out handshaking with MCP server '{self.server_name}' after {timeout:.2f}s"
+                        ) from exc
+                    await asyncio.sleep(retry_delay)
+                    continue
+                raise
+
+    async def _start_sdk_lifecycle_once(self, *, timeout: float) -> None:
         self._loop = asyncio.get_running_loop()
         self._disconnect_error = None
         ready: asyncio.Future[None] = self._loop.create_future()
@@ -1199,6 +1597,16 @@ class MCPClient:
                     else None
                 )
                 roots_callback = self._sdk_list_roots if self._feature_enabled("mcp_roots") else None
+                effective_protocol_mode = self._resolve_effective_protocol_mode()
+                advertise_lease = (
+                    self._transport == MCPTransport.STDIO
+                    and (self._execution_binding is None or self._execution_binding.environment_id == "local")
+                    and effective_protocol_mode in (MCPProtocolMode.V20260728, MCPProtocolMode.DISCOVER_LOCAL_STDIO)
+                )
+
+                def _mark_startup_elicitation() -> None:
+                    self._startup_elicitation_occurred = True
+
                 async with _LifecycleClientSession(
                     read_stream,
                     write_stream,
@@ -1206,6 +1614,9 @@ class MCPClient:
                     cancellation_tasks=self._active_request_tasks,
                     initialization_timeout=timedelta(seconds=self._startup_timeout) if self._oauth_login is not None else None,
                     default_read_timeout_seconds=self._request_timeout,
+                    protocol_mode=effective_protocol_mode,
+                    advertise_connection_lease=advertise_lease,
+                    on_startup_elicitation=_mark_startup_elicitation,
                     elicitation_callback=elicitation_callback,
                     list_roots_callback=roots_callback,
                     message_handler=self._sdk_message_handler,
@@ -1309,6 +1720,8 @@ class MCPClient:
         base_factory: Callable[..., httpx.AsyncClient],
     ) -> Callable[..., httpx.AsyncClient]:
         def create_client(*, headers=None, timeout=None, auth=None) -> httpx.AsyncClient:
+            if auth is not None and hasattr(auth, "set_refresh_client_factory"):
+                auth.set_refresh_client_factory(lambda: base_factory(timeout=httpx.Timeout(45.0)))
             http_client = base_factory(headers=headers, timeout=timeout, auth=auth)
             if generation is not None and generation > 0:
                 async def _observe_http_request(request: httpx.Request) -> None:
@@ -1326,6 +1739,8 @@ class MCPClient:
                         settled.clear()
 
                 async def _observe_http_response(response: httpx.Response) -> None:
+                    if not self._connected and response.status_code >= 400:
+                        self._http_init_last_status_code[generation] = int(response.status_code)
                     rid = self._extract_session_post_request_id(response.request)
                     post_rid = rid if rid is not None else self._extract_post_request_id(response.request)
                     if response.status_code == 404 and (
@@ -1454,6 +1869,10 @@ class MCPClient:
         raise ConnectionError(f"Unsupported MCP transport: {self._transport.value}")
 
     async def _http_oauth_auth(self) -> Any:
+        if self._preflight_oauth_provider is not None:
+            provider = self._preflight_oauth_provider
+            self._preflight_oauth_provider = None
+            return provider
         if self._token_store is None or not self._url:
             return None
         from backend.mcp.oauth import create_sdk_oauth_provider
@@ -1569,6 +1988,17 @@ class MCPClient:
         if not isinstance(raw_caps, dict) and caps is not None:
             raw_caps = _model_dict(caps)
         self._raw_server_capabilities = copy.deepcopy(raw_caps) if isinstance(raw_caps, dict) else None
+        negotiated_version = getattr(result, "protocolVersion", None) or raw.get("protocolVersion")
+        self._negotiated_protocol_version = str(negotiated_version).strip() if negotiated_version else None
+        caps_extensions = raw_caps.get("extensions") if isinstance(raw_caps, dict) else None
+        caps_experimental = raw_caps.get("experimental") if isinstance(raw_caps, dict) else None
+        lease_advertised = (
+            (isinstance(caps_extensions, dict) and LEASE_CAPABILITY in caps_extensions)
+            or (isinstance(caps_experimental, dict) and LEASE_CAPABILITY in caps_experimental)
+        )
+        self._supports_connection_lease = (
+            self._negotiated_protocol_version == CODEX_MCP_PROTOCOL_VERSION and lease_advertised
+        )
         server_info = getattr(result, "serverInfo", None)
         self._server_info = _model_dict(server_info) or dict(raw.get("serverInfo") or {})
         self._set_server_instructions(getattr(result, "instructions", raw.get("instructions", "")))
@@ -1925,8 +2355,14 @@ class MCPClient:
                         request = types.ClientRequest(types.ListResourceTemplatesRequest(params=paginated))
                         result_type = types.ListResourceTemplatesResult
                     else:
+                        meta = params.get("_meta")
                         request = types.ClientRequest(
-                            types.ReadResourceRequest(params=types.ReadResourceRequestParams(uri=AnyUrl(str(params["uri"]))))
+                            types.ReadResourceRequest(
+                                params=types.ReadResourceRequestParams(
+                                    uri=AnyUrl(str(params["uri"])),
+                                    _meta=types.RequestParams.Meta(**meta) if meta else None,
+                                )
+                            )
                         )
                         result_type = types.ReadResourceResult
                     if isinstance(session, _LifecycleClientSession):
@@ -2348,7 +2784,7 @@ class MCPClient:
             raise ConnectionError(f"MCP server '{self.server_name}' is not connected")
         if not self._server_capabilities.resources:
             return [], None
-        items, next_cursor, _ = await self._run_owned_resource_request(
+        items, next_cursor, _, _ = await self._run_owned_resource_request(
             "resources/list",
             lambda: self._page("resources/list", "resources", cursor),
             request_owner=request_owner,
@@ -2429,7 +2865,7 @@ class MCPClient:
             raise ConnectionError(f"MCP server '{self.server_name}' is not connected")
         if not self._server_capabilities.resources:
             return [], None
-        items, next_cursor, _ = await self._run_owned_resource_request(
+        items, next_cursor, _, _ = await self._run_owned_resource_request(
             "resources/templates/list",
             lambda: self._page("resources/templates/list", "resourceTemplates", cursor),
             request_owner=request_owner,
@@ -2471,22 +2907,71 @@ class MCPClient:
             )
         return templates
 
+    async def send_custom_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """Send a custom JSON-RPC request (e.g. codex/connection/open or release)."""
+        await self._wait_for_http_recovery()
+        session = self._session
+        if not self._connected or session is None:
+            raise ConnectionError(f"MCP server '{self.server_name}' is not connected")
+        req_timeout = timeout if timeout is not None else self._request_timeout
+        if isinstance(session, _LifecycleClientSession):
+            return await session.send_custom_request(
+                method,
+                params,
+                active_timeout_seconds=req_timeout,
+            )
+        payload: dict[str, Any] = {"method": method}
+        if params is not None:
+            payload["params"] = params
+        async with asyncio.timeout(req_timeout):
+            res = await session.send_request(
+                _CustomClientRequest(payload),
+                _CustomClientResult,
+                request_read_timeout_seconds=timedelta(seconds=req_timeout),
+            )
+        return res.root if isinstance(res, RootModel) else res
+
     async def read_resource(
-        self, uri: str, *, request_owner: dict[str, Any] | None = None,
+        self,
+        uri: str,
+        *,
+        request_owner: dict[str, Any] | None = None,
+        request_meta: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        result = await self.read_resource_result(uri, request_owner=request_owner)
+        result = await self.read_resource_result(
+            uri,
+            request_owner=request_owner,
+            request_meta=request_meta,
+        )
         return [content for content in result.get("contents", []) if isinstance(content, dict)]
 
     async def read_resource_result(
-        self, uri: str, *, request_owner: dict[str, Any] | None = None,
+        self,
+        uri: str,
+        *,
+        request_owner: dict[str, Any] | None = None,
+        request_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not self._connected and not (self._http_recovering or self._http_session_recovery_lock.locked()):
             raise ConnectionError(f"MCP server '{self.server_name}' is not connected")
+        req_params: dict[str, Any] = {"uri": uri}
+        if request_meta:
+            req_params["_meta"] = dict(request_meta)
         return await self._run_owned_resource_request(
             "resources/read",
-            lambda: self._request("resources/read", {"uri": uri}),
+            lambda: self._request("resources/read", req_params),
             request_owner=request_owner,
         )
+
+    async def send_event_stream_request(self, params: dict[str, Any]) -> Any:
+        """Issue an MCP `events/stream` request via `send_custom_request`."""
+        return await self.send_custom_request("events/stream", dict(params))
 
     async def subscribe_resource(self, uri: str) -> bool:
         await self._wait_for_http_recovery()

@@ -28,8 +28,14 @@ from backend.subprocesses import communicate, spawn_exec, terminate_process_tree
 _CLANGD_DIR_VERSION_RE = re.compile(r"clangd[_-]([0-9]+(?:\.[0-9]+)*)")
 CUSTOM_LSP_LANGUAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._+-]{0,31}$")
 _BUILTIN_SYSTEM_LSP_SERVERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
-    "go": ("gopls", "gopls", ()),
+    "go": ("gopls", "gopls", ("serve",)),
     "rust": ("rust-analyzer", "rust-analyzer", ()),
+    "typescript": ("typescript-language-server", "typescript-language-server", ("--stdio",)),
+    "javascript": ("typescript-language-server", "typescript-language-server", ("--stdio",)),
+    "java": ("jdtls", "jdtls", ()),
+    "kotlin": ("kotlin-language-server", "kotlin-language-server", ()),
+    "swift": ("sourcekit-lsp", "sourcekit-lsp", ()),
+    "latex": ("texlab", "texlab", ()),
 }
 
 _SEMANTIC_TOKEN_TYPES = (
@@ -1215,28 +1221,78 @@ class EditorLanguageServers:
         if failures:
             raise RuntimeError("Editor language window cleanup failed: " + "; ".join(failures))
 
-    def running_counts_by_server(self) -> dict[str, int]:
+    def _key_matches_host(self, root_key: str, host_id: str) -> bool:
+        normalized_host = str(host_id or "").strip() or "local"
+        if normalized_host == "local":
+            return not root_key.startswith("executor:")
+        return root_key.startswith(f"executor:{normalized_host}:")
+
+    def running_counts_by_server(self, *, host_id: str = "local") -> dict[str, int]:
         counts: dict[str, int] = {}
-        for (_win, _client, _root, language), client in list(self.clients.items()):
+        for (_win, _client, root_key, language), client in list(self.clients.items()):
+            if not self._key_matches_host(root_key, host_id):
+                continue
             if client is not None and client.is_running():
                 server_id = _server_id_for_language(language)
                 counts[server_id] = counts.get(server_id, 0) + 1
         return counts
 
-    def installed_servers_inventory(self) -> list[dict[str, Any]]:
-        running_counts = self.running_counts_by_server()
+    def installed_servers_inventory(self, *, host_id: str = "local") -> list[dict[str, Any]]:
+        normalized_host = str(host_id or "").strip() or "local"
+        running_counts = self.running_counts_by_server(host_id=normalized_host)
         specs = (
             ("pyright", "Pyright", "python", ["Python"]),
             ("yaml-language-server", "YAML Language Server", "yaml", ["YAML"]),
             ("clangd", "clangd", "cpp", ["C", "C++"]),
+            ("typescript-language-server", "TypeScript Language Server", "typescript", ["TypeScript", "JavaScript"]),
+            ("gopls", "gopls", "go", ["Go"]),
+            ("rust-analyzer", "rust-analyzer", "rust", ["Rust"]),
+            ("jdtls", "Eclipse JDT.LS", "java", ["Java"]),
+            ("kotlin-language-server", "Kotlin Language Server", "kotlin", ["Kotlin"]),
+            ("sourcekit-lsp", "SourceKit-LSP", "swift", ["Swift"]),
+            ("texlab", "TexLab", "latex", ["LaTeX"]),
         )
         inventory: list[dict[str, Any]] = []
+        seen_server_ids: set[str] = set()
+        if normalized_host != "local":
+            for server_id, display_name, _probe_lang, languages in specs:
+                running_count = running_counts.get(server_id, 0)
+                if running_count == 0:
+                    continue
+                seen_server_ids.add(server_id)
+                inventory.append({
+                    "id": server_id,
+                    "name": display_name,
+                    "languages": languages,
+                    "version": "",
+                    "installed": True,
+                    "status": "running",
+                    "running_count": running_count,
+                    "path": None,
+                    "can_remove": False,
+                })
+            for server_id, running_count in running_counts.items():
+                if server_id in seen_server_ids or running_count <= 0:
+                    continue
+                inventory.append({
+                    "id": server_id,
+                    "name": server_id,
+                    "languages": [server_id],
+                    "version": "",
+                    "installed": True,
+                    "status": "running",
+                    "running_count": running_count,
+                    "path": None,
+                    "can_remove": False,
+                })
+            return inventory
         for server_id, display_name, probe_lang, languages in specs:
             resolved = resolve_editor_language_server_binary(probe_lang)
             running_count = running_counts.get(server_id, 0)
             installed = bool(resolved["installed"])
             if not installed and running_count == 0:
                 continue
+            seen_server_ids.add(server_id)
             status = "running" if running_count > 0 else "installed"
             inventory.append({
                 "id": server_id,
@@ -1256,14 +1312,17 @@ class EditorLanguageServers:
         *,
         workspace_root: str | None = None,
         languages: set[str] | None = None,
+        host_id: str | None = "local",
         reason: str = "server_stopped",
         message: str = "Editor language server was stopped.",
     ) -> int:
-        """Stop active LSP servers matching workspace_root/languages without retiring open documents."""
+        """Stop active LSP servers matching host_id/workspace_root/languages without retiring open documents."""
         stopped = 0
         candidates = list(self.locks.items())
         for key, lock in candidates:
             _window_id, _client_id, root_key, language = key
+            if host_id is not None and not self._key_matches_host(root_key, host_id):
+                continue
             if languages is not None and language not in languages:
                 continue
             if workspace_root is not None and not _workspace_root_matches(root_key, workspace_root):

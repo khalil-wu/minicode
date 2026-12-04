@@ -43,6 +43,7 @@ async def test_config_reply_returns_the_real_scoped_snapshot_and_semantic_result
 
 @pytest.mark.asyncio
 async def test_start_finishes_after_http_probe_and_retains_its_original_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     session = menu_session(tmp_path)
     process = launcher.PreviewLaunchProcess(
         id="web", config=launcher.PreviewLaunchConfig("web", "node server.js", str(tmp_path), 4173, "http://127.0.0.1:4173"),
@@ -81,7 +82,8 @@ async def test_start_finishes_after_http_probe_and_retains_its_original_owner(tm
 
 
 @pytest.mark.asyncio
-async def test_desktop_preview_launches_its_real_user_process_without_agent_sandbox_setup(tmp_path):
+async def test_desktop_preview_launches_its_real_user_process_without_agent_sandbox_setup(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     session = menu_session(tmp_path)
     port = launcher._allocate_loopback_port()
     config = tmp_path / ".minicode" / "launch.json"

@@ -5,7 +5,7 @@ import asyncio
 import os
 from copy import deepcopy
 from pathlib import PurePosixPath, PureWindowsPath
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from backend.mcp.policy import mcp_policy_from_requirements
@@ -224,6 +224,7 @@ class PreparedEnvironmentCapabilities:
     owns_mcp_manager: bool
     thread_id: str
     turn_id: str
+    discovered_plugin_apps: dict[str, tuple[dict[str, str | None], ...]] = field(default_factory=dict)
 
     def validate_required_skills(self) -> None:
         if self.runtime is not None and self.runtime.snapshot is not None:
@@ -306,7 +307,13 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
     from backend.mcp.node_repl import SOURCE_PREFIX as NODE_COMPANION_SOURCE
     from backend.mcp.cua_repl import SOURCE_PREFIX as CUA_COMPANION_SOURCE, is_configured_cua
     from backend.mcp.cua_selection import select_cua_config
-    from backend.skills.environment_catalog import ExecutorCapabilityRoot, ExecutorSkillCatalog, discover_executor_roots
+    from backend.skills.environment_catalog import (
+        ExecutorCapabilityRoot,
+        ExecutorSkillCatalog,
+        discover_capabilities_v2,
+        discover_executor_roots,
+        discoveries_from_v2_response,
+    )
     from backend.skills.manager import SkillManager
 
     del session_source  # The owner supplies explicit isolation/subagent/product facts.
@@ -359,7 +366,34 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             or cache[root.id].retryable or not high_level)
         discovered = await discover_executor_roots(missing)
         cache.update((entry.root.id, entry) for entry in discovered)
-        discoveries = tuple(cache[root.id] for root in selected)
+        v2_discoveries = []
+        for environment in ready:
+            if not environment.is_remote:
+                continue
+            peer_caps = (environment.peer_info.get("capabilities") or {}) if isinstance(environment.peer_info, dict) else {}
+            if not peer_caps.get("capabilityDiscoveryV2", False):
+                continue
+            try:
+                v2_response = await discover_capabilities_v2(
+                    environment.environment,
+                    cwd=environment.selection.cwd,
+                    sandbox=environment.permission_scope.sandbox_context() if restricted else None,
+                )
+                for entry in discoveries_from_v2_response(
+                    v2_response,
+                    environment=environment.environment,
+                    environment_id=environment.selection.environment_id,
+                    cwd=environment.selection.cwd,
+                    sandbox=environment.permission_scope.sandbox_context() if restricted else None,
+                    platform_os=environment.peer_info.get("platformOs"),
+                ):
+                    if entry.root.id not in roots:
+                        v2_discoveries.append(entry)
+            except (ExecutorError, OSError, TimeoutError) as error:
+                resolution_warnings.append(
+                    f"failed V2 capability discovery in {environment.selection.environment_id}: {error}"
+                )
+        discoveries = (*tuple(cache[root.id] for root in selected), *tuple(v2_discoveries))
         catalog = ExecutorSkillCatalog(discoveries, disabled_paths=disabled_skill_paths, restriction_product=restriction_product)
         skills.attach_executor_catalog(catalog)
         prepared.discoveries = discoveries
@@ -398,14 +432,79 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
         configs = {config.name: deepcopy(config) for config in source.load_config(config_stack=source_stack)
             if not config.source.startswith((NODE_COMPANION_SOURCE, CUA_COMPANION_SOURCE))} if source is not None else {}
         warnings = [*resolution_warnings, *catalog.warnings]
-        plugins, disabled_roots = selected_plugin_configs(manager, discoveries,
-            enabled=feature_flags.enabled("plugins", True), disabled_plugin_ids=disabled_plugin_ids, warnings=warnings)
+        plugin_apps: dict[str, list[dict[str, str | None]]] = {}
+        plugins, disabled_roots = selected_plugin_configs(
+            manager,
+            discoveries,
+            enabled=feature_flags.enabled("plugins", True),
+            disabled_plugin_ids=disabled_plugin_ids,
+            warnings=warnings,
+            discovered_apps=plugin_apps,
+        )
+        prepared.discovered_plugin_apps = {
+            pid: tuple(decls) for pid, decls in plugin_apps.items() if decls
+        }
         if disabled_roots:
             catalog.entries = [entry for entry in catalog.entries if entry.authority_id not in disabled_roots]
-        if getattr(skills, "cloud_skill_state", None) is not None:
+        if getattr(skills, "cloud_skill_state", None) is not None or catalog.entries:
+            from backend.skills.cloud_catalog import (
+                SelectedPluginInfo,
+                SelectedPluginSnapshot,
+                SkillCatalogAliases,
+            )
+
+            selected_plugin_infos: list[SelectedPluginInfo] = []
+            seen_plugin_keys: set[tuple[str, str | None]] = set()
+            for discovery in discoveries:
+                root = discovery.root
+                if root.id in disabled_roots or root.id in disabled_plugin_ids:
+                    continue
+                if discovery.bundle.get("error") is not None or discovery.bundle.get("plugin") is None:
+                    continue
+                exec_root_id = f"{root.environment_id}:{root.id}"
+                key = (root.id, exec_root_id)
+                if key not in seen_plugin_keys:
+                    seen_plugin_keys.add(key)
+                    selected_plugin_infos.append(
+                        SelectedPluginInfo(plugin_id=root.id, selected_root_id=exec_root_id)
+                    )
+            for entry in catalog.entries:
+                pid = getattr(entry, "plugin_id", None)
+                if pid and entry.environment_id and pid not in disabled_plugin_ids and entry.authority_id not in disabled_roots:
+                    exec_root_id = f"{entry.environment_id}:{pid}"
+                    key = (pid, exec_root_id)
+                    if key not in seen_plugin_keys:
+                        seen_plugin_keys.add(key)
+                        selected_plugin_infos.append(
+                            SelectedPluginInfo(plugin_id=pid, selected_root_id=exec_root_id)
+                        )
+                rpid = getattr(entry, "remote_plugin_id", None)
+                if rpid and rpid not in disabled_plugin_ids:
+                    key = (rpid, None)
+                    if key not in seen_plugin_keys:
+                        seen_plugin_keys.add(key)
+                        selected_plugin_infos.append(
+                            SelectedPluginInfo(plugin_id=rpid, selected_root_id=None)
+                        )
+            selected_snapshot = SelectedPluginSnapshot(
+                plugins=tuple(selected_plugin_infos),
+                disabled_plugin_ids=frozenset(disabled_plugin_ids),
+            )
+            prior_aliases = (
+                previous.skill_manager.unified_skill_catalog.aliases
+                if (
+                    previous is not None
+                    and previous.thread_id == thread_id
+                    and getattr(previous, "skill_manager", None) is not None
+                    and getattr(previous.skill_manager, "unified_skill_catalog", None) is not None
+                )
+                else SkillCatalogAliases()
+            )
             await skills.prepare_step_skill_catalog(
                 turn_id=turn_id,
                 discovery_v2=bool(feature_flags.enabled("skill_discovery_v2", False)),
+                selected_plugins=selected_snapshot,
+                aliases=prior_aliases,
             )
         for config in reversed(plugins):
             current = configs.get(config.name)

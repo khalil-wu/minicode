@@ -326,6 +326,13 @@ class ModelRuntime:
             ):
                 if field_name in overrides:
                     definition[field_name] = overrides[field_name]
+            if overrides.get("experimental_bearer_token"):
+                definition["has_experimental_bearer_token"] = True
+            if any(
+                overrides.get(k)
+                for k in ("env_key", "experimental_bearer_token", "command_auth", "aws")
+            ):
+                definition["has_explicit_mp_auth"] = True
             if "external_web_access" in overrides:
                 definition["supports_hosted_web_search"] = bool(overrides["external_web_access"])
             elif overrides.get("supports_standalone_web_search") and definition.get("supports_hosted_web_search") is None:
@@ -2773,51 +2780,75 @@ class ModelRuntime:
             None,
         )
 
-    def _raw_api_key(self, provider_id: str) -> str:
+    def _raw_api_key_with_origin(self, provider_id: str) -> tuple[str, bool]:
+        """Return ``(raw_key, allow_template)``.
+
+        Only extension registrations and ``models.json`` entries opt into Pi's
+        ``!command`` / ``$VAR`` template expansion. Built-in provider API keys
+        loaded from ``EnvVault`` / settings are strict literals and must never
+        be shell-executed or env-interpolated.
+        """
         extension = self._extension_providers.get(provider_id, {})
         if "api_key" in extension:
-            return str(extension.get("api_key") or "")
+            return str(extension.get("api_key") or ""), True
         config = self._model_configs.get(provider_id, {})
         if "api_key" in config:
-            return str(config.get("api_key") or "")
+            return str(config.get("api_key") or ""), True
         base = self._base_providers.get(provider_id, {})
         if not base.get("api_key"):
             base_provider = _clean_text(base.get("base_provider")).lower()
             if provider_id in {"openai", "anthropic", "custom"}:
                 from backend.config_helpers import _profile_api_key
 
-                return _profile_api_key(
-                    provider_id,
-                    str(base.get("base_url") or ""),
-                    profile_id="",
+                return (
+                    _profile_api_key(
+                        provider_id,
+                        str(base.get("base_url") or ""),
+                        profile_id="",
+                    ),
+                    False,
                 )
             if base_provider in {"openai", "anthropic", "custom"}:
                 from backend.config_helpers import _profile_api_key
 
-                return _profile_api_key(
-                    base_provider,
-                    str(base.get("base_url") or ""),
-                    profile_id=provider_id,
+                return (
+                    _profile_api_key(
+                        base_provider,
+                        str(base.get("base_url") or ""),
+                        profile_id=provider_id,
+                    ),
+                    False,
                 )
-        return str(base.get("api_key") or "")
+        return str(base.get("api_key") or ""), False
 
-    def _raw_provider_headers(self, provider_id: str) -> dict[str, Any]:
+    def _raw_api_key(self, provider_id: str) -> str:
+        return self._raw_api_key_with_origin(provider_id)[0]
+
+    def _raw_provider_headers_with_origin(
+        self, provider_id: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return ``(literal_base_headers, templated_override_headers)``."""
         base = self._base_provider(provider_id)
         raw_base_headers = _provider_member(base, "headers")
-        headers = (
+        literal_headers = (
             dict(raw_base_headers)
             if isinstance(raw_base_headers, Mapping)
             else {}
         )
+        templated_headers: dict[str, Any] = {}
         config = self._model_configs.get(provider_id, {})
         raw_config_headers = config.get("headers")
         if isinstance(raw_config_headers, Mapping):
-            headers = _merge_headers(headers, raw_config_headers)
+            templated_headers = _merge_headers(templated_headers, raw_config_headers)
         extension = self._extension_providers.get(provider_id, {})
         raw_headers = extension.get("headers")
         if isinstance(raw_headers, Mapping):
-            headers = _merge_headers(headers, raw_headers)
-        return headers
+            templated_headers = _merge_headers(templated_headers, raw_headers)
+        return literal_headers, templated_headers
+
+    def _raw_provider_headers(self, provider_id: str) -> dict[str, Any]:
+        literal_headers, templated_headers = self._raw_provider_headers_with_origin(provider_id)
+        return _merge_headers(literal_headers, templated_headers)
 
     def _auth_header_enabled(self, provider_id: str) -> bool:
         extension = self._extension_providers.get(provider_id, {})
@@ -2843,8 +2874,17 @@ class ModelRuntime:
         provider_id: str,
         environment: Mapping[str, Any] | None = None,
     ) -> dict[str, str]:
+        literal_headers, templated_headers = self._raw_provider_headers_with_origin(provider_id)
         headers: dict[str, str] = {}
-        for key, value in self._raw_provider_headers(provider_id).items():
+        for key, value in literal_headers.items():
+            name, literal_value = _validated_header_pair(
+                key,
+                value,
+                source=f'Provider "{provider_id}"',
+            )
+            headers[name] = literal_value
+        resolved_overrides: dict[str, str] = {}
+        for key, value in templated_headers.items():
             name, raw_value = _validated_header_pair(
                 key,
                 value,
@@ -2861,7 +2901,9 @@ class ModelRuntime:
                 resolved,
                 source=f'Provider "{provider_id}"',
             )
-            headers[name] = resolved
+            resolved_overrides[name] = resolved
+        if resolved_overrides:
+            headers = _merge_headers(headers, resolved_overrides)
         base = self._base_providers.get(provider_id, {})
         raw_env_headers = base.get("env_http_headers") if isinstance(base, Mapping) else None
         if isinstance(raw_env_headers, Mapping):
@@ -2962,8 +3004,8 @@ class ModelRuntime:
                 return self._api_key_auth_status[provider_id] is not None
             if provider_id in self._resolved_api_key_auth:
                 return self._resolved_api_key_auth[provider_id] is not None
-        raw_key = self._raw_api_key(provider_id)
-        if raw_key and _config_value_is_configured(raw_key):
+        raw_key, allow_template = self._raw_api_key_with_origin(provider_id)
+        if raw_key and (not allow_template or _config_value_is_configured(raw_key)):
             return True
         base = self._base_providers.get(provider_id, {})
         if isinstance(base, Mapping):
@@ -3193,8 +3235,8 @@ class ModelRuntime:
                     "source": "stored",
                     "oauth_supported": oauth is not None,
                 }
-        raw_key = self._raw_api_key(clean_id)
-        configured = bool(raw_key and _config_value_is_configured(raw_key))
+        raw_key, allow_template = self._raw_api_key_with_origin(clean_id)
+        configured = bool(raw_key and (not allow_template or _config_value_is_configured(raw_key)))
         if not configured:
             return {"configured": False, "oauth_supported": oauth is not None}
         source, label = self._provider_auth_status_source(clean_id, raw_key)
@@ -3340,12 +3382,48 @@ class ModelRuntime:
                 **({"env": environment} if environment else {}),
                 "source": "stored credential",
             }
-        raw_key = self._raw_api_key(clean_id)
-        if not raw_key or not _config_value_is_configured(raw_key):
-            base = self._base_providers.get(clean_id, {})
+        base = self._base_providers.get(clean_id, {})
+        if isinstance(base, Mapping) and base.get("has_explicit_mp_auth"):
+            from backend.llm.oss_providers import resolve_configured_model_provider_credentials
+
+            resolved_mp = resolve_configured_model_provider_credentials(
+                clean_id,
+                self._settings_snapshot,
+            )
+            if resolved_mp is not None:
+                uses_non_key_auth = (
+                    resolved_mp.get("command_auth") is not None
+                    or resolved_mp.get("aws") is not None
+                )
+                mp_api_key = "" if uses_non_key_auth else str(resolved_mp.get("api_key") or "")
+                headers = _merge_headers(
+                    self._resolve_provider_headers(clean_id),
+                    resolved_mp.get("headers") or {},
+                )
+                if self._auth_header_enabled(clean_id) and not uses_non_key_auth:
+                    if not mp_api_key:
+                        raise ProviderRegistrationError(
+                            "auth_header requires a resolved API key"
+                        )
+                    headers = _merge_headers(
+                        headers,
+                        {"Authorization": f"Bearer {mp_api_key}"},
+                    )
+                auth_payload: dict[str, Any] = {}
+                if mp_api_key:
+                    auth_payload["api_key"] = mp_api_key
+                if headers:
+                    auth_payload["headers"] = headers
+                return {
+                    "auth": auth_payload,
+                    "source": "configured model provider",
+                }
+        raw_key, allow_template = self._raw_api_key_with_origin(clean_id)
+        if not raw_key or (allow_template and not _config_value_is_configured(raw_key)):
             if isinstance(base, Mapping) and (
                 base.get("dynamic_models_allowed")
                 or base.get("env_key")
+                or base.get("has_experimental_bearer_token")
                 or base.get("command_auth") is not None
                 or base.get("env_http_headers")
             ):
@@ -3381,10 +3459,14 @@ class ModelRuntime:
                             "source": "configured model provider",
                         }
             return None
-        api_key = resolve_config_value(
-            raw_key,
-            description=f'API key for provider "{clean_id}"',
-            use_command_cache=True,
+        api_key = (
+            resolve_config_value(
+                raw_key,
+                description=f'API key for provider "{clean_id}"',
+                use_command_cache=True,
+            )
+            if allow_template
+            else raw_key
         )
         headers = self._resolve_provider_headers(clean_id)
         auth_header = self._auth_header_enabled(clean_id)
@@ -3393,7 +3475,7 @@ class ModelRuntime:
                 headers,
                 {"Authorization": f"Bearer {api_key}"},
             )
-        environment = _resolved_config_environment([raw_key])
+        environment = _resolved_config_environment([raw_key]) if allow_template else {}
         source, _ = self._provider_auth_status_source(clean_id, raw_key)
         auth: dict[str, Any] = {"api_key": api_key}
         if headers:
@@ -3504,10 +3586,11 @@ class ModelRuntime:
         # contract, so merging header material into it would widen the
         # credential material returned by ModelRegistry.
         header_environment = dict(environment)
+        _, templated_provider_headers = self._raw_provider_headers_with_origin(clean_provider)
         header_environment.update(
             _resolved_config_environment(
                 [
-                    *self._raw_provider_headers(clean_provider).values(),
+                    *templated_provider_headers.values(),
                     *model.headers.values(),
                 ],
                 environment,

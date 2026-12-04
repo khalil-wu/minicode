@@ -326,6 +326,91 @@ async def refresh_llm_models(
     """Discover candidates for a provider draft without changing saved settings."""
     provider = _normalize_provider_value(request.provider)
 
+    if provider == "gcp":
+        from pathlib import Path
+        from backend.config_helpers import _load_effective_settings_json
+        from backend.llm.gcp import GCP_MODELS, GcpAuth, discover_gcp, provider_config, vertex_base_url
+
+        effective_settings = _load_effective_settings_json()
+        current = provider_config(effective_settings)
+        incoming = getattr(request, "gcp", None)
+        merged: dict[str, Any] = dict(current)
+        if incoming is not None:
+            for field in ("project_id", "location", "base_url", "model", "auth_mode", "credentials_path", "proxy_mode", "reasoning_effort"):
+                if _request_field_was_set(incoming, field):
+                    val = str(getattr(incoming, field, "") or "").strip()
+                    if val:
+                        merged[field] = val
+                    else:
+                        merged.pop(field, None)
+        proxy_mode = str(merged.get("proxy_mode") or "inherit")
+        headers = _request_headers(incoming, {"default_headers": tuple(dict(current.get("headers") or {}).items())}) if incoming is not None else dict(current.get("headers") or {})
+        current_model = str(merged.get("model") or "").strip()
+        manual_models = _manual_models_from_payload(incoming) if incoming is not None else []
+        fallback_models = manual_models or list(GCP_MODELS)
+        discovery_failure: dict[str, Any] = {}
+        base_url = ""
+        try:
+            base_url = vertex_base_url(merged)
+        except ValueError as exc:
+            discovery_failure = _invalid_base_url_discovery_failure(str(exc))
+
+        models: list[str] = []
+        source = "manual"
+        source_message = ""
+        if not discovery_failure:
+            discovered = discover_gcp(credentials_path=str(merged.get("credentials_path") or "") or None)
+            if not discovered["adc_configured"] and not discovered["gcloud_available"]:
+                discovery_failure = {
+                    "failure_kind": "auth_missing",
+                    "status_code": None,
+                    "message": "Google Cloud ADC / gcloud CLI is not available; using bundled Vertex AI model list.",
+                }
+            else:
+                try:
+                    auth_result = await GcpAuth(merged, cwd=Path.cwd()).resolve({"force": False})
+                    token = str((auth_result.get("auth") or {}).get("api_key") or "").strip()
+                    if token:
+                        models = await fetch_openai_models(
+                            base_url,
+                            token,
+                            proxy_mode,
+                            headers=headers,
+                            auth_header=False,
+                        )
+                    if not models:
+                        discovery_failure = _model_discovery_failure("gcp", empty=True)
+                except Exception as exc:
+                    discovery_failure = _model_discovery_failure("gcp", exc=exc)
+        if models:
+            source = "live"
+            source_message = "Fetched available models from Google Cloud Vertex AI endpoint."
+        else:
+            models = fallback_models
+            source_message = discovery_failure.get(
+                "message",
+                "Vertex AI live model discovery unavailable; using bundled Vertex AI model list.",
+            )
+        selected_model = _select_refreshed_model("gcp", models, current_model)
+        final_models = _merge_models(models, selected_model)
+        return {
+            "provider": "gcp",
+            "provider_id": "gcp",
+            "models": final_models,
+            "selected_model": selected_model,
+            "proxy_mode": proxy_mode,
+            "source": source,
+            "source_message": source_message,
+            **discovery_failure,
+            **_selected_model_capability_payload(
+                current,
+                selected_model=selected_model,
+                model_metadata={},
+                wire_api="responses",
+                live_refresh=source == "live",
+            ),
+        }
+
     if provider in {"ollama", "lmstudio"}:
         from backend.config_helpers import _load_effective_settings_json
         from backend.llm.oss_providers import (

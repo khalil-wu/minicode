@@ -362,11 +362,13 @@
 .mc-account-inline-btn.is-primary:focus-visible {
   border-color: transparent;
   background: var(--text-primary);
-  color: var(--text-on-accent);
+  color: var(--surface-page);
 }
 
 .mc-account-inline-btn.is-primary:hover:not(:disabled) {
-  opacity: 0.88;
+  background: var(--codex-background-primary-solid-hover, var(--text-primary));
+  color: var(--surface-page);
+  opacity: 0.92;
 }
 
 .mc-account-inline-btn.is-danger {

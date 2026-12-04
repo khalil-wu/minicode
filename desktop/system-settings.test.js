@@ -42,3 +42,37 @@ test("the license reader returns the actual packaged notice and surfaces a missi
   fs.writeFileSync(path.join(root, "THIRD_PARTY_NOTICES.txt"), "Original third-party license\n许可原文", "utf8");
   assert.equal(service.getOpenSourceLicenses({ getAppPath: () => root }), "Original third-party license\n许可原文");
 });
+
+test("DTX-10: getOpenSourceLicensesAsync paginates asynchronously without splitting UTF-8, returns { text: null } when absent, and openStartupSettings uses English error code", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-notices-async-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const service = api("darwin");
+
+  // English error message with structured code on non-Windows
+  assert.throws(
+    () => service.openStartupSettings({}),
+    err => err.code === "ERR_UNSUPPORTED_PLATFORM" && /Windows/.test(err.message) && !/[\u4e00-\u9fff]/.test(err.message),
+  );
+
+  // Missing notice returns graceful { text: null }
+  const missing = await service.getOpenSourceLicensesAsync({ getAppPath: () => root });
+  assert.equal(missing.text, null);
+  assert.equal(missing.hasMore, false);
+
+  // Multi-byte UTF-8 paginated reading reconstructs exact original content without garbling
+  const fullText = "License Header\n" + "开源协议内容-".repeat(120) + "END";
+  fs.writeFileSync(path.join(root, "THIRD_PARTY_NOTICES.txt"), fullText, "utf8");
+  let offset = 0;
+  let assembled = "";
+  let pages = 0;
+  while (true) {
+    const page = await service.getOpenSourceLicensesAsync({ getAppPath: () => root }, { offset, limit: 64 });
+    assembled += page.text;
+    pages += 1;
+    assert.equal(page.text.includes("\uFFFD"), false, "pagination must never split a UTF-8 codepoint");
+    if (!page.hasMore) break;
+    offset = page.nextOffset;
+  }
+  assert.ok(pages > 2);
+  assert.equal(assembled, fullText);
+});

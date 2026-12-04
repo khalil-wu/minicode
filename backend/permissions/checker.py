@@ -249,6 +249,15 @@ def command_injection_risk(command: str) -> str:
     for pattern, description in _INJECTION_RISK_PATTERNS:
         if pattern.search(command or ""):
             return description
+    text = (command or "").strip()
+    if text and (sys.platform == "win32" or _looks_like_powershell(text)):
+        from backend.permissions import powershell_ast
+
+        parsed = powershell_ast.parse_literal_commands(
+            powershell_ast.powershell_equivalent(text)
+        )
+        if parsed is not None and not parsed.independent:
+            return "PowerShell command rebinding or pipeline cannot be classified independently"
     return ""
 
 
@@ -481,6 +490,11 @@ def _check_catastrophic_command(command: str, *, _depth: int = 0) -> tuple[bool,
     literal_reason = _literal_catastrophic_reason(stripped)
     if literal_reason:
         return False, f"命令被安全策略拦截: {literal_reason}"
+    from backend.permissions.windows_dangerous_commands import windows_dangerous_command_reason
+
+    windows_reason = windows_dangerous_command_reason(stripped)
+    if windows_reason:
+        return False, f"命令被安全策略拦截: {windows_reason}"
     if _depth >= 4:
         return False, "命令被安全策略拦截: shell wrapper nesting is too deep"
     for match in _COMMAND_SUBSTITUTION_RE.finditer(stripped):
@@ -1251,6 +1265,17 @@ class PermissionChecker:
             native = context.captured_exec_policy
             if native.kind == "forbidden":
                 return PermissionLevel.ALWAYS_DENY, "exec_policy", native.reason or "blocked by policy"
+            if native.kind == "needs_human_approval":
+                rejected_rules = rejected_approval_reason(context, "rules")
+                if rejected_rules is not None:
+                    source = "managed_requirements" if context.requirements_source else "approval_policy"
+                    return PermissionLevel.ALWAYS_DENY, source, rejected_rules
+                if context.strict_auto_review:
+                    return (
+                        PermissionLevel.ALWAYS_DENY,
+                        "managed_requirements",
+                        "Managed command policy requires human approval, but this session requires automatic review.",
+                    )
             policy_name = tool.policy_identity if tool is not None else tool_name
             aliases = tool.policy_aliases if tool is not None else ()
             deny_aliases = (*aliases, *getattr(tool, "policy_deny_aliases", ())) if tool is not None else ()
@@ -1321,6 +1346,8 @@ class PermissionChecker:
                     candidate = (PermissionLevel.CONFIRM, "tool", "strict_auto_review")
                 elif patch_level == PermissionLevel.CONFIRM:
                     candidate = (PermissionLevel.CONFIRM, "tool", "intercepted_apply_patch")
+                elif native.kind == "needs_human_approval":
+                    candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy_human", native.reason or "needs_human_approval")
                 elif native.kind == "needs_approval":
                     candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy", native.reason or "needs_approval")
                 else:
@@ -1337,6 +1364,8 @@ class PermissionChecker:
                         return PermissionLevel.ALWAYS_DENY, source, reason
                 return candidate
 
+            if native.kind == "needs_human_approval":
+                return PermissionLevel.CONFIRM, "exec_policy_human", native.reason or "needs_human_approval"
             if ask is not None:
                 if context.approval_policy in {"never", "granular"}:
                     reason = rejected_approval_reason(context, "rules")
@@ -1344,12 +1373,19 @@ class PermissionChecker:
                         source = "managed_requirements" if context.requirements_source else "approval_policy"
                         return PermissionLevel.ALWAYS_DENY, source, reason
                 return ask
-            if native.kind == "skip" and context.denied_write_paths and isinstance(native.command.cwd, Path):
+            if native.kind == "skip" and context.denied_write_paths and native.command.cwd is not None:
                 from backend.permissions.denial_memory import denied_shell_write_target
 
                 declined = denied_shell_write_target(context, str((args or {}).get("command") or ""), native.command.cwd)
                 if declined:
-                    return PermissionLevel.CONFIRM, "denial_memory", f"writes {declined}, which the user declined earlier in this conversation"
+                    denial_rule = f"writes {declined}, which the user declined earlier in this conversation"
+                    if context.approval_policy in {"never", "granular"}:
+                        flow = self._approval_flow(tool, "denial_memory", denial_rule)
+                        rejected = rejected_approval_reason(context, flow)
+                        if rejected is not None:
+                            source = "managed_requirements" if context.requirements_source else "approval_policy"
+                            return PermissionLevel.ALWAYS_DENY, source, rejected
+                    return PermissionLevel.CONFIRM, "denial_memory", denial_rule
             if context.strict_auto_review:
                 return PermissionLevel.CONFIRM, "tool", "strict_auto_review"
             return (PermissionLevel.AUTO if native.kind == "skip" else PermissionLevel.CONFIRM,
@@ -1835,7 +1871,29 @@ class PermissionChecker:
         if context is not None and context.environment_scope is not None:
             access = context.environment_scope.resolve_access(file_path)
             allowed = access.can_write if operation == "write" else access.can_read
-            return allowed, "" if allowed else f"The selected environment does not grant {operation} access to {file_path}"
+            if not allowed:
+                return False, f"The selected environment does not grant {operation} access to {file_path}"
+            if operation == "write":
+                from backend.security.sensitive_files import is_protected_write_path
+
+                remote_resolved = context.environment_scope.resolve_path(file_path)
+                remote_path = Path(remote_resolved.native)
+                raw_remote = Path(str(file_path).replace("\\", "/"))
+                if is_protected_write_path(
+                    remote_path,
+                    resolved_path=remote_path,
+                    application_roots=(),
+                    state_roots=(),
+                    managed_roots=(),
+                ) or is_protected_write_path(
+                    raw_remote,
+                    resolved_path=raw_remote,
+                    application_roots=(),
+                    state_roots=(),
+                    managed_roots=(),
+                ):
+                    return False, f"Refusing to modify protected application or repository state: {file_path}"
+            return True, ""
         effective_root = (
             getattr(context, "workspace_root", None)
             if context is not None and getattr(context, "workspace_root", None) is not None
@@ -1874,6 +1932,8 @@ class PermissionChecker:
             for raw_root in constraints.get("readable_roots", []):
                 try:
                     path.resolve().relative_to(Path(str(raw_root)).expanduser().resolve())
+                    if not self.is_path_allowed(file_path, context=context, include_granted_permissions=True):
+                        return False, f"Access denied by path denylist: {file_path}"
                     return True, ""
                 except (OSError, ValueError):
                     continue
@@ -1884,6 +1944,10 @@ class PermissionChecker:
         if effective_root is None:
             return False, "This operation requires an open workspace."
         effective_root = Path(effective_root).expanduser().resolve()
+        if (allow_workspace_escape or (context is not None and context.mode == "bypass")) and not self.is_path_allowed(
+            file_path, context=context, include_granted_permissions=True
+        ):
+            return False, f"Access denied by path denylist: {file_path}"
         matcher = (
             self._rule_matcher
             if self._workspace_root == effective_root and self._rule_matcher is not None
@@ -1947,7 +2011,7 @@ class PermissionChecker:
         )
 
     def validate_command(self, command: str) -> tuple[bool, str]:
-        return _check_catastrophic_command(command)
+        return check_catastrophic_command(command)
 
     def _is_allowed_workspace_root_path(
         self,
@@ -2082,23 +2146,52 @@ class PermissionChecker:
                     continue
             if resolved_root is None and not declared_readable and not declared_grant:
                 return False
+            outside_workspace = False
             if resolved_root is not None:
                 try:
                     normalized_path = resolved_path.relative_to(resolved_root).as_posix()
                 except ValueError:
-                    normalized_path = str(file_path).replace("\\", "/").strip()
+                    outside_workspace = True
+                    normalized_path = resolved_path.as_posix()
             else:
+                outside_workspace = True
                 normalized_path = resolved_path.as_posix()
             if normalized_path == ".":
                 normalized_path = ""
             raw_path = str(file_path).replace("\\", "/").strip()
             while normalized_path.startswith("./"):
                 normalized_path = normalized_path[2:]
-            candidate = normalized_path or raw_path.lstrip("/")
-            if deny_spec.match_file(candidate):
-                return False
-            if folded_spec is not None and folded_spec.match_file(candidate.lower()):
-                return False
+            deny_candidates: list[str] = []
+            if outside_workspace:
+                resolved_posix = resolved_path.as_posix()
+                for cand in (
+                    resolved_posix.lstrip("/"),
+                    resolved_posix,
+                    resolved_path.name,
+                    raw_path.lstrip("/"),
+                    raw_path,
+                ):
+                    if cand and cand not in deny_candidates:
+                        deny_candidates.append(cand)
+                for readable_root in readable_roots:
+                    try:
+                        rel_readable = resolved_path.relative_to(readable_root).as_posix()
+                        if rel_readable and rel_readable != "." and rel_readable not in deny_candidates:
+                            deny_candidates.append(rel_readable)
+                    except ValueError:
+                        continue
+            else:
+                primary = normalized_path or raw_path.lstrip("/")
+                if primary:
+                    deny_candidates.append(primary)
+                resolved_posix = resolved_path.as_posix()
+                if resolved_posix and resolved_posix not in deny_candidates:
+                    deny_candidates.append(resolved_posix)
+            for cand in deny_candidates:
+                if deny_spec.match_file(cand):
+                    return False
+                if folded_spec is not None and folded_spec.match_file(cand.lower()):
+                    return False
             if bypass or declared_readable or declared_grant or not allow_patterns:
                 return True
             for normalized in allow_patterns:
