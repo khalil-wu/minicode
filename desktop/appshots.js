@@ -328,4 +328,347 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
   return service;
 }
 
-module.exports = { createAppshots, appshotDestination };
+const DEFAULT_REGION_SCREENSHOT_HOTKEYS = Object.freeze({
+  screenshotToCurrentChat: "Control+Shift+4",
+  screenshotToNewChat: "Control+Alt+Shift+4",
+});
+
+function normalizeAcceleratorTokens(accelerator) {
+  return String(accelerator || "")
+    .split("+")
+    .map(part => part.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isMacReservedScreenshotHotkey(accelerator) {
+  const tokens = normalizeAcceleratorTokens(accelerator);
+  if (tokens.length !== 3) return false;
+  const hasCmd = tokens.includes("command") || tokens.includes("cmd")
+    || tokens.includes("commandorcontrol") || tokens.includes("cmdorctrl")
+    || tokens.includes("super") || tokens.includes("meta");
+  const hasShift = tokens.includes("shift");
+  const hasDigit = tokens.includes("3") || tokens.includes("4") || tokens.includes("5");
+  return hasCmd && hasShift && hasDigit;
+}
+
+function validateRegionScreenshotHotkey(accelerator, platform = process.platform) {
+  if (accelerator === null || accelerator === undefined || accelerator === "") return null;
+  if (typeof accelerator !== "string") {
+    throw new TypeError("Region screenshot shortcut must be a string or null.");
+  }
+  const trimmed = accelerator.trim();
+  if (!trimmed) return null;
+  const tokens = normalizeAcceleratorTokens(trimmed);
+  if (tokens.length < 2) {
+    throw new Error("Region screenshot shortcut must include at least one modifier and a key.");
+  }
+  if (platform === "darwin" && isMacReservedScreenshotHotkey(trimmed)) {
+    throw new Error("Cannot bind macOS system screenshot shortcut (Cmd+Shift+3/4/5). Use Control+Shift+4 instead.");
+  }
+  return trimmed;
+}
+
+function createRegionScreenshotController({
+  app = null,
+  globalShortcut = null,
+  clipboard = null,
+  getMainWindows = () => [],
+  getFocusedMainWindow = () => null,
+  createPrimaryWindow = null,
+  focusMainWindow = () => {},
+  spawnCapture = spawn,
+  captureRegionImage = null,
+  logger = () => {},
+  platform = process.platform,
+  preferencesPath = "",
+} = {}) {
+  let disposed = false;
+  let captureInFlight = false;
+  let saved = { ...DEFAULT_REGION_SCREENSHOT_HOTKEYS };
+  const registeredAccelerators = new Map();
+  const status = {
+    screenshotToCurrentChat: { accelerator: saved.screenshotToCurrentChat, registered: false, error: "" },
+    screenshotToNewChat: { accelerator: saved.screenshotToNewChat, registered: false, error: "" },
+  };
+
+  const resolveFile = () => {
+    if (preferencesPath) return preferencesPath;
+    if (typeof app?.getPath === "function") {
+      return path.join(app.getPath("userData"), "region-screenshot-hotkeys.json");
+    }
+    return "";
+  };
+
+  const persist = (next) => {
+    const file = resolveFile();
+    if (file) {
+      atomicWriteTextSync(file, `${JSON.stringify(next, null, 2)}\n`);
+    }
+    saved = { ...next };
+  };
+
+  const unregisterAll = () => {
+    if (globalShortcut && typeof globalShortcut.unregister === "function") {
+      for (const acc of registeredAccelerators.values()) {
+        try { globalShortcut.unregister(acc); } catch { /* ignore */ }
+      }
+    }
+    registeredAccelerators.clear();
+  };
+
+  const registerOne = (key, destination) => {
+    const accelerator = saved[key];
+    if (!accelerator) {
+      status[key] = { accelerator: null, registered: false, error: "" };
+      return;
+    }
+    if (!globalShortcut || typeof globalShortcut.register !== "function") {
+      status[key] = { accelerator, registered: false, error: "globalShortcut API is unavailable." };
+      return;
+    }
+    try {
+      const ok = Boolean(globalShortcut.register(accelerator, () => {
+        void triggerSelection(destination).catch(error => {
+          logger(`[region-screenshot] shortcut trigger failed: ${error?.message || error}`);
+        });
+      }));
+      if (ok) {
+        registeredAccelerators.set(key, accelerator);
+        status[key] = { accelerator, registered: true, error: "" };
+      } else {
+        status[key] = { accelerator, registered: false, error: `Shortcut ${accelerator} could not be registered (in use by another app).` };
+      }
+    } catch (error) {
+      status[key] = { accelerator, registered: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
+  const registerAll = () => {
+    unregisterAll();
+    if (disposed) return;
+    registerOne("screenshotToCurrentChat", "current");
+    registerOne("screenshotToNewChat", "new");
+  };
+
+  const getHotkeys = () => ({
+    hotkeys: { ...saved },
+    status: {
+      screenshotToCurrentChat: { ...status.screenshotToCurrentChat },
+      screenshotToNewChat: { ...status.screenshotToNewChat },
+    },
+    defaults: { ...DEFAULT_REGION_SCREENSHOT_HOTKEYS },
+    platform,
+  });
+
+  const broadcastHotkeys = () => {
+    const snapshot = getHotkeys();
+    for (const win of getMainWindows()) {
+      if (win && !win.isDestroyed?.()) {
+        win.webContents?.send?.("minicode:screenshot:hotkeysChanged", snapshot);
+      }
+    }
+    return snapshot;
+  };
+
+  const captureMacRegionViaClipboard = async () => {
+    if (platform !== "darwin") {
+      return { cancelled: false, captureMode: "overlay" };
+    }
+    const prevText = typeof clipboard?.readText === "function" ? clipboard.readText() : "";
+    const prevImage = typeof clipboard?.readImage === "function" ? clipboard.readImage() : null;
+    const prevImageEmpty = !prevImage || prevImage.isEmpty?.();
+    const prevPngHex = !prevImageEmpty && typeof prevImage.toPNG === "function"
+      ? prevImage.toPNG().toString("hex")
+      : "";
+    const exitCode = await new Promise((resolve) => {
+      let settled = false;
+      const done = (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(code);
+      };
+      let child;
+      try {
+        // `-i -c` interactively selects a screen region directly to the clipboard
+        // without creating or deleting any temporary files on disk.
+        child = spawnCapture("screencapture", ["-i", "-c"], { stdio: "ignore" });
+      } catch {
+        done(-1);
+        return;
+      }
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch { /* ignore */ }
+        done(-1);
+      }, 120_000);
+      timer.unref?.();
+      child.once("error", () => done(-1));
+      child.once("exit", (code) => done(code ?? -1));
+    });
+    if (exitCode !== 0) {
+      return { cancelled: true, captureMode: "native-region" };
+    }
+    const captured = typeof clipboard?.readImage === "function" ? clipboard.readImage() : null;
+    if (!captured || captured.isEmpty?.()) {
+      return { cancelled: true, captureMode: "native-region" };
+    }
+    const png = typeof captured.toPNG === "function" ? captured.toPNG() : Buffer.alloc(0);
+    if (!png.length) {
+      return { cancelled: true, captureMode: "native-region" };
+    }
+    // If clipboard image did not change from prior image (e.g. user pressed Esc in some macOS builds), treat as cancelled.
+    if (prevPngHex && png.toString("hex") === prevPngHex) {
+      return { cancelled: true, captureMode: "native-region" };
+    }
+    const size = typeof captured.getSize === "function" ? captured.getSize() : { width: 0, height: 0 };
+    // Best-effort restore of previous clipboard content.
+    try {
+      if (!prevImageEmpty && typeof clipboard?.writeImage === "function") {
+        clipboard.writeImage(prevImage);
+      } else if (prevText && typeof clipboard?.writeText === "function") {
+        clipboard.writeText(prevText);
+      }
+    } catch { /* ignore clipboard restore error */ }
+    return {
+      cancelled: false,
+      captureMode: "native-region",
+      mimeType: "image/png",
+      dataUrl: `data:image/png;base64,${png.toString("base64")}`,
+      width: Number(size.width) || 0,
+      height: Number(size.height) || 0,
+    };
+  };
+
+  const triggerSelection = async (destination = "current", options = {}) => {
+    if (disposed) return { ok: false, cancelled: true, reason: "disposed" };
+    const normalizedDest = destination === "new" ? "new" : "current";
+    if (captureInFlight) {
+      return { ok: false, cancelled: true, reason: "in_flight", destination: normalizedDest };
+    }
+    captureInFlight = true;
+    try {
+      let targetWindow = getFocusedMainWindow?.() || getMainWindows()[0] || null;
+      let createdHiddenWindow = false;
+      if (!targetWindow && typeof createPrimaryWindow === "function") {
+        // Silently spin up a hidden primary window when no main window is open.
+        targetWindow = await createPrimaryWindow({ deferShow: true, show: false });
+        createdHiddenWindow = Boolean(targetWindow);
+      }
+      if (!targetWindow || targetWindow.isDestroyed?.()) {
+        logger("[region-screenshot] skipped: no target main window available.");
+        return { ok: false, cancelled: true, reason: "no_window", destination: normalizedDest };
+      }
+
+      let captureResult = { cancelled: false, captureMode: "overlay" };
+      if (typeof captureRegionImage === "function" && options.skipNativeCapture !== true) {
+        captureResult = await captureRegionImage({ destination: normalizedDest, platform });
+      } else if (options.skipNativeCapture !== true && platform === "darwin") {
+        captureResult = await captureMacRegionViaClipboard();
+      }
+      if (captureResult?.cancelled) {
+        return { ok: true, cancelled: true, destination: normalizedDest, createdHiddenWindow };
+      }
+      if (targetWindow.isDestroyed?.()) {
+        return { ok: false, cancelled: true, reason: "window_closed", destination: normalizedDest };
+      }
+
+      const payload = {
+        type: "screenshot-selection-shortcut",
+        destination: normalizedDest,
+        createdHiddenWindow,
+        captureMode: captureResult?.captureMode || "overlay",
+        ...(captureResult?.dataUrl
+          ? {
+              imageDataUrl: captureResult.dataUrl,
+              mimeType: captureResult.mimeType || "image/png",
+              width: Number(captureResult.width) || 0,
+              height: Number(captureResult.height) || 0,
+            }
+          : {}),
+      };
+      targetWindow.webContents?.send?.("minicode:screenshot:selectionShortcut", payload);
+      focusMainWindow?.(targetWindow);
+      return {
+        ok: true,
+        cancelled: false,
+        delivered: true,
+        destination: normalizedDest,
+        createdHiddenWindow,
+        captureMode: payload.captureMode,
+        hasImage: Boolean(payload.imageDataUrl),
+      };
+    } finally {
+      captureInFlight = false;
+    }
+  };
+
+  const initialize = () => {
+    const file = resolveFile();
+    if (file && fs.existsSync(file)) {
+      const { value: loaded } = readJsonFileWithRecovery(file, {
+        fallback: () => ({}),
+        validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
+        logger,
+      });
+      for (const key of ["screenshotToCurrentChat", "screenshotToNewChat"]) {
+        if (key in loaded) {
+          try {
+            saved[key] = validateRegionScreenshotHotkey(loaded[key], platform);
+          } catch {
+            saved[key] = DEFAULT_REGION_SCREENSHOT_HOTKEYS[key];
+          }
+        }
+      }
+    }
+    registerAll();
+    return getHotkeys();
+  };
+
+  const setHotkeys = (patch = {}) => {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+      throw new TypeError("Region screenshot hotkeys patch must be an object.");
+    }
+    const allowedKeys = new Set(["screenshotToCurrentChat", "screenshotToNewChat"]);
+    for (const key of Object.keys(patch)) {
+      if (!allowedKeys.has(key)) {
+        throw new Error(`Unsupported region screenshot hotkey field: ${key}`);
+      }
+    }
+    const next = { ...saved };
+    for (const key of Object.keys(patch)) {
+      next[key] = validateRegionScreenshotHotkey(patch[key], platform);
+    }
+    if (
+      next.screenshotToCurrentChat
+      && next.screenshotToNewChat
+      && normalizeAcceleratorTokens(next.screenshotToCurrentChat).sort().join("+")
+        === normalizeAcceleratorTokens(next.screenshotToNewChat).sort().join("+")
+    ) {
+      throw new Error("screenshotToCurrentChat and screenshotToNewChat cannot use the same shortcut.");
+    }
+    persist(next);
+    registerAll();
+    return broadcastHotkeys();
+  };
+
+  const dispose = () => {
+    disposed = true;
+    unregisterAll();
+  };
+
+  return {
+    initialize,
+    getHotkeys,
+    setHotkeys,
+    triggerSelection,
+    dispose,
+  };
+}
+
+module.exports = {
+  createAppshots,
+  appshotDestination,
+  DEFAULT_REGION_SCREENSHOT_HOTKEYS,
+  validateRegionScreenshotHotkey,
+  createRegionScreenshotController,
+};

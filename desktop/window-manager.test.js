@@ -82,3 +82,153 @@ test("default and minimum bounds of a standard main window align with Codex Desk
     fs.rmSync(tmpUserData, { recursive: true, force: true });
   }
 });
+
+test("W11DESK-14: CUA PiP floating window loads HTML shell once, pushes incremental frames via IPC, and authenticates 4 controls", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const {
+    createCuaPipWindowController,
+    CUA_PIP_FRAME_CHANNEL,
+    CUA_PIP_CONTROL_CHANNEL,
+  } = require("./cua-pip-window");
+
+  // 1) Verify cua-pip-preload.js runs cleanly in sandboxed VM and exposes only minicodeCuaPipBridge
+  const exposed = {};
+  const preloadListeners = new Map();
+  const preloadInvokes = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "cua-pip-preload.js"), "utf8"), {
+    require(name) {
+      assert.equal(name, "electron", "cua-pip-preload.js must only require electron");
+      return {
+        contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
+        ipcRenderer: {
+          on: (ch, fn) => preloadListeners.set(ch, fn),
+          removeListener: (ch) => preloadListeners.delete(ch),
+          invoke: (ch, payload) => { preloadInvokes.push({ ch, payload }); return Promise.resolve({ ok: true }); },
+        },
+      };
+    },
+  });
+  assert.deepEqual(Object.keys(exposed), ["minicodeCuaPipBridge"]);
+  await exposed.minicodeCuaPipBridge.control("return-to-main", { conversationId: "c1" });
+  assert.equal(preloadInvokes[0].ch, CUA_PIP_CONTROL_CHANNEL);
+  assert.equal(preloadInvokes[0].payload.action, "return-to-main");
+
+  // 2) Full controller lifecycle with mock BrowserWindow, ipcMain, screen
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-cua-pip-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const prefsPath = path.join(tmpDir, "cua-pip-state.json");
+  const ipcHandlers = new Map();
+  const ipcMain = {
+    handle: (ch, fn) => ipcHandlers.set(ch, fn),
+    removeHandler: (ch) => ipcHandlers.delete(ch),
+  };
+  const screenEmitter = new EventEmitter();
+  screenEmitter.getPrimaryDisplay = () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } });
+  const createdWindows = [];
+  class FakePipWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.options = opts;
+      this.destroyed = false;
+      this.visible = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.loadedUrls = [];
+      this.sent = [];
+      this.workspaceCalls = [];
+      this.webContents = {
+        setWindowOpenHandler() {},
+        on() {},
+        send: (ch, payload) => this.sent.push({ ch, payload }),
+      };
+      createdWindows.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    setMenuBarVisibility() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces(...args) { this.workspaceCalls.push(args); }
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    loadURL(url) { this.loadedUrls.push(url); return Promise.resolve(); }
+    destroy() { this.destroyed = true; this.visible = false; this.emit("closed"); }
+  }
+
+  const actions = [];
+  const pip = createCuaPipWindowController({
+    BrowserWindow: FakePipWindow,
+    ipcMain,
+    screen: screenEmitter,
+    nativeTheme: { shouldUseDarkColors: true },
+    preferencesPath: prefsPath,
+    platform: "darwin",
+    onReturnToMain: (cid) => actions.push(["return", cid]),
+    onExpandToSidebar: (cid) => actions.push(["sidebar", cid]),
+    onSendToPet: (info) => actions.push(["pet", info.conversationId]),
+  });
+  t.after(() => pip.dispose());
+
+  const shown = pip.show({ conversationId: "conv-1" });
+  assert.equal(shown.visible, true);
+  assert.equal(createdWindows.length, 1);
+  const win = createdWindows[0];
+  assert.equal(win.options.type, "panel");
+  assert.equal(win.options.webPreferences.sandbox, true);
+  assert.equal(win.options.webPreferences.nodeIntegration, false);
+  assert.equal(win.options.webPreferences.preload, path.join(__dirname, "cua-pip-preload.js"));
+  assert.deepEqual(win.workspaceCalls[0], [true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
+  assert.equal(win.loadedUrls.length, 1);
+
+  // Multiple frame pushes must stream incrementally via IPC without reloading loadURL
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  pip.pushFrame({ conversationId: "conv-1", title: "Frame 1", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 40, y: 50 } });
+  pip.pushFrame({ conversationId: "conv-1", title: "Frame 2", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 80, y: 90 } });
+  assert.equal(win.loadedUrls.length, 1, "pushFrame must NEVER reload HTML via loadURL");
+  assert.equal(win.sent.filter(m => m.ch === CUA_PIP_FRAME_CHANNEL).length, 2);
+  assert.throws(() => pip.pushFrame({ dataUrl: "https://evil.example/x.png" }), TypeError);
+
+  // Sender-authenticated IPC control handler
+  const handler = ipcHandlers.get(CUA_PIP_CONTROL_CHANNEL);
+  assert.throws(() => handler({ sender: {} }, { action: "return-to-main" }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+
+  await handler({ sender: win.webContents }, { action: "toggle-position" });
+  assert.equal(pip.getState().position, "bottom-left");
+  await handler({ sender: win.webContents }, { action: "return-to-main", conversationId: "conv-1" });
+  assert.deepEqual(actions[0], ["return", "conv-1"]);
+  pip.show({ conversationId: "conv-1" });
+  await handler({ sender: win.webContents }, { action: "expand-sidebar", conversationId: "conv-1" });
+  assert.deepEqual(actions[1], ["sidebar", "conv-1"]);
+  pip.show({ conversationId: "conv-1" });
+  await handler({ sender: win.webContents }, { action: "send-to-pet", conversationId: "conv-1" });
+  assert.deepEqual(actions[2], ["pet", "conv-1"]);
+
+  // Hide-chat & hide-all persist across controller restarts
+  await handler({ sender: win.webContents }, { action: "hide-chat", conversationId: "conv-1" });
+  assert.equal(pip.show({ conversationId: "conv-1" }).visible, false, "hidden chat must stay hidden unless forced");
+  await handler({ sender: win.webContents }, { action: "hide-all" });
+  assert.equal(pip.getState().hiddenGlobally, true);
+
+  pip.dispose();
+  assert.equal(screenEmitter.listenerCount("display-added"), 0);
+  assert.equal(ipcHandlers.has(CUA_PIP_CONTROL_CHANNEL), false);
+
+  const reloaded = createCuaPipWindowController({
+    BrowserWindow: FakePipWindow,
+    ipcMain,
+    screen: screenEmitter,
+    preferencesPath: prefsPath,
+    platform: "win32",
+  });
+  t.after(() => reloaded.dispose());
+  assert.equal(reloaded.getState().position, "bottom-left");
+  assert.equal(reloaded.getState().hiddenGlobally, true);
+  assert.deepEqual(reloaded.getState().hiddenConversations, ["conv-1"]);
+  reloaded.show({ conversationId: "conv-1", force: true });
+  const winWin = createdWindows[1];
+  assert.equal(winWin.options.accentColor, false);
+  assert.equal(winWin.options.roundedCorners, false);
+  assert.equal(winWin.options.thickFrame, false);
+});

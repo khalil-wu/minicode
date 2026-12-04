@@ -93,6 +93,8 @@
       "main.js",
       "about-window.js",
       "about-preload.js",
+      "cua-pip-window.js",
+      "cua-pip-preload.js",
       "startup-env.js",
       "task-presence.js",
       "build/trayTemplate.png",

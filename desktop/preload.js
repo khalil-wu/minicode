@@ -27,6 +27,114 @@ const remoteHostId = readRuntimeArgument("--minicode-remote-host-id=");
 if (remoteHostId && mainRuntimeConfig?.remoteHost?.id !== remoteHostId) {
   throw new Error("The selected remote host's runtime binding is unavailable");
 }
+
+function readInitialWindowAppearance() {
+  const fallback = {
+    theme: "dark",
+    systemThemeVariant: "dark",
+    opaque: false,
+    opaqueWindowSurfaceEnabled: false,
+    supportsTranslucency: false,
+    reducedMotionPreference: false,
+    platform: process.platform,
+    arch: process.arch || "",
+  };
+  try {
+    const raw = ipcRenderer.sendSync("minicode:window:initialAppearance");
+    if (!raw || typeof raw !== "object") return fallback;
+    if (raw.theme !== "dark" && raw.theme !== "light") return fallback;
+    const systemThemeVariant = raw.systemThemeVariant === "light" || raw.systemThemeVariant === "dark"
+      ? raw.systemThemeVariant
+      : raw.theme;
+    return {
+      theme: raw.theme,
+      systemThemeVariant,
+      opaque: Boolean(raw.opaque),
+      opaqueWindowSurfaceEnabled: Boolean(raw.opaqueWindowSurfaceEnabled ?? raw.opaque),
+      supportsTranslucency: Boolean(raw.supportsTranslucency),
+      reducedMotionPreference: Boolean(raw.reducedMotionPreference),
+      platform: typeof raw.platform === "string" && raw.platform ? raw.platform : process.platform,
+      arch: typeof raw.arch === "string" ? raw.arch : (process.arch || ""),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+let currentInitialAppearance = readInitialWindowAppearance();
+let currentSystemThemeVariant = currentInitialAppearance.systemThemeVariant;
+const systemThemeVariantListeners = new Set();
+
+function codexOsTag(plat) {
+  if (plat === "darwin") return "macos";
+  if (plat === "win32") return "windows";
+  return "linux";
+}
+
+function applyAppearanceToRootElement(root, snapshot) {
+  if (!root || !snapshot) return;
+  const osTag = codexOsTag(snapshot.platform);
+  const reduced = snapshot.reducedMotionPreference ? "true" : "false";
+  const opaque = snapshot.opaque ? "true" : "false";
+  if (root.dataset && typeof root.dataset === "object") {
+    root.dataset.theme = snapshot.theme;
+    root.dataset.codexOs = osTag;
+    root.dataset.startupReducedMotion = reduced;
+    root.dataset.opaqueSurface = opaque;
+  } else if (typeof root.setAttribute === "function") {
+    root.setAttribute("data-theme", snapshot.theme);
+    root.setAttribute("data-codex-os", osTag);
+    root.setAttribute("data-startup-reduced-motion", reduced);
+    root.setAttribute("data-opaque-surface", opaque);
+  }
+}
+
+function injectInitialAppearanceAttributes(snapshot) {
+  if (typeof document === "undefined" || !document) return;
+  if (document.documentElement) {
+    applyAppearanceToRootElement(document.documentElement, snapshot);
+    return;
+  }
+  if (typeof MutationObserver === "function") {
+    const observer = new MutationObserver(() => {
+      if (document.documentElement) {
+        applyAppearanceToRootElement(document.documentElement, currentInitialAppearance);
+        observer.disconnect();
+      }
+    });
+    try {
+      observer.observe(document, { childList: true });
+    } catch { /* ignore in synthetic DOM environments */ }
+  }
+}
+
+injectInitialAppearanceAttributes(currentInitialAppearance);
+
+ipcRenderer.on("minicode:window:systemThemeVariantUpdated", (_event, update) => {
+  if (!update || typeof update !== "object") return;
+  const nextVariant = update.systemThemeVariant === "light" || update.systemThemeVariant === "dark"
+    ? update.systemThemeVariant
+    : (update.theme === "light" || update.theme === "dark" ? update.theme : currentSystemThemeVariant);
+  const nextTheme = update.theme === "light" || update.theme === "dark" ? update.theme : nextVariant;
+  currentSystemThemeVariant = nextVariant;
+  currentInitialAppearance = {
+    ...currentInitialAppearance,
+    theme: nextTheme,
+    systemThemeVariant: nextVariant,
+    ...(typeof update.opaque === "boolean"
+      ? { opaque: update.opaque, opaqueWindowSurfaceEnabled: update.opaque }
+      : {}),
+    ...(typeof update.supportsTranslucency === "boolean"
+      ? { supportsTranslucency: update.supportsTranslucency }
+      : {}),
+  };
+  if (typeof document !== "undefined" && document?.documentElement) {
+    applyAppearanceToRootElement(document.documentElement, currentInitialAppearance);
+  }
+  for (const listener of [...systemThemeVariantListeners]) {
+    try { listener(nextVariant, { ...currentInitialAppearance }); } catch { /* ignore */ }
+  }
+});
 const apiBaseUrl =
   mainRuntimeConfig?.apiBaseUrl ||
   readRuntimeArgument("--minicode-api-base-url=") ||
@@ -128,6 +236,35 @@ const runtimeConfig = {
         const listener = (_event, value) => callback(value);
         ipcRenderer.on("minicode:appshots:captureEvent", listener);
         return () => ipcRenderer.removeListener("minicode:appshots:captureEvent", listener);
+      },
+    },
+    regionScreenshot: {
+      getHotkeys: () => ipcRenderer.invoke("minicode:screenshot:getHotkeys"),
+      setHotkeys: patch => ipcRenderer.invoke("minicode:screenshot:setHotkeys", patch),
+      triggerSelection: payload => ipcRenderer.invoke("minicode:screenshot:triggerSelection", payload),
+      onSelectionShortcut: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:screenshot:selectionShortcut", listener);
+        return () => ipcRenderer.removeListener("minicode:screenshot:selectionShortcut", listener);
+      },
+      onHotkeysChanged: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:screenshot:hotkeysChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:screenshot:hotkeysChanged", listener);
+      },
+    },
+    cuaPip: {
+      show: payload => ipcRenderer.invoke("minicode:cuaPip:show", payload),
+      hide: () => ipcRenderer.invoke("minicode:cuaPip:hide"),
+      pushFrame: frame => ipcRenderer.invoke("minicode:cuaPip:pushFrame", frame),
+      getState: () => ipcRenderer.invoke("minicode:cuaPip:getState"),
+      setHiddenGlobally: hidden => ipcRenderer.invoke("minicode:cuaPip:setHiddenGlobally", Boolean(hidden)),
+      setHiddenForChat: (conversationId, hidden = true) => ipcRenderer.invoke("minicode:cuaPip:setHiddenForChat", { conversationId, hidden }),
+      togglePosition: () => ipcRenderer.invoke("minicode:cuaPip:togglePosition"),
+      onStateChanged: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:cuaPip:stateChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:cuaPip:stateChanged", listener);
       },
     },
     realtimeVoice: {
@@ -273,7 +410,33 @@ const runtimeConfig = {
     },
     power: {
       setDisplaySleepBlock: active => ipcRenderer.invoke("minicode:power:setDisplaySleepBlock", Boolean(active)),
+      setDisplaySleepBlocked: active => ipcRenderer.invoke("minicode:power:setDisplaySleepBlock", Boolean(active)),
+      onPowerEvent: callback => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:power:event", listener);
+        return () => ipcRenderer.removeListener("minicode:power:event", listener);
+      },
     },
+    startup: {
+      onProgress: callback => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:startup:progress", listener);
+        return () => ipcRenderer.removeListener("minicode:startup:progress", listener);
+      },
+      finishStartupScreen: () => ipcRenderer.invoke("minicode:startup:dismissed"),
+    },
+    getInitialWindowAppearance: () => ({ ...currentInitialAppearance }),
+    getSystemThemeVariant: () => currentSystemThemeVariant,
+    subscribeToSystemThemeVariant: (callback) => {
+      systemThemeVariantListeners.add(callback);
+      return () => systemThemeVariantListeners.delete(callback);
+    },
+    getDesktopUserAgent: () => (
+      typeof navigator !== "undefined" && typeof navigator.userAgent === "string" && navigator.userAgent
+        ? navigator.userAgent
+        : `MiniCodeDesktop/${process.platform}-${process.arch || ""}`
+    ),
+    isIntelMacBuild: () => process.platform === "darwin" && process.arch === "x64",
     sidebar: {
       getInitialBootstrap: () => ipcRenderer.sendSync("minicode:sidebar:bootstrap"),
     },
@@ -572,6 +735,25 @@ const runtimeConfig = {
       clearSiteData: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:clearSiteData", payload),
       close: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:close", payload),
       closeConversation: (conversationId) => ipcRenderer.invoke("minicode:embeddedBrowser:closeConversation", conversationId),
+      cursorArrived: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:cursorArrived", payload),
+      setCursorState: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setCursorState", payload),
+      setViewport: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setViewport", payload),
+      releaseAgentControl: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:releaseAgentControl", payload),
+      onCursorState: (callback) => {
+        const handler = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:embeddedBrowser:cursorState", handler);
+        return () => ipcRenderer.removeListener("minicode:embeddedBrowser:cursorState", handler);
+      },
+      listExtensions: () => ipcRenderer.invoke("minicode:embeddedBrowser:listExtensions"),
+      loadExtension: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:loadExtension", payload),
+      removeExtension: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:removeExtension", payload),
+      setExtensionEnabled: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setExtensionEnabled", payload),
+      setExtensionsToolbarVisible: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setExtensionsToolbarVisible", payload),
+      onExtensionsChanged: (callback) => {
+        const handler = (_event, snapshot) => callback(snapshot);
+        ipcRenderer.on("minicode:embeddedBrowser:extensionsChanged", handler);
+        return () => ipcRenderer.removeListener("minicode:embeddedBrowser:extensionsChanged", handler);
+      },
       onEvent: (callback) => {
         const handler = (_event, payload) => callback(payload);
         ipcRenderer.on("minicode:embeddedBrowser:event", handler);

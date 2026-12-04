@@ -234,3 +234,105 @@ test("NAT-10: helper crash self-heals with backoff and cancelCapture after crash
   const result = await f.service.capture(f.window, { id: "after-heal", target: context, workspaceRoot: "/owned" });
   assert.deepEqual(result, context);
 });
+
+test("W11DESK-15: region screenshot controller avoids macOS Cmd+Shift+4, cold-starts hidden main window, and delivers selectionShortcut", async t => {
+  const {
+    createRegionScreenshotController,
+    DEFAULT_REGION_SCREENSHOT_HOTKEYS,
+    validateRegionScreenshotHotkey,
+  } = require("./appshots");
+
+  assert.equal(DEFAULT_REGION_SCREENSHOT_HOTKEYS.screenshotToCurrentChat, "Control+Shift+4");
+  assert.equal(DEFAULT_REGION_SCREENSHOT_HOTKEYS.screenshotToNewChat, "Control+Alt+Shift+4");
+  assert.throws(() => validateRegionScreenshotHotkey("Command+Shift+4", "darwin"), /macOS system screenshot/i);
+  assert.throws(() => validateRegionScreenshotHotkey("Shift+Cmd+4", "darwin"), /macOS system screenshot/i);
+  assert.throws(() => validateRegionScreenshotHotkey("CmdOrCtrl+Shift+3", "darwin"), /macOS system screenshot/i);
+  assert.equal(validateRegionScreenshotHotkey("Control+Shift+4", "darwin"), "Control+Shift+4");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-region-shot-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const prefsPath = path.join(tmpDir, "region-screenshot-hotkeys.json");
+
+  const registered = new Map();
+  const unregistered = [];
+  const globalShortcut = {
+    register(acc, cb) { registered.set(acc, cb); return true; },
+    unregister(acc) { unregistered.push(acc); registered.delete(acc); },
+  };
+  let windows = [];
+  const focusedCalls = [];
+  const sent = [];
+  const createdOptions = [];
+  let captureBehavior = "ok";
+
+  const controller = createRegionScreenshotController({
+    globalShortcut,
+    preferencesPath: prefsPath,
+    platform: "darwin",
+    getMainWindows: () => windows,
+    getFocusedMainWindow: () => windows[0] ?? null,
+    createPrimaryWindow: async (opts) => {
+      createdOptions.push(opts);
+      const win = {
+        isDestroyed: () => false,
+        webContents: { send: (ch, payload) => sent.push({ ch, payload }) },
+      };
+      windows.push(win);
+      return win;
+    },
+    focusMainWindow: (win) => focusedCalls.push(win),
+    captureRegionImage: async () => {
+      if (captureBehavior === "cancel") return { cancelled: true, captureMode: "native-region" };
+      return {
+        cancelled: false,
+        captureMode: "native-region",
+        mimeType: "image/png",
+        dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        width: 320,
+        height: 180,
+      };
+    },
+  });
+  t.after(() => controller.dispose());
+
+  const initState = controller.initialize();
+  assert.equal(initState.status.screenshotToCurrentChat.registered, true);
+  assert.equal(initState.status.screenshotToNewChat.registered, true);
+  assert.equal(registered.has("Control+Shift+4"), true);
+  assert.equal(registered.has("Control+Alt+Shift+4"), true);
+
+  // Reject macOS built-in shortcut & duplicate shortcut between current/new
+  assert.throws(() => controller.setHotkeys({ screenshotToCurrentChat: "Command+Shift+4" }), /macOS system screenshot/i);
+  assert.throws(() => controller.setHotkeys({ screenshotToNewChat: "Control+Shift+4" }), /same shortcut/i);
+
+  // No open main window -> silently creates hidden primary window, captures PNG, dispatches selectionShortcut & focuses window
+  const res = await controller.triggerSelection("new");
+  assert.equal(res.ok, true);
+  assert.equal(res.cancelled, false);
+  assert.equal(res.createdHiddenWindow, true);
+  assert.equal(res.hasImage, true);
+  assert.deepEqual(createdOptions, [{ deferShow: true, show: false }]);
+  assert.equal(focusedCalls.length, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].ch, "minicode:screenshot:selectionShortcut");
+  assert.equal(sent[0].payload.destination, "new");
+  assert.equal(sent[0].payload.imageDataUrl, "data:image/png;base64,iVBORw0KGgo=");
+
+  // Cancelled capture does not deliver or steal focus
+  captureBehavior = "cancel";
+  const cancelled = await controller.triggerSelection("current");
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(focusedCalls.length, 1);
+  assert.equal(sent.length, 1);
+
+  // Updating hotkeys persists atomically and re-registers
+  const updated = controller.setHotkeys({ screenshotToCurrentChat: "Control+Shift+5" });
+  assert.equal(updated.hotkeys.screenshotToCurrentChat, "Control+Shift+5");
+  assert.equal(registered.has("Control+Shift+5"), true);
+  assert.equal(JSON.parse(fs.readFileSync(prefsPath, "utf8")).screenshotToCurrentChat, "Control+Shift+5");
+
+  controller.dispose();
+  assert.equal(registered.size, 0);
+  assert.ok(unregistered.includes("Control+Shift+5"));
+});

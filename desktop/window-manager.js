@@ -22,7 +22,8 @@ const DEFAULT_WINDOW_STATE = {
   isFullScreen: false,
 };
 
-function windowButtonPosition(zoomFactor, headerHeight = 46) {
+function windowButtonPosition(zoomFactor) {
+  const headerHeight = arguments.length > 1 && Number.isFinite(Number(arguments[1])) ? Number(arguments[1]) : 46;
   return { x: 16, y: Math.round((headerHeight * zoomFactor - 14) / 2) };
 }
 
@@ -370,6 +371,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         ? (initialWorkspaceRoot ? { conversationId: null, workspaceRoot: initialWorkspaceRoot, restoreLastConversation } : null)
         : { conversationId, ...(initialWorkspaceRoot ? { workspaceRoot: initialWorkspaceRoot } : {}) },
     pendingProviderSettings: settingsTab === "provider",
+    popout: Boolean(popout),
     deferShow: Boolean(deferShow), readyToShow: false,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
   mainWindows.set(record.webContents, record);
@@ -509,7 +511,10 @@ function isSystemFocusSuppressed() {
 
 function publishWindowState(win) {
   const state = getWindowState(win);
-  if (process.platform === "darwin") win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor));
+  const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
+  if (process.platform === "darwin") {
+    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, record?.popout ? 44 : 46));
+  }
   win.webContents.send("minicode:window:state", state);
 }
 

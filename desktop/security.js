@@ -395,6 +395,16 @@ const IPC_CAPABILITIES = new Set([
   "minicode:embeddedBrowser:pageCommand", "minicode:embeddedBrowser:downloads",
   "minicode:embeddedBrowser:downloadAction",
   "minicode:embeddedBrowser:commentOverlay", "minicode:embeddedBrowser:designOverlay", "minicode:embeddedBrowser:recover",
+  "minicode:embeddedBrowser:cursorArrived", "minicode:embeddedBrowser:setCursorState",
+  "minicode:embeddedBrowser:setViewport", "minicode:embeddedBrowser:releaseAgentControl",
+  "minicode:embeddedBrowser:listExtensions", "minicode:embeddedBrowser:loadExtension",
+  "minicode:embeddedBrowser:removeExtension", "minicode:embeddedBrowser:setExtensionEnabled",
+  "minicode:embeddedBrowser:setExtensionsToolbarVisible",
+  "minicode:cuaPip:show", "minicode:cuaPip:hide", "minicode:cuaPip:pushFrame",
+  "minicode:cuaPip:getState", "minicode:cuaPip:setHiddenGlobally", "minicode:cuaPip:setHiddenForChat",
+  "minicode:cuaPip:togglePosition", "minicode:cuaPip:control",
+  "minicode:window:initialAppearance", "minicode:startup:dismissed",
+  "minicode:screenshot:getHotkeys", "minicode:screenshot:setHotkeys", "minicode:screenshot:triggerSelection",
   "minicode:workspace:pickDirectory", "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:attachments:importRemoteFile", "minicode:attachments:pickFiles", "minicode:attachments:countFolderFiles",
 ]);
 
