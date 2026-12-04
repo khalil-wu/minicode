@@ -61,8 +61,9 @@ MCP_DEFAULT_STARTUP_TIMEOUT_SECONDS = 30.0
 MCP_DEFAULT_TOOL_TIMEOUT_SECONDS = 300.0
 _MCP_SERVER_FIELDS = frozenset({
     "transport", "command", "args", "env", "env_vars", "cwd", "url",
-    "headers", "headers_helper", "oauth", "oauth_resource", "scopes", "auto_start", "startup_timeout_sec",
-    "tool_timeout_sec", "required", "startup_readiness", "supports_parallel_tool_calls",
+    "headers", "headers_helper", "oauth", "oauth_resource", "scopes", "auto_start",
+    "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec", "tool_input_schema_max_bytes",
+    "required", "startup_readiness", "supports_parallel_tool_calls",
     "enabled_tools", "disabled_tools", "default_tools_approval_mode", "tools", "omit_tools_from",
     "requires_user_action", "setup_hint", "docs_url",
     "environment_id", "enabled", "bearer_token_env_var", "env_http_headers", "http_headers", "http_headers_helper",
@@ -192,6 +193,7 @@ class MCPServerConfig:
     project_workspace: str = ""
     startup_timeout_sec: float | None = None
     tool_timeout_sec: float | None = None
+    tool_input_schema_max_bytes: int | None = None
     required: bool = False
     startup_readiness: str = "connection"
     supports_parallel_tool_calls: bool = False
@@ -264,6 +266,9 @@ def validate_mcp_server_config(config: MCPServerConfig) -> None:
         ):
             raise ValueError(f"{field_name} must be a positive number")
         setattr(config, field_name, float(value))
+    if config.tool_input_schema_max_bytes is not None:
+        if isinstance(config.tool_input_schema_max_bytes, bool) or not isinstance(config.tool_input_schema_max_bytes, int) or config.tool_input_schema_max_bytes <= 0:
+            raise ValueError("tool_input_schema_max_bytes must be a positive integer")
     if not isinstance(config.required, bool):
         raise ValueError("required must be a boolean")
     if config.startup_readiness not in ("connection", "catalog"):
@@ -598,6 +603,9 @@ class MCPServerManager:
         self._servers: dict[str, MCPServerState] = {}
         self._removed_servers: set[str] = set()
         self._on_status_change = on_status_change
+        self._status_listeners: list[Callable[[str, ServerStatus], Awaitable[None]]] = []
+        self._progress_listeners: list[Callable[[str, dict[str, Any]], Awaitable[None]]] = []
+        self._server_notification_listeners: list[Callable[[str, str, dict[str, Any]], Awaitable[None]]] = []
         self._on_oauth_login_completed = on_oauth_login_completed
         self._elicitation_handler = elicitation_handler
         self._managed_settings_dir = managed_settings_dir
@@ -1493,10 +1501,23 @@ class MCPServerManager:
                 conf.get("startup_timeout_sec"),
                 field="startup_timeout_sec",
             )
+            startup_timeout_ms = _optional_positive_timeout(
+                conf.get("startup_timeout_ms"),
+                field="startup_timeout_ms",
+            )
+            if startup_timeout_sec is None and startup_timeout_ms is not None:
+                startup_timeout_sec = startup_timeout_ms / 1000.0
             tool_timeout_sec = _optional_positive_timeout(
                 conf.get("tool_timeout_sec"),
                 field="tool_timeout_sec",
             )
+            raw_schema_max_bytes = conf.get("tool_input_schema_max_bytes")
+            if raw_schema_max_bytes is not None:
+                if isinstance(raw_schema_max_bytes, bool) or not isinstance(raw_schema_max_bytes, int) or raw_schema_max_bytes <= 0:
+                    raise ValueError("tool_input_schema_max_bytes must be a positive integer")
+                tool_input_schema_max_bytes: int | None = int(raw_schema_max_bytes)
+            else:
+                tool_input_schema_max_bytes = None
             enabled_tools = _optional_tool_name_list(
                 conf.get("enabled_tools"),
                 field="enabled_tools",
@@ -1564,6 +1585,7 @@ class MCPServerManager:
             project_workspace=str(project_workspace) if project_workspace is not None else "",
             startup_timeout_sec=startup_timeout_sec,
             tool_timeout_sec=tool_timeout_sec,
+            tool_input_schema_max_bytes=tool_input_schema_max_bytes,
             required=required,
             startup_readiness=conf.get("startup_readiness", "connection"),
             supports_parallel_tool_calls=supports_parallel_tool_calls,
@@ -2226,7 +2248,14 @@ class MCPServerManager:
         if failures:
             raise ExceptionGroup("MCP startup cleanup failed", failures)
 
-    async def oauth_login(self, name: str) -> MCPOAuthLoginHandle:
+    async def oauth_login(
+        self,
+        name: str,
+        *,
+        scopes: tuple[str, ...] | list[str] | None = None,
+        timeout_secs: float | None = None,
+        client_registration: Mapping[str, Any] | None = None,
+    ) -> MCPOAuthLoginHandle:
         """Return the SDK authorization URL while the manager owns completion."""
         async with self._oauth_operation_locks.setdefault(name, asyncio.Lock()):
             state = self._servers.get(name)
@@ -2236,10 +2265,25 @@ class MCPServerManager:
                 raise ValueError("OAuth login is only supported for streamable HTTP servers.")
             scope = self._oauth_login_scope(state.config)
             attempt = self._oauth_login_attempts.get(name)
+            override_requested = bool(scopes or timeout_secs is not None or client_registration)
             if (attempt is None or attempt.task.done() or attempt.state is not state
-                    or attempt.scope != scope or not _same_runtime_config(attempt.config, state.config)):
+                    or attempt.scope != scope or override_requested
+                    or not _same_runtime_config(attempt.config, state.config)):
                 await self._cancel_oauth_login_unlocked(name)
                 config = deepcopy(state.config)
+                if scopes:
+                    config.oauth_scopes = tuple(str(s).strip() for s in scopes if str(s).strip())
+                if isinstance(client_registration, Mapping):
+                    if client_registration.get("clientId") or client_registration.get("client_id"):
+                        config.oauth_client_id = str(
+                            client_registration.get("clientId") or client_registration.get("client_id") or ""
+                        ).strip()
+                    if client_registration.get("clientSecret") or client_registration.get("client_secret"):
+                        config.oauth_client_secret = str(
+                            client_registration.get("clientSecret") or client_registration.get("client_secret") or ""
+                        ).strip()
+                if timeout_secs is not None and timeout_secs > 0:
+                    config.startup_timeout_sec = float(timeout_secs)
                 flow = MCPOAuthLoginFlow()
                 login_id = str(uuid.uuid4())
                 task = asyncio.create_task(self._perform_oauth_login(name, config, flow), name=f"mcp-oauth-login-{name}")
@@ -2867,6 +2911,9 @@ class MCPServerManager:
             elicitation_handler=self._elicitation_handler,
             on_disconnect=on_disconnect,
             on_tools_changed=on_tools_changed,
+            on_progress=self._dispatch_progress,
+            on_server_notification=self._dispatch_server_notification,
+            tool_input_schema_max_bytes=config.tool_input_schema_max_bytes,
             workspace_root=self.workspace_root if config.environment_id == "local" else None,
             execution_binding=execution_binding, bearer_token_env_var=config.bearer_token_env_var,
             oauth_credential_name=config.oauth_credential_name(),
@@ -2993,6 +3040,59 @@ class MCPServerManager:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
+    def add_status_listener(self, listener: Callable[[str, ServerStatus], Awaitable[None]]) -> None:
+        if listener not in self._status_listeners:
+            self._status_listeners.append(listener)
+
+    def remove_status_listener(self, listener: Callable[[str, ServerStatus], Awaitable[None]]) -> None:
+        if listener in self._status_listeners:
+            self._status_listeners.remove(listener)
+
+    def add_progress_listener(self, listener: Callable[[str, dict[str, Any]], Awaitable[None]]) -> None:
+        if listener not in self._progress_listeners:
+            self._progress_listeners.append(listener)
+
+    def remove_progress_listener(self, listener: Callable[[str, dict[str, Any]], Awaitable[None]]) -> None:
+        if listener in self._progress_listeners:
+            self._progress_listeners.remove(listener)
+
+    def add_server_notification_listener(
+        self,
+        listener: Callable[[str, str, dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        if listener not in self._server_notification_listeners:
+            self._server_notification_listeners.append(listener)
+
+    def remove_server_notification_listener(
+        self,
+        listener: Callable[[str, str, dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        if listener in self._server_notification_listeners:
+            self._server_notification_listeners.remove(listener)
+
+    async def _dispatch_progress(self, server_name: str, payload: dict[str, Any]) -> None:
+        for listener in list(self._progress_listeners):
+            try:
+                res = listener(server_name, payload)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                logger.debug("MCP progress listener failed for %s", server_name, exc_info=True)
+
+    async def _dispatch_server_notification(
+        self,
+        server_name: str,
+        method: str,
+        params: dict[str, Any],
+    ) -> None:
+        for listener in list(self._server_notification_listeners):
+            try:
+                res = listener(server_name, method, params)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                logger.debug("MCP server notification listener failed for %s (%s)", server_name, method, exc_info=True)
+
     async def _notify_status(self, name: str, status: ServerStatus) -> None:
         self._registry_version += 1
         if self._on_status_change:
@@ -3001,6 +3101,17 @@ class MCPServerManager:
             except Exception:
                 logger.exception(
                     "MCP status observer failed for server %s (%s)",
+                    name,
+                    status.value,
+                )
+        for listener in list(self._status_listeners):
+            try:
+                res = listener(name, status)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                logger.exception(
+                    "MCP status listener failed for server %s (%s)",
                     name,
                     status.value,
                 )
@@ -3204,6 +3315,7 @@ def _same_runtime_config(left: MCPServerConfig, right: MCPServerConfig) -> bool:
         and left.project_workspace == right.project_workspace
         and left.startup_timeout_sec == right.startup_timeout_sec
         and left.tool_timeout_sec == right.tool_timeout_sec
+        and left.tool_input_schema_max_bytes == right.tool_input_schema_max_bytes
         and left.required == right.required
         and left.startup_readiness == right.startup_readiness
         and left.supports_parallel_tool_calls == right.supports_parallel_tool_calls

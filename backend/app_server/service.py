@@ -2333,6 +2333,101 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._environment_manager: Any | None = None
         self._environment_manager_lease: Any | None = None
         self._started_monotonic = time.monotonic()
+        if self.mcp_manager is not None:
+            for reg_name, cb in (
+                ("add_status_listener", self._on_mcp_status_changed),
+                ("add_progress_listener", self._on_mcp_tool_progress),
+                ("add_server_notification_listener", self._on_mcp_server_notification),
+            ):
+                register = getattr(self.mcp_manager, reg_name, None)
+                if callable(register):
+                    register(cb)
+
+    async def _on_mcp_status_changed(self, server_name: str, status: Any) -> None:
+        raw_status = str(getattr(status, "value", status) or "").strip().lower()
+        status_map = {
+            "starting": "starting",
+            "reconnecting": "starting",
+            "connected": "ready",
+            "error": "failed",
+            "offline": "cancelled",
+        }
+        v2_status = status_map.get(raw_status)
+        if not v2_status:
+            return
+        err_msg: str | None = None
+        failure_reason: str | None = None
+        if v2_status == "failed" and self.mcp_manager is not None:
+            state = getattr(self.mcp_manager, "_servers", {}).get(server_name)
+            if state is not None:
+                raw_err = str(getattr(state, "last_error", "") or "").strip()
+                err_msg = raw_err or None
+                raw_phase = str(getattr(state, "failure_phase", "") or "").strip()
+                failure_reason = raw_phase or None
+        await self._broadcast_notification(
+            "mcpServer/startupStatus/updated",
+            {
+                "threadId": None,
+                "name": server_name,
+                "status": v2_status,
+                "error": err_msg,
+                "failureReason": failure_reason,
+            },
+        )
+
+    async def _on_mcp_tool_progress(self, _server_name: str, payload: dict[str, Any]) -> None:
+        thread_id = str(payload.get("conversation_id") or "").strip()
+        turn_id = str(payload.get("turn_id") or "").strip()
+        item_id = str(payload.get("tool_call_id") or payload.get("progressToken") or "").strip()
+        message = str(payload.get("message") or "").strip()
+        if not thread_id or not message:
+            for (active_tid, active_turn_id), _active in list(self._active_turns.items()):
+                thread_id = thread_id or active_tid
+                turn_id = turn_id or active_turn_id
+                break
+        if not thread_id or not message:
+            return
+        await self._notify_thread_subscribers(
+            thread_id,
+            "item/mcpToolCall/progress",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": item_id,
+                "message": message,
+            },
+        )
+
+    async def _on_mcp_server_notification(
+        self,
+        server_name: str,
+        method: str,
+        params: dict[str, Any],
+    ) -> None:
+        for sub_id, entry in list(self._mcp_event_streams.items()):
+            if entry.get("server") != server_name:
+                continue
+            target_tid = str(entry.get("threadId") or "").strip()
+            target_session = entry.get("_session")
+            payload = {
+                "subscriptionId": sub_id,
+                "notification": {
+                    "method": method,
+                    "params": copy.deepcopy(params),
+                },
+            }
+            if target_tid:
+                await self._notify_thread_subscribers(
+                    target_tid,
+                    "mcpServer/event/stream/notification",
+                    payload,
+                    trigger_session=target_session,
+                )
+            elif target_session is not None:
+                try:
+                    await target_session.notify("mcpServer/event/stream/notification", payload)
+                except Exception:
+                    pass
 
     async def _handle_mcp_elicitation(self, params: dict[str, Any]) -> dict[str, Any]:
         """Bridge MCP server `elicitation/create` requests to Codex `mcpServer/elicitation/request`."""
@@ -7935,22 +8030,84 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         return tid
 
-    async def handle_mcp_oauth_login(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_mcp_oauth_login(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         from backend.services.mcp_service import MCPServiceError, login_mcp_server
 
         if self.mcp_manager is None:
             raise JsonRpcError(METHOD_NOT_FOUND, "MCP manager is not configured")
-        server = str(params.get("server") or params.get("name") or "").strip()
+        server = str(params.get("name") or params.get("server") or "").strip()
         if not server:
-            raise JsonRpcError(INVALID_PARAMS, "server is required")
+            raise JsonRpcError(INVALID_PARAMS, "name is required")
+        raw_thread_id = params.get("threadId")
+        thread_id = str(raw_thread_id).strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
+        raw_scopes = params.get("scopes")
+        scopes: list[str] | None = None
+        if raw_scopes is not None:
+            if not isinstance(raw_scopes, list) or not all(isinstance(s, str) and s.strip() for s in raw_scopes):
+                raise JsonRpcError(INVALID_PARAMS, "scopes must be an array of non-empty strings")
+            scopes = [s.strip() for s in raw_scopes]
+        raw_timeout = params.get("timeoutSecs")
+        timeout_secs: float | None = None
+        if raw_timeout is not None:
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or float(raw_timeout) <= 0:
+                raise JsonRpcError(INVALID_PARAMS, "timeoutSecs must be a positive number")
+            timeout_secs = float(raw_timeout)
+        raw_client_reg = params.get("clientRegistration")
+        if raw_client_reg is not None and not isinstance(raw_client_reg, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "clientRegistration must be an object")
         try:
-            login = await login_mcp_server(self.mcp_manager, server)
+            login = await login_mcp_server(
+                self.mcp_manager,
+                server,
+                scopes=scopes,
+                timeout_secs=timeout_secs,
+                client_registration=raw_client_reg,
+            )
         except (MCPServiceError, KeyError, ValueError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        auth_url = str(getattr(login, "authorization_url", "") or "")
+        login_id = str(getattr(login, "login_id", "") or "")
+        wait_fn = getattr(login, "wait", None)
+        completion = getattr(login, "_completion", None) or getattr(login, "completion", None)
+        if callable(wait_fn) or completion is not None:
+            async def _watch_oauth_completion() -> None:
+                try:
+                    res = await (wait_fn() if callable(wait_fn) else completion)
+                    success = bool(res.get("success")) if isinstance(res, Mapping) else False
+                    err = res.get("error") if isinstance(res, Mapping) else None
+                except asyncio.CancelledError:
+                    success = False
+                    err = "MCP OAuth login cancelled"
+                except Exception as exc:
+                    success = False
+                    err = str(exc) or type(exc).__name__
+                notif = {
+                    "name": server,
+                    "threadId": thread_id,
+                    "loginId": login_id,
+                    "success": success,
+                    "error": str(err) if err is not None else None,
+                }
+                if thread_id:
+                    await self._notify_thread_subscribers(
+                        thread_id,
+                        "mcpServer/oauthLogin/completed",
+                        notif,
+                        trigger_session=session,
+                    )
+                else:
+                    await self._broadcast_notification(
+                        "mcpServer/oauthLogin/completed",
+                        notif,
+                        trigger_session=session,
+                    )
+
+            watcher = asyncio.create_task(_watch_oauth_completion(), name=f"app-server-mcp-oauth-{server}")
+            self._spawned_tasks.add(watcher)
+            watcher.add_done_callback(self._spawned_tasks.discard)
         return {
-            "server": server,
-            "authorizationUrl": str(getattr(login, "authorization_url", "") or ""),
-            "loginId": str(getattr(login, "login_id", "") or ""),
+            "authorizationUrl": auth_url,
+            "loginId": login_id,
         }
 
     async def handle_mcp_oauth_logout(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:

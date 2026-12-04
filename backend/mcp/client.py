@@ -181,6 +181,37 @@ def build_mcp_request_owner(
     return request_owner
 
 
+def _compact_tool_input_schema(schema: dict[str, Any], max_bytes: int) -> dict[str, Any]:
+    """Compact oversized MCP tool input schemas by stripping verbose metadata while keeping wire structure."""
+    try:
+        if len(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= max_bytes:
+            return schema
+    except (TypeError, ValueError):
+        return schema
+
+    def _strip_verbose(node: Any, *, drop_descriptions: bool) -> Any:
+        if isinstance(node, list):
+            return [_strip_verbose(item, drop_descriptions=drop_descriptions) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k in {"$comment", "examples", "example"}:
+                continue
+            if drop_descriptions and k in {"description", "title"}:
+                continue
+            out[k] = _strip_verbose(v, drop_descriptions=drop_descriptions)
+        return out
+
+    pass1 = _strip_verbose(schema, drop_descriptions=False)
+    try:
+        if len(json.dumps(pass1, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= max_bytes:
+            return pass1
+    except (TypeError, ValueError):
+        return pass1
+    return _strip_verbose(pass1, drop_descriptions=True)
+
+
 def _sanitize_tool_schema_descriptions(schema: Any) -> None:
     """Project prose only; schema constraints and data literals are wire values."""
     if isinstance(schema, list):
@@ -920,6 +951,9 @@ class MCPClient:
         oauth_resource: str = "",
         oauth_scopes: tuple[str, ...] = (),
         on_tools_changed: Callable[[str], Awaitable[None]] | None = None,
+        on_progress: Callable[[str, dict[str, Any]], Awaitable[None] | None] | None = None,
+        on_server_notification: Callable[[str, str, dict[str, Any]], Awaitable[None] | None] | None = None,
+        tool_input_schema_max_bytes: int | None = None,
         startup_timeout: float | None = None,
         request_timeout: float | None = None,
         tool_timeout: float | None = None,
@@ -980,6 +1014,15 @@ class MCPClient:
         self._elicitation_handler = elicitation_handler
         self._on_disconnect = on_disconnect
         self._on_tools_changed = on_tools_changed
+        self._on_progress = on_progress
+        self._on_server_notification = on_server_notification
+        self._tool_input_schema_max_bytes = (
+            int(tool_input_schema_max_bytes)
+            if isinstance(tool_input_schema_max_bytes, int)
+            and not isinstance(tool_input_schema_max_bytes, bool)
+            and tool_input_schema_max_bytes > 0
+            else None
+        )
 
         self._session: ClientSession | None = None
         self._lifecycle_task: asyncio.Task[None] | None = None
@@ -2035,6 +2078,8 @@ class MCPClient:
             try:
                 input_schema = copy.deepcopy(raw_schema)
                 _sanitize_tool_schema_descriptions(input_schema)
+                if self._tool_input_schema_max_bytes is not None:
+                    input_schema = _compact_tool_input_schema(input_schema, self._tool_input_schema_max_bytes)
             except UnsafeUnicodeMetadataKey as exc:
                 raise ConnectionError(
                     f"MCP server '{self.server_name}' returned unsafe schema metadata for tool '{name}'"
@@ -2595,25 +2640,66 @@ class MCPClient:
             self._mark_disconnected()
             raise err from message
         notification = getattr(message, "root", None)
+        notif_method = str(getattr(notification, "method", "") or "")
+        notif_params: dict[str, Any] = {}
+        if hasattr(notification, "params") and notification.params is not None:
+            notif_params = _model_dict(notification.params)
         if isinstance(notification, types.ResourceUpdatedNotification):
-            params = _model_dict(notification.params)
-            self._record_resource_notification("notifications/resources/updated", params)
+            self._record_resource_notification("notifications/resources/updated", notif_params)
+            notif_method = notif_method or "notifications/resources/updated"
         elif isinstance(notification, types.ResourceListChangedNotification):
-            params = _model_dict(notification.params)
-            self._record_resource_notification("notifications/resources/list_changed", params)
+            self._record_resource_notification("notifications/resources/list_changed", notif_params)
+            notif_method = notif_method or "notifications/resources/list_changed"
         elif isinstance(notification, types.ToolListChangedNotification):
+            notif_method = notif_method or "notifications/tools/list_changed"
             if self._on_tools_changed is not None:
                 await self._on_tools_changed(self.server_name)
         elif isinstance(notification, types.PromptListChangedNotification):
+            notif_method = notif_method or "notifications/prompts/list_changed"
             logger.debug("[MCP:%s] prompts/list_changed", self.server_name)
+        elif isinstance(notification, types.ProgressNotification):
+            notif_method = notif_method or "notifications/progress"
+            if self._on_progress is not None:
+                raw_msg = str(notif_params.get("message") or "").strip()
+                if not raw_msg:
+                    prog = notif_params.get("progress")
+                    total = notif_params.get("total")
+                    if prog is not None and total is not None:
+                        raw_msg = f"Progress: {prog}/{total}"
+                    elif prog is not None:
+                        raw_msg = f"Progress: {prog}"
+                owner = self._active_callback_owner() or {}
+                progress_payload = {
+                    "server": self.server_name,
+                    "progressToken": notif_params.get("progressToken"),
+                    "progress": notif_params.get("progress"),
+                    "total": notif_params.get("total"),
+                    "message": raw_msg,
+                    "conversation_id": owner.get("conversation_id"),
+                    "turn_id": owner.get("turn_id"),
+                    "tool_call_id": owner.get("tool_call_id"),
+                }
+                try:
+                    res = self._on_progress(self.server_name, progress_payload)
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:
+                    logger.debug("[MCP:%s] progress handler failed", self.server_name, exc_info=True)
         elif isinstance(notification, types.LoggingMessageNotification):
-            params = _model_dict(notification.params)
+            notif_method = notif_method or "notifications/message"
             logger.info(
                 "[MCP:%s] server log %s: %s",
                 self.server_name,
-                params.get("level") or "info",
-                params.get("data") or "",
+                notif_params.get("level") or "info",
+                notif_params.get("data") or "",
             )
+        if notif_method and self._on_server_notification is not None:
+            try:
+                res = self._on_server_notification(self.server_name, notif_method, notif_params)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                logger.debug("[MCP:%s] server notification observer failed", self.server_name, exc_info=True)
 
     def _record_resource_notification(self, method: str, params: dict[str, Any]) -> None:
         self._resource_notifications.append(

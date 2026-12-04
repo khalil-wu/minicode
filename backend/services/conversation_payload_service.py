@@ -525,7 +525,20 @@ def create_isolated_worktree_binding(
         )
     try:
         worktree_root.mkdir(parents=True, exist_ok=True)
-        created = manager.create_worktree(worktree_path, branch=branch, new_branch=new_branch, run_environment=False)
+        create_kwargs: dict[str, Any] = {
+            "branch": branch,
+            "new_branch": new_branch,
+            "run_environment": False,
+        }
+        import inspect
+
+        try:
+            sig = inspect.signature(manager.create_worktree)
+            if "owner_thread_id" in sig.parameters and conversation_id:
+                create_kwargs["owner_thread_id"] = conversation_id
+        except (TypeError, ValueError):
+            pass
+        created = manager.create_worktree(worktree_path, **create_kwargs)
     except Exception as exc:
         return IsolatedWorktreeCreationResult(
             created=False,

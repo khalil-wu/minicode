@@ -50,14 +50,18 @@ class AgentWorktree:
     temporary_branch: str
 
 
-def _git(cwd: Path, *args: str, disable_filters: bool = False) -> subprocess.CompletedProcess[str] | None:
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     from backend.runtime_env import worktree_safe_git_env, worktree_safe_git_prefix
 
+    is_working_tree_op = bool(
+        (len(args) >= 2 and args[0] == "worktree" and args[1] == "add")
+        or (len(args) >= 1 and args[0] in {"checkout", "reset", "switch"})
+    )
     try:
         return subprocess.run(
             [*worktree_safe_git_prefix(), *args],
             cwd=str(cwd),
-            env=worktree_safe_git_env(cwd, disable_filters=disable_filters),
+            env=worktree_safe_git_env(cwd, disable_filters=is_working_tree_op),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -89,13 +93,25 @@ def find_git_root(base: Path) -> Path | None:
     return Path(toplevel) if toplevel else None
 
 
-def create_agent_worktree(slug: str, base: Path) -> tuple[AgentWorktree | None, str]:
+def create_agent_worktree(
+    slug: str,
+    base: Path,
+    *,
+    detached: bool = False,
+    codex_layout: bool = False,
+    owner_thread_id: str | None = None,
+) -> tuple[AgentWorktree | None, str]:
     """Create a temporary worktree for a subagent.
 
     Returns ``(worktree, "")`` on success or ``(None, reason)`` when isolation
     is unavailable (not a git repo, git missing, add failed).
     """
     from backend.agent.checkpoint import validate_storage_id
+    from backend.services.worktree_settings_service import (
+        allocate_codex_worktree_path,
+        bind_worktree_thread,
+        ensure_spotlight_excluded,
+    )
 
     try:
         slug = validate_storage_id(slug, field_name="worktree_slug")
@@ -111,37 +127,54 @@ def create_agent_worktree(slug: str, base: Path) -> tuple[AgentWorktree | None, 
         return None, f"could not resolve HEAD in {git_root} (empty repository?)"
 
     worktrees_dir = managed_worktree_root()
-    worktree_path = worktrees_dir / slug
-    branch = generated_branch_name(slug)
-    branch_error = validate_git_branch_name(branch)
-    if branch_error:
-        return None, f"Invalid Git branch name '{branch}': {branch_error}"
+    ensure_spotlight_excluded(worktrees_dir)
+    if codex_layout:
+        try:
+            worktree_path = allocate_codex_worktree_path(git_root, root=worktrees_dir)
+        except (OSError, RuntimeError) as exc:
+            return None, f"could not allocate worktree path under {worktrees_dir}: {exc}"
+    else:
+        worktree_path = worktrees_dir / slug
+    branch = "" if detached else generated_branch_name(slug)
+    if branch:
+        branch_error = validate_git_branch_name(branch)
+        if branch_error:
+            return None, f"Invalid Git branch name '{branch}': {branch_error}"
     if worktree_path.exists():
         return None, f"worktree path already exists: {worktree_path}"
     try:
-        worktrees_dir.mkdir(parents=True, exist_ok=True)
+        worktree_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return None, f"could not create {worktrees_dir}: {exc}"
+        return None, f"could not create {worktree_path.parent}: {exc}"
 
     refresh_worktree_upstream(git_root)
-    result = _git(
-        git_root, "worktree", "add", "-b", branch, str(worktree_path), head,
-        disable_filters=True,
-    )
+    if detached:
+        result = _git(
+            git_root, "worktree", "add", "--detach", "--end-of-options", str(worktree_path), f"{head}^{{commit}}",
+        )
+    else:
+        result = _git(
+            git_root, "worktree", "add", "-b", branch, str(worktree_path), head,
+        )
     if result is None or result.returncode != 0:
         stderr = (result.stderr or "").strip() if result is not None else "git unavailable"
         return None, f"git worktree add failed: {stderr[:300]}"
 
     # Keep throwaway worktrees out of git status without touching .gitignore.
     _ensure_excluded(git_root)
-    logger.info("Created agent worktree %s (branch %s)", worktree_path, branch)
+    logger.info("Created agent worktree %s (branch %s)", worktree_path, branch or "HEAD(detached)")
     resolved_path = worktree_path.resolve()
     register_managed_worktree(resolved_path, git_root, branch=branch)
+    if owner_thread_id:
+        try:
+            bind_worktree_thread(resolved_path, owner_thread_id)
+        except Exception as exc:
+            logger.debug("Could not write codex-thread.json for %s: %s", resolved_path, exc)
     _ACTIVE_WORKTREE_PATHS.add(canonical_file_path_key(resolved_path))
     return (
         AgentWorktree(
             worktree_path=resolved_path,
-            branch=branch,
+            branch=branch or "HEAD",
             head_commit=head,
             git_root=git_root.resolve(),
             temporary_branch=branch,
@@ -204,9 +237,10 @@ def remove_agent_worktree(worktree: AgentWorktree, *, environment_runner=None, e
         logger.warning("Failed to remove agent worktree %s: %s", worktree.worktree_path, stderr)
         return False
     temporary_branch = worktree.temporary_branch
-    branch_result = _git(worktree.git_root, "branch", "-D", temporary_branch)
-    if branch_result is None or branch_result.returncode != 0:
-        logger.warning("Could not delete agent worktree branch %s", temporary_branch)
+    if temporary_branch:
+        branch_result = _git(worktree.git_root, "branch", "-D", temporary_branch)
+        if branch_result is None or branch_result.returncode != 0:
+            logger.warning("Could not delete agent worktree branch %s", temporary_branch)
     logger.info("Removed agent worktree %s", worktree.worktree_path)
     unregister_managed_worktree(worktree.worktree_path)
     return True

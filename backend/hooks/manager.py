@@ -416,11 +416,24 @@ def _hook_input(
 ) -> dict[str, Any]:
     """Translate internal call-site values to the event's stdin schema."""
     raw = dict(fields or {})
+    default_cwd = str(workspace_root or Path.cwd())
+    tool_events_with_cwd = {
+        HookEvent.PRE_TOOL_USE,
+        HookEvent.POST_TOOL_USE,
+        HookEvent.PERMISSION_REQUEST,
+        HookEvent.POST_TOOL_USE_FAILURE,
+        HookEvent.PERMISSION_DENIED,
+    }
+    effective_cwd = (
+        str(raw.get("TOOL_CWD") or "").strip() or default_cwd
+        if event in tool_events_with_cwd
+        else default_cwd
+    )
     if event in CODEX_HOOK_EVENTS:
         payload: dict[str, Any] = {
             "session_id": raw.get("SESSION_ID", ""),
             "transcript_path": raw.get("TRANSCRIPT_PATH") or None,
-            "cwd": str(workspace_root or Path.cwd()),
+            "cwd": effective_cwd,
             "hook_event_name": "".join(part.title() for part in event.value.split("_")),
         }
         if event not in {HookEvent.SESSION_START, HookEvent.SESSION_END}:
@@ -471,7 +484,7 @@ def _hook_input(
     payload: dict[str, Any] = {
         "session_id": raw.get("SESSION_ID", ""),
         "transcript_path": raw.get("TRANSCRIPT_PATH", ""),
-        "cwd": str(workspace_root or Path.cwd()),
+        "cwd": effective_cwd,
         "event": hook_event_name(event),
     }
     permission_mode = raw.get("PERMISSION_MODE", "")
@@ -698,6 +711,9 @@ class _HookEntry:
     execution_environment: Any | None = field(default=None, repr=False)
 
 
+MAX_CONCURRENT_ASYNC_HOOKS = 8
+
+
 @dataclass
 class _HookSessionRuntime:
     """Session registry kept separate from one config snapshot.
@@ -713,6 +729,15 @@ class _HookSessionRuntime:
     inflight_once_hooks: set[str] = field(default_factory=set)
     async_context: list[HookContext] = field(default_factory=list)
     session_started: bool = False
+    _async_semaphores: dict[int, asyncio.Semaphore] = field(default_factory=dict, repr=False)
+
+    def async_semaphore(self) -> asyncio.Semaphore:
+        loop_id = id(asyncio.get_running_loop())
+        sem = self._async_semaphores.get(loop_id)
+        if sem is None:
+            sem = asyncio.Semaphore(MAX_CONCURRENT_ASYNC_HOOKS)
+            self._async_semaphores[loop_id] = sem
+        return sem
 
 
 @dataclass
@@ -1850,12 +1875,13 @@ class HookManager:
             tool_context=runtime.tool_context,
         )
         try:
-            result = await self._execute_entry(
-                entry,
-                event,
-                env_extras,
-                runtime=runtime,
-            )
+            async with self._session_runtime.async_semaphore():
+                result = await self._execute_entry(
+                    entry,
+                    event,
+                    env_extras,
+                    runtime=runtime,
+                )
         except asyncio.CancelledError:
             if entry.once:
                 self._inflight_once_hooks.discard(entry.entry_id)
@@ -2113,6 +2139,12 @@ class HookManager:
         path_arg = args.get("path") or args.get("file_path") or args.get("directory")
         if isinstance(path_arg, str):
             env["TOOL_PATH"] = path_arg
+        raw_tool_cwd = args.get("workdir") or args.get("cwd")
+        if isinstance(raw_tool_cwd, str) and raw_tool_cwd.strip():
+            candidate = Path(raw_tool_cwd.strip()).expanduser()
+            if not candidate.is_absolute() and self.workspace_root is not None:
+                candidate = self.workspace_root / candidate
+            env["TOOL_CWD"] = str(candidate)
         return env
 
 _active_manager: HookManager | None = None

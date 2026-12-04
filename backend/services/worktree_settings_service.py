@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -257,6 +260,147 @@ def render_worktree_preference_context(preference: WorktreeCreationPreference) -
         "With never, create only on explicit request.</worktree_preference_guidance>")
 
 
+CODEX_THREAD_METADATA_FILENAME = "codex-thread.json"
+CODEX_THREAD_METADATA_VERSION = 1
+SPOTLIGHT_EXCLUDE_FILENAME = ".metadata_never_index"
+
+
+def ensure_spotlight_excluded(directory: Path) -> None:
+    """Create `.metadata_never_index` on macOS so Spotlight skips managed worktrees."""
+    if sys.platform != "darwin":
+        return
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        marker = directory / SPOTLIGHT_EXCLUDE_FILENAME
+        if not marker.exists():
+            marker.touch(exist_ok=True)
+    except OSError as exc:
+        logger.debug("Could not write %s in %s: %s", SPOTLIGHT_EXCLUDE_FILENAME, directory, exc)
+
+
+def allocate_codex_worktree_path(
+    repo_root: Path,
+    *,
+    root: Path | None = None,
+    bucket: str | None = None,
+) -> Path:
+    """Allocate a Codex-compatible `<managed_root>/<4-hex-bucket>/<repo_name>` checkout path."""
+    base_root = (root or managed_worktree_root()).resolve()
+    ensure_spotlight_excluded(base_root)
+    repo_name = repo_root.resolve().name or "repo"
+    for _ in range(32):
+        chosen_bucket = (bucket or secrets.token_hex(2)).lower()
+        bucket_dir = base_root / chosen_bucket
+        candidate = bucket_dir / repo_name
+        if not candidate.exists():
+            ensure_spotlight_excluded(bucket_dir)
+            return candidate
+        if bucket is not None:
+            raise FileExistsError(f"Worktree path already exists: {candidate}")
+    raise RuntimeError(f"Could not allocate unique worktree path under {base_root}")
+
+
+def _worktree_metadata_path(checkout: Path) -> Path | None:
+    from backend.runtime_env import worktree_safe_git_env, worktree_safe_git_prefix
+
+    resolved = checkout.expanduser().resolve()
+    if not resolved.exists():
+        return None
+    try:
+        res = subprocess.run(
+            [*worktree_safe_git_prefix(), "rev-parse", "--path-format=absolute", "--git-path", CODEX_THREAD_METADATA_FILENAME],
+            cwd=str(resolved),
+            env=worktree_safe_git_env(resolved, disable_filters=False),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    raw = (res.stdout or "").strip()
+    if not raw:
+        return None
+    target = Path(raw)
+    return target if target.is_absolute() else (resolved / target).resolve()
+
+
+def worktree_owner_thread_id(checkout: Path) -> str | None:
+    """Read Desktop/CLI-compatible `codex-thread.json` ownerThreadId from a worktree's gitdir."""
+    meta_path = _worktree_metadata_path(checkout)
+    if meta_path is None or not meta_path.is_file():
+        return None
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}")
+    unknown = set(payload) - {"version", "ownerThreadId"}
+    if unknown or payload.get("version") != CODEX_THREAD_METADATA_VERSION:
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}")
+    owner = payload.get("ownerThreadId")
+    if not isinstance(owner, str) or not owner.strip():
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}")
+    return owner
+
+
+def bind_worktree_thread(checkout: Path, thread_id: str) -> Path:
+    """Atomically bind a managed worktree to `thread_id` via `codex-thread.json` (noclobber)."""
+    tid = str(thread_id or "").strip()
+    if not tid:
+        raise ValueError("worktree owner thread ID cannot be empty")
+    existing = worktree_owner_thread_id(checkout)
+    if existing is not None:
+        if existing == tid:
+            path = _worktree_metadata_path(checkout)
+            assert path is not None
+            return path
+        raise ValueError(f"worktree already belongs to thread {existing}")
+
+    meta_path = _worktree_metadata_path(checkout)
+    if meta_path is None:
+        raise RuntimeError(f"Could not resolve git metadata path for worktree {checkout}")
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps(
+        {"version": CODEX_THREAD_METADATA_VERSION, "ownerThreadId": tid},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    tmp_path = meta_path.with_name(f".{CODEX_THREAD_METADATA_FILENAME}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp_path.write_bytes(body)
+        try:
+            os.link(tmp_path, meta_path)
+        except FileExistsError:
+            current = worktree_owner_thread_id(checkout)
+            if current == tid:
+                return meta_path
+            raise ValueError("worktree was concurrently assigned to another thread")
+        except OSError:
+            # Fallback when hardlinks are unsupported on filesystem: O_CREAT | O_EXCL atomic create.
+            try:
+                fd = os.open(str(meta_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                try:
+                    os.write(fd, body)
+                finally:
+                    os.close(fd)
+            except FileExistsError:
+                current = worktree_owner_thread_id(checkout)
+                if current == tid:
+                    return meta_path
+                raise ValueError("worktree was concurrently assigned to another thread")
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+    return meta_path
+
+
 def default_worktree_root() -> Path:
     return (WORKTREE_PREFERENCES_FILE.parent / "worktrees").resolve()
 
@@ -301,6 +445,13 @@ def is_managed_worktree_path(path: Path, repo_root: Path) -> bool:
     legacy_root = (repo_root / ".minicode" / "worktrees").resolve()
     if path != legacy_root and path.is_relative_to(legacy_root):
         return True
+    current_root = managed_worktree_root()
+    if path != current_root and path.is_relative_to(current_root):
+        try:
+            if worktree_owner_thread_id(path) is not None:
+                return True
+        except ValueError:
+            pass
     with file_mutation_locks([MANAGED_WORKTREES_FILE]):
         return any(canonical_file_path_key(record["path"]) == canonical_file_path_key(path)
             and canonical_file_path_key(record["repo_root"]) == canonical_file_path_key(repo_root) for record in _read_registry())

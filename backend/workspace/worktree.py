@@ -92,6 +92,70 @@ class WorktreeRestore:
     error: Optional[str] = None
 
 
+def default_worktree_base(repo_root: Path) -> str:
+    """Resolve repository default base ref without fetching (Codex worktree/src/git.rs:99-140).
+
+    Priority:
+      1. refs/remotes/origin/HEAD symref target
+      2. First lexicographical refs/remotes/*/HEAD symref target
+      3. refs/remotes/origin/main
+      4. refs/remotes/origin/master
+      5. refs/heads/main
+      6. refs/heads/master
+    """
+    resolved = repo_root.expanduser().resolve()
+    res = subprocess.run(
+        [
+            *worktree_safe_git_prefix(),
+            "for-each-ref",
+            "--format=%(refname) %(symref)",
+            "refs/remotes",
+            "refs/heads",
+        ],
+        cwd=str(resolved),
+        env=worktree_safe_git_env(resolved, disable_filters=False),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WORKTREE_GIT_TIMEOUT_SECONDS,
+    )
+    if res.returncode != 0:
+        stderr = res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Could not inspect repository refs: {stderr or 'git for-each-ref failed'}")
+    branches: list[tuple[bytes, bytes]] = []
+    for raw_line in res.stdout.split(b"\n"):
+        line = raw_line[:-1] if raw_line.endswith(b"\r") else raw_line
+        sep = line.find(b" ")
+        if sep < 0:
+            continue
+        branches.append((line[:sep], line[sep + 1 :]))
+    head_symrefs = [
+        (name, target)
+        for name, target in branches
+        if name.endswith(b"/HEAD") and target
+    ]
+    chosen: bytes | None = None
+    if head_symrefs:
+        head_symrefs.sort(key=lambda pair: (not pair[0].startswith(b"refs/remotes/origin/"), pair[0]))
+        chosen = head_symrefs[0][1]
+    else:
+        existing_names = {name for name, _ in branches}
+        for candidate in (
+            b"refs/remotes/origin/main",
+            b"refs/remotes/origin/master",
+            b"refs/heads/main",
+            b"refs/heads/master",
+        ):
+            if candidate in existing_names:
+                chosen = candidate
+                break
+    if chosen is None:
+        raise ValueError("Could not determine the project's default branch.")
+    try:
+        return chosen.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("The project's default branch is not valid UTF-8.") from exc
+
+
 class WorktreeManager:
     """
     Git Worktree 管理器。
@@ -216,15 +280,19 @@ class WorktreeManager:
         commit: Optional[str] = None,
         run_environment: bool = True,
         checkout: bool = True,
+        detach: bool = False,
+        owner_thread_id: Optional[str] = None,
     ) -> bool:
         """
         创建新的 worktree。
 
         Args:
             path: Worktree 路径
-            branch: 分支名（如果为 None 则使用 commit）
+            branch: 分支名（如果为 None 则使用 commit/detached HEAD）
             new_branch: 是否创建新分支
-            commit: 基于的提交（默认为 HEAD）
+            commit: 基于的提交（默认为 HEAD；detach=True 且未指定时优先解析 default_worktree_base）
+            detach: 以 `--detach` 创建分离头 worktree，避免 `already checked out` 冲突
+            owner_thread_id: 若提供，则在 worktree gitdir 写入 Codex Desktop 兼容的 `codex-thread.json`
 
         Returns:
             True 如果成功
@@ -235,22 +303,40 @@ class WorktreeManager:
             logger.error(f"Path already exists: {path}")
             return False
 
+        from backend.services.worktree_settings_service import (
+            bind_worktree_thread,
+            ensure_spotlight_excluded,
+            register_managed_worktree,
+            refresh_worktree_upstream,
+        )
+
+        ensure_spotlight_excluded(path.parent)
+        use_detach = bool(detach or (branch is None and not new_branch and commit is not None))
+        resolved_commit = commit
+        if use_detach and not resolved_commit:
+            try:
+                resolved_commit = default_worktree_base(self.repo_root)
+            except Exception:
+                resolved_commit = "HEAD"
+
         cmd = ["git", "worktree", "add"]
 
         if not checkout:
             cmd.append("--no-checkout")
-        if new_branch and branch:
+        if use_detach:
+            cmd.append("--detach")
+        elif new_branch and branch:
             cmd.extend(["-b", branch])
 
+        cmd.append("--end-of-options")
         cmd.append(str(path))
 
-        if branch and not new_branch:
+        if branch and not new_branch and not use_detach:
             cmd.append(branch)
-        elif commit:
-            cmd.append(commit)
+        elif resolved_commit:
+            cmd.append(f"{resolved_commit}^{{commit}}" if use_detach and not resolved_commit.endswith("^{commit}") else resolved_commit)
 
         try:
-            from backend.services.worktree_settings_service import refresh_worktree_upstream
             refresh_worktree_upstream(self.repo_root)
             result = self._run_git(
                 cmd,
@@ -269,9 +355,13 @@ class WorktreeManager:
 
         logger.info(f"Created worktree at {path}")
         logger.debug(result.stdout)
-        from backend.services.worktree_settings_service import register_managed_worktree
         owner_root = self.list_worktrees()[0].path if (self.repo_root / ".git").is_file() else self.repo_root
-        register_managed_worktree(path, owner_root, branch=branch or "")
+        register_managed_worktree(path, owner_root, branch="" if use_detach else (branch or ""))
+        if owner_thread_id:
+            try:
+                bind_worktree_thread(path, owner_thread_id)
+            except Exception as exc:
+                logger.warning("Failed to bind codex-thread.json for %s: %s", path, exc)
         if run_environment:
             self.run_environment(path, "setup", source_root=self.repo_root)
         return True

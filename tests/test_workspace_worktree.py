@@ -132,7 +132,7 @@ def test_worktree_manager_create_and_remove_use_isolated_branch_commands(tmp_pat
         run.return_value.stdout = ""
         assert manager.create_worktree(target, branch="minicode/conv_123", new_branch=True) is True
         run.assert_called_with(
-            [*safe_prefix, "worktree", "add", "-b", "minicode/conv_123", str(target.resolve())],
+            [*safe_prefix, "worktree", "add", "-b", "minicode/conv_123", "--end-of-options", str(target.resolve())],
             stdin=subprocess.DEVNULL,
             cwd=repo.resolve(),
             env=ANY,

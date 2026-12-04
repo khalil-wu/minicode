@@ -2104,24 +2104,37 @@ class AppServerExtendedHandlersMixin:
         if sub_id in self._mcp_event_streams:
             raise JsonRpcError(INVALID_PARAMS, f"Subscription already active: {sub_id}")
         args = params.get("arguments")
-        meta = params.get("meta")
+        meta = params.get("_meta") if "_meta" in params else params.get("meta")
         if meta is not None and not isinstance(meta, Mapping):
-            raise JsonRpcError(INVALID_PARAMS, "meta must be an object")
+            raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
 
+        client = (
+            self.mcp_manager.get_client(server)
+            if self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client")
+            else None
+        )
+        if self.mcp_manager is not None and client is None:
+            raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
+
+        self._subscribe_thread(tid, session)
         self._mcp_event_streams[sub_id] = {
             "subscriptionId": sub_id,
             "threadId": tid,
             "server": server,
             "name": name,
             "arguments": copy.deepcopy(args),
-            "meta": copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else None,
+            "_meta": copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else None,
             "startedAtMs": int(time.time() * 1000),
+            "_session": session,
         }
-        await session.notify(
-            "mcpServer/event/stream/started",
-            {"subscriptionId": sub_id, "threadId": tid, "server": server, "name": name},
-        )
-        return {"subscriptionId": sub_id}
+        if client is not None and callable(getattr(client, "subscribe_resource", None)) and isinstance(args, Mapping):
+            uri = str(args.get("uri") or "").strip()
+            if uri:
+                try:
+                    await client.subscribe_resource(uri)
+                except Exception:
+                    pass
+        return {}
 
     async def handle_mcp_server_event_stream_stop(
         self, params: dict[str, Any], _session: JsonRpcSession
@@ -2129,10 +2142,17 @@ class AppServerExtendedHandlersMixin:
         """Stop an active MCP server event stream subscription."""
         sub_id = _non_empty_str(params.get("subscriptionId"), "subscriptionId")
         removed = self._mcp_event_streams.pop(sub_id, None)
-        return {
-            "method": "mcpServer/event/stream/stopped",
-            "params": {"subscriptionId": sub_id, "stopped": removed is not None},
-        }
+        if removed is not None and self.mcp_manager is not None and hasattr(self.mcp_manager, "get_client"):
+            client = self.mcp_manager.get_client(str(removed.get("server") or ""))
+            args = removed.get("arguments")
+            if client is not None and callable(getattr(client, "unsubscribe_resource", None)) and isinstance(args, Mapping):
+                uri = str(args.get("uri") or "").strip()
+                if uri:
+                    try:
+                        await client.unsubscribe_resource(uri)
+                    except Exception:
+                        pass
+        return {}
 
     async def handle_thread_prediction_request(
         self, params: dict[str, Any], _session: JsonRpcSession
