@@ -118,4 +118,48 @@ test("W10FW4-07 & W11DESK-15: minicode:regionScreenshot:consumePendingSelection 
     require("./security").assertIpcCapability("minicode:regionScreenshot:consumePendingSelection"),
     "minicode:regionScreenshot:consumePendingSelection",
   );
+
+  // W10DW5-02: Real createRegionScreenshotController emits identical non-empty id & positive capturedAt on live push and consumePendingSelection
+  const { createRegionScreenshotController } = require("./appshots");
+  const pushed = [];
+  const fakeWin = {
+    isDestroyed: () => false,
+    webContents: {
+      id: 707,
+      isDestroyed: () => false,
+      isLoading: () => false,
+      send: (ch, p) => pushed.push({ ch, payload: p }),
+    },
+  };
+  const controller = createRegionScreenshotController({
+    globalShortcut: { register: () => true, unregister() {} },
+    getPreferences: () => ({}),
+    setPreferences: () => ({}),
+    getMainWindows: () => [fakeWin],
+    getFocusedMainWindow: () => fakeWin,
+    focusMainWindow: () => {},
+    captureRegionImage: async () => ({
+      cancelled: false,
+      captureMode: "native",
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      mimeType: "image/png",
+      width: 320,
+      height: 180,
+    }),
+    logger: () => {},
+    platform: "darwin",
+  });
+  const triggered = await controller.triggerSelection("current");
+  assert.equal(triggered.ok, true);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].ch, "minicode:screenshot:selectionShortcut");
+  const livePayload = pushed[0].payload;
+  assert.equal(typeof livePayload.id, "string");
+  assert.ok(livePayload.id.length >= 8);
+  assert.ok(Number.isInteger(livePayload.capturedAt) && livePayload.capturedAt > 0);
+  const consumedPayload = controller.consumePendingSelection(707);
+  assert.equal(consumedPayload?.id, livePayload.id);
+  assert.equal(consumedPayload?.capturedAt, livePayload.capturedAt);
+  assert.equal(controller.consumePendingSelection(707), null);
+  controller.dispose();
 });

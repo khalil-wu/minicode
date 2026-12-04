@@ -1168,3 +1168,32 @@ test("W9FDR-02: prepareDrag, startLinkDrag, readDraggedImageAsync enforce securi
   assert.equal(asyncImg?.type, "image/png");
   assert.equal(await handles.get("minicode:fs:readDraggedImageAsync")(trustedEvent, ""), null);
 });
+
+test("W10DW5-03: unified managed network policy blocks trailing-dot bypasses, exempts IPv6/IPv4 loopback, and avoids clobbering dedicated/in-memory partition handlers", () => {
+  assert.equal(security.normalizeHostnameForPolicy(" [::1] "), "::1");
+  assert.equal(security.normalizeHostnameForPolicy("Evil.COM..."), "evil.com");
+  assert.equal(security.isLoopbackHost("[::1]"), true);
+  assert.equal(security.isLoopbackHost("0:0:0:0:0:0:0:1"), true);
+  assert.equal(security.isLoopbackHost("127.0.0.1"), true);
+  assert.equal(security.isLoopbackHost("127.12.34.56"), true);
+  assert.equal(security.isLoopbackHost("localhost."), true);
+  assert.equal(security.isLoopbackHost("mcp-app-abc.localhost"), true);
+  assert.equal(security.isLoopbackHost("evil.com"), false);
+
+  const rules = ["evil.com", "*.blocked.corp"];
+  assert.equal(security.isManagedBlockedUrl("https://evil.com./exfil", rules), true, "trailing dot must not bypass managed block");
+  assert.equal(security.isManagedBlockedUrl("wss://api.blocked.corp./ws", rules), true, "wildcard trailing dot must be blocked");
+  assert.equal(security.isManagedBlockedUrl("http://[::1]:8000/api/health", ["[::1]", "::1", "evil.com"]), false, "IPv6 loopback must stay exempt");
+  assert.equal(security.isManagedBlockedUrl("http://127.0.0.1:8000/api", ["127.0.0.1"]), false, "IPv4 loopback must stay exempt");
+  assert.equal(security.isManagedBlockedUrl("https://allowed.example/ok", rules), false);
+
+  // markManagedNetworkSession prevents main.js applyGlobalManagedSessionPolicy from overwriting dedicated handlers
+  const dedicatedSession = { id: "viz-mem" };
+  assert.equal(security.isManagedNetworkSession(dedicatedSession), false);
+  security.markManagedNetworkSession(dedicatedSession);
+  assert.equal(security.isManagedNetworkSession(dedicatedSession), true);
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.match(mainSrc, /if \(security\.isManagedNetworkSession\(createdSession\)\) return;/);
+  assert.match(mainSrc, /if \(rawStoragePath === null\) return;/);
+});

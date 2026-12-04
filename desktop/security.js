@@ -518,6 +518,20 @@ function assertMutableTrustedPath(targetPath, label = "Path") {
 }
 
 // ---------------------------------------------------------------------------
+// Managed network policy helpers (W8DT1-07 / W10DW5-03)
+// ---------------------------------------------------------------------------
+
+const {
+  normalizeHostnameForPolicy,
+  isLoopbackHost,
+  hostMatchesManagedDenyRule,
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+  isManagedNetworkSession,
+} = require("./managed-network-policy");
+
+// ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
 
@@ -543,4 +557,11 @@ module.exports = {
   PROTECTED_WRITE_FILE_NAMES,
   PROTECTED_WRITE_PATH_PARTS,
   SAFE_USER_OUTPUT_EXTENSIONS,
+  normalizeHostnameForPolicy,
+  isLoopbackHost,
+  hostMatchesManagedDenyRule,
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+  isManagedNetworkSession,
 };

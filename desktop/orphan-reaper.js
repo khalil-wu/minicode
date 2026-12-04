@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const { atomicWriteTextSync } = require("./utils");
 
 const DEFAULT_EXEC_LEDGER_FILE = "active-execs.json";
@@ -34,6 +35,101 @@ function defaultKillProcess(pid, signal = "SIGTERM") {
   }
 }
 
+function normalizeCommandSignature(raw) {
+  const cleaned = String(raw || "").replace(/\0/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.slice(0, 240);
+}
+
+function commandTokenFromSignature(raw) {
+  const sig = normalizeCommandSignature(raw);
+  if (!sig) return "";
+  const firstToken = sig.startsWith('"')
+    ? sig.slice(1, sig.indexOf('"', 1) > 1 ? sig.indexOf('"', 1) : sig.length)
+    : sig.split(" ")[0];
+  return path.basename(firstToken.replace(/^[-]+/, "")).toLowerCase();
+}
+
+function parsePosixPsIdentity(rawOutput) {
+  const line = String(rawOutput || "").trim();
+  if (!line) return null;
+  // ps -o lstart=,command= emits 5 whitespace-separated tokens for lstart (e.g. "Thu Dec  4 12:34:56 2026")
+  const match = /^(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d{4})(?:\s+(.*))?$/.exec(line);
+  if (!match) return null;
+  return {
+    startTime: match[1].replace(/\s+/g, " ").trim(),
+    command: normalizeCommandSignature(match[2] || ""),
+  };
+}
+
+function defaultInspectProcessIdentity(pid) {
+  if (!isValidPid(pid)) return null;
+  try {
+    if (process.platform === "linux") {
+      try {
+        const statText = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+        const closeParen = statText.lastIndexOf(")");
+        if (closeParen > 0) {
+          const fields = statText.slice(closeParen + 2).trim().split(/\s+/);
+          // Field 22 in /proc/[pid]/stat is starttime -> index 19 after comm + state(0)
+          const startTicks = fields[19];
+          if (startTicks && /^\d+$/.test(startTicks)) {
+            let cmd = "";
+            try {
+              cmd = normalizeCommandSignature(fs.readFileSync(`/proc/${pid}/cmdline`, "utf8"));
+            } catch {}
+            return { startTime: `linux:${startTicks}`, command: cmd };
+          }
+        }
+      } catch {
+        // Fall back to ps below if /proc is unavailable.
+      }
+    }
+    if (process.platform === "win32") {
+      const psScript = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p -and $p.CreationDate) { "$($p.CreationDate.ToUniversalTime().ToString('o'))\t$($p.CommandLine)" }`;
+      const output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
+        encoding: "utf8",
+        timeout: 2000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const line = String(output || "").trim();
+      if (!line) return null;
+      const tabIdx = line.indexOf("\t");
+      const startTime = (tabIdx >= 0 ? line.slice(0, tabIdx) : line).trim();
+      const command = normalizeCommandSignature(tabIdx >= 0 ? line.slice(tabIdx + 1) : "");
+      return startTime ? { startTime, command } : null;
+    }
+    const output = execFileSync("ps", ["-o", "lstart=,command=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 1500,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parsePosixPsIdentity(output);
+  } catch {
+    return null;
+  }
+}
+
+function commandFingerprintMatches(recordedEntry, currentIdentity) {
+  const expectedCmd = normalizeCommandSignature(recordedEntry?.processCommand || "");
+  const currentCmd = normalizeCommandSignature(currentIdentity?.command || "");
+  if (expectedCmd) {
+    if (!currentCmd) return false;
+    if (currentCmd === expectedCmd) return true;
+    const expectedToken = commandTokenFromSignature(expectedCmd);
+    const currentToken = commandTokenFromSignature(currentCmd);
+    return Boolean(expectedToken && currentToken && expectedToken === currentToken);
+  }
+  const hint = normalizeCommandSignature(recordedEntry?.commandHint || "");
+  if (hint && currentCmd) {
+    const hintToken = commandTokenFromSignature(hint);
+    const currentToken = commandTokenFromSignature(currentCmd);
+    if (hintToken && currentToken) return hintToken === currentToken;
+  }
+  return true;
+}
+
 function readExecLedger(ledgerPath) {
   if (!ledgerPath) return [];
   try {
@@ -64,15 +160,50 @@ function createOrphanExecReaper({
   currentPid = process.pid,
   isProcessAlive = defaultIsProcessAlive,
   killProcess = defaultKillProcess,
+  inspectProcessIdentity = defaultInspectProcessIdentity,
   logger = () => {},
 } = {}) {
-  function registerActiveExec({ pid, kind = "active_exec", commandHint = "", ownerPid = currentPid } = {}) {
+  const safeInspect = (pid) => {
+    if (typeof inspectProcessIdentity !== "function" || !isValidPid(pid)) return null;
+    try {
+      const info = inspectProcessIdentity(pid);
+      if (!info || typeof info !== "object") return null;
+      const startTime = typeof info.startTime === "string" ? info.startTime.trim() : "";
+      const command = normalizeCommandSignature(info.command || "");
+      return startTime ? { startTime, command } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  function registerActiveExec({
+    pid,
+    kind = "active_exec",
+    commandHint = "",
+    ownerPid = currentPid,
+    processStartTime = "",
+    processCommand = "",
+    ownerStartTime = "",
+  } = {}) {
     if (!ledgerPath || !isValidPid(pid)) return false;
+    const effectiveOwnerPid = isValidPid(ownerPid) ? ownerPid : currentPid;
+    const targetIdentity = (!processStartTime || !processCommand) ? safeInspect(pid) : null;
+    const ownerIdentity = !ownerStartTime ? safeInspect(effectiveOwnerPid) : null;
+    const resolvedProcessStartTime = typeof processStartTime === "string" && processStartTime.trim()
+      ? processStartTime.trim()
+      : (targetIdentity?.startTime || "");
+    const resolvedProcessCommand = normalizeCommandSignature(processCommand || targetIdentity?.command || "");
+    const resolvedOwnerStartTime = typeof ownerStartTime === "string" && ownerStartTime.trim()
+      ? ownerStartTime.trim()
+      : (ownerIdentity?.startTime || "");
     const entries = readExecLedger(ledgerPath).filter((item) => item.pid !== pid);
     entries.push({
       pid,
       kind: typeof kind === "string" && kind.trim() ? kind.trim() : "active_exec",
-      ownerPid: isValidPid(ownerPid) ? ownerPid : currentPid,
+      ownerPid: effectiveOwnerPid,
+      ownerStartTime: resolvedOwnerStartTime,
+      processStartTime: resolvedProcessStartTime,
+      processCommand: resolvedProcessCommand,
       commandHint: typeof commandHint === "string" ? commandHint.slice(0, 160) : "",
       startedAt: Date.now(),
     });
@@ -99,7 +230,14 @@ function createOrphanExecReaper({
   }
 
   function reclaimOrphanedExecs() {
-    const summary = { inspected: 0, reclaimed: [], skippedLiveOwner: 0, alreadyDead: 0, errors: [] };
+    const summary = {
+      inspected: 0,
+      reclaimed: [],
+      skippedLiveOwner: 0,
+      skippedIdentityMismatch: [],
+      alreadyDead: 0,
+      errors: [],
+    };
     if (!ledgerPath) return summary;
     const entries = readExecLedger(ledgerPath);
     summary.inspected = entries.length;
@@ -109,15 +247,41 @@ function createOrphanExecReaper({
     for (const entry of entries) {
       const ownerPid = entry.ownerPid;
       if (isValidPid(ownerPid) && ownerPid !== currentPid && isProcessAlive(ownerPid)) {
-        summary.skippedLiveOwner += 1;
-        retained.push(entry);
-        continue;
+        const recordedOwnerStart = typeof entry.ownerStartTime === "string" ? entry.ownerStartTime.trim() : "";
+        let ownerStillOriginal = true;
+        if (recordedOwnerStart) {
+          const currentOwner = safeInspect(ownerPid);
+          ownerStillOriginal = Boolean(currentOwner && currentOwner.startTime === recordedOwnerStart);
+        }
+        if (ownerStillOriginal) {
+          summary.skippedLiveOwner += 1;
+          retained.push(entry);
+          continue;
+        }
       }
       if (entry.pid === currentPid) {
         continue;
       }
       if (!isProcessAlive(entry.pid)) {
         summary.alreadyDead += 1;
+        continue;
+      }
+      const recordedTargetStart = typeof entry.processStartTime === "string" ? entry.processStartTime.trim() : "";
+      const currentTarget = safeInspect(entry.pid);
+      if (
+        !recordedTargetStart
+        || !currentTarget
+        || !currentTarget.startTime
+        || currentTarget.startTime !== recordedTargetStart
+        || !commandFingerprintMatches(entry, currentTarget)
+      ) {
+        const reason = !recordedTargetStart
+          ? "missing_recorded_start_time"
+          : (!currentTarget
+            ? "unverifiable_current_identity"
+            : (currentTarget.startTime !== recordedTargetStart ? "start_time_mismatch" : "command_mismatch"));
+        summary.skippedIdentityMismatch.push({ pid: entry.pid, kind: entry.kind, reason });
+        logger(`[desktop] skipped reclaiming pid=${entry.pid} (${entry.kind}): identity verification failed (${reason})`);
         continue;
       }
       try {
@@ -232,4 +396,6 @@ module.exports = {
   createOrphanExecReaper,
   createChildProcessCrashTracker,
   isAudioServiceDetails,
+  defaultInspectProcessIdentity,
+  parsePosixPsIdentity,
 };

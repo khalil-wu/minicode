@@ -10,6 +10,11 @@ const {
   SITE_AUTH_WINDOW_MS,
   buildMcpAnnotationRuntimeScript,
 } = require("./mcp-annotation-runtime");
+const {
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+} = require("./managed-network-policy");
 
 const MCP_APP_SCHEME = "minicode-mcp-host";
 const MCP_APP_PARTITION = "persist:minicode-mcp-apps";
@@ -230,7 +235,21 @@ function visualizationScopeHash(value) {
 }
 
 /** One registered guest attachment chain owns both kinds, as in native main. */
-function createSandboxServices({ session, ipcMain, logger, clock = () => performance.now(), Menu = null, clipboard = null }) {
+function createSandboxServices({
+  session,
+  ipcMain,
+  logger,
+  clock = () => performance.now(),
+  Menu = null,
+  clipboard = null,
+  userDataDir = "",
+  getManagedBlockedHosts = null,
+}) {
+  const resolveManagedBlockedHosts = () => (
+    typeof getManagedBlockedHosts === "function"
+      ? getManagedBlockedHosts()
+      : readManagedBlockedHosts({ userDataDir })
+  );
   const surfaces = new Map();
   const owners = new Map();
   const pendingGuests = new Map();
@@ -252,6 +271,8 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
   function getMcpSession(partition) {
     if (mcpSessions.has(partition)) return mcpSessions.get(partition);
     const isolated = session.fromPartition(partition);
+    markManagedNetworkSession(isolated);
+    try { isolated.setWebsiteReportingEnabled?.(false); } catch {}
     isolated.setPermissionCheckHandler((contents, permission, origin) => {
       const surface = contents && guestSurface(contents);
       const parsedOrigin = safeParseUrl(origin);
@@ -284,6 +305,17 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       const supported = ["http:", "https:", "ws:", "wss:", "data:", "blob:", "about:", `${MCP_APP_SCHEME}:`].includes(url.protocol);
       const surface = guests.get(request.webContentsId)?.surface;
       if (!supported) {
+        callback({ cancel: true });
+        return;
+      }
+      if (isManagedBlockedUrl(request.url, resolveManagedBlockedHosts())) {
+        if (surface?.id) {
+          recordDiagnostic(surface.id, {
+            type: "network-blocked",
+            reason: "managed-network-policy-denied",
+            url: request.url.slice(0, 300),
+          });
+        }
         callback({ cancel: true });
         return;
       }
@@ -352,6 +384,8 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
   function visualizationSession(partition) {
     if (visualizationSessions.has(partition)) return visualizationSessions.get(partition).session;
     const isolated = session.fromPartition(partition);
+    markManagedNetworkSession(isolated);
+    try { isolated.setWebsiteReportingEnabled?.(false); } catch {}
     const onWillDownload = (event, item) => { event.preventDefault(); item.cancel(); };
     isolated.setPermissionCheckHandler(() => false);
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -362,6 +396,17 @@ function createSandboxServices({ session, ipcMain, logger, clock = () => perform
       const supported = ["http:", "https:", "ws:", "wss:", "data:", "blob:", "about:", `${VISUALIZATION_SCHEME}:`].includes(url.protocol);
       const surface = guests.get(request.webContentsId)?.surface;
       if (!supported) {
+        callback({ cancel: true });
+        return;
+      }
+      if (isManagedBlockedUrl(request.url, resolveManagedBlockedHosts())) {
+        if (surface?.id) {
+          recordDiagnostic(surface.id, {
+            type: "network-blocked",
+            reason: "managed-network-policy-denied",
+            url: request.url.slice(0, 300),
+          });
+        }
         callback({ cancel: true });
         return;
       }

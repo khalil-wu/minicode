@@ -3034,3 +3034,145 @@ test("W8DT1-03 & W8DT1-04: dragend does not race or abort in-flight dragged imag
   assert.equal(dispatched[0].type, "minicode:webmcp-toolchange");
   assert.equal(dispatched[0].detail.origin, "https://media.example");
 });
+
+test("W10DW5-03 & W10DW5-05: embedded browser onBeforeRequest enforces managed blocked hosts, superseded drag aborts prior fetch, and readDraggedImageForOwnerAsync times out cleanly", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-w10dw5-03-05-"));
+  let beforeRequestHandler = null;
+  let lastCreatedContents = null;
+  const fetchSignals = [];
+
+  const mockGuestSession = {
+    websiteReportingDisabled: false,
+    setWebsiteReportingEnabled(flag) { this.websiteReportingDisabled = flag === false; },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setCertificateVerifyProc() {},
+    setSpellCheckerLanguages() {},
+    on() {},
+    fetch: (_url, opts) => {
+      fetchSignals.push(opts?.signal || null);
+      return new Promise(() => {}); // Intentionally never resolves unless aborted/timed out
+    },
+    webRequest: {
+      onBeforeRequest(_filter, fn) { beforeRequestHandler = typeof _filter === "function" ? _filter : fn; },
+      onBeforeSendHeaders() {},
+      onHeadersReceived() {},
+      onCompleted() {},
+      onErrorOccurred() {},
+    },
+  };
+
+  class MockWebContents extends EventEmitter {
+    constructor() {
+      super();
+      this.id = 9401;
+      this.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+      this.debugger = { isAttached: () => false, on() {}, removeListener() {}, attach() {}, detach() {} };
+      this.session = mockGuestSession;
+      lastCreatedContents = this;
+    }
+    isDestroyed() { return false; }
+    isLoading() { return false; }
+    getURL() { return "https://media.example/page"; }
+    getTitle() { return "Page"; }
+    getZoomFactor() { return 1; }
+    setZoomFactor() {}
+    setUserAgent() {}
+    setWindowOpenHandler() {}
+    loadURL() { return Promise.resolve(); }
+    close() {}
+  }
+
+  class MockWebContentsView {
+    constructor() { this.webContents = new MockWebContents(); }
+    setBounds() {}
+    setVisible() {}
+  }
+
+  const fakeWin = {
+    isDestroyed: () => false,
+    getContentSize: () => [1280, 800],
+    getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 800 }),
+    on() {},
+    removeListener() {},
+    contentView: { addChildView() {}, removeChildView() {} },
+    webContents: { id: 9501, send() {}, getZoomFactor: () => 1 },
+  };
+
+  const ipcHandlers = new Map();
+  const managerBox = { exports: {} };
+  const managerFilename = require.resolve("./embedded-browser-manager");
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox, exports: managerBox.exports,
+    __dirname: path.dirname(managerFilename), __filename: managerFilename,
+    process, console, URL, Buffer, AbortController, Date, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: MockWebContentsView,
+          app: { getPath: () => root, getLocale: () => "en-US" },
+          dialog: {},
+          Menu: {},
+          shell: {},
+          ipcMain: {
+            on: (ch, fn) => ipcHandlers.set(ch, fn),
+            listenerCount: ch => (ipcHandlers.has(ch) ? 1 : 0),
+          },
+          session: { fromPartition: () => mockGuestSession },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+  manager.init({
+    browserSettingsPath: path.join(root, "browser-settings.json"),
+    getWindowByInstanceId: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+    getManagedBlockedHosts: () => new Set(["evil.com", "*.denied.corp", "::1", "[::1]"]),
+    draggedImageFetchTimeoutMs: 60,
+  });
+
+  await manager.create({ id: "manual_w10dw5", url: "https://media.example/page", conversation_id: "conv-w10dw5", window_instance_id: "win-w10dw5" });
+  const guest = lastCreatedContents;
+
+  // W10DW5-03: Embedded browser onBeforeRequest blocks managed blocked domains (including trailing dot) while exempting loopback
+  assert.equal(mockGuestSession.websiteReportingDisabled, true);
+  assert.equal(typeof beforeRequestHandler, "function");
+  let blockedMain = null;
+  beforeRequestHandler({ id: 1, webContentsId: guest.id, resourceType: "mainFrame", url: "https://evil.com./phish" }, r => { blockedMain = r; });
+  assert.equal(blockedMain?.cancel, true);
+  let blockedSub = null;
+  beforeRequestHandler({ id: 2, webContentsId: guest.id, resourceType: "xhr", url: "https://a.denied.corp./leak" }, r => { blockedSub = r; });
+  assert.equal(blockedSub?.cancel, true);
+  let allowedLoopbackSub = null;
+  beforeRequestHandler({ id: 3, webContentsId: guest.id, resourceType: "xhr", url: "https://[::1]:8000/health" }, r => { allowedLoopbackSub = r; });
+  assert.equal(allowedLoopbackSub?.cancel, false);
+
+  // W10DW5-05 (a): Starting a second drag immediately aborts the superseded first drag's in-flight fetch
+  assert.equal(
+    manager.handleImageDragStarted({ sender: guest }, { dragId: "drag-first", url: "https://media.example/first.png" }),
+    true,
+  );
+  assert.equal(fetchSignals.length, 1);
+  assert.equal(fetchSignals[0].aborted, false);
+
+  assert.equal(
+    manager.handleImageDragStarted({ sender: guest }, { dragId: "drag-second", url: "https://media.example/second.png" }),
+    true,
+  );
+  assert.equal(fetchSignals[0].aborted, true, "superseded drag fetch must be aborted immediately");
+  assert.equal(fetchSignals.length, 2);
+  assert.equal(fetchSignals[1].aborted, false);
+
+  // W10DW5-05 (b): Slow/hung fetch times out cleanly inside readDraggedImageForOwnerAsync, aborts controller, and returns null
+  const timedOutImg = await manager.readDraggedImageForOwnerAsync(fakeWin.webContents.id, "https://media.example/second.png", { timeoutMs: 40 });
+  assert.equal(timedOutImg, null);
+  assert.equal(fetchSignals[1].aborted, true, "timed-out async drag read must abort its AbortController");
+});

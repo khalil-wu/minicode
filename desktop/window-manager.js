@@ -374,6 +374,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     popout: Boolean(popout),
     deferShow: Boolean(deferShow), readyToShow: false,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null,
+    closeDialogPending: false,
     unsentReviewComments: { count: 0, conversationId: "", summary: "" } };
   mainWindows.set(record.webContents, record);
 
@@ -395,10 +396,15 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   mainWindow.on("close", (event) => {
     const source = record.closeSource ?? "native";
     record.closeSource = undefined;
+    if (record.closeDialogPending) {
+      event.preventDefault();
+      return;
+    }
     const unsentCount = Number(record.unsentReviewComments?.count) || 0;
     const needsClosePref = desktopPreferences.needsCloseConfirmation(source);
     if (!record.closeConfirmed && (unsentCount > 0 || needsClosePref)) {
       event.preventDefault();
+      record.closeDialogPending = true;
       const locale = desktopPreferences.getPreferences().localeOverride ?? require("electron").app.getLocale();
       const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
       const summary = typeof record.unsentReviewComments?.summary === "string" ? record.unsentReviewComments.summary.trim() : "";
@@ -423,12 +429,14 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
             cancelId: 0,
           };
       void dialog.showMessageBox(mainWindow, boxOptions).then(({ response }) => {
+        record.closeDialogPending = false;
         if (response === 1) { record.closeConfirmed = true; mainWindow.close(); }
         else {
           if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
           onMainWindowCloseCancelled(mainWindow);
         }
       }, () => {
+        record.closeDialogPending = false;
         if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
         onMainWindowCloseCancelled(mainWindow);
       });
@@ -457,6 +465,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.requestedReload = null;
     record.unloadIntent = null;
     record.closeConfirmed = false;
+    record.closeDialogPending = false;
     record.closeSource = undefined;
     record.unsentReviewComments = { count: 0, conversationId: "", summary: "" };
   });

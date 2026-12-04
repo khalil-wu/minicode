@@ -578,20 +578,54 @@ test("W7DT-03 & W7DT-04: build/verify scripts harden Windows spawn shell, execpo
   assert.match(appshotPrepSrc, /architecture === "universal"[\s\S]*\/usr\/bin\/lipo/);
 });
 
-test("W8DT1-11: orphan-reaper reclaims dead-owner node_repl/active_exec orphans, skips live owners, deduplicates child-process-gone, and tracks AudioService crashes", (t) => {
-  const { createOrphanExecReaper, createChildProcessCrashTracker } = require("./orphan-reaper");
+test("W8DT1-11 & W10DW5-01: orphan-reaper enforces PID startTime+command identity verification against PID reuse, reclaims dead/reused-owner orphans, deduplicates child-process-gone, and tracks AudioService crashes", (t) => {
+  const { createOrphanExecReaper, createChildProcessCrashTracker, parsePosixPsIdentity } = require("./orphan-reaper");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-orphan-reaper-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const alivePids = new Set([1001, 2002, 3003, 4004]); // 1001 = dead-owner orphan, 2002 = live owner, 3003 = owned by 2002, 4004 = current process
+  const parsedPs = parsePosixPsIdentity("Thu Dec  4 12:34:56 2026 /usr/local/bin/node --interactive");
+  assert.deepEqual(parsedPs, { startTime: "Thu Dec 4 12:34:56 2026", command: "/usr/local/bin/node --interactive" });
+
+  // PID table:
+  // 1001 = dead-owner orphan with matching startTime + command -> MUST be reclaimed
+  // 1002 = dead-owner PID reused by an unrelated process (different startTime) -> MUST NOT be killed
+  // 1003 = dead-owner PID with same startTime but different command -> MUST NOT be killed
+  // 1004 = owner PID (5555) is alive, BUT owner's startTime changed (PID reused after crash) & target 1004 matches -> MUST be reclaimed
+  // 3003 = owned by genuinely live owner 2002 (matching ownerStartTime) -> MUST be skipped & retained
+  // 8888 = already dead -> ignored & pruned
+  const alivePids = new Set([1001, 1002, 1003, 1004, 2002, 3003, 4004, 5555]);
+  const identitiesAtRegister = new Map([
+    [1001, { startTime: "T_1001", command: "/usr/local/bin/node repl.js" }],
+    [1002, { startTime: "T_1002_OLD", command: "/bin/zsh" }],
+    [1003, { startTime: "T_1003", command: "/usr/local/bin/node worker.js" }],
+    [1004, { startTime: "T_1004", command: "/bin/sh -l" }],
+    [2002, { startTime: "T_OWNER_2002", command: "/Applications/MiniCode" }],
+    [3003, { startTime: "T_3003", command: "/bin/sh" }],
+    [5555, { startTime: "T_OWNER_5555_OLD", command: "/Applications/MiniCode" }],
+    [9999, { startTime: "T_OWNER_9999", command: "/Applications/MiniCode" }],
+  ]);
+  const identitiesAtReclaim = new Map([
+    [1001, { startTime: "T_1001", command: "/usr/local/bin/node repl.js" }],
+    [1002, { startTime: "T_1002_REUSED_BY_OTHER_APP", command: "/usr/sbin/sshd" }],
+    [1003, { startTime: "T_1003", command: "/Applications/OtherApp" }],
+    [1004, { startTime: "T_1004", command: "/bin/sh -l" }],
+    [2002, { startTime: "T_OWNER_2002", command: "/Applications/MiniCode" }],
+    [3003, { startTime: "T_3003", command: "/bin/sh" }],
+    [5555, { startTime: "T_OWNER_5555_REUSED", command: "/usr/bin/unrelated" }],
+  ]);
+
   const killed = [];
   const reaperA = createOrphanExecReaper({
     userDataDir: dir,
-    currentPid: 9999, // dead owner
+    currentPid: 9999,
     isProcessAlive: (pid) => alivePids.has(pid),
+    inspectProcessIdentity: (pid) => identitiesAtRegister.get(pid) || null,
     killProcess: (pid, sig) => { killed.push({ pid, sig }); alivePids.delete(pid); return true; },
   });
   assert.equal(reaperA.registerActiveExec({ pid: 1001, kind: "node_repl", ownerPid: 9999, commandHint: "node" }), true);
+  assert.equal(reaperA.registerActiveExec({ pid: 1002, kind: "active_exec", ownerPid: 9999, commandHint: "zsh" }), true);
+  assert.equal(reaperA.registerActiveExec({ pid: 1003, kind: "node_repl", ownerPid: 9999, commandHint: "node" }), true);
+  assert.equal(reaperA.registerActiveExec({ pid: 1004, kind: "active_exec", ownerPid: 5555, commandHint: "sh" }), true);
   assert.equal(reaperA.registerActiveExec({ pid: 3003, kind: "active_exec", ownerPid: 2002, commandHint: "sh" }), true);
   assert.equal(reaperA.registerActiveExec({ pid: 8888, kind: "active_exec", ownerPid: 9999, commandHint: "already-dead" }), true);
 
@@ -599,16 +633,26 @@ test("W8DT1-11: orphan-reaper reclaims dead-owner node_repl/active_exec orphans,
     userDataDir: dir,
     currentPid: 4004,
     isProcessAlive: (pid) => alivePids.has(pid),
+    inspectProcessIdentity: (pid) => identitiesAtReclaim.get(pid) || null,
     killProcess: (pid, sig) => { killed.push({ pid, sig }); alivePids.delete(pid); return true; },
   });
   const summary = reaperB.reclaimOrphanedExecs();
-  assert.equal(summary.inspected, 3);
-  assert.equal(summary.reclaimed.length, 1);
-  assert.equal(summary.reclaimed[0].pid, 1001);
-  assert.equal(summary.reclaimed[0].kind, "node_repl");
+  assert.equal(summary.inspected, 6);
+  assert.deepEqual(summary.reclaimed.map((r) => r.pid).sort((a, b) => a - b), [1001, 1004]);
   assert.equal(summary.skippedLiveOwner, 1);
   assert.equal(summary.alreadyDead, 1);
-  assert.deepEqual(killed, [{ pid: 1001, sig: "SIGTERM" }]);
+  assert.deepEqual(
+    summary.skippedIdentityMismatch.map((m) => ({ pid: m.pid, reason: m.reason })),
+    [
+      { pid: 1002, reason: "start_time_mismatch" },
+      { pid: 1003, reason: "command_mismatch" },
+    ],
+  );
+  assert.deepEqual(killed, [{ pid: 1001, sig: "SIGTERM" }, { pid: 1004, sig: "SIGTERM" }]);
+
+  // Stale mismatched entries must be purged from active-execs.json, leaving only live-owner 3003
+  const persisted = JSON.parse(fs.readFileSync(reaperB.ledgerPath, "utf8"));
+  assert.deepEqual(persisted.entries.map((e) => e.pid), [3003]);
 
   // child-process-gone deduplication + AudioService crash tracking
   let nowTs = 10_000;
@@ -713,4 +757,145 @@ test("W8DT1-12: local app-host bridges (tabDragPreview, getKeyboardLayout, openC
   assert.match(wmSource, /if \(!record\.closeConfirmed && \(unsentCount > 0 \|\| needsClosePref\)\)/);
   const preloadSource = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
   assert.match(preloadSource, /appHost:\s*\{[\s\S]*tabDragPreview:[\s\S]*onKeyboardLayoutChanged:[\s\S]*openConfigToml:[\s\S]*setUnsentReviewComments:/);
+});
+
+test("W10DW5-04: tabDragPreview avoids reloading HTML on pure move, auto-hides on blur/close/crash, and window-manager closeDialogPending prevents duplicate confirmation dialogs", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+
+  // 1) Execute real hideTabDragPreview / disposeTabDragPreview / updateTabDragPreview from main.js
+  const startIdx = mainSource.indexOf("function hideTabDragPreview()");
+  const endIdx = mainSource.indexOf("let keyboardLayoutRevision = 0;");
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+
+  let loadUrlCalls = 0;
+  let setBoundsCalls = [];
+  let hideCalls = 0;
+  class FakePreviewWindow extends EventEmitter {
+    constructor(opts) { super(); this.opts = opts; this._destroyed = false; }
+    isDestroyed() { return this._destroyed; }
+    setIgnoreMouseEvents() {}
+    loadURL() { loadUrlCalls += 1; return Promise.resolve(); }
+    setBounds(b) { setBoundsCalls.push(b); }
+    showInactive() {}
+    hide() { hideCalls += 1; }
+    destroy() { this._destroyed = true; }
+  }
+  const previewBox = { exports: {} };
+  vm.runInNewContext(
+    `let tabDragPreviewWindow = null;
+     let tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
+     let lastTabDragPreviewKey = "";
+     ${mainSource.slice(startIdx, endIdx)}
+     module.exports = { updateTabDragPreview, hideTabDragPreview, disposeTabDragPreview };`,
+    { module: previewBox, BrowserWindow: FakePreviewWindow, encodeURIComponent },
+  );
+  const { updateTabDragPreview, hideTabDragPreview, disposeTabDragPreview } = previewBox.exports;
+
+  // Initial show loads HTML once
+  updateTabDragPreview({ action: "show", title: "index.ts", subtitle: "src/", x: 100, y: 120 });
+  assert.equal(loadUrlCalls, 1);
+  // Pure move updates bounds ONLY without reloading data:text/html
+  updateTabDragPreview({ action: "move", x: 140, y: 160 });
+  updateTabDragPreview({ action: "move", x: 180, y: 200 });
+  assert.equal(loadUrlCalls, 1, "pure move must not reload data:text/html");
+  assert.equal(setBoundsCalls.length, 3);
+  assert.deepEqual({ ...setBoundsCalls.at(-1) }, { x: 180, y: 200, width: 240, height: 48 });
+  // Changing title reloads HTML once more
+  updateTabDragPreview({ action: "move", title: "other.ts", x: 200, y: 220 });
+  assert.equal(loadUrlCalls, 2);
+  // Blur/close auto-hide hides the floating preview window
+  const hidden = hideTabDragPreview();
+  assert.equal(hidden.visible, false);
+  assert.equal(hideCalls, 1);
+  disposeTabDragPreview();
+
+  // Verify main.js binds hideTabDragPreview to blur, render-process-gone, and onMainWindowClosed
+  assert.match(mainSource, /mainWindow\.on\("blur",\s*\(\)\s*=>\s*hideTabDragPreview\(\)\)/);
+  assert.match(mainSource, /onMainWindowClosed:[\s\S]*hideTabDragPreview\(\)/);
+
+  // 2) Verify window-manager closeDialogPending mutex blocks duplicate confirmation dialogs on concurrent close events
+  let dialogCalls = 0;
+  let resolveDialog = null;
+  class FakeMainWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: 501,
+        mainFrame: {},
+        getZoomFactor: () => 1,
+        setWindowOpenHandler() {},
+        send() {},
+      });
+      this._destroyed = false;
+      this.closedCount = 0;
+    }
+    isDestroyed() { return this._destroyed; }
+    isMaximized() { return false; }
+    isMinimized() { return false; }
+    isFullScreen() { return false; }
+    getBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
+    setWindowButtonPosition() {}
+    show() {}
+    focus() {}
+    loadURL() { return Promise.resolve(); }
+    loadFile() { return Promise.resolve(); }
+    close() {
+      let prevented = false;
+      this.emit("close", { preventDefault: () => { prevented = true; } });
+      if (!prevented) this.closedCount += 1;
+    }
+  }
+  const wmBox = { exports: {} };
+  const wmFile = require.resolve("./window-manager");
+  vm.runInNewContext(fs.readFileSync(wmFile, "utf8"), {
+    module: wmBox, exports: wmBox.exports, __dirname, __filename: wmFile,
+    process, console, setTimeout, clearTimeout, URL, Buffer,
+    require(name) {
+      if (name === "electron") {
+        return {
+          BrowserWindow: FakeMainWindow,
+          app: { getPath: () => os.tmpdir(), getLocale: () => "en-US", isPackaged: false },
+          dialog: {
+            showMessageBox: () => {
+              dialogCalls += 1;
+              return new Promise((resolve) => { resolveDialog = resolve; });
+            },
+          },
+          nativeTheme: { shouldUseDarkColors: true },
+          screen: { getAllDisplays: () => [], getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
+          shell: { openExternal() {} },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: wmFile });
+
+  const wm = wmBox.exports;
+  wm.init({
+    windowStateFile: "",
+    appendDesktopLog: () => {},
+    isHttpUrl: () => false,
+    getRendererAdditionalArguments: () => [],
+    preloadFile: path.join(__dirname, "preload.js"),
+    frontendDevUrl: "http://127.0.0.1:5173",
+    getAppRoot: () => __dirname,
+    onMainWindowCloseCancelled: () => {},
+  });
+  const win = await wm.createMainWindow({ deferShow: true });
+  wm.setUnsentReviewComments(win, { count: 2, summary: "2 draft comments" });
+
+  // Trigger 3 overlapping close events while the first dialog is still open
+  win.close();
+  win.close();
+  win.close();
+  assert.equal(dialogCalls, 1, "closeDialogPending must prevent duplicate confirmation dialogs");
+  assert.equal(win.closedCount, 0);
+
+  // Confirm close: closeDialogPending resets and allows final close through
+  resolveDialog({ response: 1 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(dialogCalls, 1);
+  assert.equal(win.closedCount, 1);
 });

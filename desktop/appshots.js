@@ -641,6 +641,8 @@ function createRegionScreenshotController({
       }
 
       const payload = {
+        id: randomUUID(),
+        capturedAt: Date.now(),
         type: "screenshot-selection-shortcut",
         destination: normalizedDest,
         createdHiddenWindow,
@@ -661,6 +663,8 @@ function createRegionScreenshotController({
         ok: true,
         cancelled: false,
         delivered: true,
+        id: payload.id,
+        capturedAt: payload.capturedAt,
         destination: normalizedDest,
         createdHiddenWindow,
         captureMode: payload.captureMode,

@@ -86,6 +86,7 @@ let lastOrphanReclamationSummary = null;
 const childProcessCrashTracker = createChildProcessCrashTracker();
 let tabDragPreviewWindow = null;
 let tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
+let lastTabDragPreviewKey = "";
 let keyboardLayoutSubscriptionId = null;
 let lastKeyboardLayoutSignature = "";
 registerSandboxSchemes(protocol);
@@ -1715,6 +1716,7 @@ windowManager.init({
     else installRendererCspHeaders(mainWindow.webContents.session);
     updater.registerWindow(record.windowInstanceId);
     mainWindow.on("focus", () => buildApplicationMenu(mainWindow));
+    mainWindow.on("blur", () => hideTabDragPreview());
     mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) dictationHotkeys.releaseWindow(record.dictationSenderId);
     });
@@ -1734,9 +1736,11 @@ windowManager.init({
       updater.invalidateActivity(record.windowInstanceId, "activity.renderer_gone");
       petActionBridge.release(record.windowInstanceId);
       windowManager.setUnsentReviewComments(mainWindow, { count: 0 });
+      hideTabDragPreview();
     });
   },
   onMainWindowClosed: (_mainWindow, record) => {
+    hideTabDragPreview();
     taskPresence.releaseOwner(record.dictationSenderId);
     updater.unregisterWindow(record.windowInstanceId);
     petManager?.releaseActivity(record.windowInstanceId);
@@ -1775,6 +1779,7 @@ embeddedBrowserManager.init({
   getShortcutPreferences: desktopPreferences.getPreferences,
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
   getMainWindows: windowManager.getMainWindows,
+  getManagedBlockedHosts: () => readManagedBlockedHosts(),
   assessBrowserNavigationPolicy: cdpBridge.assessBrowserNavigationPolicy,
   browserHistory,
   browserPersonalData,
@@ -2244,31 +2249,10 @@ function syncDockMenu() {
 }
 
 function readManagedBlockedHosts() {
-  const hosts = new Set();
-  const envList = String(process.env.MINICODE_MANAGED_BLOCKED_HOSTS || "").split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
-  for (const host of envList) hosts.add(host);
-  try {
-    const policyFile = path.join(app.getPath("userData"), "managed-network-policy.json");
-    if (fs.existsSync(policyFile)) {
-      const parsed = JSON.parse(fs.readFileSync(policyFile, "utf8"));
-      const denied = Array.isArray(parsed?.blockedHosts) ? parsed.blockedHosts : (Array.isArray(parsed?.deniedHosts) ? parsed.deniedHosts : []);
-      for (const host of denied) {
-        if (typeof host === "string" && host.trim()) hosts.add(host.trim().toLowerCase());
-      }
-    }
-  } catch {}
-  return hosts;
-}
-
-function hostMatchesManagedDenyRule(hostname, rule) {
-  const host = String(hostname || "").toLowerCase();
-  const pattern = String(rule || "").toLowerCase();
-  if (!host || !pattern) return false;
-  if (pattern.startsWith("*.")) {
-    const suffix = pattern.slice(2);
-    return host === suffix || host.endsWith(`.${suffix}`);
-  }
-  return host === pattern;
+  return security.readManagedBlockedHosts({
+    userDataDir: typeof app?.getPath === "function" ? app.getPath("userData") : "",
+    env: process.env,
+  });
 }
 
 function applyGlobalManagedSessionPolicy(createdSession) {
@@ -2276,33 +2260,38 @@ function applyGlobalManagedSessionPolicy(createdSession) {
   try {
     createdSession.setWebsiteReportingEnabled?.(false);
   } catch {}
-  // Enforce global managed host deny-list without clobbering dedicated sandbox/browser partition handlers.
-  const storagePath = typeof createdSession.getStoragePath === "function" ? String(createdSession.getStoragePath() || "") : "";
-  const isDedicatedManagedPartition = /(?:minicode-mcp-|minicode-vis-|minicode-browser)/i.test(storagePath);
-  if (isDedicatedManagedPartition) return;
-  const blockedHosts = readManagedBlockedHosts();
-  if (blockedHosts.size === 0 || !createdSession.webRequest || typeof createdSession.webRequest.onBeforeRequest !== "function") {
+  // Dedicated external-egress partitions (embedded browser, MCP apps, in-memory visualization
+  // sandboxes) enforce security.isManagedBlockedUrl inside their own webRequest.onBeforeRequest
+  // handlers; avoid clobbering those handlers on session-created.
+  if (security.isManagedNetworkSession(createdSession)) return;
+  const rawStoragePath = typeof createdSession.getStoragePath === "function" ? createdSession.getStoragePath() : "";
+  if (rawStoragePath === null) return;
+  const storagePath = String(rawStoragePath || "");
+  if (/(?:minicode-mcp-|minicode-visualization-sandbox|minicode-browser)/i.test(storagePath)) return;
+  if (!createdSession.webRequest || typeof createdSession.webRequest.onBeforeRequest !== "function") {
     return;
   }
   createdSession.webRequest.onBeforeRequest((details, callback) => {
-    try {
-      const parsed = new URL(details.url);
-      if ((parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "ws:" || parsed.protocol === "wss:")
-        && parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost" && parsed.hostname !== "::1") {
-        for (const rule of blockedHosts) {
-          if (hostMatchesManagedDenyRule(parsed.hostname, rule)) {
-            appendDesktopLog(`[desktop] managed network policy blocked ${parsed.hostname}`);
-            callback({ cancel: true });
-            return;
-          }
-        }
-      }
-    } catch {}
+    const blockedHosts = readManagedBlockedHosts();
+    if (blockedHosts.size > 0 && security.isManagedBlockedUrl(details.url, blockedHosts)) {
+      appendDesktopLog(`[desktop] managed network policy blocked ${String(details.url || "").slice(0, 200)}`);
+      callback({ cancel: true });
+      return;
+    }
     callback({ cancel: false });
   });
 }
 
+function hideTabDragPreview() {
+  if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
+    try { tabDragPreviewWindow.hide(); } catch {}
+  }
+  tabDragPreviewState = { ...tabDragPreviewState, visible: false };
+  return { ...tabDragPreviewState };
+}
+
 function disposeTabDragPreview() {
+  lastTabDragPreviewKey = "";
   tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
   if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
     try { tabDragPreviewWindow.destroy(); } catch {}
@@ -2313,21 +2302,23 @@ function disposeTabDragPreview() {
 function updateTabDragPreview(payload = {}) {
   const action = typeof payload?.action === "string" ? payload.action : (payload?.visible === false ? "hide" : "show");
   if (action === "hide" || payload?.visible === false) {
-    if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
-      try { tabDragPreviewWindow.hide(); } catch {}
-    }
-    tabDragPreviewState = { ...tabDragPreviewState, visible: false };
-    return { ...tabDragPreviewState };
+    return hideTabDragPreview();
   }
-  const title = typeof payload?.title === "string" ? payload.title.trim().slice(0, 120) : "";
-  const subtitle = typeof payload?.subtitle === "string" ? payload.subtitle.trim().slice(0, 160) : "";
-  const width = Math.max(140, Math.min(480, Math.round(Number(payload?.width) || 240)));
-  const height = Math.max(36, Math.min(160, Math.round(Number(payload?.height) || 48)));
+  const title = payload?.title !== undefined
+    ? (typeof payload.title === "string" ? payload.title.trim().slice(0, 120) : "")
+    : tabDragPreviewState.title;
+  const subtitle = payload?.subtitle !== undefined
+    ? (typeof payload.subtitle === "string" ? payload.subtitle.trim().slice(0, 160) : "")
+    : tabDragPreviewState.subtitle;
+  const width = Math.max(140, Math.min(480, Math.round(Number(payload?.width) || tabDragPreviewState.width || 240)));
+  const height = Math.max(36, Math.min(160, Math.round(Number(payload?.height) || tabDragPreviewState.height || 48)));
   const x = Number.isFinite(Number(payload?.x)) ? Math.round(Number(payload?.x)) : tabDragPreviewState.x;
   const y = Number.isFinite(Number(payload?.y)) ? Math.round(Number(payload?.y)) : tabDragPreviewState.y;
   tabDragPreviewState = { visible: true, title, subtitle, x, y, width, height };
   try {
+    let newlyCreated = false;
     if (!tabDragPreviewWindow || tabDragPreviewWindow.isDestroyed?.()) {
+      newlyCreated = true;
       tabDragPreviewWindow = new BrowserWindow({
         width,
         height,
@@ -2349,9 +2340,14 @@ function updateTabDragPreview(payload = {}) {
         },
       });
       tabDragPreviewWindow.setIgnoreMouseEvents?.(true);
-      tabDragPreviewWindow.on("closed", () => { tabDragPreviewWindow = null; });
+      tabDragPreviewWindow.on("closed", () => {
+        tabDragPreviewWindow = null;
+        lastTabDragPreviewKey = "";
+      });
     }
-    if (action === "show" || payload?.title !== undefined) {
+    const contentKey = `${title}\0${subtitle}`;
+    if (newlyCreated || contentKey !== lastTabDragPreviewKey) {
+      lastTabDragPreviewKey = contentKey;
       const esc = (s) => String(s || "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
       const html = `<!doctype html><html><body style="margin:0;padding:8px 12px;font:500 12px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f8fafc;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.35);border-radius:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;"><div>${esc(title || "Tab")}</div>${subtitle ? `<div style="font-size:11px;opacity:0.75">${esc(subtitle)}</div>` : ""}</body></html>`;
       void tabDragPreviewWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)?.catch?.(() => {});
@@ -2443,7 +2439,13 @@ app.whenReady().then(async () => {
     logger: appendDesktopLog,
   }).catch(error => appendDesktopLog(`[startup-env] login shell load failed: ${error?.message || error}`));
   dockIcon.initialize();
-  sandboxServices = createSandboxServices({ session, ipcMain, logger: appendDesktopLog });
+  sandboxServices = createSandboxServices({
+    session,
+    ipcMain,
+    logger: appendDesktopLog,
+    userDataDir: app.getPath("userData"),
+    getManagedBlockedHosts: () => readManagedBlockedHosts(),
+  });
   mcpAppSandbox = sandboxServices.mcpAppSandbox;
   installRendererCspHeaders();
   if (process.defaultApp && process.argv.length >= 2) {

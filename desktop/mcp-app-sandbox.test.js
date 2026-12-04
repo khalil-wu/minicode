@@ -563,6 +563,7 @@ app.whenReady().then(async () => {
   if (process.platform !== "win32") electronArgs.push("--no-sandbox");
   electronArgs.push(probeFile);
   const child = spawn(electronPath, electronArgs, { cwd: __dirname, env, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => { if (child.exitCode === null) try { child.kill("SIGKILL"); } catch {} });
   let stderr = "";
   child.stderr.on("data", chunk => { stderr += chunk.toString(); });
   const [code] = await once(child, "close");
@@ -1124,4 +1125,95 @@ test("DESKTOP-05 & W9FDR-07: per-app MCP partition isolation, preload empty-fram
   winListeners.get("keydown")({ isTrusted: true, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: "F12", preventDefault() {}, stopImmediatePropagation() {} });
   assert.ok(sentToHost.some(x => x.ch === "minicode:mcpApp:shortcut" && x.payload.key === "k"));
   assert.ok(sentToHost.some(x => x.ch === "minicode:mcpApp:openDevTools"));
+});
+
+test("W10DW5-03: MCP App and in-memory Visualization sandbox partitions enforce managed blocked domains (including trailing dot) inside their own onBeforeRequest chains", () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const security = require("./security");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      let reqHandler = null;
+      const s = {
+        partition,
+        websiteReportingDisabled: false,
+        setWebsiteReportingEnabled(flag) { this.websiteReportingDisabled = flag === false; },
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        on() {},
+        webRequest: {
+          onBeforeRequest(fn) { reqHandler = fn; },
+          checkRequest(details, cb) { return reqHandler(details, cb); },
+        },
+        protocol: { handle() {} },
+        clearCache: async () => {},
+        clearStorageData: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger() {},
+    getManagedBlockedHosts: () => new Set(["evil.com", "*.denied.corp"]),
+  });
+  const owner = new EventEmitter();
+  owner.id = 99;
+  owner.isDestroyed = () => false;
+  owner.send = () => {};
+  services.attachOwner(owner);
+
+  // 1) MCP App partition blocks managed-denied hosts (with trailing dot) even when allowedOrigins permits "*"
+  const frameUrl = `http://mcp-app-${"e".repeat(48)}.localhost:8799/mcp-app/frame/w10dw5`;
+  const mcp = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", {
+    allowedOrigins: ["*"],
+  });
+  const mcpPrefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, mcpPrefs, {
+    src: mcp.src, partition: mcp.partition, instanceId: 61,
+  });
+  const mcpGuest = Object.assign(new EventEmitter(), {
+    id: 861, viewInstanceId: 61, session: mcpPrefs.session, getURL: () => "", setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, mcpGuest);
+  assert.equal(security.isManagedNetworkSession(mcpPrefs.session), true);
+  assert.equal(mcpPrefs.session.websiteReportingDisabled, true);
+
+  let mcpMainBlocked = null;
+  mcpPrefs.session.webRequest.checkRequest({ url: "https://evil.com./frame", resourceType: "mainFrame", webContentsId: mcpGuest.id }, r => { mcpMainBlocked = r; });
+  assert.deepEqual(mcpMainBlocked, { cancel: true });
+  let mcpBlocked = null;
+  mcpPrefs.session.webRequest.checkRequest({ url: "https://evil.com./steal", resourceType: "xhr", webContentsId: mcpGuest.id }, r => { mcpBlocked = r; });
+  assert.deepEqual(mcpBlocked, { cancel: true });
+  let mcpAllowed = null;
+  mcpPrefs.session.webRequest.checkRequest({ url: "https://safe.example/ok", resourceType: "xhr", webContentsId: mcpGuest.id }, r => { mcpAllowed = r; });
+  assert.deepEqual(mcpAllowed, { cancel: false });
+
+  // 2) In-memory Visualization partition blocks managed-denied hosts (with trailing dot) inside its own onBeforeRequest
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "sb-w10dw5",
+    initId: "init-w10dw5",
+    scopeId: "scope-w10dw5",
+    locale: "en-US",
+  });
+  const vizPrefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, vizPrefs, {
+    src: viz.src, partition: viz.partition, instanceId: 62,
+  });
+  const vizGuest = Object.assign(new EventEmitter(), {
+    id: 862, viewInstanceId: 62, session: vizPrefs.session, getURL: () => "", setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, vizGuest);
+  assert.equal(security.isManagedNetworkSession(vizPrefs.session), true);
+  assert.equal(vizPrefs.session.websiteReportingDisabled, true);
+
+  let vizBlocked = null;
+  vizPrefs.session.webRequest.checkRequest({ url: "https://sub.denied.corp./script.js", resourceType: "script", webContentsId: vizGuest.id }, r => { vizBlocked = r; });
+  assert.deepEqual(vizBlocked, { cancel: true });
+  let vizAllowed = null;
+  vizPrefs.session.webRequest.checkRequest({ url: "https://cdn.jsdelivr.net/npm/chart.js", resourceType: "script", webContentsId: vizGuest.id }, r => { vizAllowed = r; });
+  assert.deepEqual(vizAllowed, { cancel: false });
 });

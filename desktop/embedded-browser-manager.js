@@ -18,6 +18,11 @@ const {
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
+const {
+  isManagedBlockedUrl,
+  readManagedBlockedHosts,
+  markManagedNetworkSession,
+} = require("./managed-network-policy");
 
 const DEFAULT_PARTITION = "persist:minicode-browser";
 const GUEST_WEB_PREFERENCES = {
@@ -43,6 +48,11 @@ let assessBrowserNavigationPolicy = null;
 let getBrowserUseRequirements = () => readBrowserUseRequirements();
 let isOwnedPreviewUrl = () => false;
 let lookupHostAddresses = (host) => dns.lookup(host, { all: true, verbatim: true });
+let getManagedBlockedHosts = () => readManagedBlockedHosts({
+  userDataDir: typeof app?.getPath === "function" ? app.getPath("userData") : "",
+});
+const DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS = 10_000;
+let draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
 let views = new Map();
 const activeViewIds = new Map();
 const pendingNavigations = new Map();
@@ -619,6 +629,12 @@ function init(deps = {}) {
   }
   if (typeof deps.isOwnedPreviewUrl === "function") isOwnedPreviewUrl = deps.isOwnedPreviewUrl;
   if (typeof deps.lookupHostAddresses === "function") lookupHostAddresses = deps.lookupHostAddresses;
+  if (typeof deps.getManagedBlockedHosts === "function") getManagedBlockedHosts = deps.getManagedBlockedHosts;
+  if (Number.isFinite(deps.draggedImageFetchTimeoutMs) && deps.draggedImageFetchTimeoutMs > 0) {
+    draggedImageFetchTimeoutMs = Math.floor(deps.draggedImageFetchTimeoutMs);
+  } else if (deps.draggedImageFetchTimeoutMs === null) {
+    draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
+  }
   if (typeof deps.browserSettingsPath === "string" && deps.browserSettingsPath !== browserSettingsPath) {
     browserSettingsPath = deps.browserSettingsPath;
     browserSettingsLoaded = false;
@@ -1677,7 +1693,14 @@ function handleImageDragStarted(event, payload) {
       clearTimeout(previous.cleanupTimer);
       previous.cleanupTimer = null;
     }
+    if (previous.fetchTimeoutTimer) {
+      clearTimeout(previous.fetchTimeoutTimer);
+      previous.fetchTimeoutTimer = null;
+    }
     previous.released = true;
+    // W10DW5-05: Abort superseded drag's in-flight network fetch immediately.
+    try { previous.abortController?.abort?.(); } catch {}
+    previous.abortController = null;
   }
   const inlineDataUrl = typeof payload?.dataUrl === "string" ? payload.dataUrl.trim() : "";
   const dragId = typeof payload?.dragId === "string" && payload.dragId.trim()
@@ -1694,18 +1717,42 @@ function handleImageDragStarted(event, payload) {
     fetchSettled: Boolean(cached),
     pendingFetch: null,
     abortController: null,
+    fetchTimeoutTimer: null,
     dragEnded: false,
     released: false,
     cleanupTimer: null,
     entry,
   };
   activeDraggedImagesByOwnerWebContentsId.set(ownerId, record);
+  const clearFetchTimeout = () => {
+    if (record.fetchTimeoutTimer) {
+      clearTimeout(record.fetchTimeoutTimer);
+      record.fetchTimeoutTimer = null;
+    }
+  };
   const finalizeFetch = () => {
+    clearFetchTimeout();
     record.fetchSettled = true;
     record.pendingFetch = null;
     if (record.dragEnded && !record.released && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
       scheduleDraggedImageCleanup(ownerId, record);
     }
+  };
+  const armFetchTimeout = (controller) => {
+    clearFetchTimeout();
+    const timeoutMs = draggedImageFetchTimeoutMs;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+    record.fetchTimeoutTimer = setTimeout(() => {
+      record.fetchTimeoutTimer = null;
+      if (record.fetchSettled || record.released) return;
+      try { controller?.abort?.(); } catch {}
+      record.fetchSettled = true;
+      record.pendingFetch = null;
+      if (record.dragEnded && activeDraggedImagesByOwnerWebContentsId.get(ownerId) === record) {
+        scheduleDraggedImageCleanup(ownerId, record);
+      }
+    }, timeoutMs);
+    record.fetchTimeoutTimer.unref?.();
   };
   if (!record.cached && /^https?:/i.test(url) && typeof entry.view?.webContents?.session?.fetch === "function") {
     const decision = assessNavigationTarget(url, entry.conversationId, entry, { manualNavigation: false });
@@ -1713,6 +1760,7 @@ function handleImageDragStarted(event, payload) {
     if (decision.allowed || (sameOriginAsPage && approvedPrivateOrigin(entry, url))) {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       record.abortController = controller;
+      armFetchTimeout(controller);
       record.pendingFetch = Promise.resolve(
         entry.view.webContents.session.fetch(url, controller ? { signal: controller.signal } : undefined),
       ).then(async (resp) => {
@@ -1743,6 +1791,7 @@ function handleImageDragStarted(event, payload) {
       }
       return "data:" + mime + ";base64," + btoa(binary);
     })()`;
+    armFetchTimeout(null);
     record.pendingFetch = Promise.resolve(
       entry.view.webContents.executeJavaScript(readBlobScript, true),
     ).then((dataUrl) => {
@@ -1797,6 +1846,10 @@ function releaseDraggedImageRecord(ownerId, record) {
     clearTimeout(record.cleanupTimer);
     record.cleanupTimer = null;
   }
+  if (record.fetchTimeoutTimer) {
+    clearTimeout(record.fetchTimeoutTimer);
+    record.fetchTimeoutTimer = null;
+  }
   try { record.abortController?.abort?.(); } catch {}
   record.abortController = null;
   record.pendingFetch = null;
@@ -1839,13 +1892,36 @@ function readDraggedImageForOwner(ownerWebContentsId, rawUrl) {
   return record.cached ?? decodeDataUrlImage(record.url);
 }
 
-async function readDraggedImageForOwnerAsync(ownerWebContentsId, rawUrl) {
+async function readDraggedImageForOwnerAsync(ownerWebContentsId, rawUrl, options = {}) {
   const record = activeDraggedImagesByOwnerWebContentsId.get(ownerWebContentsId);
   if (!record || record.released) return null;
   if (rawUrl && record.url !== rawUrl) return null;
   if (record.cached) return record.cached;
   if (record.pendingFetch) {
-    try { await record.pendingFetch; } catch {}
+    const rawTimeout = options?.timeoutMs;
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.floor(rawTimeout)
+      : draggedImageFetchTimeoutMs;
+    let timer = null;
+    let timedOut = false;
+    try {
+      await Promise.race([
+        record.pendingFetch,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            try { record.abortController?.abort?.(); } catch {}
+            resolve(null);
+          }, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      // Ignore fetch errors; fall through to null
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    if (timedOut) return null;
   }
   if (record.released) return null;
   if (rawUrl && record.url !== rawUrl) return null;
@@ -2377,6 +2453,8 @@ async function promptAutomaticDownloads(entry, item, origin) {
 function configureGuestSession(session) {
   if (!session || configuredSessions.has(session)) return;
   configuredSessions.add(session);
+  markManagedNetworkSession(session);
+  try { session.setWebsiteReportingEnabled?.(false); } catch {}
   attachCookieChangeTracker(session);
   void restoreManagedExtensions(session).catch(() => {});
   if (ipcMain && typeof ipcMain.on === "function") {
@@ -2491,6 +2569,11 @@ function configureGuestSession(session) {
   });
   if (webRequest?.onBeforeRequest) {
     webRequest.onBeforeRequest(navigationFilter, (details, callback) => {
+      if (isManagedBlockedUrl(details.url, getManagedBlockedHosts())) {
+        appendDesktopLog(`[desktop] managed network policy blocked embedded browser request: ${String(details.url || "").slice(0, 200)}`);
+        callback({ cancel: true });
+        return;
+      }
       const owner = entriesByWebContentsId.get(Number(details.webContentsId));
       if (owner) {
         owner.networkStarted ??= new Map();
