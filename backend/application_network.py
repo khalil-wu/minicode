@@ -247,6 +247,12 @@ def application_network_policy():
 
 
 def reload_application_config(loader, *, invalidate=False, revoke_destinations=()):
+    try:
+        from backend.llm.model_runtime_definitions import clear_api_key_cache
+
+        clear_api_key_cache()
+    except Exception:
+        pass
     return _owner.load_config(loader, invalidate=invalidate, revoke_destinations=revoke_destinations) if _owner is not None else loader()
 
 

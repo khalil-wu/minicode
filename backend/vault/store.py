@@ -199,6 +199,7 @@ class EnvVault:
             "OPENAI_API_KEY_", "ANTHROPIC_API_KEY_", "CUSTOM_API_KEY_",
             "MINICODE_OPENAI_IMAGE_API_KEY_", "MINICODE_ANTHROPIC_IMAGE_API_KEY_",
             "MINICODE_CUSTOM_IMAGE_API_KEY_", "MINICODE_PROVIDER_CREDENTIAL_",
+            "MINICODE_PROVIDER_HEADERS_",
         )
         with file_mutation_locks([self._path]):
             self._load_unlocked()

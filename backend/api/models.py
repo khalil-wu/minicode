@@ -142,7 +142,7 @@ class OpenAISettingsPayload(BaseModel):
     model_labels: dict[str, str] = Field(default_factory=dict)
     reasoning_effort: str = ""
     responses_reasoning_summary: str = "off"
-    max_tokens: int = 0
+    max_tokens: int = Field(default=0, ge=0)
     wire_api: str = "responses"
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     prompt_cache_retention: str = ""
@@ -168,8 +168,8 @@ class AnthropicSettingsPayload(BaseModel):
     models_source: str = ""
     model_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
     model_labels: dict[str, str] = Field(default_factory=dict)
-    max_tokens: int = 8000
-    thinking_budget: int = 0
+    max_tokens: int = Field(default=8000, ge=0)
+    thinking_budget: int = Field(default=0, ge=0)
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     image_mode: Literal["disabled", "inherit", "custom"] = "inherit"
     image_api_key: str = ""
@@ -195,8 +195,8 @@ class CustomSettingsPayload(BaseModel):
     model_labels: dict[str, str] = Field(default_factory=dict)
     reasoning_effort: str = ""
     responses_reasoning_summary: str = "off"
-    max_tokens: int = 0
-    thinking_budget: int = 0
+    max_tokens: int = Field(default=0, ge=0)
+    thinking_budget: int = Field(default=0, ge=0)
     wire_api: str = "chat"
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     prompt_cache_retention: str = ""

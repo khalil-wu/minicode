@@ -30,6 +30,7 @@ from backend.config_helpers import (
     _coerce_model_labels,
     _coerce_model_list,
     _coerce_model_metadata,
+    _effective_provider_endpoint,
     _get_llm_section,
     _has_meaningful_provider_config,
     _history_identity,
@@ -59,7 +60,9 @@ from backend.config_helpers import (
     _responses_prompt_cache_retention_default,
     _scoped_vault_names,
     _select_custom_model,
+    _sensitive_headers_vault_name,
     _serialized_settings_update,
+    _split_sensitive_headers,
     _vault_api_key,
     _write_settings_json,
     generate_provider_profile_id,
@@ -217,6 +220,8 @@ def _commit_credential_changes(changes, scope_changes, settings_data=None, after
             if settings_data is not None:
                 _write_settings_json(settings_data)
             for name, (value, _description, _scope) in changes.items():
+                if _scope == "provider_auth":
+                    continue
                 if value is None:
                     os.environ.pop(name, None)
                 else:
@@ -226,6 +231,12 @@ def _commit_credential_changes(changes, scope_changes, settings_data=None, after
                     mapping.pop(provider, None)
                 else:
                     mapping[provider] = scope
+            try:
+                from backend.llm.model_runtime_definitions import clear_api_key_cache
+
+                clear_api_key_cache()
+            except Exception:
+                pass
             if after_publish is not None:
                 after_publish()
             return get_llm_settings_payload(settings_data, include_api_keys=True) if settings_data is not None else None
@@ -247,7 +258,7 @@ def _commit_credential_changes(changes, scope_changes, settings_data=None, after
                         if settings_before is None:
                             SETTINGS_FILE.unlink()
                         else:
-                            atomic_write_text(SETTINGS_FILE, settings_before.decode("utf-8"))
+                            atomic_write_text(SETTINGS_FILE, settings_before.decode("utf-8"), mode=0o600)
                 except OSError as rollback_failure:
                     raise ExceptionGroup("Provider settings publication and rollback failed", [failure, rollback_failure]) from failure
             raise
@@ -401,7 +412,9 @@ def _upsert_llm_history(
         "model_labels": _coerce_model_labels(section.get("model_labels")),
         "wire_api": wire_api,
         "proxy_mode": _normalize_proxy_mode(section.get("proxy_mode")),
-        "headers": dict(section.get("default_headers", section.get("headers", {}))),
+        "headers": _split_sensitive_headers(
+            section.get("default_headers", section.get("headers", {}))
+        )[0],
         "auth_header": bool(section.get("auth_header", False)),
         "reasoning_effort": str(section.get("reasoning_effort") or "").strip().lower(),
         "responses_reasoning_summary": str(section.get("responses_reasoning_summary") or "off").strip(),
@@ -411,7 +424,7 @@ def _upsert_llm_history(
             prompt_cache_retention_default,
         ),
         "reasoning_effort_levels": _coerce_model_list(section.get("reasoning_effort_levels")),
-        "thinking_budget": _coerce_int(section.get("thinking_budget", 0), 0),
+        "thinking_budget": max(0, _coerce_int(section.get("thinking_budget", 0), 0)),
         "image_mode": _normalize_image_mode(section.get("image_mode")),
         "has_image_api_key": bool(
             _profile_image_api_key(
@@ -538,19 +551,6 @@ def get_models_source(
     return get_openai_settings(settings_data, resolve_credentials=False).get("models_source", "")
 
 
-
-def _effective_provider_endpoint(provider: str, base_url: str) -> str:
-    endpoint = str(base_url or "").strip()
-    if endpoint:
-        return endpoint
-    normalized = _normalize_provider(provider)
-    if normalized == "openai":
-        return "https://api.openai.com/v1"
-    if normalized == "anthropic":
-        return "https://api.anthropic.com"
-    return ""
-
-
 def _serialize_stored_profile(
     base_provider: str,
     section: Mapping[str, Any],
@@ -580,10 +580,10 @@ def _serialize_stored_profile(
         "reasoning_effort": str(section.get("reasoning_effort") or "").strip().lower(),
         "responses_reasoning_summary": str(section.get("responses_reasoning_summary") or "off").strip(),
         "max_tokens": max(0, _coerce_int(section.get("max_tokens", 0), 0)),
-        "thinking_budget": _coerce_int(section.get("thinking_budget", 0), 0),
+        "thinking_budget": max(0, _coerce_int(section.get("thinking_budget", 0), 0)),
         "wire_api": str(section.get("wire_api") or default_wire).strip().lower(),
         "proxy_mode": _normalize_proxy_mode(section.get("proxy_mode")),
-        "headers": headers_dict,
+        "headers": _split_sensitive_headers(headers_dict)[0],
         "auth_header": bool(section.get("auth_header", False)),
         "prompt_cache_retention": str(section.get("prompt_cache_retention") or ""),
         "reasoning_effort_levels": _coerce_model_list(section.get("reasoning_effort_levels")),
@@ -904,13 +904,19 @@ def _build_next_section_for_provider(
             "model_labels": _coerce_model_labels(
                 updates.get("model_labels", current_section.get("model_labels", {}))
             ),
-            "max_tokens": _coerce_int(
-                updates.get("max_tokens", current_section["max_tokens"]),
-                current_section["max_tokens"],
+            "max_tokens": max(
+                0,
+                _coerce_int(
+                    updates.get("max_tokens", current_section["max_tokens"]),
+                    current_section["max_tokens"],
+                ),
             ),
-            "thinking_budget": _coerce_int(
-                updates.get("thinking_budget", current_section["thinking_budget"]),
-                current_section["thinking_budget"],
+            "thinking_budget": max(
+                0,
+                _coerce_int(
+                    updates.get("thinking_budget", current_section["thinking_budget"]),
+                    current_section["thinking_budget"],
+                ),
             ),
             "proxy_mode": _normalize_proxy_mode(
                 updates.get("proxy_mode", current_section["proxy_mode"]),
@@ -1029,9 +1035,12 @@ def _build_next_section_for_provider(
             )
         ).strip(),
         "max_tokens": max(0, custom_max_tokens),
-        "thinking_budget": _coerce_int(
-            updates.get("thinking_budget", current_section["thinking_budget"]),
-            current_section["thinking_budget"],
+        "thinking_budget": max(
+            0,
+            _coerce_int(
+                updates.get("thinking_budget", current_section["thinking_budget"]),
+                current_section["thinking_budget"],
+            ),
         ),
         "wire_api": custom_wire_api or current_section["wire_api"],
         "proxy_mode": _normalize_proxy_mode(
@@ -1161,6 +1170,11 @@ def save_llm_settings(
     *,
     after_publish: Callable[[], None] | None = None,
     revoked_endpoints: list[str] | None = None,
+    extra_credential_changes: (
+        Mapping[str, tuple[str | None, str, str]]
+        | Callable[[], Mapping[str, tuple[str | None, str, str]]]
+        | None
+    ) = None,
 ) -> dict[str, Any]:
     from backend.llm.oss_providers import (
         OSS_PROVIDER_IDS,
@@ -1654,8 +1668,8 @@ def save_llm_settings(
     elif "provider_profiles" in stored_llm:
         next_llm.pop("provider_profiles", None)
 
+    # 先校验所有待写头格式，再将敏感凭据头剥离到 EnvVault，保证 settings.json 绝不落盘明文凭据头
     settings_data["llm"] = next_llm
-    # 发布凭据前整体解析并校验，避免无效请求头污染下次启动
     get_llm_settings_payload(settings_data)
 
     credential_changes: dict[str, tuple[str | None, str, str]] = {}
@@ -1664,14 +1678,76 @@ def save_llm_settings(
         if updates:
             section_endpoint = _effective_provider_endpoint(section_provider, str(section["base_url"]))
             current_endpoint = _effective_provider_endpoint(section_provider, str(current_section["base_url"]))
-            target_scope = _provider_key_scope(str(section["base_url"]))
+            target_scope = _provider_key_scope(section_endpoint)
+            if section_provider in {"openai", "anthropic", "custom"}:
+                raw_section_headers = section.get("headers") if isinstance(section.get("headers"), Mapping) else {}
+                public_headers, sensitive_headers = _split_sensitive_headers(raw_section_headers)
+                section["headers"] = public_headers
+                if target_profile_id in profiles and isinstance(profiles[target_profile_id], dict):
+                    profiles[target_profile_id]["headers"] = dict(public_headers)
+                header_vault_key = _sensitive_headers_vault_name(
+                    section_provider,
+                    str(section["base_url"]),
+                    profile_id=target_profile_id if is_valid_provider_profile_id(target_profile_id) else "",
+                )
+                if sensitive_headers:
+                    credential_changes[header_vault_key] = (
+                        json.dumps(sensitive_headers, ensure_ascii=False),
+                        f"{section_provider} sensitive custom headers",
+                        "provider_auth",
+                    )
+                elif "headers" in updates:
+                    prev_sensitive = _split_sensitive_headers(current_section.get("default_headers") or ())[1]
+                    if prev_sensitive:
+                        credential_changes[header_vault_key] = (None, "", "provider_auth")
+
+            builtin_slot_entry = (
+                next_llm.get(section_provider)
+                if section_provider in {"openai", "anthropic"}
+                and isinstance(next_llm.get(section_provider), Mapping)
+                else stored_llm.get(section_provider)
+                if section_provider in {"openai", "anthropic"}
+                and isinstance(stored_llm.get(section_provider), Mapping)
+                else None
+            )
+            builtin_shares_scope = bool(
+                target_scope
+                and section_provider in {"openai", "anthropic"}
+                and is_valid_provider_profile_id(target_profile_id)
+                and (
+                    (
+                        isinstance(builtin_slot_entry, Mapping)
+                        and _provider_key_scope(
+                            _effective_provider_endpoint(
+                                section_provider,
+                                str(builtin_slot_entry.get("base_url") or ""),
+                            )
+                        )
+                        == target_scope
+                    )
+                    or (
+                        builtin_slot_entry is None
+                        and _provider_key_scope(_effective_provider_endpoint(section_provider, "")) == target_scope
+                    )
+                )
+            )
             shared_with_other_profile = bool(
                 target_scope
-                and any(
-                    other_pid != target_profile_id
-                    and str(other.get("provider") or "") == section_provider
-                    and _provider_key_scope(str(other.get("base_url") or "")) == target_scope
-                    for other_pid, other in profiles.items()
+                and is_valid_provider_profile_id(target_profile_id)
+                and (
+                    builtin_shares_scope
+                    or any(
+                        other_pid != target_profile_id
+                        and str(other.get("provider") or "") == section_provider
+                        and _provider_key_scope(
+                            _effective_provider_endpoint(
+                                section_provider,
+                                str(other.get("base_url") or ""),
+                            )
+                        )
+                        == target_scope
+                        for other_pid, other in profiles.items()
+                    )
                 )
             )
             api_key = str(updates.get("api_key") or "").strip()
@@ -1706,13 +1782,24 @@ def save_llm_settings(
                 if revoked_endpoints is not None and image_endpoint and image_key != existing_image_key:
                     revoked_endpoints.append(image_endpoint)
                 image_scope = _provider_key_scope(image_url)
+                builtin_shares_image_scope = bool(
+                    image_scope
+                    and section_provider in {"openai", "anthropic"}
+                    and is_valid_provider_profile_id(target_profile_id)
+                    and isinstance(builtin_slot_entry, Mapping)
+                    and _provider_key_scope(str(builtin_slot_entry.get("image_base_url") or "")) == image_scope
+                )
                 shared_image_scope = bool(
                     image_scope
-                    and any(
-                        other_pid != target_profile_id
-                        and str(other.get("provider") or "") == section_provider
-                        and _provider_key_scope(str(other.get("image_base_url") or "")) == image_scope
-                        for other_pid, other in profiles.items()
+                    and is_valid_provider_profile_id(target_profile_id)
+                    and (
+                        builtin_shares_image_scope
+                        or any(
+                            other_pid != target_profile_id
+                            and str(other.get("provider") or "") == section_provider
+                            and _provider_key_scope(str(other.get("image_base_url") or "")) == image_scope
+                            for other_pid, other in profiles.items()
+                        )
                     )
                 )
                 changes, scopes = _profile_credential_changes(
@@ -1728,7 +1815,8 @@ def save_llm_settings(
                 scope_changes.extend(scopes)
 
             if revoked_endpoints is not None and (
-                dict(section.get("headers") or {}) != dict(current_section.get("default_headers") or ())
+                dict(section.get("headers") or {}) != _split_sensitive_headers(current_section.get("default_headers") or ())[0]
+                or ("headers" in updates and _split_sensitive_headers(updates.get("headers") or {})[1] != _split_sensitive_headers(current_section.get("default_headers") or ())[1])
                 or section.get("auth_header") != current_section.get("auth_header")
                 or section.get("proxy_mode") != current_section.get("proxy_mode")
                 or section.get("aws") != current_section.get("aws")
@@ -1745,6 +1833,45 @@ def save_llm_settings(
                 section,
                 profile_id=target_profile_id if is_valid_provider_profile_id(target_profile_id) else "",
             )
+
+    # 迁移并清洗任何遗留在内置槽位 / profiles / history 中的明文敏感请求头
+    for builtin_slot in ("openai", "anthropic", "custom"):
+        slot_data = next_llm.get(builtin_slot)
+        if isinstance(slot_data, dict) and isinstance(slot_data.get("headers"), Mapping):
+            pub_h, sens_h = _split_sensitive_headers(slot_data["headers"])
+            if sens_h:
+                slot_data["headers"] = pub_h
+                h_key = _sensitive_headers_vault_name(builtin_slot, str(slot_data.get("base_url") or ""))
+                credential_changes.setdefault(
+                    h_key,
+                    (json.dumps(sens_h, ensure_ascii=False), f"{builtin_slot} sensitive custom headers", "provider_auth"),
+                )
+    if isinstance(next_llm.get("provider_profiles"), Mapping):
+        for pid, entry in next_llm["provider_profiles"].items():
+            if isinstance(entry, dict) and isinstance(entry.get("headers"), Mapping):
+                pub_h, sens_h = _split_sensitive_headers(entry["headers"])
+                if sens_h:
+                    entry["headers"] = pub_h
+                    ep = str(entry.get("provider") or "custom")
+                    h_key = _sensitive_headers_vault_name(ep, str(entry.get("base_url") or ""), profile_id=pid)
+                    credential_changes.setdefault(
+                        h_key,
+                        (json.dumps(sens_h, ensure_ascii=False), f"{ep} sensitive custom headers", "provider_auth"),
+                    )
+    if isinstance(next_llm.get("provider_history"), list):
+        for entry in next_llm["provider_history"]:
+            if isinstance(entry, dict) and isinstance(entry.get("headers"), Mapping):
+                pub_h, sens_h = _split_sensitive_headers(entry["headers"])
+                if sens_h:
+                    entry["headers"] = pub_h
+    if extra_credential_changes is not None:
+        resolved_extra = (
+            extra_credential_changes()
+            if callable(extra_credential_changes)
+            else extra_credential_changes
+        )
+        if resolved_extra:
+            credential_changes.update(resolved_extra)
 
     committed = _commit_credential_changes(credential_changes, scope_changes, settings_data, after_publish)
     if isinstance(committed, dict) and saved_profile_id:
