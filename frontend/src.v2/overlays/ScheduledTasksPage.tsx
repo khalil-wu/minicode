@@ -165,9 +165,26 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   useEffect(() => {
     if (!active || !deepLinkIntent || !loaded) return;
     const targetId = deepLinkIntent.automationId.trim();
-    const matched = rows.find(row => row.task.id === targetId || row.task.name === targetId);
+    const targetSource = deepLinkIntent.source?.trim().toLowerCase() || "";
+    const matchesSource = (row: ScheduledTaskRow): boolean => {
+      if (!targetSource) return true;
+      if (targetSource === "thread" || targetSource === "conversation") return Boolean(row.task.conversation_id);
+      if (targetSource === "global" || targetSource === "local") return !row.task.conversation_id || row.owner.schedulerScope === "global";
+      return row.task.workspace_root?.toLowerCase().includes(targetSource)
+        || row.task.conversation_id?.toLowerCase() === targetSource;
+    };
+    const matched = rows.find(row => (row.task.id === targetId || row.task.name === targetId) && matchesSource(row))
+      ?? rows.find(row => row.task.id === targetId || row.task.name === targetId);
     if (matched) {
       openTask(matched);
+      if (deepLinkIntent.edit) {
+        window.requestAnimationFrame(() => {
+          const editable = document.querySelector<HTMLElement>(
+            ".scheduled-task-detail:not([hidden]) input:not([disabled]), .scheduled-task-detail:not([hidden]) textarea:not([disabled])",
+          );
+          editable?.focus();
+        });
+      }
       consumeAutomationDeepLinkIntent();
     }
   }, [active, deepLinkIntent, loaded, rows]);

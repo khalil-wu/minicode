@@ -42,6 +42,7 @@ import { DiffFileContextMenu, useDiffRequestChanges } from "../chat/diff/DiffFil
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
 import { openPreferredFile, preferredFileTargetForWorkspace } from "../lib/open-preferred-target";
+import { consumePendingReviewDeepLink, type ReviewDeepLinkIntent } from "../lib/changes-panel";
 import { runtime, type DesktopPreferences, type DesktopPreferenceTargets } from "../desktop/runtime";
 import { buildFullDiffContext, type FullDiffContext } from "../chat/diff/full-content-metadata";
 import { useGitDiffContents, type FileWorkspaceDiffContentSource } from "../chat/diff/use-git-diff-contents";
@@ -302,6 +303,39 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
       setJump(value => ({ path: gitReviewRequest.path, nonce: (value?.nonce ?? 0) + 1 }));
     }
   }, [gitReviewRequest, conversationId, workspaceRoot, gitBasedReviewEnabled]);
+  useEffect(() => {
+    const applyReviewDeepLink = (intent: ReviewDeepLinkIntent | null) => {
+      if (!intent?.path) return;
+      if (gitBasedReviewEnabled && intent.side) {
+        setSelection((current) => ({
+          ...current,
+          source: intent.side === "left" ? "staged" : "unstaged",
+        }));
+        setActiveScope("git");
+      }
+      expansion.focusFile(intent.path);
+      setActivePath(intent.path);
+      setJump((value) => ({ path: intent.path!, nonce: (value?.nonce ?? 0) + 1 }));
+      if (intent.line && intent.line > 0) {
+        window.requestAnimationFrame(() => {
+          const container = root.current;
+          if (!container) return;
+          const selector = intent.side
+            ? `[data-diff-side="${intent.side}"][data-line="${intent.line}"], [data-line="${intent.line}"]`
+            : `[data-line="${intent.line}"]`;
+          container.querySelector<HTMLElement>(selector)?.scrollIntoView?.({ block: "center" });
+        });
+      }
+    };
+    applyReviewDeepLink(consumePendingReviewDeepLink());
+    const onReviewDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<ReviewDeepLinkIntent>).detail;
+      consumePendingReviewDeepLink();
+      applyReviewDeepLink(detail ?? null);
+    };
+    window.addEventListener("review:deep-link", onReviewDeepLink);
+    return () => window.removeEventListener("review:deep-link", onReviewDeepLink);
+  }, [gitBasedReviewEnabled]);
   const chooseSource = (source: GitDiffSource | "last-turn", commitSha?: string) => {
     if (!gitBasedReviewEnabled && source !== "last-turn") {
       setActiveScope("history");

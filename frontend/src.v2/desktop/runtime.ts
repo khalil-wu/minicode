@@ -304,15 +304,25 @@ export interface BrowserProfileImportResult {
 export type BrowserUseResource = "origin" | "download" | "upload" | "webMcp" | "fullCdp";
 export type BrowserUsePermissionValue = "ask" | "allow" | "block";
 export type BrowserUseSitePermissionValue = BrowserUsePermissionValue | "default";
+export type BrowserHistoryApprovalMode = "alwaysAsk" | "neverAsk" | "disabled";
+export type BrowserFullCdpApprovalMode = "alwaysAsk" | "neverAsk";
 export interface BrowserUseSettings {
-  iabHistoryApprovalMode: "alwaysAsk" | "neverAsk" | "disabled";
+  iabHistoryApprovalMode: BrowserHistoryApprovalMode;
+  chromeHistoryApprovalMode?: BrowserHistoryApprovalMode;
   fullCdpAccessEnabled: boolean;
+  fullCdpApprovalMode?: BrowserFullCdpApprovalMode;
   webMcpEnabled: boolean;
   defaults: Record<BrowserUseResource, BrowserUsePermissionValue>;
   sites: Array<{ origin: string; values: Record<BrowserUseResource, BrowserUseSitePermissionValue> }>;
 }
 export type BrowserUseSettingsMutation =
-  | { operation: "preferences"; iabHistoryApprovalMode?: BrowserUseSettings["iabHistoryApprovalMode"]; fullCdpAccessEnabled?: boolean; webMcpEnabled?: boolean }
+  | {
+      operation: "preferences";
+      iabHistoryApprovalMode?: BrowserHistoryApprovalMode;
+      chromeHistoryApprovalMode?: BrowserHistoryApprovalMode;
+      fullCdpAccessEnabled?: boolean;
+      webMcpEnabled?: boolean;
+    }
   | { operation: "default"; resource: BrowserUseResource; value: BrowserUsePermissionValue }
   | { operation: "site"; origin: string; values: Partial<Record<BrowserUseResource, BrowserUseSitePermissionValue>> }
   | { operation: "remove"; origin: string };
@@ -629,9 +639,15 @@ export interface BrowserBookmark {
   id: string;
   title: string;
   url: string;
-  folder: string;
+  folder?: string;
+  source?: string;
+  addedAt?: number;
   createdAt?: number;
 }
+
+export type InitialSettingsTarget =
+  | { kind?: "config"; scopeId: string; hostId?: string; workspaceRoot?: string | null }
+  | { kind: "hook"; hookKey: string; hostId?: string; workspaceRoot?: string | null };
 
 export interface MiniCodeDesktop {
   getRuntimeConfig?(): RuntimeConfigSnapshot | null;
@@ -977,7 +993,7 @@ declare global {
       windowInstanceId?: string;
       windowBindingToken?: string;
       initialNavigation?: { conversationId: string | null; popout?: boolean; workspaceRoot?: string; restoreLastConversation?: boolean;
-        settingsTarget?: { scopeId: string } } | null;
+        settingsTarget?: InitialSettingsTarget } | null;
       apiBaseUrl?: string;
       wsBaseUrl?: string;
       runtimeToken?: string;
@@ -1060,6 +1076,26 @@ export function desktopNotificationConversationVisible(conversationId: string, a
 export const onDesktopPreferencesChanged = (callback: (preferences: DesktopPreferences) => void) => desktop()!.preferences.onChanged(callback);
 export const browserHistorySearch = async (query: { text?: string; source?: "all" | "agent" | "other" }) => desktop()!.browser.history(query);
 export const browserHistoryRemove = async (ids: string[]) => desktop()!.browser.removeHistory(ids);
+export const browserBookmarksList = async (query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]> => {
+  const api = desktop();
+  if (typeof api?.browser?.bookmarks === "function") {
+    return (await api.browser.bookmarks(query)) ?? [];
+  }
+  if (typeof api?.browserProfileImport?.listBookmarks === "function") {
+    return (await api.browserProfileImport.listBookmarks()) ?? [];
+  }
+  return [];
+};
+export const browserBookmarkAdd = async (payload: { title: string; url: string; folder?: string }): Promise<BrowserBookmark | null> => {
+  const api = desktop()?.browser;
+  if (typeof api?.addBookmark !== "function") return null;
+  return (await api.addBookmark(payload)) ?? null;
+};
+export const browserBookmarksRemove = async (ids: string[]): Promise<boolean> => {
+  const api = desktop()?.browser;
+  if (typeof api?.removeBookmarks !== "function") return false;
+  return Boolean(await api.removeBookmarks(ids));
+};
 export const embeddedBrowserGetBrowsingDataSummary = (timeRange?: BrowserDataTimeRange) => desktop()?.embeddedBrowser?.getBrowsingDataSummary?.(timeRange);
 export const embeddedBrowserClearBrowsingData = (request?: BrowserClearDataRequest) => desktop()!.embeddedBrowser.clearBrowsingData(request);
 export const embeddedBrowserCapture = (payload: BrowserCaptureRequest) => desktop()!.embeddedBrowser.capture(payload);

@@ -1,15 +1,15 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime } from "../desktop/runtime";
+import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type ManagedSettingsTarget } from "../desktop/runtime";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
-import { openSettings } from "../lib/settings-navigation";
+import { openSettings, publishPluginDeepLink, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
 import { shortcutKeymapActions } from "../lib/shortcut-keymap";
-import { requestPullRequestSelection, toggleChangesPanel } from "../lib/changes-panel";
+import { publishReviewDeepLink, requestPullRequestSelection, toggleChangesPanel } from "../lib/changes-panel";
 import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
@@ -127,10 +127,23 @@ export const useDesktopEvents = () => {
     if (!target) return;
     const openTarget = () => {
       const state = useAppStore.getState();
-      if (!state.isConnected || !state.workingDirectory || initialSettingsTargetOpened.current) return;
+      if (!state.isConnected || (!state.workingDirectory && !target.workspaceRoot) || initialSettingsTargetOpened.current) return;
       initialSettingsTargetOpened.current = true;
-      void openManagedSettingsTarget({ kind: "config", hostId: runtime()?.remoteHost?.id ?? "local", workspaceRoot: null,
-        scopeId: target.scopeId })?.catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+      const hostId = target.hostId ?? runtime()?.remoteHost?.id ?? "local";
+      const request: ManagedSettingsTarget = target.kind === "hook"
+        ? {
+            kind: "hook",
+            hookKey: target.hookKey,
+            hostId,
+            ...(target.workspaceRoot ? { workspaceRoot: target.workspaceRoot } : {}),
+          }
+        : {
+            kind: "config",
+            hostId,
+            workspaceRoot: target.workspaceRoot ?? null,
+            scopeId: target.scopeId,
+          };
+      void openManagedSettingsTarget(request)?.catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
     };
     openTarget();
     return useAppStore.subscribe(openTarget);
@@ -435,14 +448,12 @@ export const useDesktopEvents = () => {
         const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
         openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);
         if (rawSubpath || target.params || target.hash) {
-          window.dispatchEvent(new CustomEvent("settings:deep-link", {
-            detail: {
-              section: mappedTab,
-              subpath: rawSubpath || undefined,
-              params: target.params,
-              hash: target.hash,
-            },
-          }));
+          publishSettingsDeepLink({
+            section: mappedTab,
+            subpath: rawSubpath || undefined,
+            params: target.params,
+            hash: target.hash,
+          });
         }
       } else if (target.kind === "plugins") {
         const store = useAppStore.getState();
@@ -454,16 +465,14 @@ export const useDesktopEvents = () => {
           ...(marketplaceCategory ? { skillsMarketplaceSelectedCategoryId: marketplaceCategory } : {}),
         });
         if (target.action === "install" || target.marketplace || target.marketplacePath || target.hostId || target.mode) {
-          window.dispatchEvent(new CustomEvent("plugins:deep-link", {
-            detail: {
-              action: target.action ?? "open",
-              pluginId: target.pluginId,
-              hostId: target.hostId,
-              marketplace: target.marketplace,
-              marketplacePath: target.marketplacePath,
-              mode: target.mode,
-            },
-          }));
+          publishPluginDeepLink({
+            action: target.action ?? "open",
+            pluginId: target.pluginId,
+            hostId: target.hostId,
+            marketplace: target.marketplace,
+            marketplacePath: target.marketplacePath,
+            mode: target.mode,
+          });
         }
       } else if (target.kind === "skills") {
         const store = useAppStore.getState();
@@ -482,21 +491,27 @@ export const useDesktopEvents = () => {
           openAutomations();
         }
       } else if (target.kind === "review") {
+        const store = useAppStore.getState();
         if (target.pullRequest) {
           requestPullRequestSelection(target.pullRequest);
-          useAppStore.getState().setPullRequestsOpen(true);
+          store.setPullRequestsOpen(true);
         }
         if (target.path) {
-          useAppStore.getState().openEditorFile(target.path, undefined, { line: target.line, exact: true, preview: false });
           if (target.side) {
-            window.dispatchEvent(new CustomEvent("review:deep-link", {
-              detail: {
-                pullRequest: target.pullRequest,
-                path: target.path,
-                line: target.line,
-                side: target.side,
-              },
-            }));
+            publishReviewDeepLink({
+              pullRequest: target.pullRequest,
+              path: target.path,
+              line: target.line,
+              side: target.side,
+            });
+            store.openGitReview({
+              path: target.path,
+              section: target.side === "left" ? "staged" : "working",
+              workspaceRoot: store.workingDirectory,
+              conversationId: store.conversationId,
+            });
+          } else {
+            store.openEditorFile(target.path, undefined, { line: target.line, exact: true, preview: false });
           }
         } else if (!target.pullRequest) {
           toggleChangesPanel();

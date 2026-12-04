@@ -76,3 +76,25 @@ export const consumePendingPullRequestSelection = (): string | null => {
   pendingPullRequestTarget = null;
   return current;
 };
+
+export interface ReviewDeepLinkIntent {
+  pullRequest?: string;
+  path?: string;
+  line?: number;
+  side?: "left" | "right";
+}
+
+let pendingReviewDeepLink: ReviewDeepLinkIntent | null = null;
+
+export const publishReviewDeepLink = (intent: ReviewDeepLinkIntent): void => {
+  pendingReviewDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("review:deep-link", { detail: intent }));
+  }
+};
+
+export const consumePendingReviewDeepLink = (): ReviewDeepLinkIntent | null => {
+  const current = pendingReviewDeepLink;
+  pendingReviewDeepLink = null;
+  return current;
+};

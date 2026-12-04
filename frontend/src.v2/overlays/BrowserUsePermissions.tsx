@@ -26,7 +26,7 @@ function PermissionSelect({ resource, value, defaultValue, site, form, disabled,
   site?: boolean; form?: boolean; disabled: boolean; label: string; onChange: (value: BrowserUseSitePermissionValue) => void;
 }) {
   const { t } = useI18n();
-  const supportsAsk = resource === "origin" || resource === "download" || resource === "upload";
+  const supportsAsk = resource !== "webMcp";
   const inherited = site && value === "default" && !form;
   const unavailableAsk = site && defaultValue === "allow";
   return <SelectMenu ariaLabel={label} className={`settings-select settings-browser-permission-select${form ? " settings-browser-permission-select-form" : ""}${inherited ? " settings-browser-permission-inherited" : ""}`} align="end" disabled={disabled} value={value}
@@ -41,7 +41,8 @@ function PermissionSelect({ resource, value, defaultValue, site, form, disabled,
 export function BrowserUsePermissions({ settings, active, saving, onChange, onManageSites }: {
   settings: BrowserUseSettings; active: boolean; saving: boolean; onChange: SavePermissions; onManageSites: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [error, setError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [removeOrigin, setRemoveOrigin] = useState<string | null>(null);
@@ -50,10 +51,16 @@ export function BrowserUsePermissions({ settings, active, saving, onChange, onMa
     try { await onChange(mutation); }
     catch (reason) { setError(String(reason)); }
   };
+  const chromeHistoryMode = settings.chromeHistoryApprovalMode ?? "alwaysAsk";
+  const fullCdpApprovalValue: "alwaysAsk" | "allow" =
+    settings.fullCdpApprovalMode === "neverAsk" || settings.defaults.fullCdp === "allow"
+      ? "allow"
+      : "alwaysAsk";
   return <>
     <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("浏览器权限")}</h3><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("网站设置")}</div><div className="settings-row-description">{t("管理内置浏览器中的摄像头和麦克风权限")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理网站设置")} onClick={onManageSites}>{t("管理")}</button></div>
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("历史记录")}</div><div className="settings-row-description">{t("选择 MiniCode 是否可访问你的内置浏览器历史记录")}</div></div><SelectMenu ariaLabel={t("浏览器历史记录权限")} className="settings-select settings-select-regular" align="end" value={settings.iabHistoryApprovalMode} disabled={saving} onValueChange={value => void save({ operation: "preferences", iabHistoryApprovalMode: value as BrowserUseSettings["iabHistoryApprovalMode"] })}><option value="alwaysAsk">{t("始终询问")}</option><option value="neverAsk">{t("始终允许")}</option><option value="disabled">{t("禁用")}</option></SelectMenu></div>
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{isEn ? "Chrome history" : "Chrome 历史记录"}</div><div className="settings-row-description">{isEn ? "Choose whether MiniCode can access your external Chrome browsing history" : "选择 MiniCode 是否可访问你的外部 Chrome 浏览历史记录"}</div></div><SelectMenu ariaLabel={isEn ? "Chrome history permission" : "Chrome 历史记录权限"} className="settings-select settings-select-regular" align="end" value={chromeHistoryMode} disabled={saving} onValueChange={value => void save({ operation: "preferences", chromeHistoryApprovalMode: value as NonNullable<BrowserUseSettings["chromeHistoryApprovalMode"]> })}><option value="alwaysAsk">{t("始终询问")}</option><option value="neverAsk">{t("始终允许")}</option><option value="disabled">{t("禁用")}</option></SelectMenu></div>
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("默认使用网站工具")}</div><div className="settings-row-description">{t("允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("默认使用网站工具")} aria-checked={settings.webMcpEnabled} data-active={settings.webMcpEnabled} disabled={saving} onClick={() => void save({ operation: "preferences", webMcpEnabled: !settings.webMcpEnabled })}><span /></button></div>
     </div></section>
     <section className="settings-group settings-browser-group settings-browser-site-permissions">
@@ -62,7 +69,7 @@ export function BrowserUsePermissions({ settings, active, saving, onChange, onMa
       <p className="settings-browser-permissions-footnote">{t("此处仅显示设置了自定义权限的网站")}</p>
       {error && <p role="alert">{error}</p>}
     </section>
-    <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("开发者模式")}</h3><div className="settings-card"><div className="settings-row settings-browser-full-cdp-row"><div className="settings-row-copy"><div className="settings-browser-risk"><CircleAlert size={16} aria-hidden="true" />{t("风险升高")}</div><div className="settings-row-title">{t("启用完整 CDP 访问权限")}</div><div className="settings-row-description">{t("允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("启用完整 CDP 访问权限")} aria-checked={settings.fullCdpAccessEnabled} data-active={settings.fullCdpAccessEnabled} disabled={saving} onClick={() => void save({ operation: "preferences", fullCdpAccessEnabled: !settings.fullCdpAccessEnabled })}><span /></button></div></div></section>
+    <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("开发者模式")}</h3><div className="settings-card"><div className="settings-row settings-browser-full-cdp-row"><div className="settings-row-copy"><div className="settings-browser-risk"><CircleAlert size={16} aria-hidden="true" />{t("风险升高")}</div><div className="settings-row-title">{t("启用完整 CDP 访问权限")}</div><div className="settings-row-description">{t("允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("启用完整 CDP 访问权限")} aria-checked={settings.fullCdpAccessEnabled} data-active={settings.fullCdpAccessEnabled} disabled={saving} onClick={() => void save({ operation: "preferences", fullCdpAccessEnabled: !settings.fullCdpAccessEnabled })}><span /></button></div>{settings.fullCdpAccessEnabled && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{isEn ? "Full CDP approval" : "完整 CDP 审批"}</div><div className="settings-row-description">{isEn ? "Choose whether MiniCode asks for approval before using full CDP access" : "选择 MiniCode 在使用完整 CDP 访问权限前是否需要询问批准"}</div></div><SelectMenu ariaLabel={isEn ? "Full CDP approval mode" : "完整 CDP 审批模式"} className="settings-select settings-select-regular" align="end" value={fullCdpApprovalValue} disabled={saving} onValueChange={value => void save({ operation: "default", resource: "fullCdp", value: value === "allow" ? "allow" : "ask" })}><option value="alwaysAsk">{t("始终询问")}</option><option value="allow">{t("允许")}</option></SelectMenu></div>}</div></section>
     {active && addOpen && <AddSiteDialog settings={settings} saving={saving} onChange={onChange} onClose={() => setAddOpen(false)} />}
     {active && removeOrigin !== null && <RemoveSiteDialog origin={removeOrigin} saving={saving} onChange={onChange} onClose={() => setRemoveOrigin(null)} />}
   </>;

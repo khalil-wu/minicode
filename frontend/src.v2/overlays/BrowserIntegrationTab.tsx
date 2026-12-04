@@ -11,6 +11,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openWebInBrowser } from "../chat/openWebInBrowser";
 import { ContextMenu } from "../components/ContextMenu";
 import { clearBrowserData } from "../lib/browser-data";
+import { notifyBrowserBookmarksUpdated } from "../panels/browserBookmarks";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import "./BrowserIntegrationTab.css";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
@@ -208,6 +209,9 @@ function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
       });
       const historyCount = result.history?.imported ?? 0;
       const bookmarksCount = result.bookmarks?.status === "completed" ? (result.bookmarks.imported ?? 0) : 0;
+      if (effectiveImportBookmarks && bookmarksCount > 0) {
+        notifyBrowserBookmarksUpdated();
+      }
       if (effectiveImportBookmarks && !importHistory) {
         pushToast(
           isEn ? `Imported ${bookmarksCount} bookmarks` : `已导入 ${bookmarksCount} 条书签`,

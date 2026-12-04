@@ -15,9 +15,53 @@ export interface OpenSettingsOptions {
   returnFocus?: SettingsReturnFocus;
 }
 
+export interface SettingsDeepLinkIntent {
+  section: Tab;
+  subpath?: string;
+  params?: Record<string, string>;
+  hash?: string;
+}
+
+export interface PluginDeepLinkIntent {
+  action?: "open" | "install";
+  pluginId?: string;
+  hostId?: string;
+  marketplace?: string;
+  marketplacePath?: string;
+  mode?: string;
+}
+
 let pendingIntegrationSearch: string | null = null;
 let pendingMarketplaceReturnFocus: SettingsReturnFocus | null = null;
 let pendingReturnFocus: SettingsReturnFocus | null = null;
+let pendingSettingsDeepLink: SettingsDeepLinkIntent | null = null;
+let pendingPluginDeepLink: PluginDeepLinkIntent | null = null;
+
+export const publishSettingsDeepLink = (intent: SettingsDeepLinkIntent): void => {
+  pendingSettingsDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("settings:deep-link", { detail: intent }));
+  }
+};
+
+export const consumePendingSettingsDeepLink = (): SettingsDeepLinkIntent | null => {
+  const next = pendingSettingsDeepLink;
+  pendingSettingsDeepLink = null;
+  return next;
+};
+
+export const publishPluginDeepLink = (intent: PluginDeepLinkIntent): void => {
+  pendingPluginDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("plugins:deep-link", { detail: intent }));
+  }
+};
+
+export const consumePendingPluginDeepLink = (): PluginDeepLinkIntent | null => {
+  const next = pendingPluginDeepLink;
+  pendingPluginDeepLink = null;
+  return next;
+};
 
 export const captureMarketplaceReturnFocus = (focus: SettingsReturnFocus | null) => {
   pendingMarketplaceReturnFocus = focus;

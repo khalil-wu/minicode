@@ -1660,4 +1660,74 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Hello world!" });
   });
 
+  it("W10SF2-02: does not replay in-flight commands or trigger redundant catalog refreshes on routine live session.synced", async () => {
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    const socket = MockWebSocket.instances[0];
+    act(() => openWithInitialSync(socket));
+    await flushQueuedCommands();
+
+    const commandsBefore = sentCommandCount(socket, "commands.list");
+    const convListBefore = sentCommandCount(socket, "conversation.list");
+    const skillsBefore = sentCommandCount(socket, "skills.list");
+
+    // Send an in-flight command that has not been ACKed yet.
+    act(() => {
+      getWebSocket()?.send({ type: "skills.list", client_command_id: "live-inflight-cmd" });
+    });
+    const inflightCountBefore = sentCommands(socket).filter((c) => c.client_command_id === "live-inflight-cmd").length;
+    expect(inflightCountBefore).toBe(1);
+
+    // Receive routine live session.synced with same owner and no replay / no cursor reset.
+    act(() => socket.emitMessage({
+      type: "session.synced",
+      active_conversation_id: null,
+      replayed_events: 0,
+      session: { active_conversation_id: null },
+    }));
+    await flushQueuedCommands();
+
+    // Must not replay the in-flight command or refire the 3-way catalog refresh.
+    expect(sentCommands(socket).filter((c) => c.client_command_id === "live-inflight-cmd")).toHaveLength(1);
+    expect(sentCommandCount(socket, "commands.list")).toBe(commandsBefore);
+    expect(sentCommandCount(socket, "conversation.list")).toBe(convListBefore);
+    expect(sentCommandCount(socket, "skills.list")).toBe(skillsBefore + 1);
+  });
+
+  it("W10SF2-06: reconnects on minicode:runtime-updated even without reattach=true by comparing against connected endpoint signature", async () => {
+    const { resetRuntimeConfigOverrideForTests } = await import("../protocol/api");
+    window.__MINICODE_RUNTIME__ = {
+      apiBaseUrl: "http://127.0.0.1:8310",
+      wsBaseUrl: "ws://127.0.0.1:8310",
+      runtimeToken: "tok-a",
+    };
+    try {
+      render(<Harness />);
+      act(() => vi.advanceTimersByTime(0));
+      const first = MockWebSocket.instances[0];
+      expect(first.url).toContain("ws://127.0.0.1:8310");
+      act(() => openWithInitialSync(first));
+      await flushQueuedCommands();
+
+      // Dispatch without reattach: true — api.ts top-level listener runs first,
+      // yet useWebSocket must still detect the endpoint change against its connected socket.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("minicode:runtime-updated", {
+          detail: {
+            revision: 3,
+            apiBaseUrl: "http://127.0.0.1:8399",
+            wsBaseUrl: "ws://127.0.0.1:8399",
+            runtimeToken: "tok-b",
+          },
+        }));
+      });
+
+      expect(first.close).toHaveBeenCalled();
+      expect(MockWebSocket.instances[1]?.url).toContain("ws://127.0.0.1:8399");
+    } finally {
+      window.__MINICODE_RUNTIME__ = undefined;
+      resetRuntimeConfigOverrideForTests();
+    }
+  });
+
 });

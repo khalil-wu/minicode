@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { applyRuntimeConfigUpdate, wsProtocols, wsUrl } from "../protocol/api";
+import { applyRuntimeConfigUpdate, runtimeToken, wsBase, wsProtocols, wsUrl } from "../protocol/api";
 import { subscribeRuntimeUpdates } from "../desktop/runtime";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import {
@@ -825,6 +825,9 @@ export const useWebSocketConnection = () => {
       }
     };
 
+    let connectedEndpointKey = "";
+    const currentEndpointKey = () => [wsBase(), runtimeToken(), (wsProtocols() ?? []).join(",")].join("\0");
+
     const connect = () => {
       resetStreamResumePages();
       if (!alive || reconnectExhausted) return;
@@ -838,6 +841,7 @@ export const useWebSocketConnection = () => {
         } : {}),
       });
       const protocols = wsProtocols();
+      connectedEndpointKey = currentEndpointKey();
       const ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url);
       ref.current = ws;
       let pingInterval: number | null = null;
@@ -1215,6 +1219,7 @@ export const useWebSocketConnection = () => {
           bufferedRecoveryEvents.push(parsed);
           return;
         }
+        const previousConversationId = useAppStore.getState().conversationId;
         const handled = deliverInboundEvent(parsed);
         if (!handled) return;
         if (parsed.type === "session.restored" || parsed.type === "session.synced") {
@@ -1229,6 +1234,7 @@ export const useWebSocketConnection = () => {
           recoverySwitchPending = parsed.type === "session.restored"
             && parsed.conversation_switched_follows === true;
           recoverySwitchWillRefreshCatalog = recoverySwitchPending;
+          const cursorReset = (parsed as { cursor_reset?: boolean }).cursor_reset === true;
           if (recoveryReplayPending || recoverySwitchPending) awaitingSessionRestore = true;
           if (awaitingSessionRestore) {
             finishSessionRecovery();
@@ -1237,7 +1243,27 @@ export const useWebSocketConnection = () => {
             if (snapshot.conversationId && snapshot.conversationHistoryPages[snapshot.conversationId]) {
               rendererObserver.observe(snapshot.conversationId);
             }
-            refreshAfterSessionProjection(false);
+            const ownerChanged = snapshot.conversationId !== previousConversationId;
+            // Live-state session.synced without replay must never replay
+            // in-flight commands or trigger redundant full catalog refreshes.
+            if (cursorReset) {
+              const inventory = useAppStore.getState();
+              sendOrCoalesceCommand({
+                type: "conversation.list",
+                known_conversation_ids: inventory.conversations.map(item => item.id),
+                known_inventory_revision: inventory.conversationInventoryRevision,
+                known_inventory_instance_id: inventory.conversationInventoryInstanceId,
+              });
+              sendOrCoalesceCommand({ type: "commands.list" });
+              sendOrCoalesceCommand({ type: "skills.list" });
+            } else if (ownerChanged || parsed.type === "session.restored") {
+              const draftId = snapshot.activeConversationDraftId;
+              if (draftId) {
+                void snapshot.refreshConversationDraftSelection(draftId);
+              } else {
+                sendOrCoalesceCommand({ type: "commands.list" });
+              }
+            }
           }
           return;
         }
@@ -1313,8 +1339,9 @@ export const useWebSocketConnection = () => {
 
     const unsubscribeRuntimeUpdates = subscribeRuntimeUpdates((snapshot) => {
       if (!alive) return;
-      const endpointChanged = applyRuntimeConfigUpdate(snapshot);
-      if (endpointChanged || snapshot.reattach === true) {
+      applyRuntimeConfigUpdate(snapshot);
+      const nextEndpointKey = currentEndpointKey();
+      if (snapshot.reattach === true || (connectedEndpointKey && nextEndpointKey !== connectedEndpointKey)) {
         singleton?.reconnect();
       }
     });

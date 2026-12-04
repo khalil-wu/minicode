@@ -15,7 +15,7 @@ import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
-import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingReturnFocus, captureMarketplaceReturnFocus, type SettingsReturnFocus } from "../lib/settings-navigation";
+import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useEscapeKey } from "../hooks/useFocusTrap";
@@ -249,6 +249,41 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   useLayoutEffect(() => {
     if (activeTab === "general" && contentRef.current) contentRef.current.scrollTop = licensesOpen ? 0 : generalBeforeLicenses.current;
   }, [licensesOpen]);
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const applyDeepLink = (intent: SettingsDeepLinkIntent | null) => {
+      if (!intent) return;
+      if (intent.params?.recording) {
+        setVoiceRecordingId(intent.params.recording);
+      }
+      const subpath = (intent.subpath || "").trim().toLowerCase();
+      if (intent.section === "general" && subpath === "licenses") {
+        openLicenses();
+      } else if (intent.section === "plugins" && (subpath === "marketplaces" || subpath === "sources")) {
+        setMarketplaceRequest(v => v + 1);
+      } else if (intent.section === "connectors" && (subpath === "add" || subpath === "new")) {
+        setMcpEditorRequest(v => v + 1);
+      }
+      const anchor = (intent.hash || "").trim().replace(/^#/, "");
+      if (anchor) {
+        window.requestAnimationFrame(() => {
+          const root = pageRef.current;
+          if (!root) return;
+          const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(anchor) : anchor.replace(/["\\]/g, "\\$&");
+          const target = root.querySelector<HTMLElement>(`#${escaped}, [data-settings-anchor="${escaped}"], [data-section="${escaped}"]`);
+          target?.scrollIntoView?.({ block: "nearest" });
+        });
+      }
+    };
+    applyDeepLink(consumePendingSettingsDeepLink());
+    const onSettingsDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<SettingsDeepLinkIntent>).detail;
+      consumePendingSettingsDeepLink();
+      applyDeepLink(detail ?? null);
+    };
+    window.addEventListener("settings:deep-link", onSettingsDeepLink);
+    return () => window.removeEventListener("settings:deep-link", onSettingsDeepLink);
+  }, [settingsOpen, activeTab, openLicenses]);
   const [marketplaceRequest, setMarketplaceRequest] = useState(0);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
   const pagePositions = useRef(new Map<Tab, number>());
