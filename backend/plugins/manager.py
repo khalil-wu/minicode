@@ -20,7 +20,7 @@ from backend.async_cleanup import to_thread_cancel_safe
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 
 from .identity import normalize_plugin_id, parse_plugin_id, plugin_id
-from .layout import PLUGIN_MANIFEST_DIRECTORY, MARKETPLACE_MANIFEST_FILENAME, plugin_manifest_path
+from .layout import PLUGIN_MANIFEST_DIRECTORY, MARKETPLACE_MANIFEST_FILENAME, find_plugin_manifest_path, plugin_manifest_path
 from .materializer import (
     MaterializationError,
     MaterializedSource,
@@ -539,8 +539,8 @@ def _read_marketplace_plugins(root: Path, marketplace: str) -> list[dict[str, An
             from backend.skills.loader import SkillLoader
 
             plugin_root = Path(item["resolved_path"])
-            manifest_path = plugin_manifest_path(plugin_root)
-            if manifest_path.is_file():
+            manifest_path = find_plugin_manifest_path(plugin_root)
+            if manifest_path is not None:
                 loaded = _load_plugin_manifest(manifest_path)
                 if loaded is not None:
                     manifest = loaded.payload
@@ -874,7 +874,15 @@ class MarketplaceRegistry:
         key_cf = str(name or "").strip().casefold()
         if not key_cf:
             return None
-        for layer in reversed(self.config_stack.get_layers(include_disabled=False)):
+        try:
+            layers = self.config_stack.get_layers(include_disabled=False)
+        except TypeError:
+            layers = [
+                layer
+                for layer in self.config_stack.get_layers()
+                if not getattr(layer, "disabled", False)
+            ]
+        for layer in reversed(layers):
             source = getattr(layer, "source", None)
             kind = getattr(source, "kind", "")
             profile = getattr(source, "profile", None)
@@ -1472,6 +1480,7 @@ class MarketplaceRegistry:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         effective_policy = _effective_marketplace_policy(policy)
         effective_policy.assert_policy_valid()
+        configured_target: tuple[str, dict[str, Any]] | None = None
         with self._registry_scope():
             target = self._get_raw(name)
             if self._read_error:
@@ -1483,18 +1492,21 @@ class MarketplaceRegistry:
             else:
                 configured = self._find_configured_marketplace(name)
                 if configured is not None:
-                    cfg_name, cfg_entry = configured
-                    return self._refresh_configured(
-                        cfg_name,
-                        cfg_entry,
-                        policy=effective_policy,
-                        automatic=automatic,
-                        command_runner=command_runner,
-                    )
-                fallback = self.get(name, policy=effective_policy)
-                if fallback is None:
-                    raise KeyError(name)
-                return fallback
+                    configured_target = configured
+                else:
+                    fallback = self.get(name, policy=effective_policy)
+                    if fallback is None:
+                        raise KeyError(name)
+                    return fallback
+        if configured_target is not None:
+            cfg_name, cfg_entry = configured_target
+            return self._refresh_configured(
+                cfg_name,
+                cfg_entry,
+                policy=effective_policy,
+                automatic=automatic,
+                command_runner=command_runner,
+            )
         with self._materialization_scope(materialized_root):
             return self._refresh_materialized(
                 name,

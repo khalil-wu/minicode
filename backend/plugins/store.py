@@ -16,7 +16,7 @@ from uuid import uuid4
 from filelock import FileLock
 
 from .identity import is_valid_identifier, parse_plugin_id_strict, plugin_id
-from .layout import plugin_manifest_path
+from .layout import find_plugin_manifest_path, plugin_manifest_path
 
 
 STORE_METADATA_SCHEMA_VERSION = 1
@@ -432,7 +432,7 @@ class PluginStore:
                     except PluginStoreRecordError as exc:
                         errors.append(f"{version_root}: {exc}")
                         continue
-                    if not plugin_manifest_path(record.path).is_file():
+                    if find_plugin_manifest_path(record.path) is None:
                         errors.append(f"missing manifest: {record.path}")
                         continue
                     valid_records += 1

@@ -2282,6 +2282,426 @@ def _marketplace_identity(item: Mapping[str, Any]) -> tuple[Any, ...]:
     return ("other", name, json.dumps(dict(source), sort_keys=True, ensure_ascii=False))
 
 
+def _resolve_cwds_param(params: Any) -> list[Path]:
+    raw_cwds = params.get("cwds") if isinstance(params, Mapping) else None
+    if raw_cwds is None:
+        return []
+    if not isinstance(raw_cwds, list):
+        raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of paths")
+    resolved_cwds: list[Path] = []
+    seen_cwds: set[Path] = set()
+    for raw_entry in raw_cwds:
+        if not isinstance(raw_entry, str) or not raw_entry.strip():
+            raise JsonRpcError(INVALID_PARAMS, "cwds entries must be non-empty strings")
+        candidate = Path(raw_entry).expanduser().resolve()
+        if candidate not in seen_cwds:
+            seen_cwds.add(candidate)
+            resolved_cwds.append(candidate)
+    return resolved_cwds
+
+
+def _normalize_plugin_source_for_rpc(
+    raw_source: Any,
+    *,
+    resolved_path: str | None = None,
+) -> dict[str, Any]:
+    source = raw_source if isinstance(raw_source, Mapping) else {}
+    kind = str(source.get("source") or source.get("type") or "").strip().casefold()
+    if kind in {"git", "github", "git-subdir"}:
+        url = str(source.get("url") or "").strip()
+        if not url and kind == "github" and source.get("repo"):
+            url = f"https://github.com/{str(source['repo']).strip()}.git"
+        return {
+            "type": "git",
+            "url": url,
+            "path": str(source.get("path")).strip() if source.get("path") else None,
+            "refName": str(source.get("ref") or source.get("refName") or "").strip() or None,
+            "sha": str(source.get("sha") or "").strip() or None,
+        }
+    if kind == "npm":
+        return {
+            "type": "npm",
+            "package": str(source.get("package") or "").strip(),
+            "version": str(source.get("version") or "").strip() or None,
+            "registry": str(source.get("registry") or "").strip() or None,
+        }
+    if kind == "remote":
+        return {"type": "remote"}
+    local_path = str(resolved_path or source.get("path") or "").strip()
+    if local_path:
+        return {"type": "local", "path": local_path}
+    return {"type": "remote"}
+
+
+def _normalize_plugin_interface_for_rpc(raw_interface: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_interface, Mapping) or not raw_interface:
+        return None
+    capabilities_raw = raw_interface.get("capabilities")
+    capabilities = (
+        [str(item) for item in capabilities_raw if isinstance(item, str) and item.strip()]
+        if isinstance(capabilities_raw, list)
+        else []
+    )
+    default_prompt_raw = raw_interface.get("defaultPrompt", raw_interface.get("default_prompt"))
+    default_prompt = (
+        [str(item) for item in default_prompt_raw if isinstance(item, str)][:3]
+        if isinstance(default_prompt_raw, list)
+        else None
+    )
+    screenshots_raw = raw_interface.get("screenshots")
+    screenshots = (
+        [str(item) for item in screenshots_raw if isinstance(item, str) and item.strip()]
+        if isinstance(screenshots_raw, list)
+        else []
+    )
+    screenshot_urls_raw = raw_interface.get("screenshotUrls", raw_interface.get("screenshot_urls"))
+    screenshot_urls = (
+        [str(item) for item in screenshot_urls_raw if isinstance(item, str) and item.strip()]
+        if isinstance(screenshot_urls_raw, list)
+        else []
+    )
+    return {
+        "displayName": raw_interface.get("displayName", raw_interface.get("display_name")),
+        "shortDescription": raw_interface.get("shortDescription", raw_interface.get("short_description")),
+        "longDescription": raw_interface.get("longDescription", raw_interface.get("long_description")),
+        "developerName": raw_interface.get("developerName", raw_interface.get("developer_name")),
+        "category": raw_interface.get("category"),
+        "capabilities": capabilities,
+        "websiteUrl": raw_interface.get("websiteUrl", raw_interface.get("website_url")),
+        "privacyPolicyUrl": raw_interface.get("privacyPolicyUrl", raw_interface.get("privacy_policy_url")),
+        "termsOfServiceUrl": raw_interface.get("termsOfServiceUrl", raw_interface.get("terms_of_service_url")),
+        "defaultPrompt": default_prompt,
+        "brandColor": raw_interface.get("brandColor", raw_interface.get("brand_color")),
+        "composerIcon": raw_interface.get("composerIcon", raw_interface.get("composer_icon")),
+        "composerIconUrl": raw_interface.get("composerIconUrl", raw_interface.get("composer_icon_url")),
+        "logo": raw_interface.get("logo"),
+        "logoDark": raw_interface.get("logoDark", raw_interface.get("logo_dark")),
+        "logoUrl": raw_interface.get("logoUrl", raw_interface.get("logo_url")),
+        "logoUrlDark": raw_interface.get("logoUrlDark", raw_interface.get("logo_url_dark")),
+        "screenshots": screenshots,
+        "screenshotUrls": screenshot_urls,
+    }
+
+
+def _extract_plugin_auth_policy(raw_plugin: Mapping[str, Any] | None) -> str:
+    if not isinstance(raw_plugin, Mapping):
+        return "ON_INSTALL"
+    policy = raw_plugin.get("policy")
+    if isinstance(policy, Mapping):
+        auth = str(policy.get("authentication") or "").strip().upper()
+        if auth in {"ON_INSTALL", "ON_USE"}:
+            return auth
+    direct = str(raw_plugin.get("authPolicy") or raw_plugin.get("auth_policy") or "").strip().upper()
+    if direct in {"ON_INSTALL", "ON_USE"}:
+        return direct
+    return "ON_INSTALL"
+
+
+def _extract_plugin_install_policy(raw_plugin: Mapping[str, Any] | None) -> str:
+    if not isinstance(raw_plugin, Mapping):
+        return "AVAILABLE"
+    policy = raw_plugin.get("policy")
+    if isinstance(policy, Mapping):
+        inst = str(policy.get("installation") or "").strip().upper()
+        if inst in {"NOT_AVAILABLE", "AVAILABLE", "INSTALLED_BY_DEFAULT"}:
+            return inst
+    direct = str(raw_plugin.get("installPolicy") or raw_plugin.get("install_policy") or "").strip().upper()
+    if direct in {"NOT_AVAILABLE", "AVAILABLE", "INSTALLED_BY_DEFAULT"}:
+        return direct
+    return "AVAILABLE"
+
+
+def _build_plugin_summary_for_rpc(
+    raw_plugin: Mapping[str, Any],
+    *,
+    marketplace_name: str,
+    installed_record: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    name = str(
+        raw_plugin.get("name")
+        or (installed_record.get("name") if isinstance(installed_record, Mapping) else "")
+        or ""
+    ).strip()
+    pid = str(
+        (installed_record.get("id") if isinstance(installed_record, Mapping) else "")
+        or raw_plugin.get("id")
+        or (f"{name}@{marketplace_name}" if name and marketplace_name else name)
+    ).strip()
+    is_installed = installed_record is not None or bool(raw_plugin.get("installed"))
+    is_enabled = (
+        bool(installed_record.get("enabled", False))
+        if isinstance(installed_record, Mapping)
+        else bool(raw_plugin.get("enabled", False))
+    )
+    resolved_path = str(
+        (installed_record.get("path") if isinstance(installed_record, Mapping) else "")
+        or raw_plugin.get("resolved_path")
+        or raw_plugin.get("path")
+        or ""
+    ).strip() or None
+    source_descriptor = (
+        raw_plugin.get("source")
+        if isinstance(raw_plugin.get("source"), Mapping)
+        else (installed_record.get("source_descriptor") if isinstance(installed_record, Mapping) else None)
+    )
+    raw_version = str(raw_plugin.get("version") or "").strip() or None
+    local_version = (
+        str(installed_record.get("version") or "").strip() or None
+        if isinstance(installed_record, Mapping)
+        else (raw_version if is_installed else None)
+    )
+    keywords_raw = (
+        raw_plugin.get("keywords")
+        if isinstance(raw_plugin.get("keywords"), list)
+        else (installed_record.get("keywords") if isinstance(installed_record, Mapping) else None)
+    )
+    keywords = (
+        [str(item).strip() for item in keywords_raw if isinstance(item, str) and item.strip()]
+        if isinstance(keywords_raw, list)
+        else []
+    )
+    raw_interface = (
+        raw_plugin.get("interface")
+        if isinstance(raw_plugin.get("interface"), Mapping) and raw_plugin.get("interface")
+        else (installed_record.get("interface") if isinstance(installed_record, Mapping) else None)
+    )
+    installed_at_raw = (
+        installed_record.get("installed_at")
+        if isinstance(installed_record, Mapping)
+        else raw_plugin.get("installedAt")
+    )
+    installed_at = int(installed_at_raw) if isinstance(installed_at_raw, (int, float)) else None
+    return {
+        "id": pid,
+        "remotePluginId": raw_plugin.get("remotePluginId") or raw_plugin.get("remote_plugin_id"),
+        "version": raw_version or local_version,
+        "localVersion": local_version,
+        "name": name,
+        "shareContext": None,
+        "source": _normalize_plugin_source_for_rpc(source_descriptor, resolved_path=resolved_path),
+        "installed": is_installed,
+        "installedAt": installed_at,
+        "enabled": is_enabled,
+        "installPolicy": _extract_plugin_install_policy(raw_plugin),
+        "installPolicySource": None,
+        "mustShowInstallationInterstitial": None,
+        "authPolicy": _extract_plugin_auth_policy(raw_plugin),
+        "availability": "AVAILABLE",
+        "disabledReason": None,
+        "eligiblePlanTypes": None,
+        "interface": _normalize_plugin_interface_for_rpc(raw_interface),
+        "keywords": keywords,
+    }
+
+
+def _collect_plugin_apps_for_rpc(
+    plugin_root: Path | None,
+    *,
+    only_needing_auth: bool = False,
+) -> list[dict[str, Any]]:
+    if plugin_root is None or not plugin_root.is_dir():
+        return []
+    from backend.plugins.app_connectors import CODEX_CONNECTORS_TOKEN_ENV_VAR
+    from backend.plugins.layout import find_plugin_manifest_path
+    from backend.plugins.manifest import _manifest_app_declarations
+
+    manifest_path = find_plugin_manifest_path(plugin_root)
+    if manifest_path is None:
+        return []
+    declarations = _manifest_app_declarations(manifest_path)
+    if not declarations:
+        return []
+    has_connector_token = bool(str(os.environ.get(CODEX_CONNECTORS_TOKEN_ENV_VAR) or "").strip())
+    apps: list[dict[str, Any]] = []
+    for decl in declarations:
+        if only_needing_auth and has_connector_token:
+            continue
+        apps.append({
+            "id": str(decl.get("connector_id") or ""),
+            "name": str(decl.get("name") or ""),
+            "description": None,
+            "installUrl": None,
+            "category": decl.get("category"),
+        })
+    return apps
+
+
+def _collect_plugin_hooks_for_rpc(plugin_root: Path | None) -> list[dict[str, Any]]:
+    if plugin_root is None or not plugin_root.is_dir():
+        return []
+    from backend.plugins.layout import find_plugin_manifest_path
+    from backend.plugins.manifest import _declared_component_payload, _iter_hook_maps, _load_plugin_manifest
+
+    manifest_path = find_plugin_manifest_path(plugin_root)
+    if manifest_path is None:
+        return []
+    loaded = _load_plugin_manifest(manifest_path)
+    if loaded is None or loaded.format == "agent_plugin":
+        return []
+    raw_hooks = _declared_component_payload(plugin_root, loaded.payload.get("hooks"), "hooks/hooks.json", "hooks")
+    summaries: list[dict[str, Any]] = []
+    idx = 0
+    for hook_map in _iter_hook_maps(raw_hooks):
+        for event_name, entries in hook_map.items():
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, Mapping):
+                    continue
+                handlers = entry.get("hooks")
+                count = len(handlers) if isinstance(handlers, list) else int(bool(entry.get("command")))
+                for _ in range(max(count, 0)):
+                    summaries.append({
+                        "key": f"{event_name}:{idx}",
+                        "eventName": str(event_name),
+                    })
+                    idx += 1
+    return summaries
+
+
+def _collect_plugin_skills_for_rpc(
+    plugin_root: Path | None,
+    raw_plugin: Mapping[str, Any],
+    *,
+    plugin_enabled: bool,
+) -> list[dict[str, Any]]:
+    if plugin_root is not None and plugin_root.is_dir():
+        from backend.plugins.layout import find_plugin_manifest_path
+        from backend.plugins.manifest import plugin_skill_sources
+        from backend.skills.loader import SkillLoader
+
+        manifest_path = find_plugin_manifest_path(plugin_root)
+        if manifest_path is not None:
+            skill_roots, direct_children = plugin_skill_sources(plugin_root, [manifest_path])
+            loader = SkillLoader()
+            results: list[dict[str, Any]] = []
+            for skill_root in skill_roots:
+                if not skill_root.is_dir():
+                    continue
+                for skill_file in loader.skill_files_for_root(skill_root, direct_children=direct_children):
+                    meta = loader._parse_frontmatter(skill_file, "plugin")
+                    if meta is None or (meta.products and "codex" not in meta.products):
+                        continue
+                    results.append({
+                        "name": meta.name,
+                        "description": meta.description or meta.short_description or "",
+                        "shortDescription": meta.short_description or None,
+                        "interface": None,
+                        "path": str(meta.source_path),
+                        "enabled": bool(plugin_enabled),
+                    })
+            return results
+    raw_summaries = raw_plugin.get("skill_summaries")
+    if isinstance(raw_summaries, list):
+        return [
+            {
+                "name": str(item.get("name") or ""),
+                "description": str(item.get("description") or ""),
+                "shortDescription": str(item.get("description") or "") or None,
+                "interface": None,
+                "path": None,
+                "enabled": bool(plugin_enabled),
+            }
+            for item in raw_summaries
+            if isinstance(item, Mapping) and str(item.get("name") or "").strip()
+        ]
+    return []
+
+
+def _build_plugin_detail_for_rpc(
+    raw_plugin: Mapping[str, Any],
+    installed_record: Mapping[str, Any] | None,
+    *,
+    marketplace_name: str,
+    marketplace_path: str | None,
+) -> dict[str, Any]:
+    summary = _build_plugin_summary_for_rpc(
+        raw_plugin,
+        marketplace_name=marketplace_name,
+        installed_record=installed_record,
+    )
+    resolved_dir_str = str(
+        (installed_record.get("path") if isinstance(installed_record, Mapping) else "")
+        or raw_plugin.get("resolved_path")
+        or raw_plugin.get("path")
+        or ""
+    ).strip()
+    plugin_root = Path(resolved_dir_str).expanduser() if resolved_dir_str else None
+    mcp_servers: list[str] = []
+    if plugin_root is not None and plugin_root.is_dir():
+        from backend.plugins.layout import find_plugin_manifest_path
+        from backend.plugins.manifest import _manifest_mcp_server_names
+
+        manifest_path = find_plugin_manifest_path(plugin_root)
+        if manifest_path is not None:
+            mcp_servers = _manifest_mcp_server_names(manifest_path, plugin_id=summary["id"])
+    if not mcp_servers and isinstance(raw_plugin.get("mcp_server_names"), list):
+        mcp_servers = [str(name) for name in raw_plugin["mcp_server_names"] if str(name).strip()]
+    description = str(
+        raw_plugin.get("description")
+        or (installed_record.get("description") if isinstance(installed_record, Mapping) else "")
+        or ""
+    ).strip() or None
+    skills = _collect_plugin_skills_for_rpc(plugin_root, raw_plugin, plugin_enabled=summary["enabled"])
+    hooks = _collect_plugin_hooks_for_rpc(plugin_root)
+    apps = _collect_plugin_apps_for_rpc(plugin_root, only_needing_auth=False)
+    detail: dict[str, Any] = {}
+    if isinstance(installed_record, Mapping):
+        detail.update(dict(installed_record))
+    detail.update({
+        # Backward-compatible flat fields for existing MiniCode callers
+        "id": summary["id"],
+        "name": summary["name"],
+        "marketplace": marketplace_name,
+        "version": summary["localVersion"] or summary["version"] or "",
+        "enabled": summary["enabled"],
+        "installed": summary["installed"],
+        # Codex PluginDetail v2 fields (protocol/v2/plugin.rs:763-778)
+        "marketplaceName": marketplace_name,
+        "marketplacePath": marketplace_path,
+        "summary": summary,
+        "shareUrl": None,
+        "description": description,
+        "skills": skills,
+        "onboardingSkill": None,
+        "hooks": hooks,
+        "apps": apps,
+        "appTemplates": [],
+        "mcpServers": mcp_servers,
+        "scheduledTasks": None,
+    })
+    if resolved_dir_str and not detail.get("path"):
+        detail["path"] = resolved_dir_str
+    return detail
+
+
+def _load_local_marketplace_at_path(
+    raw_marketplace_path: str,
+) -> tuple[Path, Path, dict[str, Any], list[dict[str, Any]]]:
+    """Load a local marketplace directory or `marketplace.json` manifest path."""
+    from backend.plugins.manager import (
+        _marketplace_root_for_manifest,
+        _read_marketplace_manifest,
+        _read_marketplace_plugins,
+    )
+
+    candidate = Path(raw_marketplace_path).expanduser().resolve()
+    if candidate.is_file():
+        if candidate.name.casefold().endswith(".json"):
+            root = _marketplace_root_for_manifest(candidate, candidate.parent)
+            manifest_path, manifest = _read_marketplace_manifest(root)
+            mkt_name = str(manifest["name"]).strip()
+            plugins = _read_marketplace_plugins(root, mkt_name)
+            return root, manifest_path, manifest, plugins
+        raise ValueError(f"marketplacePath must be a marketplace directory or marketplace.json file: {candidate}")
+    if candidate.is_dir():
+        manifest_path, manifest = _read_marketplace_manifest(candidate)
+        mkt_name = str(manifest["name"]).strip()
+        plugins = _read_marketplace_plugins(candidate, mkt_name)
+        return candidate, manifest_path, manifest, plugins
+    raise ValueError(f"marketplacePath does not exist: {candidate}")
+
+
 def _resolve_model_list_params(params: Any) -> tuple[str | None, str | None, bool, int, int | None]:
     """Validate and normalize standalone model/list request parameters."""
     if not isinstance(params, Mapping):
@@ -8416,21 +8836,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
 
     async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        raw_cwds = params.get("cwds") if isinstance(params, Mapping) else None
-        if raw_cwds is None:
-            resolved_cwds: list[Path] = []
-        elif not isinstance(raw_cwds, list):
-            raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of paths")
-        else:
-            resolved_cwds = []
-            seen_cwds: set[Path] = set()
-            for raw_entry in raw_cwds:
-                if not isinstance(raw_entry, str) or not raw_entry.strip():
-                    raise JsonRpcError(INVALID_PARAMS, "cwds entries must be non-empty strings")
-                candidate = Path(raw_entry).expanduser().resolve()
-                if candidate not in seen_cwds:
-                    seen_cwds.add(candidate)
-                    resolved_cwds.append(candidate)
+        resolved_cwds = _resolve_cwds_param(params)
 
         async def _list_for_cwd(target_cwd: Path | None) -> list[dict[str, Any]]:
             stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
@@ -8457,27 +8863,471 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 aggregated.append(item)
         return {"marketplaces": aggregated}
 
-    async def handle_plugin_installed(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_plugin_installed(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        resolved_cwds = _resolve_cwds_param(params)
+        raw_suggestions = (
+            params.get("installSuggestionPluginNames")
+            if isinstance(params, Mapping)
+            else None
+        )
+        if raw_suggestions is None:
+            suggestion_names: set[str] = set()
+        elif isinstance(raw_suggestions, list) and all(isinstance(x, str) for x in raw_suggestions):
+            suggestion_names = {x.strip() for x in raw_suggestions if x.strip()}
+        else:
+            raise JsonRpcError(INVALID_PARAMS, "installSuggestionPluginNames must be an array of strings")
+
         snapshot = await to_thread_cancel_safe(get_plugin_settings)
-        return {"plugins": list(snapshot.get("plugins") or [])}
+        installed_plugins = list(snapshot.get("plugins") or [])
+        installed_by_id: dict[str, dict[str, Any]] = {}
+        for item in installed_plugins:
+            if not isinstance(item, Mapping):
+                continue
+            item_id = str(item.get("id") or "").strip().casefold()
+            if item_id:
+                installed_by_id[item_id] = dict(item)
+
+        async def _list_for_cwd(target_cwd: Path | None) -> list[dict[str, Any]]:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
+            return await to_thread_cancel_safe(
+                lambda: MarketplaceRegistry(
+                    config_stack=stack,
+                    workspace_root=target_cwd,
+                    include_bundled=True,
+                ).list()
+            )
+
+        if not resolved_cwds:
+            discovered_markets = await _list_for_cwd(None)
+        else:
+            discovered_markets = []
+            seen_identities: set[tuple[Any, ...]] = set()
+            for target_cwd in resolved_cwds:
+                for item in await _list_for_cwd(target_cwd):
+                    identity = _marketplace_identity(item)
+                    if identity in seen_identities:
+                        continue
+                    seen_identities.add(identity)
+                    discovered_markets.append(item)
+
+        marketplace_entries: list[dict[str, Any]] = []
+        load_errors: list[dict[str, Any]] = []
+        covered_installed_ids: set[str] = set()
+
+        for mkt in discovered_markets:
+            if not isinstance(mkt, Mapping):
+                continue
+            mkt_name = str(mkt.get("name") or "").strip()
+            mkt_path = str(mkt.get("materialized_path") or "").strip() or None
+            if str(mkt.get("status") or "").strip().lower() == "error" and mkt.get("error"):
+                load_errors.append({
+                    "marketplacePath": mkt_path or mkt_name,
+                    "message": str(mkt.get("error") or ""),
+                })
+                continue
+            raw_iface = mkt.get("interface") if isinstance(mkt.get("interface"), Mapping) else {}
+            display_name = raw_iface.get("displayName", raw_iface.get("display_name"))
+            mkt_interface = {"displayName": display_name} if display_name is not None else (
+                {"displayName": None} if raw_iface else None
+            )
+            matched_summaries: list[dict[str, Any]] = []
+            for raw_plugin in mkt.get("plugins") or ():
+                if not isinstance(raw_plugin, Mapping):
+                    continue
+                pname = str(raw_plugin.get("name") or "").strip()
+                pid = str(raw_plugin.get("id") or (f"{pname}@{mkt_name}" if pname and mkt_name else pname)).strip()
+                inst = installed_by_id.get(pid.casefold())
+                if inst is None and pname not in suggestion_names:
+                    continue
+                if inst is not None:
+                    covered_installed_ids.add(pid.casefold())
+                matched_summaries.append(
+                    _build_plugin_summary_for_rpc(
+                        raw_plugin,
+                        marketplace_name=mkt_name,
+                        installed_record=inst,
+                    )
+                )
+            if matched_summaries:
+                marketplace_entries.append({
+                    "name": mkt_name,
+                    "path": mkt_path,
+                    "interface": mkt_interface,
+                    "plugins": matched_summaries,
+                })
+
+        # Ensure installed plugins whose marketplace is local/unregistered remain visible
+        # in `marketplaces` as well as in the legacy flat `plugins` list.
+        orphans_by_market: dict[str, list[dict[str, Any]]] = {}
+        for item_id_cf, inst in installed_by_id.items():
+            if item_id_cf in covered_installed_ids:
+                continue
+            mkt_name = str(inst.get("marketplace") or "local").strip() or "local"
+            orphans_by_market.setdefault(mkt_name, []).append(
+                _build_plugin_summary_for_rpc(
+                    inst,
+                    marketplace_name=mkt_name,
+                    installed_record=inst,
+                )
+            )
+        for mkt_name, summaries in orphans_by_market.items():
+            marketplace_entries.append({
+                "name": mkt_name,
+                "path": None,
+                "interface": None,
+                "plugins": summaries,
+            })
+
+        return {
+            "marketplaces": marketplace_entries,
+            "marketplaceLoadErrors": load_errors,
+            "plugins": installed_plugins,
+        }
 
     async def handle_plugin_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        pid = str(params.get("pluginId") or params.get("name") or "").strip()
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
+        plugin_name = str(params.get("pluginName") or "").strip()
+        legacy_pid = str(params.get("pluginId") or params.get("name") or "").strip()
+        raw_marketplace_path = params.get("marketplacePath")
+        raw_remote_mkt = params.get("remoteMarketplaceName")
+        remote_marketplace_name = (
+            str(raw_remote_mkt).strip()
+            if isinstance(raw_remote_mkt, str) and raw_remote_mkt.strip()
+            else None
+        )
+        if raw_marketplace_path is not None and remote_marketplace_name is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "plugin/read requires at most one of marketplacePath or remoteMarketplaceName",
+            )
+        if raw_marketplace_path is not None and (
+            not isinstance(raw_marketplace_path, str) or not raw_marketplace_path.strip()
+        ):
+            raise JsonRpcError(INVALID_PARAMS, "marketplacePath must be a non-empty string")
+        if raw_remote_mkt is not None and remote_marketplace_name is None:
+            raise JsonRpcError(INVALID_PARAMS, "remoteMarketplaceName must be a non-empty string")
+
+        query_name = plugin_name or legacy_pid
+        if not query_name:
+            raise JsonRpcError(INVALID_PARAMS, "pluginName is required")
+
         manager = PluginManager(workspace_root=self.default_workspace)
-        plugin = await to_thread_cancel_safe(manager.resolve, pid, require_enabled=False)
-        if plugin is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {pid}")
-        return {"plugin": dict(plugin)}
+
+        # Path 1: Codex standard `marketplacePath` + `pluginName`
+        if isinstance(raw_marketplace_path, str):
+            try:
+                mkt_root, _manifest_path, mkt_manifest, mkt_plugins = await to_thread_cancel_safe(
+                    _load_local_marketplace_at_path,
+                    raw_marketplace_path.strip(),
+                )
+            except (OSError, ValueError) as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            mkt_name = str(mkt_manifest.get("name") or mkt_root.name).strip()
+            matched = next(
+                (
+                    p
+                    for p in mkt_plugins
+                    if str(p.get("name") or "").strip().casefold() == query_name.casefold()
+                    or str(p.get("id") or "").strip().casefold() == query_name.casefold()
+                ),
+                None,
+            )
+            if matched is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {query_name}")
+            expected_id = str(matched.get("id") or f"{matched['name']}@{mkt_name}")
+            installed_record = await to_thread_cancel_safe(manager.resolve, expected_id, require_enabled=False)
+            detail = await to_thread_cancel_safe(
+                _build_plugin_detail_for_rpc,
+                matched,
+                installed_record,
+                marketplace_name=mkt_name,
+                marketplace_path=str(mkt_root),
+            )
+            return {"plugin": detail}
+
+        # Path 2: Codex standard `remoteMarketplaceName` + `pluginName`
+        if remote_marketplace_name is not None:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            mkt_record = await to_thread_cancel_safe(registry.get, remote_marketplace_name)
+            if mkt_record is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Marketplace not found: {remote_marketplace_name}")
+            mkt_name = str(mkt_record.get("name") or remote_marketplace_name).strip()
+            mkt_path = str(mkt_record.get("materialized_path") or "").strip() or None
+            matched = next(
+                (
+                    p
+                    for p in mkt_record.get("plugins") or ()
+                    if isinstance(p, Mapping)
+                    and (
+                        str(p.get("name") or "").strip().casefold() == query_name.casefold()
+                        or str(p.get("id") or "").strip().casefold() == query_name.casefold()
+                    )
+                ),
+                None,
+            )
+            if matched is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {query_name}")
+            expected_id = str(matched.get("id") or f"{matched['name']}@{mkt_name}")
+            installed_record = await to_thread_cancel_safe(manager.resolve, expected_id, require_enabled=False)
+            detail = await to_thread_cancel_safe(
+                _build_plugin_detail_for_rpc,
+                matched,
+                installed_record,
+                marketplace_name=mkt_name,
+                marketplace_path=mkt_path,
+            )
+            return {"plugin": detail}
+
+        # Path 3: Installed plugin lookup (`pluginId`/`name`/`pluginName`)
+        installed_record = await to_thread_cancel_safe(manager.resolve, query_name, require_enabled=False)
+        if installed_record is not None:
+            mkt_name = str(installed_record.get("marketplace") or "local").strip() or "local"
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            mkt_record = await to_thread_cancel_safe(registry.get, mkt_name)
+            mkt_path = str(mkt_record.get("materialized_path") or "").strip() or None if isinstance(mkt_record, Mapping) else None
+            detail = await to_thread_cancel_safe(
+                _build_plugin_detail_for_rpc,
+                installed_record,
+                installed_record,
+                marketplace_name=mkt_name,
+                marketplace_path=mkt_path,
+            )
+            return {"plugin": detail}
+
+        # Fallback when Codex `pluginName` was passed without marketplace qualifier:
+        # search discovered marketplaces for an exact or unambiguous match.
+        if plugin_name:
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            matches: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+            for mkt_record in await to_thread_cancel_safe(registry.list):
+                if not isinstance(mkt_record, Mapping):
+                    continue
+                for p in mkt_record.get("plugins") or ():
+                    if not isinstance(p, Mapping):
+                        continue
+                    if (
+                        str(p.get("name") or "").strip().casefold() == plugin_name.casefold()
+                        or str(p.get("id") or "").strip().casefold() == plugin_name.casefold()
+                    ):
+                        matches.append((mkt_record, p))
+            if len(matches) == 1:
+                mkt_record, matched = matches[0]
+                mkt_name = str(mkt_record.get("name") or "local").strip() or "local"
+                mkt_path = str(mkt_record.get("materialized_path") or "").strip() or None
+                detail = await to_thread_cancel_safe(
+                    _build_plugin_detail_for_rpc,
+                    matched,
+                    None,
+                    marketplace_name=mkt_name,
+                    marketplace_path=mkt_path,
+                )
+                return {"plugin": detail}
+
+        raise JsonRpcError(INVALID_PARAMS, f"Plugin not found: {query_name}")
 
     async def handle_plugin_install(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        marketplace = str(params.get("marketplace") or "openai-api-curated").strip()
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
         plugin_name = str(params.get("pluginName") or params.get("name") or "").strip()
         if not plugin_name:
             raise JsonRpcError(INVALID_PARAMS, "pluginName is required")
-        manager = PluginManager(workspace_root=self.default_workspace)
-        result = await manager.install_marketplace_plugin(marketplace, plugin_name)
+        raw_marketplace_path = params.get("marketplacePath")
+        raw_remote_mkt = params.get("remoteMarketplaceName")
+        remote_marketplace_name = (
+            str(raw_remote_mkt).strip()
+            if isinstance(raw_remote_mkt, str) and raw_remote_mkt.strip()
+            else None
+        )
+        legacy_marketplace = str(params.get("marketplace") or "").strip() or None
+        raw_attempt_id = params.get("installAttemptId")
+        install_attempt_id = (
+            str(raw_attempt_id).strip()
+            if isinstance(raw_attempt_id, str) and raw_attempt_id.strip()
+            else None
+        )
+
+        if raw_marketplace_path is not None and remote_marketplace_name is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "plugin/install requires at most one of marketplacePath or remoteMarketplaceName",
+            )
+        if raw_marketplace_path is not None and (
+            not isinstance(raw_marketplace_path, str) or not raw_marketplace_path.strip()
+        ):
+            raise JsonRpcError(INVALID_PARAMS, "marketplacePath must be a non-empty string")
+        if raw_remote_mkt is not None and remote_marketplace_name is None:
+            raise JsonRpcError(INVALID_PARAMS, "remoteMarketplaceName must be a non-empty string")
+
+        from backend import config as backend_config
+        from backend.hooks.runtime import run_config_change_hook
+        from backend.plugins.materializer import MaterializationError, materialize_source, parse_marketplace_source
+        from backend.plugins.policy import PluginSettingsError, _plugin_policy_from_stack
+
+        auth_policy = "ON_INSTALL"
+        installed_path: Path | None = None
+
+        if isinstance(raw_marketplace_path, str):
+            try:
+                mkt_root, _manifest_path, mkt_manifest, mkt_plugins = await to_thread_cancel_safe(
+                    _load_local_marketplace_at_path,
+                    raw_marketplace_path.strip(),
+                )
+            except (OSError, ValueError) as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            mkt_name = str(mkt_manifest.get("name") or mkt_root.name).strip()
+            matched = next(
+                (
+                    p
+                    for p in mkt_plugins
+                    if str(p.get("name") or "").strip().casefold() == plugin_name.casefold()
+                    or str(p.get("id") or "").strip().casefold() == plugin_name.casefold()
+                ),
+                None,
+            )
+            if matched is None:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Plugin '{plugin_name}' was not found in marketplace '{mkt_name}'",
+                )
+            if matched.get("load_error"):
+                raise JsonRpcError(INVALID_REQUEST, str(matched["load_error"]))
+            auth_policy = _extract_plugin_auth_policy(matched)
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=mkt_root)
+            try:
+                policy = await to_thread_cancel_safe(_plugin_policy_from_stack, stack)
+                from backend.plugins.manager import _assert_marketplace_plugin_installable, _current_product
+                from backend.services.plugin_settings_service import import_plugin_from_path
+
+                _assert_marketplace_plugin_installable(matched, product=_current_product())
+                raw_local = str(matched.get("resolved_path") or matched.get("path") or "").strip()
+                if raw_local:
+                    source_dir = Path(raw_local).expanduser().resolve()
+                else:
+                    src = matched.get("source") if isinstance(matched.get("source"), Mapping) else {}
+                    parsed_src = parse_marketplace_source(src, base_dir=mkt_root)
+                    registry = MarketplaceRegistry(config_stack=stack, workspace_root=mkt_root, include_bundled=True)
+                    dest_root = registry._plugin_materialized_root(mkt_name, str(matched["name"]))
+                    source_dir = (await to_thread_cancel_safe(materialize_source, parsed_src, dest_root)).path
+                result = await import_plugin_from_path(
+                    source_dir,
+                    marketplace=mkt_name,
+                    settings_file=backend_config.SETTINGS_FILE,
+                    config_change_hook=run_config_change_hook,
+                    _policy=policy,
+                    _trusted_marketplace=True,
+                    _expected_plugin_id=str(matched.get("id") or f"{matched['name']}@{mkt_name}"),
+                    _marketplace_source_descriptor={"source": "directory", "path": str(mkt_root)},
+                )
+            except PluginSettingsError as exc:
+                code = INVALID_PARAMS if exc.status_code in {400, 404} else INVALID_REQUEST
+                raise JsonRpcError(code, str(exc), data={"statusCode": exc.status_code}) from exc
+            except (MaterializationError, ValueError) as exc:
+                raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+            if isinstance(result, Mapping):
+                imported_obj = result.get("imported") if isinstance(result.get("imported"), Mapping) else None
+                plugin_obj = (
+                    imported_obj
+                    or (result.get("plugin") if isinstance(result.get("plugin"), Mapping) else None)
+                    or next(
+                        (
+                            item
+                            for item in result.get("plugins") or ()
+                            if isinstance(item, Mapping)
+                            and str(item.get("id") or "").casefold() == f"{matched['name']}@{mkt_name}".casefold()
+                        ),
+                        None,
+                    )
+                    or result
+                )
+                raw_inst_path = str(plugin_obj.get("path") or "").strip()
+                installed_path = Path(raw_inst_path) if raw_inst_path else source_dir
+        else:
+            marketplace = remote_marketplace_name or legacy_marketplace or "openai-api-curated"
+            stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=self.default_workspace)
+            manager = PluginManager(config_stack=stack, workspace_root=self.default_workspace)
+            registry = MarketplaceRegistry(
+                config_stack=stack,
+                workspace_root=self.default_workspace,
+                include_bundled=True,
+            )
+            try:
+                mkt_record = await to_thread_cancel_safe(registry.get, marketplace)
+                if isinstance(mkt_record, Mapping):
+                    matched_mkt_plugin = next(
+                        (
+                            p
+                            for p in mkt_record.get("plugins") or ()
+                            if isinstance(p, Mapping)
+                            and (
+                                str(p.get("name") or "").strip().casefold() == plugin_name.casefold()
+                                or str(p.get("id") or "").strip().casefold() == plugin_name.casefold()
+                            )
+                        ),
+                        None,
+                    )
+                    if matched_mkt_plugin is not None:
+                        auth_policy = _extract_plugin_auth_policy(matched_mkt_plugin)
+                result = await manager.install_marketplace_plugin(marketplace, plugin_name)
+            except KeyError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            except PluginSettingsError as exc:
+                code = INVALID_PARAMS if exc.status_code in {400, 404} else INVALID_REQUEST
+                raise JsonRpcError(code, str(exc), data={"statusCode": exc.status_code}) from exc
+            except (MaterializationError, ValueError) as exc:
+                raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+            if isinstance(result, Mapping):
+                imported_obj = result.get("imported") if isinstance(result.get("imported"), Mapping) else None
+                plugin_obj = (
+                    imported_obj
+                    or (result.get("plugin") if isinstance(result.get("plugin"), Mapping) else None)
+                    or next(
+                        (
+                            item
+                            for item in result.get("plugins") or ()
+                            if isinstance(item, Mapping)
+                            and (
+                                str(item.get("id") or "").casefold() == f"{plugin_name}@{marketplace}".casefold()
+                                or str(item.get("name") or "").casefold() == plugin_name.casefold()
+                            )
+                        ),
+                        None,
+                    )
+                    or result
+                )
+                raw_inst_path = str(plugin_obj.get("path") or "").strip()
+                if raw_inst_path:
+                    installed_path = Path(raw_inst_path)
+
+        apps_needing_auth = await to_thread_cancel_safe(
+            _collect_plugin_apps_for_rpc,
+            installed_path,
+            only_needing_auth=True,
+        )
         self._invalidate_skills_cache()
-        return {"result": result}
+        response: dict[str, Any] = {
+            "authPolicy": auth_policy,
+            "appsNeedingAuth": apps_needing_auth,
+            "result": result,
+        }
+        if install_attempt_id is not None:
+            response["installAttemptId"] = install_attempt_id
+        return response
 
     async def handle_plugin_uninstall(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         pid = str(params.get("pluginId") or "").strip()

@@ -14,6 +14,7 @@ staged below the caller-owned root and activated with one atomic rename.
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
 import json
 import os
@@ -586,13 +587,12 @@ def _clone_git(
         and Path(reference_git_dir).is_dir()
         and git_supports_alternate_refs_command(command_runner=runner, timeout_seconds=timeout_seconds)
     ):
-        prev_have = os.environ.get("CODEX_MARKETPLACE_HAVE")
-        os.environ["CODEX_MARKETPLACE_HAVE"] = reference_revision
         try:
             _run_command(
                 runner,
                 _build_clone_args(use_reference=True),
                 timeout_seconds=timeout_seconds,
+                extra_env={"CODEX_MARKETPLACE_HAVE": reference_revision},
             )
             cloned_with_reference = True
         except MaterializationError:
@@ -600,11 +600,6 @@ def _clone_git(
             # (1:1 with marketplace_upgrade/git.rs:122-128).
             if destination.exists():
                 shutil.rmtree(destination, ignore_errors=True)
-        finally:
-            if prev_have is None:
-                os.environ.pop("CODEX_MARKETPLACE_HAVE", None)
-            else:
-                os.environ["CODEX_MARKETPLACE_HAVE"] = prev_have
 
     if not cloned_with_reference:
         _run_command(
@@ -1065,7 +1060,16 @@ def _git_proxy_runner(locator: str) -> CommandRunner | None:
             secrets.extend((secret, urllib.parse.unquote(secret)))
 
     def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        result = _default_command_runner([args[0], *proxy_options, *args[1:]], env=env, **kwargs)
+        extra_env = kwargs.pop("extra_env", None)
+        passed_env = kwargs.pop("env", None)
+        call_env = dict(env)
+        if passed_env is not None:
+            call_env.update({str(k): str(v) for k, v in passed_env.items()})
+        if extra_env:
+            call_env.update({str(k): str(v) for k, v in extra_env.items()})
+        call_env["MINICODE_MARKETPLACE_PROXY"] = proxy
+        call_env["NO_PROXY"] = call_env["no_proxy"] = ""
+        result = _default_command_runner([args[0], *proxy_options, *args[1:]], env=call_env, **kwargs)
         stderr = str(result.stderr or "")
         for secret in sorted(set(secrets), key=len, reverse=True):
             stderr = stderr.replace(secret, "[redacted]")
@@ -1102,13 +1106,48 @@ def _command_environment() -> dict[str, str]:
 
 def _default_command_runner(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
     kwargs.setdefault("stdin", subprocess.DEVNULL)
-    env = kwargs.pop("env", None) or _command_environment()
+    extra_env = kwargs.pop("extra_env", None)
+    passed_env = kwargs.pop("env", None)
+    env = dict(passed_env) if passed_env is not None else _command_environment()
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
     return subprocess.run(args, capture_output=True, text=True, check=False, env=env, **kwargs)
 
 
-def _run_command(runner: CommandRunner, args: list[str], *, timeout_seconds: float) -> Any:
+def _runner_accepts_kwarg(runner: CommandRunner, kwarg_name: str) -> bool:
     try:
-        result = runner(args, timeout=timeout_seconds)
+        sig = inspect.signature(runner)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == kwarg_name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+def _run_command(
+    runner: CommandRunner,
+    args: list[str],
+    *,
+    timeout_seconds: float,
+    extra_env: Mapping[str, str] | None = None,
+) -> Any:
+    call_kwargs: dict[str, Any] = {"timeout": timeout_seconds}
+    if extra_env:
+        clean_extra = {str(k): str(v) for k, v in extra_env.items()}
+        if _runner_accepts_kwarg(runner, "extra_env"):
+            call_kwargs["extra_env"] = clean_extra
+        elif _runner_accepts_kwarg(runner, "env"):
+            merged_env = _command_environment()
+            merged_env.update(clean_extra)
+            call_kwargs["env"] = merged_env
+    try:
+        result = runner(args, **call_kwargs)
     except Exception as exc:
         raise MaterializationError(f"failed to run {args[0]}: {exc}") from exc
     if result.returncode != 0:

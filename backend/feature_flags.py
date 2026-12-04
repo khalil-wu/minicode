@@ -19,7 +19,7 @@ DEFAULT_FEATURE_FLAGS: dict[str, bool] = {
     "async_compaction": False,
     "memories": False,
     "multi_agent": True,
-    "deferred_executor_wait_for_env": False,
+    "deferred_executor": False,
     "goals": True,
     "sleep_tool": True,
     "current_time_reminder": False,
@@ -66,9 +66,15 @@ _FALSE_VALUES = {"0", "false", "no", "off", "disabled"}
 _ENV_PREFIX = "MINICODE_FEATURE_"
 
 
+_FEATURE_KEY_ALIASES: dict[str, str] = {
+    "deferred_executor_wait_for_env": "deferred_executor",
+}
+
+
 def normalize_feature_name(name: str) -> str:
     normalized = re.sub(r"[^a-zA-Z0-9]+", "_", str(name or "").strip()).strip("_")
-    return normalized.lower()
+    lowered = normalized.lower()
+    return _FEATURE_KEY_ALIASES.get(lowered, lowered)
 
 
 def feature_env_name(name: str) -> str:

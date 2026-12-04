@@ -179,6 +179,8 @@ def _rebase_intercepted_patch_for_context(
     """
     from backend.tools.apply_patch_parser import rebase_patch_paths
 
+    from backend.workspace.executor_service import uses_executor_io
+
     scope = (
         getattr(context, "environment_scope", None)
         or (
@@ -187,7 +189,7 @@ def _rebase_intercepted_patch_for_context(
             else None
         )
     )
-    if context is not None and (getattr(context, "turn_environment", None) is not None or scope is not None):
+    if uses_executor_io(context):
         if scope is None:
             return patch_text
         from backend.workspace.executor_paths import ExecutorPath
@@ -699,13 +701,19 @@ class RunCommandTool(BaseTool):
             )
             if not isinstance(reviewed_hashes, dict) and isinstance(args.get("_expected_hashes"), dict):
                 reviewed_hashes = args.get("_expected_hashes")
+            explicit_escalation_approved = bool(
+                approved
+                and escalated
+                and native.command.sandbox_permissions == "require_escalated"
+            )
             return await self._execute_intercepted_apply_patch(
                 patch_text=patch_text,
                 cd_dir=cd_dir,
                 effective_cwd=effective_cwd,
                 base_policy=base_policy,
                 resolved_profile=native.command.resolved_profile,
-                escalated=escalated,
+                escalated=explicit_escalation_approved,
+                preserve_denied_reads=override == "escalated_sandbox_with_restrictions",
                 approved=approved,
                 expected_hashes=reviewed_hashes if isinstance(reviewed_hashes, dict) else None,
                 context=context,
@@ -758,6 +766,7 @@ class RunCommandTool(BaseTool):
         base_policy: Any,
         resolved_profile: Any,
         escalated: bool,
+        preserve_denied_reads: bool = False,
         approved: bool,
         expected_hashes: dict[str, str] | None,
         context: ToolExecutionContext | None,
@@ -810,7 +819,9 @@ class RunCommandTool(BaseTool):
 
         # 2. Enforce OS sandbox writability (read-only / workspace-write / protected metadata)
         # before executing host-side ApplyPatchTool outside the OS sandbox.
-        if not escalated:
+        # Only explicitly approved file-edit escalation (`require_escalated` + `approved`)
+        # may waive managed writable roots; `bypass_sandbox` / prefix-rule skips never do.
+        if not escalated or preserve_denied_reads:
             from backend.permissions.environment_command import EnvironmentCommandPolicy
 
             if isinstance(base_policy, EnvironmentCommandPolicy):
@@ -818,7 +829,12 @@ class RunCommandTool(BaseTool):
                 if scope.permission_profile.enforcement is SandboxEnforcement.MANAGED:
                     for raw_path in target_paths:
                         access = scope.resolve_access(raw_path)
-                        if access is not FileSystemAccessMode.WRITE:
+                        if escalated and preserve_denied_reads:
+                            if access is FileSystemAccessMode.NONE:
+                                return self._error_result(
+                                    f"apply_patch blocked by sandbox policy: '{raw_path}' is denied."
+                                )
+                        elif access is not FileSystemAccessMode.WRITE:
                             return self._error_result(
                                 f"apply_patch blocked by sandbox policy: '{raw_path}' is not writable."
                             )
@@ -843,6 +859,12 @@ class RunCommandTool(BaseTool):
                             else (workspace_root / candidate).resolve(strict=False)
                         )
                         access = sandbox_resolved.resolve_access(abs_target)
+                        if escalated and preserve_denied_reads:
+                            if access is FileSystemAccessMode.NONE:
+                                return self._error_result(
+                                    f"apply_patch blocked by sandbox policy: '{raw_path}' is denied."
+                                )
+                            continue
                         within_writable = sandbox_resolved.full_disk_write or any(
                             root.is_path_writable(abs_target)
                             for root in sandbox_resolved.writable_roots

@@ -115,7 +115,7 @@ def build_tool_registry(
         from backend.tools.multi_env_copy_file import MultiEnvCopyFileTool
 
         registry.register(MultiEnvCopyFileTool())
-    if config_snapshot.feature_flags.enabled("deferred_executor_wait_for_env"):
+    if config_snapshot.feature_flags.enabled("deferred_executor"):
         from backend.tools.wait_for_environment import WaitForEnvironmentTool
 
         registry.register(WaitForEnvironmentTool())

@@ -42,7 +42,7 @@ from backend.mcp.policy import (
 from backend.mcp.transport import mcp_transport_from_mapping, normalize_mcp_remote_url, normalize_mcp_transport
 from backend.mcp.value_utils import has_nonempty_value as _has_nonempty_config_value
 from backend.mcp.value_utils import resolve_env_placeholders as _resolve_env_placeholders
-from backend.plugins.layout import plugin_manifest_path
+from backend.plugins.layout import find_plugin_manifest_path, is_safe_plugin_manifest_path, plugin_manifest_path
 from backend.feature_flags import FeatureFlags, feature_enabled
 from backend.mcp.connections import MCPToolCatalog, TOOL_CATALOG_CACHE
 from backend.workspace.state import get_explicit_active_workspace_root
@@ -999,9 +999,10 @@ class MCPServerManager:
             plugin_id = str(plugin.get("id") or plugin_name)
             manifest_paths = [Path(str(path)) for path in plugin.get("manifest_paths", [])]
             if not manifest_paths:
-                manifest_paths = [plugin_manifest_path(plugin_root)]
+                discovered_manifest = find_plugin_manifest_path(plugin_root)
+                manifest_paths = [discovered_manifest] if discovered_manifest is not None else []
             for manifest_path in manifest_paths:
-                if not manifest_path.is_file():
+                if not is_safe_plugin_manifest_path(manifest_path):
                     continue
                 try:
                     from backend.plugins.manifest import _load_plugin_manifest

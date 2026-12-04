@@ -17,6 +17,7 @@ from backend.feature_flags import feature_enabled
 from backend.plugins.layout import (
     PLUGIN_MANIFEST_DIRECTORIES,
     plugin_install_root,
+    find_plugin_manifest_path,
     plugin_manifest_path,
 )
 from backend.plugins.manifest import (
@@ -349,7 +350,7 @@ def _plugin_package_filename(plugin_name: str, version: str) -> str:
     return f"{base}-{version_part}.zip"
 
 def _is_plugin_directory(path: Path) -> bool:
-    return plugin_manifest_path(path).is_file()
+    return find_plugin_manifest_path(path) is not None
 
 def _safe_plugin_folder_name(name: str) -> str:
     value = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(name or "").strip()).strip(".-")
