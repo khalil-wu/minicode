@@ -138,7 +138,7 @@ class ResponsesWebSocketRequest:
         self.response: dict[str, Any] | None = None
         self.info: dict[str, Any] = {"mode": "websocket", "incremental": False, "connection_reused": False}
 
-    async def connect(self, *, url, headers, proxy, on_handshake, proxy_resolver=None):
+    async def connect(self, *, url, headers, proxy, on_handshake, proxy_resolver=None, open_timeout: float | None = None):
         from backend.application_network import application_websocket_connect
         self.pool.policy.acquire(url).check()
         if proxy_resolver is not None:
@@ -163,11 +163,14 @@ class ResponsesWebSocketRequest:
             connection = None
         self.info["connection_reused"] = connection is not None
         if connection is None:
+            effective_open_timeout = (
+                float(open_timeout) if open_timeout is not None and open_timeout > 0 else 10
+            )
             socket = await application_websocket_connect(url, connect, policy=self.pool.policy,
                 proxy_resolver=proxy_resolver if proxy_resolver is not None else lambda _url: proxy,
                 additional_headers=headers,
                 max_size=(RESPONSES_WEBSOCKET_MAX_MESSAGE_BYTES, RESPONSES_WEBSOCKET_MAX_FRAME_BYTES),
-                max_queue=1, open_timeout=10, close_timeout=1,
+                max_queue=1, open_timeout=effective_open_timeout, close_timeout=1,
             )
             if self.closed or self.pool.closed:
                 await socket.close()
@@ -218,9 +221,10 @@ class ResponsesWebSocketRequest:
         proxy: str | None, wire_payload_sink: dict[str, Any] | None,
         on_handshake: Any,
         proxy_resolver=None,
+        open_timeout: float | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         connection, request_turn_state = await self.connect(url=url, headers=headers, proxy=proxy,
-            on_handshake=on_handshake, proxy_resolver=proxy_resolver)
+            on_handshake=on_handshake, proxy_resolver=proxy_resolver, open_timeout=open_timeout)
         self.payload = payload
         inputs = payload.get("input", [])
         comparable = [_replay_item(item) for item in inputs]

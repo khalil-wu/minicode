@@ -1007,9 +1007,10 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # load_llm_settings raises only for contradictory provider configuration;
     # those errors must remain visible instead of being replaced with an empty
     # provider that silently changes the runtime boundary.
-    if get_llm_provider(settings_data) == "gcp":
-        llm = load_llm_settings(settings_data, resolve_credentials=resolve_credentials,
-            cwd=cwd if isinstance(cwd, Path) else STATE_ROOT)
+    resolved_provider = get_llm_provider(settings_data)
+    resolved_cwd = cwd if isinstance(cwd, Path) else STATE_ROOT
+    if resolved_provider == "gcp" or resolved_provider in {"ollama", "lmstudio"} or resolved_provider.lower() not in BUILTIN_PROVIDERS:
+        llm = load_llm_settings(settings_data, resolve_credentials=resolve_credentials, cwd=resolved_cwd)
     else:
         llm = (load_llm_settings(settings_data) if resolve_credentials
                else load_llm_settings(settings_data, resolve_credentials=False))
@@ -1080,13 +1081,23 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         ),
         live_text_streaming=coerce_feature_bool(agent_data.get("live_text_streaming", True), True),
         stream_timeout_seconds=_coerce_nonnegative_float(
-            agent_data.get("stream_timeout_seconds"), AgentSettings.stream_timeout_seconds
+            agent_data.get("stream_timeout_seconds"),
+            (
+                float(llm.stream_idle_timeout_ms) / 1000.0
+                if llm.stream_idle_timeout_ms is not None and llm.stream_idle_timeout_ms > 0
+                else AgentSettings.stream_timeout_seconds
+            ),
         ),
         first_byte_timeout_seconds=_coerce_nonnegative_float(
             agent_data.get("first_byte_timeout_seconds"), AgentSettings.first_byte_timeout_seconds
         ),
         stream_max_attempts=_coerce_nonnegative_int(
-            agent_data.get("stream_max_attempts"), AgentSettings.stream_max_attempts
+            agent_data.get("stream_max_attempts"),
+            (
+                int(llm.stream_max_retries)
+                if llm.stream_max_retries is not None
+                else AgentSettings.stream_max_attempts
+            ),
         ),
         stream_retry_delay_seconds=_coerce_nonnegative_float(
             agent_data.get("stream_retry_delay_seconds"), AgentSettings.stream_retry_delay_seconds

@@ -451,13 +451,35 @@ def get_available_models(
             settings_data,
             resolve_credentials=False,
         )
-        if profile is None:
-            return []
-        return list(profile["available_models"])
-    active_provider = _normalize_provider(requested or get_llm_provider(settings_data))
+        if profile is not None:
+            return list(profile["available_models"])
+        from backend.llm.oss_providers import get_configured_model_provider_settings
+
+        mp_section = get_configured_model_provider_settings(
+            requested, settings_data, resolve_credentials=False
+        )
+        if mp_section is not None:
+            return list(mp_section["available_models"])
+        return []
+    resolved = requested or get_llm_provider(settings_data)
+    if resolved.lower() not in BUILTIN_PROVIDERS:
+        from backend.llm.oss_providers import get_configured_model_provider_settings
+
+        mp_section = get_configured_model_provider_settings(
+            resolved, settings_data, resolve_credentials=False
+        )
+        return list(mp_section["available_models"]) if mp_section is not None else []
+    active_provider = _normalize_provider(resolved)
     if active_provider == "gcp":
         from backend.llm.gcp import GCP_MODELS
         return list(GCP_MODELS)
+    if active_provider in {"ollama", "lmstudio"}:
+        from backend.llm.oss_providers import get_configured_model_provider_settings
+
+        oss = get_configured_model_provider_settings(
+            active_provider, settings_data, resolve_credentials=False
+        )
+        return list(oss["available_models"]) if oss is not None else []
     if active_provider == "anthropic":
         return get_anthropic_settings(settings_data, resolve_credentials=False)["available_models"]
     if active_provider == "custom":
@@ -477,12 +499,29 @@ def get_models_source(
             settings_data,
             resolve_credentials=False,
         )
-        if profile is None:
-            return "unavailable"
-        return str(profile.get("models_source") or "")
-    active_provider = _normalize_provider(requested or get_llm_provider(settings_data))
+        if profile is not None:
+            return str(profile.get("models_source") or "")
+        from backend.llm.oss_providers import get_configured_model_provider_settings
+
+        mp_section = get_configured_model_provider_settings(
+            requested, settings_data, resolve_credentials=False
+        )
+        if mp_section is not None:
+            return str(mp_section.get("models_source") or "")
+        return "unavailable"
+    resolved = requested or get_llm_provider(settings_data)
+    if resolved.lower() not in BUILTIN_PROVIDERS:
+        from backend.llm.oss_providers import get_configured_model_provider_settings
+
+        mp_section = get_configured_model_provider_settings(
+            resolved, settings_data, resolve_credentials=False
+        )
+        return str(mp_section.get("models_source") or "") if mp_section is not None else "unavailable"
+    active_provider = _normalize_provider(resolved)
     if active_provider == "gcp":
         return "bundled"
+    if active_provider in {"ollama", "lmstudio"}:
+        return "local"
     if active_provider == "anthropic":
         return get_anthropic_settings(settings_data, resolve_credentials=False).get("models_source", "")
     if active_provider == "custom":

@@ -257,6 +257,7 @@ class ModelRuntime:
 
     def _load_base_providers(self) -> dict[str, dict[str, Any]]:
         from backend.llm.gcp import base_provider
+        from backend.llm.oss_providers import configured_model_provider_definitions
         from backend.config_helpers import _load_effective_settings_json
         settings = self._settings_snapshot
         if settings is None:
@@ -268,6 +269,12 @@ class ModelRuntime:
             profiles=get_provider_profiles(settings, resolve_credentials=False),
         )
         providers["gcp"] = base_provider(settings)
+        providers.update(
+            configured_model_provider_definitions(
+                settings,
+                existing_ids=frozenset(providers),
+            )
+        )
         return providers
 
     def _provider_lock(self, provider_id: str, *, oauth: bool) -> asyncio.Lock:

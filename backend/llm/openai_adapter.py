@@ -26,7 +26,7 @@ from dataclasses import replace
 from contextlib import aclosing, asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
-from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -2464,6 +2464,35 @@ class OpenAIAdapter(LLMAdapter):
             for key, value in tuple(getattr(settings, "default_headers", ()) or ())
             if str(key).strip()
         }
+        self._query_params: tuple[tuple[str, str], ...] = tuple(
+            (str(key), str(value))
+            for key, value in tuple(getattr(settings, "query_params", ()) or ())
+            if str(key).strip()
+        )
+        raw_idle_ms = getattr(settings, "stream_idle_timeout_ms", None)
+        self._stream_idle_timeout_seconds: float = (
+            max(0.001, float(raw_idle_ms) / 1000.0)
+            if isinstance(raw_idle_ms, (int, float)) and not isinstance(raw_idle_ms, bool) and raw_idle_ms > 0
+            else 300.0
+        )
+        raw_ws_connect_ms = getattr(settings, "websocket_connect_timeout_ms", None)
+        self._websocket_connect_timeout_seconds: float | None = (
+            max(0.001, float(raw_ws_connect_ms) / 1000.0)
+            if isinstance(raw_ws_connect_ms, (int, float)) and not isinstance(raw_ws_connect_ms, bool) and raw_ws_connect_ms > 0
+            else None
+        )
+        raw_req_retries = getattr(settings, "request_max_retries", None)
+        self._request_max_retries: int | None = (
+            min(100, max(0, int(raw_req_retries)))
+            if isinstance(raw_req_retries, int) and not isinstance(raw_req_retries, bool)
+            else None
+        )
+        raw_stream_retries = getattr(settings, "stream_max_retries", None)
+        self._stream_max_retries: int | None = (
+            min(100, max(0, int(raw_stream_retries)))
+            if isinstance(raw_stream_retries, int) and not isinstance(raw_stream_retries, bool)
+            else None
+        )
         self._owns_http_client = http_client is None
         self._closed = False
         self._responses_websocket = ResponsesWebSocketPool(policy=self._application_network)
@@ -2471,7 +2500,7 @@ class OpenAIAdapter(LLMAdapter):
         self._responses_turn_states: dict[tuple[str, ...], str] = {}
         self._remote_compaction_support: str | None = None
         self._compaction_image_budget = True
-        self._compaction_stream_max_retries: int | None = None
+        self._compaction_stream_max_retries: int | None = self._stream_max_retries
         self._retain_client_developer_messages = False
         self._session_warmups: dict[tuple[str, ...], tuple[asyncio.Task, float, str]] = {}
         self._session_warmup_tasks: dict[asyncio.Task, tuple[str, ...]] = {}
@@ -2550,7 +2579,8 @@ class OpenAIAdapter(LLMAdapter):
             if previous is not None:
                 await previous[0]
             try:
-                async with asyncio.timeout(10):
+                timeout_s = self._websocket_connect_timeout_seconds or 10.0
+                async with asyncio.timeout(timeout_s):
                     await operation(owner)
             except asyncio.CancelledError:
                 raise
@@ -2614,7 +2644,8 @@ class OpenAIAdapter(LLMAdapter):
             try:
                 await request.preconnect(url=ws_url, headers=headers, proxy=None, on_handshake=handshake,
                     proxy_resolver=lambda destination: _proxy_url_for_base_url(
-                        destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None)
+                        destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
+                    open_timeout=self._websocket_connect_timeout_seconds)
             finally:
                 await request.aclose()
         return self._schedule_session_warmup(metadata, "connect", connect_session)
@@ -2782,7 +2813,8 @@ class OpenAIAdapter(LLMAdapter):
             self.annotate_side_call(context, provider=settings.provider, model_id=settings.model)
             metadata = context.request_metadata()
             sent, request_headers = await self._prepare_http_request(payload, metadata=metadata, base_headers=headers)
-            async with _openai_http_stream(self._http_client, "POST", f"{base_url}/responses/compact", headers=request_headers, json_payload=sent) as response:
+            compact_url = self._append_query_params(f"{base_url}/responses/compact")
+            async with _openai_http_stream(self._http_client, "POST", compact_url, headers=request_headers, json_payload=sent) as response:
                 await emit_provider_lifecycle_response(metadata, response.status_code, response.headers)
                 await self._responses_http_raise_for_status(response)
                 await response.aread()
@@ -2967,14 +2999,28 @@ class OpenAIAdapter(LLMAdapter):
             **hook_kwargs,
         )
 
+    def _append_query_params(self, url: str) -> str:
+        if not self._query_params:
+            return url
+        parsed = urlsplit(url)
+        existing = parse_qsl(parsed.query, keep_blank_values=True)
+        existing_keys = {key for key, _ in existing}
+        merged = list(existing)
+        for key, value in self._query_params:
+            if key not in existing_keys:
+                merged.append((key, value))
+        return urlunsplit(parsed._replace(query=urlencode(merged, doseq=True)))
+
     def _responses_url(self) -> str:
         base_url = _normalized_openai_base_url(self._settings.base_url)
-        return f"{base_url}/responses"
+        return self._append_query_params(f"{base_url}/responses")
 
     def _images_url(self, operation: str) -> str:
         base_url = urlsplit(str(self._settings.base_url or "https://api.openai.com/v1").strip())
         base_path = base_url.path if base_url.path else "/v1"
-        return urlunsplit(base_url._replace(path=f"{base_path.rstrip('/')}/images/{operation}"))
+        return self._append_query_params(
+            urlunsplit(base_url._replace(path=f"{base_path.rstrip('/')}/images/{operation}"))
+        )
 
     def _responses_headers(self) -> dict[str, str]:
         headers = self._openai_transport_headers()
@@ -3483,7 +3529,7 @@ class OpenAIAdapter(LLMAdapter):
     async def guardian_classification_events(
         self, request: dict[str, Any], *, headers: dict[str, str],
         metadata: dict[str, Any] | None = None, cancel_event: asyncio.Event | None = None,
-        stream_idle_timeout: float = 300.0,
+        stream_idle_timeout: float | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Send the Source classifier's tool-less request through its real transport.
 
@@ -3491,6 +3537,11 @@ class OpenAIAdapter(LLMAdapter):
         This boundary retains the original SSE delta strings for its first-token
         decision instead of collecting or normalizing the parent answer stream.
         """
+        effective_idle_timeout = (
+            float(stream_idle_timeout)
+            if stream_idle_timeout is not None
+            else self._stream_idle_timeout_seconds
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError
         sent, request_headers = await self._prepare_http_request(request, metadata=metadata,
@@ -3499,7 +3550,7 @@ class OpenAIAdapter(LLMAdapter):
             headers=_responses_sse_headers(request_headers), json_payload=sent)
         try:
             try:
-                response = await asyncio.wait_for(manager.__aenter__(), stream_idle_timeout)
+                response = await asyncio.wait_for(manager.__aenter__(), effective_idle_timeout)
                 await emit_provider_lifecycle_response(metadata, response.status_code, response.headers)
                 await self._responses_http_raise_for_status(response)
                 events = iter_sse_data(response)
@@ -3508,7 +3559,7 @@ class OpenAIAdapter(LLMAdapter):
                         if cancel_event is not None and cancel_event.is_set():
                             raise asyncio.CancelledError
                         try:
-                            payload = await asyncio.wait_for(anext(events), stream_idle_timeout)
+                            payload = await asyncio.wait_for(anext(events), effective_idle_timeout)
                         except StopAsyncIteration:
                             return
                         if payload == "[DONE]":
@@ -3534,13 +3585,18 @@ class OpenAIAdapter(LLMAdapter):
     async def guardian_classification_websocket_events(
         self, request: dict[str, Any], *, socket: Any, headers: dict[str, str],
         metadata: dict[str, Any] | None = None, cancel_event: asyncio.Event | None = None,
-        stream_idle_timeout: float = 300.0,
+        stream_idle_timeout: float | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Send a full Source Snapshot request on its leased classifier socket.
 
         No parent replay baseline, turn-state token or previous_response_id is
         introduced. The sampler owns the lease until the raw response completes.
         """
+        effective_idle_timeout = (
+            float(stream_idle_timeout)
+            if stream_idle_timeout is not None
+            else self._stream_idle_timeout_seconds
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError
         sent, _ = await self._prepare_http_request(request, metadata=metadata, base_headers=headers)
@@ -3549,7 +3605,7 @@ class OpenAIAdapter(LLMAdapter):
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     raise asyncio.CancelledError
-                raw = await asyncio.wait_for(socket.recv(), stream_idle_timeout)
+                raw = await asyncio.wait_for(socket.recv(), effective_idle_timeout)
                 event = json.loads(raw)
                 if not isinstance(event, dict):
                     raise ValueError("provider_error_type=protocol: Responses WebSocket event must be an object")
@@ -3591,6 +3647,7 @@ class OpenAIAdapter(LLMAdapter):
                 proxy_resolver=lambda destination: _proxy_url_for_base_url(
                     destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
                 wire_payload_sink=wire_payload_sink, on_handshake=handshake,
+                open_timeout=self._websocket_connect_timeout_seconds,
             )
             try:
                 async for event in events:
@@ -6166,7 +6223,7 @@ class OpenAIAdapter(LLMAdapter):
 
     def _chat_completions_url(self) -> str:
         base_url = _normalized_openai_base_url(self._settings.base_url)
-        return f"{base_url}/chat/completions"
+        return self._append_query_params(f"{base_url}/chat/completions")
 
     def _chat_headers(self) -> dict[str, str]:
         headers = self._openai_transport_headers()
