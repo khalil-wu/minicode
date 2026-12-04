@@ -28,6 +28,16 @@ import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
 import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
+import { ThreadReferencePicker, ThreadReferenceStrip } from "./ThreadReferencePicker";
+import {
+  addThreadReference,
+  clearThreadReferences,
+  formatThreadReferencesPromptBlock,
+  getThreadReferences,
+  parseThreadDeepLinks,
+  validateThreadReferencesAvailability,
+} from "../lib/thread-references";
+import { currentSettingsHost } from "../protocol/settings-host";
 import {
   clearSelectionQuotes,
   formatSelectionQuotesForBackend,
@@ -225,6 +235,52 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
   const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
   const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
+  const threadRefOwnerKey = conversationId || activeDraftId || "draft:default";
+  const [threadPickerOpen, setThreadPickerOpen] = useState(false);
+  useEffect(() => {
+    const onOpenPicker = () => setThreadPickerOpen(true);
+    window.addEventListener("composer:open-thread-reference-picker", onOpenPicker);
+    return () => window.removeEventListener("composer:open-thread-reference-picker", onOpenPicker);
+  }, []);
+  useEffect(() => {
+    setThreadPickerOpen(false);
+  }, [conversationId, activeDraftId]);
+
+  const handlePasteThreadDeepLinks = useCallback((pastedText: string): boolean => {
+    const links = parseThreadDeepLinks(pastedText);
+    if (!links.length) return false;
+    const state = useAppStore.getState();
+    const defaultHost = currentSettingsHost().id || "local";
+    let addedCount = 0;
+    for (const link of links) {
+      const conv = state.conversations.find((item) => item.id === link.threadId);
+      const added = addThreadReference(
+        threadRefOwnerKey,
+        {
+          threadId: link.threadId,
+          hostId: link.hostId || defaultHost,
+          title: conv?.title || link.threadId,
+          workspaceRoot: conv?.workspaceRoot || undefined,
+          pinned: Boolean(conv?.pinned),
+          source: "paste",
+        },
+        state.conversationId,
+      );
+      if (added) addedCount += 1;
+    }
+    if (addedCount > 0) {
+      pushToast(
+        locale === "en-US"
+          ? `Referenced ${addedCount} chat${addedCount > 1 ? "s" : ""}`
+          : `已引用 ${addedCount} 个对话`,
+        "info",
+        1800,
+      );
+    }
+    // Consume paste only when clipboard text consists solely of thread deep-links.
+    const remainder = links.reduce((acc, link) => acc.replace(link.raw, ""), pastedText).trim();
+    return remainder.length === 0;
+  }, [locale, threadRefOwnerKey]);
   const planMessages = useAppStore(state => state.agentMode === "plan" && !state.isStreaming ? state.messages : null);
   const agentMode = useAppStore(state => state.agentMode);
   const promptDrafts = useAppStore(state => state.promptDrafts);
@@ -599,13 +655,32 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const outgoing = await buildOutgoingContext(owner, tr, capturedState, comments, options?.onRejected, content);
     if (owner && isComposerConversationDeleted(owner)) return false;
     if (!outgoing) return false;
+    const threadRefs = getThreadReferences(threadRefOwnerKey);
+    const activeConvMeta = capturedState.conversations.find((item) => item.id === (options?.conversationId || capturedState.conversationId));
+    const threadAvailability = validateThreadReferencesAvailability(
+      threadRefs,
+      capturedState.runtimeCapabilities,
+      {
+        isEphemeral: Boolean((activeConvMeta as { ephemeral?: boolean } | undefined)?.ephemeral),
+        isEn: locale === "en-US",
+      },
+    );
+    if (!threadAvailability.allowed) {
+      pushToast(
+        threadAvailability.reason
+          || (locale === "en-US" ? "Cross-thread references are unavailable right now." : "当前无法发送跨对话引用"),
+        "warning",
+      );
+      return false;
+    }
+    const threadRefsBlock = formatThreadReferencesPromptBlock(threadRefs);
     const mergedAttachments = [...readyAttachments, ...outgoing.attachments];
     const mergedAttachmentRefs = [...(options?.attachmentRefs ?? []), ...outgoing.attachmentRefs];
-    const effectiveContent = [outgoing.prefix, content].filter(Boolean).join("\n\n").trim();
+    const effectiveContent = [outgoing.prefix, threadRefsBlock, content].filter(Boolean).join("\n\n").trim();
     if (!effectiveContent && mergedAttachments.length === 0 && outgoing.comments.length === 0) return false;
-    const backendContent = formatDiffCommentsPrompt([outgoing.prefix, options?.backendContent ?? content].filter(Boolean).join("\n\n").trim(), outgoing.comments);
+    const backendContent = formatDiffCommentsPrompt([outgoing.prefix, threadRefsBlock, options?.backendContent ?? content].filter(Boolean).join("\n\n").trim(), outgoing.comments);
     options?.onPrepared?.(backendContent);
-    return sendChatMessage({
+    const sent = await sendChatMessage({
       queuedEdit: outgoing.stateAtSend.queuedEdit,
       displayContent: options?.displayContent ?? content,
       backendContent,
@@ -632,6 +707,10 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       onRejected: options?.onRejected,
       onConversationCreated: options?.onConversationCreated,
     });
+    if (sent && threadRefs.length > 0) {
+      clearThreadReferences(threadRefOwnerKey);
+    }
+    return sent;
   };
 
   const sendRuntimeSlashMessage = async (options: {
@@ -1658,6 +1737,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       {!minimal && emptyConversation && !isStreaming && <ProjectScopePicker />}
       <ContextChipRegion />
       <AttachmentStrip />
+      <ThreadReferenceStrip ownerKey={threadRefOwnerKey} />
+      <ThreadReferencePicker
+        open={threadPickerOpen}
+        ownerKey={threadRefOwnerKey}
+        currentConversationId={conversationId}
+        onClose={() => setThreadPickerOpen(false)}
+      />
       <DiffCommentAttachments key={commentScope} comments={commentState.comments}
         onRemove={comment => removeDiffComment(commentScope, diffCommentKey(comment))}
         onRemoveAll={() => clearSubmittedDiffComments(commentScope, commentState.comments)} />
@@ -1682,6 +1768,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         menuOpen={Boolean(contextSuggestion) || Boolean(reviewOwner && !reviewOwner.dismissed) || slashPanelOpen || mentionPanelOpen || skillPanelOpen || historyOpen}
         onHistorySearch={openPromptHistory}
         onDropFiles={handleComposerFiles}
+        onPasteText={handlePasteThreadDeepLinks}
         minimal={minimal}
         commandMode={commandModeActive}
         commandLabel={selectedSlashCommand ? selectedSlashCommand.slice(1) : null}

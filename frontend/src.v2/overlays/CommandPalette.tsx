@@ -9,6 +9,13 @@ import { buildInterruptCommand } from "../lib/interrupt-command";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { openCodeReview } from "../lib/code-review-navigation";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
+import { openArtifactEditor } from "../lib/artifact-editor-navigation";
+import {
+  focusWorkspaceTabByIndex,
+  openWorkspaceReviewTab,
+  toggleWorkspaceReviewTab,
+  toggleWorkspaceTabsOverview,
+} from "../desktop/workspaceTabsBridge";
 import { pushToast } from "./ToastContainer";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
@@ -651,6 +658,53 @@ const CommandPaletteActions = ({
       hint: tr("审阅改动"),
       group: "工作区",
       run: () => setRightStackTab("diff"),
+    },
+    {
+      id: "workspace.openReviewTab",
+      label: locale === "en-US" ? "Open Review Tab" : "打开审阅标签",
+      hint: formatShortcut(shortcuts.openReviewTab) || (locale === "en-US" ? "Workspace" : "审阅"),
+      group: "工作区",
+      run: () => openWorkspaceReviewTab(),
+    },
+    {
+      id: "workspace.toggleReviewTab",
+      label: locale === "en-US" ? "Toggle Review Tab" : "切换审阅标签",
+      hint: formatShortcut(shortcuts.toggleReviewTab) || (locale === "en-US" ? "Workspace" : "审阅"),
+      group: "工作区",
+      run: () => toggleWorkspaceReviewTab(),
+    },
+    {
+      id: "workspace.toggleWorkspaceTabs",
+      label: locale === "en-US" ? "Toggle Workspace Tabs Overview" : "工作区标签页总览",
+      hint: formatShortcut(shortcuts.toggleWorkspaceTabs) || (locale === "en-US" ? "6-type thumbnails" : "6 类缩略图"),
+      group: "工作区",
+      run: () => toggleWorkspaceTabsOverview(),
+    },
+    ...Array.from({ length: 9 }, (_, i) => {
+      const idx = i + 1;
+      return {
+        id: `workspace.focusTab${idx}`,
+        label: locale === "en-US" ? `Focus Workspace Tab ${idx}` : `聚焦工作区标签页 ${idx}`,
+        hint: formatNumberedShortcut("tabs", primaryNumberShortcutTarget, idx),
+        group: "工作区" as const,
+        run: () => {
+          focusWorkspaceTabByIndex(idx);
+        },
+      };
+    }),
+    {
+      id: "artifact.newWorkbook",
+      label: locale === "en-US" ? "New Workbook (Spreadsheet Editor)" : "新建电子表格工作簿编辑器",
+      hint: "XLSX / CSV",
+      group: "工作区",
+      run: () => openArtifactEditor({ artifactType: "spreadsheet" }),
+    },
+    {
+      id: "artifact.newPresentation",
+      label: locale === "en-US" ? "New Presentation (Slide Editor)" : "新建演示文稿编辑器",
+      hint: "PPTX / Slideshow",
+      group: "工作区",
+      run: () => openArtifactEditor({ artifactType: "presentation" }),
     },
     {
       id: "browser.open",

@@ -412,4 +412,23 @@ describe("ToolCallCard", () => {
     );
   });
 
+  it("W10APP-03: renders CodexAppToolCard across all 6 semantic states and normalizes mcp__codex_app__ tool names", () => {
+    const states = ["active", "completed", "following", "failed", "failedFollowing", "other"] as const;
+    for (const state of states) {
+      const { unmount } = render(React.createElement(ToolCallCard, {
+        record: {
+          id: `codex-${state}`,
+          name: "mcp__codex_app__read_thread",
+          args: { threadId: "conv-pinned", codexToolState: state },
+          status: state === "failed" || state === "failedFollowing" ? "failed" : state === "active" ? "running" : "success",
+          summary: JSON.stringify({ threadId: "conv-pinned" }),
+        },
+      }));
+      const card = screen.getByTestId(`codex-app-tool-codex-${state}`);
+      expect(card.getAttribute("data-codex-tool-state")).toBe(state);
+      expect(card.getAttribute("data-codex-tool-name")).toBe("read_thread");
+      unmount();
+    }
+  });
+
 });

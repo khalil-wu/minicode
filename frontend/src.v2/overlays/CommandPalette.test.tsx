@@ -961,4 +961,45 @@ describe("CommandPalette pending user action guard", () => {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
   });
+
+  it("W11DESK-10 + W11SET-03: exposes non-codeOnly workspace review/tabs/focusTab1..9 and rich artifact editor commands in cowork mode", async () => {
+    const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+    const { closeWorkspaceTabsOverview, getWorkspaceTabsOverviewState } = await import("../desktop/workspaceTabsBridge");
+    closeArtifactEditor();
+    closeWorkspaceTabsOverview();
+
+    useAppStore.setState({
+      appMode: "cowork",
+      commandPaletteOpen: true,
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+      slashCommands: [],
+    });
+
+    const view = render(<CommandPalette />);
+    const dialog = await screen.findByRole("dialog", { name: "命令面板" });
+
+    // Non-codeOnly review & tabs overview commands available in cowork mode
+    expect(within(dialog).getByRole("option", { name: /打开审阅标签/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /切换审阅标签/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /聚焦工作区标签页 1/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /聚焦工作区标签页 9/ })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("option", { name: /工作区标签页总览/ }));
+    expect(getWorkspaceTabsOverviewState().open).toBe(true);
+    closeWorkspaceTabsOverview();
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const dialog2 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog2).getByRole("option", { name: /新建电子表格工作簿编辑器/ }));
+    expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType: "spreadsheet" });
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const dialog3 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog3).getByRole("option", { name: /新建演示文稿编辑器/ }));
+    expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType: "presentation" });
+
+    closeArtifactEditor();
+    view.unmount();
+  });
 });

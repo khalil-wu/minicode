@@ -730,6 +730,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         onFiles={openFilePicker}
         onRemoteFiles={remoteHost ? () => void openRemoteFilePicker() : undefined}
         onCaptureAppshot={appshotMenuAvailable ? captureAppshotFromMenu : undefined}
+        onReferenceThread={() => window.dispatchEvent(new Event("composer:open-thread-reference-picker"))}
         onGoal={() => void editGoal()} onPlan={togglePlanMode}
         onPlugin={reference => useAppStore.getState().addSelectedMention(reference)}
         query={contextSuggestions?.state?.query} source={contextSuggestions?.state?.source}

@@ -49,6 +49,7 @@ import { PanelVisibilityContext, usePanelVisible } from "../shell/panelVisibilit
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
 import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";
+import { detectArtifactTypeForPath, openArtifactEditor } from "../lib/artifact-editor-navigation";
 import "./FileViewerPanel.css";
 
 const LazyPdfAttachmentPreview = lazy(() =>
@@ -669,8 +670,69 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           )
           : mediaUrl && media.startsWith("audio/") ? <audio className="mc-file-viewer-media" controls src={mediaUrl} />
           : mediaUrl && media.startsWith("video/") ? <video className="mc-file-viewer-media" controls src={mediaUrl} />
-          : preview?.kind === "binary" ? <div className="mc-file-viewer-message">{describeUnsupportedBinaryFile(tab.path, media, isEn)}</div>
-          : previewingCsv && delimitedType ? <FileViewerCsvPreview content={preview?.content ?? ""} delimiter={delimitedType} onShowRaw={() => setRenderCsvTable(false)} />
+          : preview?.kind === "binary" ? (
+            <div className="mc-file-viewer-message" style={{ flexDirection: "column", gap: 10 }}>
+              <div>{describeUnsupportedBinaryFile(tab.path, media, isEn)}</div>
+              {(() => {
+                const artifactKind = detectArtifactTypeForPath(tab.path);
+                if (!artifactKind) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid="file-viewer-open-rich-editor"
+                    onClick={() => openArtifactEditor({
+                      artifactType: artifactKind,
+                      filePath: absolutePath,
+                      title: tab.title,
+                    })}
+                    style={{
+                      height: 30,
+                      padding: "0 12px",
+                      borderRadius: 8,
+                      border: "1px solid var(--border-subtle)",
+                      background: "var(--surface-base)",
+                      color: "var(--text-primary)",
+                      fontSize: 12,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {artifactKind === "spreadsheet"
+                      ? (isEn ? "Open in Workbook Editor" : "在电子表格编辑器中打开")
+                      : (isEn ? "Open in Presentation Editor" : "在演示文稿编辑器中打开")}
+                  </button>
+                );
+              })()}
+            </div>
+          )
+          : previewingCsv && delimitedType ? (
+            <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+              <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
+                <button
+                  type="button"
+                  data-testid="file-viewer-open-rich-editor"
+                  onClick={() => openArtifactEditor({
+                    artifactType: "spreadsheet",
+                    filePath: absolutePath,
+                    title: tab.title,
+                    initialCsvContent: preview?.content ?? "",
+                  })}
+                  style={{
+                    height: 26,
+                    padding: "0 10px",
+                    borderRadius: 6,
+                    border: "1px solid var(--border-subtle)",
+                    background: "var(--surface-base)",
+                    color: "var(--text-primary)",
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  {isEn ? "Edit in Workbook Editor" : "在电子表格编辑器中编辑"}
+                </button>
+              </div>
+              <FileViewerCsvPreview content={preview?.content ?? ""} delimiter={delimitedType} onShowRaw={() => setRenderCsvTable(false)} />
+            </div>
+          )
           : previewingMarkdown ? <div className="md-prose mc-file-viewer-markdown"><MarkdownRenderer content={preview?.content ?? ""} workspaceRoot={tab.owner.browserRoot} documentDirectory={absolutePath.replace(/[\\/][^\\/]*$/, "")} conversationId={tab.owner.conversationId ?? undefined} fileOwner={tab.owner} /></div>
           : <FileViewerRenderScope wordWrap={wordWrap} monacoTokens={sourceMonacoTokens}><FileViewerCode rows={rows} syntax={sourceSyntax} query={query}
             activeHit={activeHit} revealRow={revealRow} changes={visibleChanges} activeJumpLine={jumpLine} onLineContextMenu={handleLineContextMenu} /></FileViewerRenderScope>}

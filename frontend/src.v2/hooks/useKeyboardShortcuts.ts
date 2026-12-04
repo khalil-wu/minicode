@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { toggleChangesPanel } from "../lib/changes-panel";
+import { openWorkspaceReviewTab, toggleWorkspaceReviewTab, toggleWorkspaceTabsOverview } from "../desktop/workspaceTabsBridge";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -173,9 +174,19 @@ export const useKeyboardShortcuts = () => {
         announceViewMode(next);
         return;
       }
-      if (match("toggleDiff") || match("sidePanel")) {
+      if (match("toggleDiff") || match("sidePanel") || match("toggleReviewTab")) {
         e.preventDefault();
-        toggleChangesPanel();
+        toggleWorkspaceReviewTab();
+        return;
+      }
+      if (match("openReviewTab")) {
+        e.preventDefault();
+        openWorkspaceReviewTab();
+        return;
+      }
+      if (match("toggleWorkspaceTabs")) {
+        e.preventDefault();
+        toggleWorkspaceTabsOverview();
         return;
       }
       if (match("openPreview")) {

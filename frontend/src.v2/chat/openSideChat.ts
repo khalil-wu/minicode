@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { useAppStore } from "../stores";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { copyThreadReferences, setSideChatParentBoundary } from "../lib/thread-references";
 import type { AppStore, ComposerAttachment, EffortLevel, PermissionMode, SideChatThread } from "../stores/types";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
@@ -440,6 +442,10 @@ export function openNewSideChat(owner: {
     permissionMode: owner.permissionMode,
     ...(owner.conversationId ? { parentConversationId: owner.conversationId } : {}),
   });
+  if (owner.conversationId) {
+    copyThreadReferences(owner.conversationId, id, id);
+    setSideChatParentBoundary(id, owner.conversationId, currentSettingsHost().id || "local");
+  }
   const initialPrompt = owner.initialPrompt?.trim() || "";
   if (owner.initialAttachments && owner.initialAttachments.length > 0) {
     useAppStore.setState((current) => {

@@ -142,4 +142,143 @@ describe("actual editor review ownership and native Undo chains", () => {
     await model.undo();
     expect(model.getValue()).toBe("");
   });
+
+  it("W11SET-03: runs WorkbookEditor (formulas, 10 SVG chart types, applyOps/markSaved/retrySync) and PresentationEditor (slides, 8-handle crop, dual-screen slideshow IPC)", async () => {
+    const { cleanup, fireEvent, render, screen, waitFor } = await import("@testing-library/react");
+    const { WorkbookEditor } = await import("../editors/WorkbookEditor");
+    const { PresentationEditor } = await import("../editors/PresentationEditor");
+    const { ArtifactChartSvg } = await import("../editors/ArtifactChartSvg");
+    const { SUPPORTED_ARTIFACT_CHART_TYPES } = await import("../lib/artifact-session-client");
+
+    // 1. Verify all 10 Codex chart types render real SVGs
+    expect(SUPPORTED_ARTIFACT_CHART_TYPES).toHaveLength(10);
+    for (const chartType of SUPPORTED_ARTIFACT_CHART_TYPES) {
+      const { container, unmount } = render(
+        <ArtifactChartSvg type={chartType} title={`Chart ${chartType}`} series={[{ label: "A", value: 10 }, { label: "B", value: 25 }]} />,
+      );
+      expect(container.querySelector(`svg[data-artifact-chart-type="${chartType}"]`)).toBeTruthy();
+      unmount();
+    }
+
+    // 2. WorkbookEditor end-to-end with deterministic formula evaluation & session lifecycle
+    const wbView = render(<WorkbookEditor title="Q4 Forecast.xlsx" initialCsvContent={"Item,Amount\nCompute,120\nStorage,80"} onClose={vi.fn()} />);
+    await waitFor(() => expect(wbView.container.querySelector('[data-cell-ref="B2"]')?.textContent).toBe("120"));
+    fireEvent.click(wbView.container.querySelector('[data-cell-ref="B4"]')!);
+    const formulaInput = screen.getByLabelText(/公式或单元格内容|Formula or cell value/);
+    fireEvent.change(formulaInput, { target: { value: "=SUM(B2:B3)" } });
+    fireEvent.submit(formulaInput.closest("form")!);
+    await waitFor(() => expect(wbView.container.querySelector('[data-cell-ref="B4"]')?.textContent).toBe("200"));
+    fireEvent.click(screen.getByRole("button", { name: /保存|Save/ }));
+    await waitFor(() => expect(screen.getByTestId("workbook-sync-state").getAttribute("data-tone")).toBe("synced"));
+    wbView.unmount();
+    cleanup();
+
+    // 3. PresentationEditor end-to-end with mocked Electron artifactSession slideshow IPC
+    const openSlideshow = vi.fn(async (payload: { sessionId: string; currentSlideIndex?: number; slides?: unknown[] }) => ({
+      sessionId: payload.sessionId,
+      open: true,
+      currentSlideIndex: payload.currentSlideIndex ?? 0,
+      totalSlides: payload.slides?.length ?? 1,
+      withNotes: true,
+      fullscreen: true,
+    }));
+    const syncSlideshow = vi.fn(async (payload: { sessionId: string; currentSlideIndex?: number; slides?: unknown[] }) => ({
+      sessionId: payload.sessionId,
+      open: true,
+      currentSlideIndex: payload.currentSlideIndex ?? 0,
+      totalSlides: payload.slides?.length ?? 1,
+    }));
+    const closeSlideshow = vi.fn(async (sessionId: string) => ({ closed: true, sessionId }));
+    let slideshowListener: ((state: { sessionId: string; open: boolean; currentSlideIndex: number; totalSlides: number }) => void) | null = null;
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    const hostState = {
+      sessionId: "art-pres-1",
+      artifactType: "presentation" as const,
+      title: "Launch Deck.pptx",
+      filePath: "/repo/Launch Deck.pptx",
+      revision: 0,
+      lamportClock: 0,
+      dirty: false,
+      paused: false,
+      pauseReason: null,
+      syncState: "synced",
+      lastSavedRevision: 0,
+      limits: { maxOps: 2000, maxBytes: 4000000, opCount: 0, estimatedBytes: 128 },
+      annotations: [],
+      createdAt: 1,
+      updatedAt: 1,
+      state: {
+        activeSlideId: "slide-1",
+        slides: [
+          { id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "Intro notes" },
+          { id: "slide-2", background: "#f8fafc", elements: [], speakerNotes: "Second slide" },
+        ],
+      },
+    };
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        artifactSession: {
+          ensureHost: vi.fn(async () => ({ running: true, generation: "gen-1", socketPath: "/tmp/art.sock", viewerToken: "v" })),
+          create: vi.fn(async () => structuredClone(hostState)),
+          get: vi.fn(async () => structuredClone(hostState)),
+          list: vi.fn(async () => [structuredClone(hostState)]),
+          applyOps: vi.fn(async ({ ops }: { ops: Array<Record<string, unknown>> }) => {
+            hostState.revision += 1;
+            hostState.dirty = true;
+            for (const op of ops) {
+              if (op.type === "element.upsert" && op.element) {
+                hostState.state.slides[0].elements.push(op.element as never);
+              }
+            }
+            return { sessionId: hostState.sessionId, revision: hostState.revision, lamportClock: hostState.revision, dirty: true, results: [], snapshot: structuredClone(hostState) };
+          }),
+          export: vi.fn(async () => ({ sessionId: hostState.sessionId, artifactType: "presentation", format: "pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", revision: hostState.revision, sizeBytes: 4, dataBase64: "UEs=" })),
+          markSaved: vi.fn(async () => ({ ...structuredClone(hostState), dirty: false, syncState: "synced" })),
+          retrySync: vi.fn(async () => structuredClone(hostState)),
+          close: vi.fn(async () => ({ destroyed: true, sessionId: hostState.sessionId })),
+          openSlideshow,
+          syncSlideshow,
+          closeSlideshow,
+          onEvent: () => () => {},
+          onSlideshowState: (cb: typeof slideshowListener) => { slideshowListener = cb; return () => { slideshowListener = null; }; },
+        },
+      } as never,
+    };
+
+    try {
+      const presView = render(<PresentationEditor title="Launch Deck.pptx" onClose={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("presentation-start-slideshow")).toBeTruthy());
+
+      // Insert image element -> renders 8 crop handles when selected
+      fireEvent.click(screen.getByRole("button", { name: /图片|Image/ }));
+      await waitFor(() => expect(presView.container.querySelectorAll("[data-crop-handle]").length).toBe(8));
+
+      // Start dual-screen slideshow -> step to slide 2 -> receive slideshow state -> stop slideshow
+      fireEvent.click(screen.getByTestId("presentation-start-slideshow"));
+      await waitFor(() => expect(openSlideshow).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: "art-pres-1",
+        withNotes: true,
+        fullscreen: true,
+      })));
+      expect(await screen.findByTestId("presentation-slideshow-banner")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: /下一页|Next/ }));
+      await waitFor(() => expect(syncSlideshow).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: "art-pres-1",
+        currentSlideIndex: 1,
+      })));
+      act(() => {
+        slideshowListener?.({ sessionId: "art-pres-1", open: true, currentSlideIndex: 1, totalSlides: 2 });
+      });
+
+      fireEvent.click(screen.getByTestId("presentation-stop-slideshow"));
+      await waitFor(() => expect(closeSlideshow).toHaveBeenCalledWith("art-pres-1"));
+      presView.unmount();
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+      cleanup();
+    }
+  });
 });

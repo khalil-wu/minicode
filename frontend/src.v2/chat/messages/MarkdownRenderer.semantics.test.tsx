@@ -551,3 +551,85 @@ it("wires content font variables into markdown tables and ordinary web links", (
   expect(cellsCss).toMatch(/\.md-prose \.md-table\s*\{[^}]*font-family:\s*var\(--font-prose,\s*var\(--font-content,\s*var\(--font-ui\)\)\)/s);
   expect(utilitiesCss).toMatch(/\.md-body \.md-web-link,\s*\.md-body a\.md-text-link\s*\{[^}]*font-family:\s*var\(--font-prose,\s*var\(--font-content,\s*var\(--font-ui\)\)\)/s);
 });
+
+it("W10APP-03: renders ::created-thread card navigation, cross-thread picker/blocker, deep-link parser, and SideChat inheritance", async () => {
+  const { screen: tlScreen } = await import("@testing-library/react");
+  const { ThreadReferencePicker, ThreadReferenceStrip } = await import("../../composer/ThreadReferencePicker");
+  const {
+    addThreadReference,
+    formatThreadReferencesPromptBlock,
+    getSideChatParentBoundary,
+    getThreadReferences,
+    parseThreadDeepLinks,
+    resetThreadReferencesForTests,
+    validateThreadReferencesAvailability,
+  } = await import("../../lib/thread-references");
+  const { openNewSideChat } = await import("../openSideChat");
+  const { useAppStore } = await import("../../stores");
+
+  resetThreadReferencesForTests();
+  const requestSwitch = vi.fn();
+  const originalSwitch = useAppStore.getState().requestConversationSwitch;
+  useAppStore.setState({
+    conversationId: "conv-main",
+    workingDirectory: "/repo",
+    conversations: [
+      { id: "conv-main", title: "Current Thread", workspaceRoot: "/repo", updatedAt: 300 } as never,
+      { id: "conv-pinned", title: "Pinned Architecture", workspaceRoot: "/repo", pinned: true, updatedAt: 200 } as never,
+      { id: "conv-other", title: "Other Bugfix", workspaceRoot: "/repo", updatedAt: 100 } as never,
+      { id: "conv-child-9", title: "Child Investigation", workspaceRoot: "/repo", updatedAt: 250 } as never,
+    ],
+    runtimeCapabilities: null,
+    requestConversationSwitch: requestSwitch,
+  });
+
+  try {
+    // 1. ::created-thread directive renders clickable card that switches thread
+    const md = render(
+      <MarkdownRenderer content='::created-thread{threadId="conv-child-9" title="Child Investigation" workspace="/repo"}' />,
+    );
+    const createdCard = tlScreen.getByTestId("created-thread-card");
+    expect(createdCard.textContent).toContain("Child Investigation");
+    fireEvent.click(createdCard);
+    expect(requestSwitch).toHaveBeenCalledWith("conv-child-9");
+    md.unmount();
+
+    // 2. Deep-link parser handles codex://threads & minicode://threads & dedupes / excludes self
+    const links = parseThreadDeepLinks("See codex://threads/conv-pinned and minicode://threads/conv-other?hostId=ssh-1");
+    expect(links).toHaveLength(2);
+    expect(links[0]).toMatchObject({ scheme: "codex", threadId: "conv-pinned" });
+    expect(links[1]).toMatchObject({ scheme: "minicode", threadId: "conv-other", hostId: "ssh-1" });
+    expect(addThreadReference("conv-main", { threadId: "conv-main", hostId: "local", title: "Self", source: "paste" }, "conv-main")).toBe(false);
+
+    // 3. ThreadReferencePicker shows Pinned + Other sections and adds reference; Strip shows honest toolUnavailable blocker
+    const pickerView = render(
+      <div>
+        <ThreadReferencePicker open ownerKey="conv-main" currentConversationId="conv-main" onClose={vi.fn()} />
+        <ThreadReferenceStrip ownerKey="conv-main" isEphemeral />
+      </div>,
+    );
+    expect(tlScreen.getByTestId("thread-picker-pinned-chats").textContent).toContain("Pinned Architecture");
+    expect(tlScreen.getByTestId("thread-picker-other-chats").textContent).toContain("Other Bugfix");
+    fireEvent.click(tlScreen.getByText("Pinned Architecture"));
+    expect(getThreadReferences("conv-main")).toHaveLength(1);
+    expect(tlScreen.getByTestId("thread-reference-unavailable-blocker").getAttribute("data-error-code")).toBe("composer.threadReferences.toolUnavailable");
+    expect(formatThreadReferencesPromptBlock(getThreadReferences("conv-main"))).toContain("<referenced_threads>");
+    expect(validateThreadReferencesAvailability(getThreadReferences("conv-main"), { features: { read_thread: false } } as never)).toMatchObject({
+      allowed: false,
+      code: "composer.threadReferences.toolUnavailable",
+    });
+    pickerView.unmount();
+
+    // 4. SideChat inherits parent threadReferences & records parent boundary
+    const sideId = openNewSideChat({
+      conversationId: "conv-main",
+      workspaceRoot: "/repo",
+      permissionMode: "confirm",
+    });
+    expect(getThreadReferences(sideId).map((r) => r.threadId)).toEqual(["conv-pinned"]);
+    expect(getSideChatParentBoundary(sideId)).toMatchObject({ parentThreadId: "conv-main" });
+  } finally {
+    resetThreadReferencesForTests();
+    useAppStore.setState({ requestConversationSwitch: originalSwitch });
+  }
+});

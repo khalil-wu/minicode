@@ -1013,6 +1013,250 @@ export interface BrowserBookmark {
   createdAt?: number;
 }
 
+export type ArtifactSessionType = "spreadsheet" | "presentation" | "document";
+
+export type ArtifactChartType =
+  | "bar"
+  | "line"
+  | "pie"
+  | "area"
+  | "scatter"
+  | "histogram"
+  | "waterfall"
+  | "funnel"
+  | "treemap"
+  | "combo";
+
+export interface ArtifactViewerBootstrap {
+  running: boolean;
+  generation: string;
+  socketPath: string | null;
+  viewerToken: string;
+  sessionCount?: number;
+}
+
+export interface SpreadsheetCellStyle {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: "left" | "center" | "right";
+  color?: string;
+  background?: string;
+  border?: string;
+  numberFormat?: string;
+}
+
+export interface SpreadsheetCellRecord {
+  value: string | number | boolean | null;
+  formula: string | null;
+  computed: string | number | boolean | null;
+  style?: SpreadsheetCellStyle | null;
+  _clock?: number;
+  _actor?: string;
+}
+
+export interface SpreadsheetChartRecord {
+  id: string;
+  type: ArtifactChartType;
+  title: string;
+  dataRange: string;
+  series: Array<{ name?: string; label?: string; value?: number; values?: number[]; x?: number; y?: number; color?: string }>;
+  position: { x: number; y: number; width: number; height: number };
+  options?: Record<string, unknown>;
+}
+
+export interface SpreadsheetObjectRecord {
+  id: string;
+  kind: "image" | "textbox" | "checkbox";
+  src?: string;
+  alt?: string;
+  text?: string;
+  label?: string;
+  checked?: boolean;
+  linkedCell?: string | null;
+  position: { x: number; y: number; width: number; height: number };
+}
+
+export interface SpreadsheetSheetRecord {
+  id: string;
+  name: string;
+  cells: Record<string, SpreadsheetCellRecord>;
+  charts: SpreadsheetChartRecord[];
+  objects: SpreadsheetObjectRecord[];
+}
+
+export interface SpreadsheetArtifactState {
+  activeSheetId: string;
+  sheets: SpreadsheetSheetRecord[];
+}
+
+export interface SlideElementCrop {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface SlideElementBorder {
+  style: "none" | "solid" | "dashed" | "dotted" | "double";
+  color: string;
+  width: number;
+}
+
+export interface SlideElementRecord {
+  id: string;
+  kind: "text" | "shape" | "image" | "chart";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text?: string;
+  title?: string;
+  alt?: string;
+  src?: string;
+  fill?: string;
+  color?: string;
+  fontSize?: number;
+  shape?: "rect" | "rounded" | "ellipse" | "callout";
+  chartType?: ArtifactChartType;
+  series?: Array<{ label: string; value: number; color?: string }>;
+  crop?: SlideElementCrop | null;
+  border?: SlideElementBorder | null;
+}
+
+export interface PresentationSlideRecord {
+  id: string;
+  background: string;
+  elements: SlideElementRecord[];
+  speakerNotes: string;
+}
+
+export interface PresentationArtifactState {
+  activeSlideId: string;
+  slides: PresentationSlideRecord[];
+}
+
+export interface ArtifactAnnotationRecord {
+  id: string;
+  target: string;
+  comment: string;
+  author: string;
+  resolved: boolean;
+  createdAt: number;
+}
+
+export interface ArtifactSessionLimits {
+  maxOps: number;
+  maxBytes: number;
+  opCount: number;
+  estimatedBytes: number;
+}
+
+export interface ArtifactSessionSnapshot<TState = unknown> {
+  sessionId: string;
+  artifactType: ArtifactSessionType;
+  title: string;
+  filePath: string | null;
+  revision: number;
+  lamportClock: number;
+  dirty: boolean;
+  paused: boolean;
+  pauseReason: string | null;
+  syncState: "synced" | "dirty" | "paused" | "error" | string;
+  lastSavedRevision: number;
+  limits: ArtifactSessionLimits;
+  annotations: ArtifactAnnotationRecord[];
+  createdAt: number;
+  updatedAt: number;
+  state?: TState;
+}
+
+export interface ArtifactSessionCreatePayload {
+  sessionId?: string | null;
+  artifactType: ArtifactSessionType;
+  title?: string;
+  filePath?: string | null;
+  initialState?: unknown;
+}
+
+export interface ArtifactSessionApplyOpsPayload {
+  sessionId: string;
+  ops: Array<Record<string, unknown> & { type: string }>;
+  actorId?: string;
+  baseLamport?: number;
+}
+
+export interface ArtifactSessionApplyOpsResult<TState = unknown> {
+  sessionId: string;
+  revision: number;
+  lamportClock: number;
+  dirty: boolean;
+  results: Array<Record<string, unknown>>;
+  snapshot: ArtifactSessionSnapshot<TState>;
+}
+
+export interface ArtifactSessionExportPayload {
+  sessionId: string;
+  format?: "xlsx" | "pptx" | "html" | "json";
+}
+
+export interface ArtifactSessionExportResult {
+  sessionId: string;
+  artifactType: ArtifactSessionType;
+  format: string;
+  mimeType: string;
+  revision: number;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
+export interface ArtifactSessionEvent {
+  type?: "event";
+  event: string;
+  sessionId: string;
+  generation?: string;
+  timestamp?: number;
+  revision?: number;
+  lamportClock?: number;
+  dirty?: boolean;
+  reason?: string;
+  snapshot?: ArtifactSessionSnapshot;
+  patch?: Record<string, unknown>;
+}
+
+export interface ArtifactSlideshowState {
+  sessionId: string;
+  open: boolean;
+  title?: string;
+  currentSlideIndex: number;
+  totalSlides: number;
+  withNotes?: boolean;
+  fullscreen?: boolean;
+  ended?: boolean;
+}
+
+export interface AppToolsStatus {
+  running: boolean;
+  toolCount: number;
+  relaySupported: boolean;
+  pendingRelays: number;
+}
+
+export interface AppToolsRequest {
+  requestId: string;
+  tool: string;
+  args: Record<string, unknown>;
+  meta?: Record<string, unknown>;
+  windowInstanceId?: string | null;
+}
+
+export interface AppToolsResponsePayload {
+  requestId: string;
+  ok: boolean;
+  result?: unknown;
+  error?: string | { message: string; code?: string };
+}
+
 export type InitialSettingsTarget =
   | { kind?: "config"; scopeId: string; hostId?: string; workspaceRoot?: string | null }
   | { kind: "hook"; hookKey: string; hostId?: string; workspaceRoot?: string | null };
@@ -1065,6 +1309,40 @@ export interface MiniCodeDesktop {
   };
   power?: {
     setDisplaySleepBlock(active: boolean): Promise<string | null>;
+  };
+  artifactSession?: {
+    ensureHost(): Promise<ArtifactViewerBootstrap>;
+    create<TState = unknown>(payload: ArtifactSessionCreatePayload): Promise<ArtifactSessionSnapshot<TState>>;
+    get<TState = unknown>(sessionId: string): Promise<ArtifactSessionSnapshot<TState>>;
+    list(): Promise<Array<ArtifactSessionSnapshot>>;
+    applyOps<TState = unknown>(payload: ArtifactSessionApplyOpsPayload): Promise<ArtifactSessionApplyOpsResult<TState>>;
+    export(payload: ArtifactSessionExportPayload): Promise<ArtifactSessionExportResult>;
+    markSaved(sessionId: string): Promise<ArtifactSessionSnapshot>;
+    retrySync<TState = unknown>(sessionId: string): Promise<ArtifactSessionSnapshot<TState>>;
+    close(sessionId: string): Promise<{ destroyed: boolean; sessionId: string }>;
+    openSlideshow(payload: {
+      sessionId: string;
+      title?: string;
+      slides?: PresentationSlideRecord[];
+      currentSlideIndex?: number;
+      withNotes?: boolean;
+      fullscreen?: boolean;
+    }): Promise<ArtifactSlideshowState>;
+    syncSlideshow(payload: {
+      sessionId: string;
+      slides?: PresentationSlideRecord[];
+      currentSlideIndex?: number;
+      withNotes?: boolean;
+      fullscreen?: boolean;
+    }): Promise<ArtifactSlideshowState | null>;
+    closeSlideshow(sessionId: string): Promise<{ closed: boolean; sessionId: string }>;
+    onEvent(callback: (event: ArtifactSessionEvent) => void): () => void;
+    onSlideshowState(callback: (state: ArtifactSlideshowState) => void): () => void;
+  };
+  appTools?: {
+    getStatus(): Promise<AppToolsStatus>;
+    onRequest(callback: (request: AppToolsRequest) => void): () => void;
+    respond(payload: AppToolsResponsePayload): Promise<boolean>;
   };
   sidebar?: {
     getInitialBootstrap(): {
@@ -1517,6 +1795,7 @@ declare global {
   interface WindowEventMap {
     "close-tab": CustomEvent<DesktopCloseTabDetail | undefined>;
     "minicode:runtime-updated": CustomEvent<RuntimeConfigSnapshot>;
+    "focus-tab": CustomEvent<{ index: number } | undefined>;
   }
   interface Window {
     __MINICODE_RUNTIME__?: {

@@ -7,7 +7,7 @@ import type { InlineComposerReference } from "./composer-references";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
 import type { PluginContextRef } from "../stores/types";
 
-export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onRemoteFiles, onCaptureAppshot, onGoal, onPlan, onPlugin, onClose,
+export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onRemoteFiles, onCaptureAppshot, onReferenceThread, onGoal, onPlan, onPlugin, onClose,
   query = "", source, composing = false, ownerKey, placement = "above", onSelectContext, onClearSuggestion, onSourceChange }: {
   workspaceRoot: string;
   planMode: boolean;
@@ -17,6 +17,7 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
   onFiles: () => void;
   onRemoteFiles?: () => void;
   onCaptureAppshot?: () => void;
+  onReferenceThread?: () => void;
   onGoal: () => void;
   onPlan: () => void;
   onPlugin: (reference: PluginContextRef) => void;
@@ -65,6 +66,11 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
       detail: isEn ? "Attach frontmost window context and screenshot" : "截取前台应用窗口上下文与截图",
       searchTerms: ["appshot", "screenshot", "window", "capture", "应用快照", "截屏"],
       icon: <PromptSourceIcon icon="paperclip" />, action: onCaptureAppshot }] : [],
+    ...onReferenceThread ? [{ type: "action" as const, key: "composer.referenceThread", id: "reference-thread",
+      label: isEn ? "Reference another chat" : "引用其他对话",
+      detail: isEn ? "Attach another thread as cross-chat context" : "将其他对话作为跨对话上下文引用",
+      searchTerms: ["thread", "chat", "reference", "conversation", "引用", "对话"],
+      icon: <PromptSourceIcon icon="paperclip" />, action: onReferenceThread }] : [],
     ...showGoal ? [{ type: "action" as const, key: "command:goal", id: "goal", label: tr("目标"), detail: tr("设置持续追求的目标"),
       searchTerms: ["goal"], icon: <PromptSourceIcon icon="target" />, disabled: !goalAvailable, action: onGoal }] : [],
     { type: "action", key: "command:plan", id: "plan", label: tr("计划模式"), detail: planMode ? tr("关闭计划模式") : tr("开启计划模式"),

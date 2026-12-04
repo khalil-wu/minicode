@@ -249,3 +249,139 @@ it("W11SET-10: opens lazy FeedbackDiagnosticsModal when desktop dispatches send-
   fireEvent.click(screen.getByRole("button", { name: "close-feedback" }));
   expect(screen.queryByText("Feedback modal")).toBeNull();
 });
+
+it("W11DESK-10: bridges desktop review/tabs menu events and renders all 6 WorkspaceTabsOverview thumbnail kinds", async () => {
+  const { closeWorkspaceTabsOverview } = await import("./desktop/workspaceTabsBridge");
+  closeWorkspaceTabsOverview();
+  useAppStore.setState({
+    appMode: "cowork",
+    rightPanelOpen: false,
+    rightStackTab: "tasks",
+    workingDirectory: "/repo/demo",
+    conversationId: "conv-wt-1",
+    conversations: [
+      { id: "conv-wt-1", title: "Active Sprint", workspaceRoot: "/repo/demo", updatedAt: Date.now() } as never,
+    ],
+    editorTabs: [
+      { id: "ed-1", path: "/repo/demo/src/app.ts", content: "const a = 1;\nconst b = 2;", original: "const a = 1;", loading: false },
+    ],
+    activeTabPath: "/repo/demo/src/app.ts",
+    messages: [
+      {
+        id: "m-1",
+        role: "assistant",
+        content: "done",
+        artifacts: [],
+        timestamp: Date.now(),
+        blocks: [
+          { type: "tool_call", record: { id: "t1", name: "read_file", args: {}, status: "success" } as never },
+          { type: "tool_call", record: { id: "t2", name: "grep_search", args: {}, status: "success" } as never },
+        ],
+      },
+    ],
+  });
+
+  render(<App />);
+
+  // open-review-tab works in cowork mode (non-codeOnly)
+  act(() => {
+    window.dispatchEvent(new Event("open-review-tab"));
+  });
+  expect(useAppStore.getState().rightStackTab).toBe("diff");
+  expect(useAppStore.getState().rightPanelOpen).toBe(true);
+
+  // toggle-workspace-tabs opens lazy WorkspaceTabsOverview with all 6 card kinds
+  act(() => {
+    window.dispatchEvent(new Event("toggle-workspace-tabs"));
+  });
+  const overview = await screen.findByTestId("workspace-tabs-overview");
+  for (const kind of ["file", "review", "pullRequest", "conversation", "localSources", "automation"]) {
+    expect(overview.querySelector(`[data-tab-thumbnail-kind="${kind}"]`)).toBeTruthy();
+  }
+  expect(overview.querySelector('[data-testid="tab-thumbnail-unsaved"]')).toBeTruthy();
+  expect(overview.querySelector('[data-testid="local-sources-metrics"]')).toBeTruthy();
+
+  // focus-tab-1 activates the first tab and closes overview
+  act(() => {
+    window.dispatchEvent(new Event("focus-tab-1"));
+  });
+  expect(screen.queryByTestId("workspace-tabs-overview")).toBeNull();
+  closeWorkspaceTabsOverview();
+});
+
+it("W10APP-01: attaches desktop appTools renderer relay, validates args, guards unknown tools and re-entrancy", async () => {
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("./lib/artifact-editor-navigation");
+  const { dispatchAppToolRelayRequest } = await import("./desktop/appToolsRelay");
+  closeArtifactEditor();
+
+  const requestSwitch = vi.fn();
+  const originalSwitch = useAppStore.getState().requestConversationSwitch;
+  useAppStore.setState({
+    conversationId: "conv-a",
+    conversations: [
+      { id: "conv-a", title: "Thread A", workspaceRoot: "/repo", updatedAt: 100 } as never,
+      { id: "conv-b", title: "Thread B", workspaceRoot: "/repo", pinned: true, updatedAt: 200 } as never,
+    ],
+    workingDirectory: "/repo",
+    requestConversationSwitch: requestSwitch,
+  });
+
+  let onRequestCb: ((req: { requestId: string; tool: string; args: Record<string, unknown> }) => void) | null = null;
+  const responses: Array<{ requestId: string; ok: boolean; result?: unknown; error?: { code?: string; message: string } }> = [];
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    ...(prevRuntime ?? {}),
+    desktop: {
+      ...(prevRuntime?.desktop ?? {}),
+      appTools: {
+        getStatus: vi.fn(async () => ({ running: true, toolCount: 16, relaySupported: true, pendingRelays: 0 })),
+        onRequest: (cb: typeof onRequestCb) => { onRequestCb = cb; return () => { onRequestCb = null; }; },
+        respond: vi.fn(async (payload: typeof responses[number]) => { responses.push(payload); return true; }),
+      },
+    } as never,
+  };
+
+  try {
+    render(<App />);
+    expect(onRequestCb).toBeTruthy();
+
+    await act(async () => {
+      onRequestCb!({ requestId: "req-1", tool: "list_threads", args: {} });
+      onRequestCb!({ requestId: "req-2", tool: "switch_thread", args: { threadId: "conv-b" } });
+      onRequestCb!({ requestId: "req-3", tool: "open_artifact_editor", args: { artifactType: "spreadsheet", title: "Budget" } });
+      onRequestCb!({ requestId: "req-4", tool: "switch_thread", args: {} });
+      onRequestCb!({ requestId: "req-5", tool: "nonexistent_tool", args: {} });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    const byId = new Map(responses.map((r) => [r.requestId, r]));
+    expect(byId.get("req-1")?.ok).toBe(true);
+    expect((byId.get("req-1")?.result as { count: number }).count).toBe(2);
+    expect(byId.get("req-2")?.ok).toBe(true);
+    expect(requestSwitch).toHaveBeenCalledWith("conv-b");
+    expect(byId.get("req-3")?.ok).toBe(true);
+    expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType: "spreadsheet", title: "Budget" });
+    expect(byId.get("req-4")).toMatchObject({ ok: false, error: { code: "ERR_INVALID_ARGS" } });
+    expect(byId.get("req-5")).toMatchObject({ ok: false, error: { code: "ERR_UNSUPPORTED_TOOL" } });
+
+    // Re-entrancy guard rejects duplicate in-flight requestId
+    let releaseFirst!: () => void;
+    const firstBarrier = new Promise<boolean>((resolve) => { releaseFirst = () => resolve(true); });
+    const reentrantResponses: Array<{ requestId: string; ok: boolean; error?: { code?: string } }> = [];
+    const p1 = dispatchAppToolRelayRequest(
+      { requestId: "dup-1", tool: "get_workspace_state", args: {} },
+      () => firstBarrier,
+    );
+    await dispatchAppToolRelayRequest(
+      { requestId: "dup-1", tool: "get_workspace_state", args: {} },
+      (payload) => { reentrantResponses.push(payload); return true; },
+    );
+    releaseFirst();
+    await p1;
+    expect(reentrantResponses[0]).toMatchObject({ requestId: "dup-1", ok: false, error: { code: "ERR_REENTRANT_RELAY" } });
+  } finally {
+    closeArtifactEditor();
+    useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});

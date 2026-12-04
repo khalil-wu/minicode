@@ -21,6 +21,10 @@ import { normalizeMessageSource } from "./transcriptHydration";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { normalizeUserMessageFormat, readLocalUserMessageFormat, saveLocalUserMessageFormat, type LocalUserMessageFormat } from "./localUserMessageFormats";
 import { getLostWorktreeBlockReason } from "./WorktreeRestoreBanner";
+import {
+  buildParentChatBoundaryInstruction,
+  getSideChatParentBoundary,
+} from "../lib/thread-references";
 
 export interface SendChatMessageOptions {
   /** Captured session transport and live source ownership for app actions. */
@@ -463,11 +467,18 @@ const dispatchChatMessage = ({
     pushToast(switchReason, "warning");
     return false;
   }
-  const submittedContent = backendContent ?? displayContent ?? "";
+  const state = useAppStore.getState();
+  const sideChatBoundary = conversationId && state.sideChats[conversationId]
+    ? getSideChatParentBoundary(conversationId)
+    : null;
+  const sideChatPrefix = sideChatBoundary && (state.sideChats[conversationId!]?.messages?.length ?? 0) === 0
+    ? buildParentChatBoundaryInstruction(sideChatBoundary)
+    : "";
+  const rawSubmitted = backendContent ?? displayContent ?? "";
+  const submittedContent = sideChatPrefix ? `${sideChatPrefix}\n\n${rawSubmitted}`.trim() : rawSubmitted;
   const contentForBackend = contextRefs.some(ref => ref.kind === "diff_comment") ? submittedContent : submittedContent.trim();
   const contentForDisplay = (displayContent ?? backendContent ?? "").trim();
 
-  const state = useAppStore.getState();
   if (!state.composerDraftsReady) {
     pushToast("正在恢复输入草稿，请等待完成后发送。", "warning");
     return false;
