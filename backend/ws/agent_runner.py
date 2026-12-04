@@ -4248,7 +4248,7 @@ class SessionAgentRunnerMixin:
         query_claim = run_context.reserved_query_claim
         run_context.reserved_query_claim = None
         if query_claim is None:
-            query_claim = (query_guards.handoff(transition, owner_id=owner_id) if transition is not None
+            query_claim = (query_guards.handoff(transition, owner_id=owner_id, owner=run_context) if transition is not None
                 else query_guards.try_start(target_conversation_id, owner_id=owner_id, owner=run_context))
         if query_claim is None:
             active_claim = query_guards.active_claim(target_conversation_id)

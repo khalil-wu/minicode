@@ -1237,7 +1237,7 @@ class WebSocketSession(
             query_guards = conversation_query_guards()
             owner_id = f"ws:{self.session_id}:{managed_run.id}"
             transition = run_metadata.pop("_conversation_transition", None)
-            claim = (query_guards.handoff(transition, owner_id=owner_id) if transition is not None
+            claim = (query_guards.handoff(transition, owner_id=owner_id, owner=run_context) if transition is not None
                 else query_guards.try_start(target_conversation_id, owner_id=owner_id, owner=run_context))
             if claim is None:
                 raise AgentRunAdmissionError(

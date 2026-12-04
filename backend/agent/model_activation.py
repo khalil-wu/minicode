@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from backend.agent.guardian.prompt import POLICY, POLICY_TEMPLATE
-from backend.config_requirements import ConfigRequirements
+from backend.config_requirements import ConfigRequirements, RequirementViolation
 from backend.permissions.context import PermissionContext
 from backend.sandbox.policy import FileSystemAccessMode, FileSystemSandboxKind, FileSystemSpecialPath
 
 _NODE_REPL_POLICY = (Path(__file__).parent / "guardian/resources/node-repl-policy.md").read_text(encoding="utf-8")
-_V2_FIELDS = ("async_classifier_mode", "async_classifier_conversation_token_limit", "classifier_instructions",
+# Mirror Codex step_activation.rs:160: legacy async_classifier_mode is accepted
+# for compatibility only and must not participate in equivalence checks.
+_V2_FIELDS = ("async_classifier_conversation_token_limit", "classifier_instructions",
     "review_threshold_basis_points", "max_tool_call_lag", "reasoning_effort", "transcript", "max_action_tokens",
     "max_classifier_instruction_tokens", "reuse_parent_compaction", "max_parent_compaction_tokens")
 _TRANSCRIPT_FIELDS = ("sources", "include_images", "max_message_entry_tokens", "max_tool_entry_tokens",
@@ -79,31 +81,57 @@ def _classification_settings(snapshot):
     return result
 
 
-def _paths_share_target(left, right):
+def _infer_windows_convention(cwd: Any) -> bool:
+    raw = str(cwd or "").strip()
+    if not raw:
+        return os.name == "nt"
+    lower = raw.lower()
+    if lower.startswith("file:///"):
+        rest = raw[8:]
+        return len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":"
+    if lower.startswith("file://"):
+        # UNC file://server/share
+        return True
+    if len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":":
+        return True
+    if raw.startswith("\\\\"):
+        return True
+    return False
+
+
+def _paths_share_target(left, right, *, is_windows: bool):
     if left.kind == right.kind:
         return left == right
     literal, special = (left, right) if left.kind == "path" else (right, left)
     if literal.kind != "path" or special.kind != "special" or special.subpath is not None:
         return False
-    path = Path(literal.value)
+    raw = str(literal.value or "")
     if special.value == FileSystemSpecialPath.ROOT:
+        if is_windows:
+            cleaned = raw.replace("/", "\\").rstrip("\\")
+            return len(cleaned) == 2 and cleaned[0].isalpha() and cleaned[1] == ":"
+        path = Path(raw)
         return path.is_absolute() and path.parent == path
-    return special.value == FileSystemSpecialPath.SLASH_TMP and os.name != "nt" and path == Path("/tmp")
+    return special.value == FileSystemSpecialPath.SLASH_TMP and not is_windows and raw.rstrip("/") == "/tmp"
 
 
-def _full_disk_write(tool_context):
-    if tool_context.sandbox_policy is None:
+def _filesystem_has_full_disk_write(filesystem, *, is_windows: bool) -> bool:
+    if filesystem is None:
         return False
-    filesystem = tool_context.sandbox_policy.permission_profile.file_system
     if filesystem.kind in {FileSystemSandboxKind.UNRESTRICTED, FileSystemSandboxKind.EXTERNAL}:
         return True
-    root_write = any(entry.path.kind == "special" and entry.path.value == FileSystemSpecialPath.ROOT
-        and entry.path.subpath is None and entry.access.can_write
-        for entry in filesystem.entries)
+    root_write = any(
+        entry.path.kind == "special"
+        and entry.path.value == FileSystemSpecialPath.ROOT
+        and entry.path.subpath is None
+        and entry.access.can_write
+        for entry in filesystem.entries
+    )
     if not root_write:
         return False
     # Source permissions.rs::has_write_narrowing_entries. A read entry that
     # is shadowed by a same-target write is not an effective restriction.
+    known_specials = set(FileSystemSpecialPath)
     for entry in filesystem.entries:
         if entry.access.can_write:
             continue
@@ -114,13 +142,54 @@ def _full_disk_write(tool_context):
                 if entry.access == FileSystemAccessMode.DENY:
                     return False
                 continue
-            if entry.path.value == FileSystemSpecialPath.MINIMAL or entry.path.value == FileSystemSpecialPath.SLASH_TMP and os.name == "nt":
+            if (
+                entry.path.value == FileSystemSpecialPath.MINIMAL
+                or (entry.path.value == FileSystemSpecialPath.SLASH_TMP and is_windows)
+                or entry.path.value not in known_specials
+            ):
                 continue
-        if entry.access == FileSystemAccessMode.READ and any(candidate.access.can_write
-                and _paths_share_target(entry.path, candidate.path) for candidate in filesystem.entries):
+        if entry.access == FileSystemAccessMode.READ and any(
+            candidate.access.can_write
+            and _paths_share_target(entry.path, candidate.path, is_windows=is_windows)
+            for candidate in filesystem.entries
+        ):
             continue
         return False
     return True
+
+
+def _full_disk_write(tool_context) -> bool:
+    # Mirror Codex step_activation.rs::any_environment_has_full_disk_write:
+    # inspect every ready TurnEnvironment (including remote executors where
+    # tool_context.sandbox_policy is None) using each environment's own path convention.
+    run_context = getattr(tool_context, "run_context", None)
+    turn_environments = getattr(run_context, "turn_environments", None) if run_context is not None else None
+    if turn_environments is not None:
+        ready_envs = tuple(turn_environments.turn_environments())
+        if ready_envs:
+            for env in ready_envs:
+                env_config = getattr(env, "config", None)
+                profile = getattr(env_config, "permission_profile", None) if env_config is not None else None
+                filesystem = getattr(profile, "file_system", None) if profile is not None else None
+                env_cwd = getattr(getattr(env, "selection", None), "cwd", None)
+                if _filesystem_has_full_disk_write(
+                    filesystem,
+                    is_windows=_infer_windows_convention(env_cwd),
+                ):
+                    return True
+            return False
+    if tool_context.sandbox_policy is None:
+        # Fail-closed when no local sandbox_policy is attached but permission
+        # explicitly requests unrestricted/full-access writes.
+        perm = getattr(tool_context, "permission", None)
+        mode = str(getattr(perm, "mode", "") or "").strip().lower()
+        sandbox_mode = str(getattr(perm, "sandbox_mode", "") or "").strip().lower()
+        return mode in {"full-access", "danger-full-access", "yolo"} or sandbox_mode == "danger-full-access"
+    local_cwd = (getattr(tool_context, "metadata", None) or {}).get("cwd")
+    return _filesystem_has_full_disk_write(
+        tool_context.sandbox_policy.permission_profile.file_system,
+        is_windows=_infer_windows_convention(local_cwd),
+    )
 
 
 def validate_model_activation(*, admitted, current, destination, admitted_permission, current_permission, live_config, tool_context):
@@ -128,14 +197,30 @@ def validate_model_activation(*, admitted, current, destination, admitted_permis
     if not admitted.config.feature_flags.enabled("step_model_switching"):
         raise ModelActivationRejected("turn settings updates require the step_model_switching feature")
     requirements = _requirements(live_config)
-    requirements.ensure_approval_policy(current_permission.approval_policy_value())
-    reviewer = _settings(current.config).get("approvals_reviewer", "user")
+    try:
+        requirements.ensure_approval_policy(current_permission.approval_policy_value())
+    except RequirementViolation as exc:
+        raise ModelActivationRejected(str(exc)) from exc
+    live_settings = _settings(live_config)
+    dest_settings = _settings(destination.config)
+    reviewer = (
+        live_settings.get("approvals_reviewer")
+        or dest_settings.get("approvals_reviewer")
+        or _settings(current.config).get("approvals_reviewer", "user")
+    )
     allowed_reviewers = requirements.value_for("allowed_approvals_reviewers")
     if allowed_reviewers is not None and reviewer not in allowed_reviewers:
         raise ModelActivationRejected("the selected approvals reviewer is no longer allowed")
+    trusted_reviewer = getattr(live_config, "trusted_guardian_reviewer", None)
+    if trusted_reviewer is None:
+        trusted_reviewer = live_settings.get("trusted_guardian_reviewer", True)
     required = requirements.auto_review_required_for_model(destination.model)
-    if required and (reviewer != "auto_review" or _full_disk_write(tool_context)
-            or not admitted.config.feature_flags.enabled("guardian_approval")):
+    if required and (
+        reviewer != "auto_review"
+        or trusted_reviewer is False
+        or _full_disk_write(tool_context)
+        or not admitted.config.feature_flags.enabled("guardian_approval")
+    ):
         raise ModelActivationRejected(f"Automatic approval review is required for model {destination.model}")
     if current_permission.approval_policy_value() != admitted_permission.approval_policy_value():
         raise ModelActivationRejected("the destination changes the admitted approval policy")
@@ -194,9 +279,14 @@ class ModelActivationState:
         return ModelActivationTicket(self, self.owner.model_execution)
 
     def require_current(self):
-        if (self.owner.model_activation is not self or self.owner.model_owner_task is not self.task
-                or self.task.done() or self.task.cancelling()
-                or self.cancel_event is not None and self.cancel_event.is_set()):
+        if (
+            self.owner.model_activation is not self
+            or self.task is None
+            or self.owner.model_owner_task is not self.task
+            or self.task.done()
+            or self.task.cancelling()
+            or (self.cancel_event is not None and self.cancel_event.is_set())
+        ):
             raise ModelActivationTargetUnavailable()
 
     def commit(self, ticket, destination, *, live_config, is_current):

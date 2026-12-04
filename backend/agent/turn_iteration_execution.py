@@ -195,8 +195,33 @@ class TurnIterationExecutor:
             acked=acked,
         )
 
+    async def _ack_consumed_parent_notifications_async(self) -> None:
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        await to_thread_cancel_safe(self._ack_consumed_parent_notifications)
+
+    async def _renew_swarm_claims_once_async(self) -> None:
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        prompt_context = (
+            self.agent_state.prompt_context
+            if isinstance(self.agent_state.prompt_context, dict)
+            else {}
+        )
+        claims = prompt_context.get("delivered_swarm_message_claims")
+        renew = getattr(self.runtime, "renew_swarm_message_claims", None)
+        if not isinstance(claims, list) or not claims or not callable(renew):
+            return
+        await to_thread_cancel_safe(renew, claims, lease_ms=MAILBOX_MESSAGE_LEASE_MS)
+
+    async def _ack_consumed_swarm_messages_async(self) -> None:
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        await to_thread_cancel_safe(self._ack_consumed_swarm_messages)
+
     async def _renew_swarm_message_claims(self, stop: asyncio.Event) -> None:
         """Keep claimed mailbox input fenced for the whole provider request."""
+        from backend.async_cleanup import to_thread_cancel_safe
 
         prompt_context = (
             self.agent_state.prompt_context
@@ -214,7 +239,9 @@ class TurnIterationExecutor:
                 await asyncio.wait_for(stop.wait(), timeout=heartbeat_seconds)
                 return
             except asyncio.TimeoutError:
-                renewed = int(renew(claims, lease_ms=lease_ms) or 0)
+                renewed = int(
+                    (await to_thread_cancel_safe(renew, claims, lease_ms=lease_ms)) or 0
+                )
                 if renewed != len(claims):
                     self.agent_state.mark_transition(
                         "subagent_mailbox_lease_fenced",
@@ -286,13 +313,14 @@ class TurnIterationExecutor:
         stream_state = provider_stream_result.stream_state
         stream_text = provider_stream_result.stream_text
         execution_state.stream_text = stream_text
-        if provider_stream_result.action != "retry":
-            self._ack_consumed_swarm_messages()
-            self._ack_consumed_parent_notifications()
         if provider_stream_result.recovery_error is not None:
             # StreamingToolExecution has drained and journaled every committed
-            # call. Apply the ordinary request policy now, without resetting
-            # that retained history or spending the unrelated loop-repair fuse.
+            # call, proving the provider consumed the request and emitted tool
+            # calls whose results are retained. Ack consumed mailbox/outbox
+            # input now so retries do not re-deliver already-processed messages.
+            if getattr(stream_state, "committed_tool_ids", None):
+                await self._ack_consumed_swarm_messages_async()
+                await self._ack_consumed_parent_notifications_async()
             recovery = None
             async for update in handle_provider_error_event(
                 provider_stream_result.recovery_error, state=self.agent_state,
@@ -325,15 +353,26 @@ class TurnIterationExecutor:
                 "The provider response stopped after completed tool calls were accepted. Their results are retained. "
                 "Continue from those results; do not repeat successful operations just to replay the interrupted response."
             )
+            # Re-enter the outer iteration loop to rebuild context and retry;
+            # never fall through into normal response recovery/finalization.
+            yield IterationExecutionResult(action="retry", state=execution_state, stream_text=stream_text)
+            return
         else:
             self.stream_retry_state = StreamRetryState()
         if provider_stream_result.action != "proceed":
+            # Only ack when the provider actually succeeded ("proceed"); failed
+            # terminations and retries must keep unconsumed outbox/mailbox items
+            # replayable. Refresh the mailbox lease before entering retry backoff.
+            if provider_stream_result.action == "retry":
+                await self._renew_swarm_claims_once_async()
             yield IterationExecutionResult(
                 action=provider_stream_result.action,
                 state=execution_state,
                 stream_text=stream_text,
             )
             return
+        await self._ack_consumed_swarm_messages_async()
+        await self._ack_consumed_parent_notifications_async()
 
         if stream_state.end_turn is False and not stream_state.tool_calls:
             for event in retain_provider_follow_up(state=self.agent_state, stream_state=stream_state,
