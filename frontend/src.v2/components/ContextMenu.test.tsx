@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextMenu } from "./ContextMenu";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { useEscapeKey } from "../hooks/useFocusTrap";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -672,5 +673,49 @@ describe("ContextMenu keyboard navigation", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "More" }));
     const child = screen.getByRole("menu", { name: "More" });
     expect(child.classList.contains("mc-editor-menu-surface")).toBe(true);
+  });
+
+  it("A11Y-03: captures Escape on anchored ContextMenu before underlying useEscapeKey layer and restores anchor focus", () => {
+    const closeUnderlying = vi.fn();
+    const Host = () => {
+      const pageRef = useRef<HTMLDivElement>(null);
+      const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+      useEscapeKey(closeUnderlying, true, pageRef);
+      return (
+        <div ref={pageRef} tabIndex={-1}>
+          <button type="button" onClick={event => setAnchor(event.currentTarget)}>More actions</button>
+          {anchor && (
+            <ContextMenu
+              anchor={anchor}
+              position={{ x: 0, y: 0 }}
+              onClose={() => setAnchor(null)}
+              items={[{ label: "Rename" }, { label: "Delete" }]}
+            />
+          )}
+        </div>
+      );
+    };
+
+    render(<Host />);
+    const trigger = screen.getByRole("button", { name: "More actions" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu")).toBeTruthy();
+
+    // Even when focus stays on the anchor inside the underlying SettingsCenter/modal,
+    // Escape must only close the ContextMenu in capture phase and NOT close the underlying layer.
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(closeUnderlying).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(closeUnderlying).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    // Second Escape closes the underlying layer cleanly.
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(closeUnderlying).toHaveBeenCalledTimes(1);
   });
 });

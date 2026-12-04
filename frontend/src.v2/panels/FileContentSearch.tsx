@@ -230,7 +230,7 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
       {!valid && <p className="mc-file-content-search-message" role="alert">{t("files.search.queryInvalid")}</p>}
       {(pickerError || result.error) && <p className="mc-file-content-search-message" role="alert">{pickerError ?? rawError ?? t(ERROR_MESSAGES[result.error!])}</p>}
       {matches.map((match, index) => <button key={`${match.path}:${match.line}:${index}`} id={`${resultsId}-${index}`} data-search-index={index}
-        type="button" className="command-palette-option mc-file-content-search-match" role="option" aria-selected={selection === index}
+        type="button" className="mc-file-content-search-option mc-file-content-search-match" role="option" aria-selected={selection === index}
         aria-label={t("files.search.resultLocation", { path: fileSearchNativePath(match.path), line: match.line })} aria-description={match.preview} onMouseEnter={() => setActive(index)} onClick={() => open(index)}>
         <FileContentMatchIcon size={16} aria-hidden="true" />
         <span className="mc-file-content-search-preview">{match.matchRanges.map((range, rangeIndex) => <Fragment key={range.start}>
@@ -239,7 +239,7 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
         <span className="mc-file-content-search-location"><span title={fileSearchNativePath(match.path)}>{resultFile(match, matches, roots)}</span><span>:{match.line}</span></span>
       </button>)}
       {queries.map((previous, index) => <button type="button" key={previous} id={`${resultsId}-${index}`} data-search-index={index}
-        className="command-palette-option mc-file-content-search-history" role="option" aria-selected={selection === index}
+        className="mc-file-content-search-option mc-file-content-search-history" role="option" aria-selected={selection === index}
         onMouseEnter={() => setActive(index)} onClick={() => open(index)}><FileContentHistoryIcon size={16} aria-hidden="true" /><span>{previous}</span></button>)}
       {showsHistory && !queries.length && <p className="mc-file-content-search-message">{t("files.search.emptyQueryPrompt")}</p>}
       {effectiveQuery.trim() && !loading && !result.error && !matches.length && <p className="mc-file-content-search-message">{t("files.search.empty")}</p>}

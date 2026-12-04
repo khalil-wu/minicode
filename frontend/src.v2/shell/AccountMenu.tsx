@@ -19,6 +19,7 @@ import { MaskedEmail, OfficialQuotaMeter } from "../components/OfficialQuotaMete
 import { formatQuotaInlineChip, useQuotaDisplayMode } from "../lib/official-quota";
 import { useOfficialAccounts } from "../hooks/useOfficialAccounts";
 import { useOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import {
   formatManagedSize,
   isOfficialAccountReady,
@@ -293,12 +294,31 @@ export function ProfileAccountMenu({
     const handleFocusIn = (event: FocusEvent) => {
       if (!isInside(event)) closeMenu(false);
     };
+    const handleDocumentEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (isImeComposingEvent(event)) {
+        event.stopPropagation();
+        return;
+      }
+      const activeEl = document.activeElement;
+      const activeModal = activeEl instanceof Element ? activeEl.closest('[role="dialog"][aria-modal="true"]') : null;
+      const hostModal = anchor?.closest('[role="dialog"][aria-modal="true"]') ?? null;
+      if (activeModal && activeModal !== hostModal && !(surfaceRef.current && activeModal.contains(surfaceRef.current))) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      closeMenu(true);
+    };
+    document.addEventListener("keydown", handleDocumentEscape, true);
     const timer = window.setTimeout(() => {
       window.addEventListener("mousedown", handleMouseDown);
       window.addEventListener("focusin", handleFocusIn);
     }, 0);
     return () => {
       window.clearTimeout(timer);
+      document.removeEventListener("keydown", handleDocumentEscape, true);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("focusin", handleFocusIn);
     };

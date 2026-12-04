@@ -568,4 +568,23 @@ describe("QuickOpen", () => {
     expect(options[0].textContent).toContain("last-closed.ts");
     expect(options[1].textContent).toContain("first-closed.ts");
   });
+
+  it("A11Y-04 & W6CSS-06: announces filtered result counts via polite status live region and avoids low-opacity unselected options", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const quickOpenCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/QuickOpen.css"), "utf8");
+    expect(quickOpenCss).not.toMatch(/\.quick-open-option\s*\{[^}]*opacity:\s*0\.78/);
+
+    useAppStore.setState({
+      quickOpenVisible: true,
+      workingDirectory: "C:\\workspace-a",
+      editorTabs: [
+        { id: "open-1", path: "src/alpha.ts", content: "", original: "", loading: false },
+        { id: "open-2", path: "src/beta.ts", content: "", original: "", loading: false },
+      ],
+    });
+    const view = render(<QuickOpen />);
+    const liveStatus = view.container.querySelector('[role="status"][aria-live="polite"]');
+    expect(liveStatus?.textContent).toContain("共 2 个匹配文件");
+  });
 });

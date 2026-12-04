@@ -1038,4 +1038,36 @@ describe("CommandPalette pending user action guard", () => {
     closeArtifactEditor();
     view.unmount();
   });
+
+  it("A11Y-04 & W6CSS-05/06: exposes combobox aria-label, polite result-count live region, full-opacity AA options, and non-overriding ui-polish dialog/pdf/focus rules", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const commandCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/CommandPalette.css"), "utf8");
+    const unifiedCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/UnifiedSearchDialog.css"), "utf8");
+    const polishCss = readFileSync(resolve(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+
+    expect(commandCss).toMatch(/\.command-palette-option\s*\{[^}]*width:\s*calc\(100% - 10px\)/);
+    expect(commandCss).not.toMatch(/\.command-palette-option\s*\{[^}]*opacity:\s*0\.78/);
+    expect(unifiedCss).not.toMatch(/opacity:\s*0\.75/);
+    expect(polishCss).not.toContain(".mc-pdf-toolbar");
+    expect(polishCss).not.toContain(".mc-pdf-icon-button");
+    expect(polishCss).not.toContain(".mc-pdf-scale");
+    expect(polishCss).not.toContain(".mc-pdf-page-control");
+    expect(polishCss).toContain(".personalization-instructions-input");
+    expect(polishCss).toContain(".automation-title");
+    expect(polishCss).toContain(".source-environment-variables");
+    expect(polishCss).toContain(".mc-shortcuts-help-dialog");
+    expect(polishCss).toContain(".turn-plan-popover");
+
+    useAppStore.setState({ commandPaletteOpen: true, slashCommands: [] });
+    const view = render(<CommandPalette />);
+    const input = screen.getByRole("combobox", { name: "搜索命令或会话" });
+    expect(input).toBeTruthy();
+    const status = view.container.querySelector('[role="status"][aria-live="polite"]');
+    expect(status?.textContent).toMatch(/共 \d+ 条匹配结果/);
+
+    fireEvent.change(input, { target: { value: "definitely-no-such-command-xyz" } });
+    await waitFor(() => expect(status?.textContent).toContain("没有匹配结果"));
+    view.unmount();
+  });
 });

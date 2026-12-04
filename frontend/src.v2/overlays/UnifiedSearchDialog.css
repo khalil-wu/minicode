@@ -90,7 +90,8 @@
   border-radius: 10px;
   padding: 7px 10px;
   font-family: var(--font-ui);
-  opacity: 0.75;
+  color: var(--text-secondary);
+  opacity: 1;
 }
 
 .unified-search-dialog .quick-open-option:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"], [data-selected="true"]),
@@ -98,7 +99,7 @@
 .unified-search-dialog .mc-file-content-search-match:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"]),
 .unified-search-dialog .mc-file-content-search-history:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"]) {
   background: var(--surface-hover);
-  opacity: 1;
+  color: var(--text-primary);
 }
 
 #root .unified-search-dialog .quick-open-option:focus-visible,
@@ -112,7 +113,7 @@
 .unified-search-dialog .mc-file-content-search-match[aria-selected="true"],
 .unified-search-dialog .mc-file-content-search-history[aria-selected="true"] {
   background: var(--surface-hover);
-  opacity: 1;
+  color: var(--text-primary);
 }
 
 .unified-search-dialog .quick-open-footer,
