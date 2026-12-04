@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 from typing import Any
 
 from backend.runtime_env import sanitized_subprocess_env
@@ -21,10 +22,17 @@ def detect_latex_compiler() -> tuple[str, str] | None:
     configured = os.environ.get("MINICODE_LATEX_COMPILER", "").strip()
     if configured:
         cfg_path = Path(configured).expanduser()
+        resolved_path: Path | None = None
         if cfg_path.is_file() and os.access(cfg_path, os.X_OK):
-            lowered = cfg_path.name.lower()
+            resolved_path = cfg_path
+        else:
+            found = shutil.which(configured)
+            if found:
+                resolved_path = Path(found)
+        if resolved_path is not None:
+            lowered = resolved_path.name.lower()
             kind = next((c for c in _COMPILER_ORDER if c in lowered), "tectonic")
-            return kind, str(cfg_path)
+            return kind, str(resolved_path)
     for name in _COMPILER_ORDER:
         resolved = shutil.which(name)
         if resolved:
@@ -102,60 +110,109 @@ async def compile_latex_file(
             "error": "未检测到 Tectonic / XeLaTeX / pdfLaTeX 编译器，请先安装 tectonic 或 TeX Live。",
         }
 
-    kind, executable = detected
-    outdir = target.parent
-    if kind == "tectonic":
-        args = ["--outdir", str(outdir), str(target)]
-    else:
-        args = [
-            "-interaction=nonstopmode",
-            "-halt-on-error",
-            "-file-line-error",
-            "-output-directory",
-            str(outdir),
-            str(target),
-        ]
-
-    process = await spawn_exec(
-        executable,
-        *args,
-        cwd=str(outdir),
-        env=sanitized_subprocess_env(),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout_bytes, stderr_bytes = await communicate(process, timeout=timeout_seconds)
-    except Exception as exc:
-        await terminate_process_tree(process)
-        return {
-            "ok": False,
-            "compiler": kind,
-            "pdf_path": None,
-            "relative_pdf_path": None,
-            "diagnostics": [],
-            "log": "",
-            "error": f"LaTeX 编译中断或超时: {exc}",
-        }
-
-    stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-    stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-    combined_log = "\n".join(part for part in (stdout_text.strip(), stderr_text.strip()) if part)
-    diagnostics = parse_latex_diagnostics(combined_log)
-
     pdf_target = target.with_suffix(".pdf")
-    if process.returncode != 0 or not pdf_target.is_file():
-        first_diag = diagnostics[0]["message"] if diagnostics else ""
-        return {
-            "ok": False,
-            "compiler": kind,
-            "pdf_path": None,
-            "relative_pdf_path": None,
-            "diagnostics": diagnostics,
-            "log": combined_log,
-            "error": first_diag or f"LaTeX 编译失败（退出码 {process.returncode}）。",
-        }
+    if pdf_target.is_symlink():
+        raise ValueError("Refusing to overwrite symlinked PDF output.")
+    pre_mtime = pdf_target.stat().st_mtime_ns if pdf_target.is_file() else None
+
+    kind, executable = detected
+    source_dir = target.parent
+    with tempfile.TemporaryDirectory(prefix="minicode-latex-") as staging_dir:
+        staging_path = Path(staging_dir)
+        env = sanitized_subprocess_env()
+        if kind == "tectonic":
+            # Match Codex Desktop early-bootstrap @1752189: untrusted mode + isolated output dir.
+            args = [
+                "-X",
+                "compile",
+                "--outdir",
+                str(staging_path),
+                "--outfmt",
+                "pdf",
+                "--print",
+                "--untrusted",
+                str(target),
+            ]
+            env["TECTONIC_UNTRUSTED_MODE"] = "1"
+        else:
+            # Harden XeLaTeX/pdfLaTeX: disable shell-escape (both unrestricted and restricted)
+            # and restrict \openout writes strictly to the isolated output directory.
+            args = [
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "-file-line-error",
+                "-output-directory",
+                str(staging_path),
+                str(target),
+            ]
+            env["openout_any"] = "p"
+            env["shell_escape"] = "f"
+            env["shell_escape_commands"] = ""
+
+        process = await spawn_exec(
+            executable,
+            *args,
+            cwd=str(source_dir),
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout_bytes, stderr_bytes = await communicate(process, timeout=timeout_seconds)
+        except Exception as exc:
+            await terminate_process_tree(process)
+            return {
+                "ok": False,
+                "compiler": kind,
+                "pdf_path": None,
+                "relative_pdf_path": None,
+                "diagnostics": [],
+                "log": "",
+                "error": f"LaTeX 编译中断或超时: {exc}",
+            }
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+        combined_log = "\n".join(part for part in (stdout_text.strip(), stderr_text.strip()) if part)
+        diagnostics = parse_latex_diagnostics(combined_log)
+
+        staged_pdf = staging_path / f"{target.stem}.pdf"
+        produced_pdf = False
+        if process.returncode == 0:
+            if staged_pdf.is_file():
+                tmp_fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{target.stem}.",
+                    suffix=".pdf.tmp",
+                    dir=str(source_dir),
+                )
+                tmp_pdf = Path(tmp_name)
+                try:
+                    with os.fdopen(tmp_fd, "wb") as out_fh, staged_pdf.open("rb") as in_fh:
+                        shutil.copyfileobj(in_fh, out_fh)
+                    os.replace(tmp_pdf, pdf_target)
+                except Exception:
+                    try:
+                        tmp_pdf.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+                produced_pdf = True
+            elif pdf_target.is_file() and pdf_target.stat().st_mtime_ns != pre_mtime:
+                produced_pdf = True
+
+        if process.returncode != 0 or not produced_pdf:
+            first_diag = diagnostics[0]["message"] if diagnostics else ""
+            return {
+                "ok": False,
+                "compiler": kind,
+                "pdf_path": None,
+                "relative_pdf_path": None,
+                "diagnostics": diagnostics,
+                "log": combined_log,
+                "error": first_diag or f"LaTeX 编译失败（退出码 {process.returncode}）。",
+            }
 
     return {
         "ok": True,
