@@ -3052,6 +3052,17 @@ class OpenAIAdapter(LLMAdapter):
         headers: dict[str, Any] = dict(base_headers)
         if isinstance(extra_headers, dict):
             headers.update({str(key): value for key, value in extra_headers.items()})
+        if isinstance(metadata, dict):
+            for header_name, meta_keys in (
+                ("traceparent", ("traceparent", "ws_request_header_traceparent")),
+                ("tracestate", ("tracestate", "ws_request_header_tracestate")),
+            ):
+                if header_name not in headers:
+                    for meta_key in meta_keys:
+                        val = _valid_http_header_value(metadata.get(meta_key))
+                        if val is not None:
+                            headers[header_name] = val
+                            break
         self._apply_responses_turn_state(metadata, headers)
         headers = await emit_provider_lifecycle_headers(metadata, headers)
         return _strip_openai_unsupported_fields(request_payload), headers

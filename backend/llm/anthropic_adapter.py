@@ -632,6 +632,17 @@ class AnthropicAdapter(LLMAdapter):
                     for key, value in extra_headers.items()
                 }
             )
+        if isinstance(metadata, dict):
+            for header_name, meta_keys in (
+                ("traceparent", ("traceparent", "ws_request_header_traceparent")),
+                ("tracestate", ("tracestate", "ws_request_header_tracestate")),
+            ):
+                if header_name not in headers:
+                    for meta_key in meta_keys:
+                        raw_val = str(metadata.get(meta_key) or "").strip()
+                        if raw_val and "\r" not in raw_val and "\n" not in raw_val:
+                            headers[header_name] = raw_val
+                            break
         headers = await emit_provider_lifecycle_headers(metadata, headers)
         return wire_payload, body, headers
 

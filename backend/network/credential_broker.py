@@ -610,28 +610,34 @@ async def _read_http_response(
     request_method: str = "GET",
     timeout: float = 15.0,
 ) -> tuple[int, str, list[tuple[str, str]], bytes]:
-    raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
-    lines = raw_head.decode("latin-1", errors="replace").split("\r\n")
-    if not lines or not lines[0]:
-        raise ValueError("Empty upstream HTTP response")
-    parts = lines[0].split(" ", 2)
-    status_code = int(parts[1]) if len(parts) >= 2 else 502
-    reason_phrase = parts[2] if len(parts) >= 3 else "OK"
-    headers: list[tuple[str, str]] = []
-    for line in lines[1:]:
-        if not line or ":" not in line:
+    for _ in range(8):
+        raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
+        lines = raw_head.decode("latin-1", errors="replace").split("\r\n")
+        if not lines or not lines[0]:
+            raise ValueError("Empty upstream HTTP response")
+        parts = lines[0].split(" ", 2)
+        status_code = int(parts[1]) if len(parts) >= 2 else 502
+        reason_phrase = parts[2] if len(parts) >= 3 else "OK"
+        headers: list[tuple[str, str]] = []
+        for line in lines[1:]:
+            if not line or ":" not in line:
+                continue
+            name, value = line.split(":", 1)
+            headers.append((name.strip(), value.strip()))
+        # RFC 9110: skip interim 1xx informational responses (e.g. 100 Continue,
+        # 103 Early Hints) except 101 Switching Protocols until final status.
+        if 100 <= status_code < 200 and status_code != 101:
             continue
-        name, value = line.split(":", 1)
-        headers.append((name.strip(), value.strip()))
-    body = await _read_http_body(
-        reader,
-        headers,
-        is_response=True,
-        status_code=status_code,
-        request_method=request_method,
-        timeout=timeout,
-    )
-    return status_code, reason_phrase, headers, body
+        body = await _read_http_body(
+            reader,
+            headers,
+            is_response=True,
+            status_code=status_code,
+            request_method=request_method,
+            timeout=timeout,
+        )
+        return status_code, reason_phrase, headers, body
+    raise ValueError("Too many interim 1xx HTTP responses from upstream")
 
 
 class CredentialMaskingHttpProxy:
@@ -796,7 +802,7 @@ class CredentialMaskingHttpProxy:
             ]
             for k, v in headers.items():
                 lk = k.lower()
-                if lk in _HOP_BY_HOP_HEADERS or lk in {"host", "content-length"}:
+                if lk in _HOP_BY_HOP_HEADERS or lk in {"host", "content-length", "expect"}:
                     continue
                 req_lines.append(f"{k}: {v}\r\n")
             if body or method in {"POST", "PUT", "PATCH"}:
@@ -876,6 +882,7 @@ class CredentialMaskingHttpProxy:
 
         raw_header_pairs: list[tuple[str, str]] = []
         req_headers: dict[str, str] = {}
+        expects_continue = False
         for line in lines[1:]:
             if not line or ":" not in line:
                 continue
@@ -883,10 +890,17 @@ class CredentialMaskingHttpProxy:
             k = name.strip()
             v = value.strip()
             raw_header_pairs.append((k, v))
-            if k.lower() in {"host", "proxy-connection", "connection"}:
+            lk = k.lower()
+            if lk == "expect" and "100-continue" in v.lower():
+                expects_continue = True
+                continue
+            if lk in {"host", "proxy-connection", "connection"}:
                 continue
             req_headers[k] = v
 
+        if expects_continue:
+            client_writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+            await client_writer.drain()
         body = await _read_http_body(client_reader, raw_header_pairs, is_response=False, timeout=15.0)
         authority = norm_host if port == 443 else f"{norm_host}:{port}"
         target_url = f"https://{authority}{request_target}"
@@ -1134,6 +1148,7 @@ class CredentialMaskingHttpProxy:
 
         raw_header_pairs: list[tuple[str, str]] = []
         req_headers: dict[str, str] = {}
+        expects_continue = False
         for line in lines[1:]:
             if not line or ":" not in line:
                 continue
@@ -1141,10 +1156,17 @@ class CredentialMaskingHttpProxy:
             k = name.strip()
             v = value.strip()
             raw_header_pairs.append((k, v))
-            if k.lower() in {"host", "proxy-connection", "connection"}:
+            lk = k.lower()
+            if lk == "expect" and "100-continue" in v.lower():
+                expects_continue = True
+                continue
+            if lk in {"host", "proxy-connection", "connection"}:
                 continue
             req_headers[k] = v
 
+        if expects_continue:
+            writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+            await writer.drain()
         body = await _read_http_body(reader, raw_header_pairs, is_response=False, timeout=10.0)
 
         injected_headers, events = self._broker.inject_outbound_headers(target, req_headers)
@@ -1213,6 +1235,50 @@ def _extract_policy_allowed_hosts(config: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_normalize_host(h) for h in hosts if _normalize_host(h)))
 
 
+_CREDENTIAL_PLACEHOLDER_PREFIX = "minicode_cred_"
+_DEFAULT_NO_PROXY_ENTRIES: tuple[str, ...] = (
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+)
+_CUSTOM_CA_ENV_KEYS: tuple[str, ...] = (
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GIT_SSL_CAINFO",
+    "CARGO_HTTP_CAINFO",
+    "PIP_CERT",
+    "BUNDLE_SSL_CA_CERT",
+    "NPM_CONFIG_CAFILE",
+    "npm_config_cafile",
+)
+_NO_PROXY_ENV_KEYS: tuple[str, ...] = (
+    "NO_PROXY",
+    "no_proxy",
+    "NPM_CONFIG_NOPROXY",
+    "npm_config_noproxy",
+    "BUNDLE_NO_PROXY",
+)
+
+
+def _merge_no_proxy(existing: str) -> str:
+    entries: list[str] = []
+    seen: set[str] = set()
+    for raw in (*str(existing or "").split(","), *_DEFAULT_NO_PROXY_ENTRIES):
+        item = raw.strip()
+        if not item:
+            continue
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            entries.append(item)
+    return ",".join(entries)
+
+
 def build_rules_from_config(
     config: Any,
     env: Mapping[str, str],
@@ -1223,10 +1289,25 @@ def build_rules_from_config(
     if not getattr(config, "enable_network_credential_masking", False):
         return []
     policy_allowed_hosts = _extract_policy_allowed_hosts(config)
-    effective_env: dict[str, str] = dict(os.environ) if inherit_os_env else {}
+    effective_env: dict[str, str] = (
+        {
+            k: v
+            for k, v in os.environ.items()
+            if not str(v).startswith(_CREDENTIAL_PLACEHOLDER_PREFIX)
+        }
+        if inherit_os_env
+        else {}
+    )
     for k, v in env.items():
-        if v is not None:
-            effective_env[str(k)] = str(v)
+        if v is None:
+            continue
+        val_str = str(v)
+        # Idempotency guard: never let an already-masked dummy placeholder from
+        # a reused SandboxPolicy snapshot overwrite the real secret in os.environ
+        # or register a dummy-to-dummy rule.
+        if val_str.startswith(_CREDENTIAL_PLACEHOLDER_PREFIX):
+            continue
+        effective_env[str(k)] = val_str
 
     rules: list[CredentialRule] = []
     seen_vars: set[str] = set()
@@ -1409,9 +1490,17 @@ def prepare_masked_process_env(
         masked["HTTPS_PROXY"] = proxy_url
         masked["http_proxy"] = proxy_url
         masked["https_proxy"] = proxy_url
+        existing_no_proxy = (
+            masked.get("NO_PROXY")
+            or masked.get("no_proxy")
+            or os.environ.get("NO_PROXY")
+            or os.environ.get("no_proxy")
+            or ""
+        )
+        merged_no_proxy = _merge_no_proxy(existing_no_proxy)
+        for no_proxy_key in _NO_PROXY_ENV_KEYS:
+            masked[no_proxy_key] = merged_no_proxy
         if ca_cert_path:
-            masked["SSL_CERT_FILE"] = ca_cert_path
-            masked["REQUESTS_CA_BUNDLE"] = ca_cert_path
-            masked["CURL_CA_BUNDLE"] = ca_cert_path
-            masked["NODE_EXTRA_CA_CERTS"] = ca_cert_path
+            for ca_key in _CUSTOM_CA_ENV_KEYS:
+                masked[ca_key] = ca_cert_path
     return masked

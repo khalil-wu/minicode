@@ -211,6 +211,7 @@ async def terminal_boundary_events(
         state=state,
         context_builder=context_builder,
         defer_completed_clear=True,
+        flush_trace=(status != "completed"),
     )
     if status == "completed" and checkpoint_status == "save_failed":
         # Only a completed turn borrows the retained-checkpoint failure as its
@@ -222,6 +223,7 @@ async def terminal_boundary_events(
         status = "partial" if downgraded_reply else "failed"
         reason = "checkpoint_save_failed"
         _set_terminal_reason(state, reason, status=status)
+        turn_kernel._flush_turn_critical_path_trace(session_id=session_id, state=state)
     checkpoint = turn_kernel.checkpoint_evidence()
     events: list[AgentEvent] = []
     events.append(
@@ -270,6 +272,7 @@ async def close_terminal_boundary(
             stream_text=stream_text,
             reason=str(getattr(run_context, "cancel_reason", "") or "").strip() or "session_shutdown",
         )
+        turn_kernel._flush_turn_critical_path_trace(session_id=session_id, state=state)
         return
 
     # Closing a query iterator is also an interruption. Resource cleanup alone

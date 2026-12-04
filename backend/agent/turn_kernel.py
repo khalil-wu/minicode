@@ -1016,6 +1016,7 @@ class TurnKernel:
         state: AgentState,
         context_builder: ContextBuilder,
         defer_completed_clear: bool = False,
+        flush_trace: bool | None = None,
     ) -> str:
         status = self._finalize_checkpoint_state(
             session_id=session_id,
@@ -1024,7 +1025,8 @@ class TurnKernel:
             context_builder=context_builder,
             defer_completed_clear=defer_completed_clear,
         )
-        if not defer_completed_clear:
+        should_flush = (not defer_completed_clear) if flush_trace is None else bool(flush_trace)
+        if should_flush:
             try:
                 self._flush_turn_critical_path_trace(session_id=session_id, state=state)
             except Exception as exc:

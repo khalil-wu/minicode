@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import atexit
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 import hashlib
 import logging
 import math
 import os
+import threading
 import time
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -16,8 +18,122 @@ import httpx
 
 logger = logging.getLogger("backend.agent.otlp_exporter")
 
-_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+_BACKGROUND_TASKS: set[Any] = set()
 _MAX_BACKGROUND_TASKS = 64
+_LOOP_LOCK = threading.Lock()
+_MAIN_LOOP: asyncio.AbstractEventLoop | None = None
+_BG_LOOP: asyncio.AbstractEventLoop | None = None
+_BG_THREAD: threading.Thread | None = None
+
+
+def register_otlp_event_loop(loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Capture an active asyncio event loop so worker threads can schedule OTLP exports."""
+    global _MAIN_LOOP
+    target = loop
+    if target is None:
+        try:
+            target = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+    with _LOOP_LOCK:
+        _MAIN_LOOP = target
+
+
+def _ensure_otlp_background_loop() -> asyncio.AbstractEventLoop | None:
+    global _BG_LOOP, _BG_THREAD
+    with _LOOP_LOCK:
+        if _BG_LOOP is not None and not _BG_LOOP.is_closed():
+            return _BG_LOOP
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def _runner() -> None:
+            asyncio.set_event_loop(loop)
+            ready.set()
+            loop.run_forever()
+
+        thread = threading.Thread(target=_runner, name="minicode-otlp-exporter", daemon=True)
+        thread.start()
+        if not ready.wait(timeout=2.0):
+            return None
+        _BG_LOOP = loop
+        _BG_THREAD = thread
+        return loop
+
+
+def _shutdown_otlp_background_loop() -> None:
+    global _BG_LOOP, _BG_THREAD
+    with _LOOP_LOCK:
+        loop = _BG_LOOP
+        _BG_LOOP = None
+        _BG_THREAD = None
+    if loop is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_otlp_background_loop)
+
+
+def _schedule_otlp_coroutine(
+    coro_factory: Callable[[], Coroutine[Any, Any, Any]],
+    *,
+    name: str,
+) -> bool:
+    """Schedule an OTLP export coroutine from either an asyncio loop thread or a worker thread."""
+    with _LOOP_LOCK:
+        if len(_BACKGROUND_TASKS) >= _MAX_BACKGROUND_TASKS:
+            return False
+
+    def _track_task(task: Any) -> None:
+        with _LOOP_LOCK:
+            _BACKGROUND_TASKS.add(task)
+
+        def _done(done_task: Any) -> None:
+            with _LOOP_LOCK:
+                _BACKGROUND_TASKS.discard(done_task)
+            try:
+                if not done_task.cancelled():
+                    done_task.exception()
+            except Exception:
+                pass
+
+        task.add_done_callback(_done)
+
+    # 1. Fast path: caller is already executing inside a running asyncio event loop.
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is not None:
+        register_otlp_event_loop(running)
+        task = running.create_task(coro_factory(), name=name)
+        _track_task(task)
+        return True
+
+    # 2. Worker-thread path (e.g. `to_thread_cancel_safe`): dispatch onto the
+    #    registered main event loop when live, else a dedicated daemon loop.
+    with _LOOP_LOCK:
+        main_loop = _MAIN_LOOP
+    if main_loop is not None and main_loop.is_running() and not main_loop.is_closed():
+        try:
+            fut = asyncio.run_coroutine_threadsafe(coro_factory(), main_loop)
+            _track_task(fut)
+            return True
+        except Exception:
+            pass
+
+    bg_loop = _ensure_otlp_background_loop()
+    if bg_loop is None:
+        return False
+    try:
+        fut = asyncio.run_coroutine_threadsafe(coro_factory(), bg_loop)
+        _track_task(fut)
+        return True
+    except Exception:
+        return False
 
 
 def parse_otlp_headers(raw: str | None) -> dict[str, str]:
@@ -522,20 +638,14 @@ async def export_otlp_metrics(
 
 
 def schedule_otlp_metrics_export(metrics: Sequence[Mapping[str, Any]]) -> bool:
-    """Schedule non-blocking OTLP metrics export on the running loop when configured."""
+    """Schedule non-blocking OTLP metrics export from any thread when configured."""
     if not metrics or not resolve_otlp_endpoint("metrics"):
         return False
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    if len(_BACKGROUND_TASKS) >= _MAX_BACKGROUND_TASKS:
-        return False
     snapshot = [dict(item) for item in metrics]
-    task = loop.create_task(export_otlp_metrics(snapshot), name="otlp-metrics-export")
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
-    return True
+    return _schedule_otlp_coroutine(
+        lambda: export_otlp_metrics(snapshot),
+        name="otlp-metrics-export",
+    )
 
 
 def schedule_otlp_traces_export(
@@ -545,21 +655,17 @@ def schedule_otlp_traces_export(
     attributes: Mapping[str, Any] | None = None,
     base_epoch_ns: int | None = None,
 ) -> bool:
-    """Schedule non-blocking OTLP trace span export on the running loop when configured."""
+    """Schedule non-blocking OTLP trace span export from any thread when configured."""
     if not spans or not resolve_otlp_endpoint("traces"):
-        return False
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    if len(_BACKGROUND_TASKS) >= _MAX_BACKGROUND_TASKS:
         return False
     snapshot = list(spans)
     attrs = dict(attributes) if attributes else None
-    task = loop.create_task(
-        export_otlp_traces(snapshot, trace_id=trace_id, attributes=attrs, base_epoch_ns=base_epoch_ns),
+    return _schedule_otlp_coroutine(
+        lambda: export_otlp_traces(
+            snapshot,
+            trace_id=trace_id,
+            attributes=attrs,
+            base_epoch_ns=base_epoch_ns,
+        ),
         name="otlp-traces-export",
     )
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
-    return True

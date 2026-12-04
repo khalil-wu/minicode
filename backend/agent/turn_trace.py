@@ -220,6 +220,12 @@ class TurnTrace:
         self.root_span_id = f"turn_root:{label}"
         self._marks: list[tuple[str, float]] = []
         self._spans: list[CriticalPathSpan] = []
+        try:
+            from backend.agent.otlp_exporter import register_otlp_event_loop
+
+            register_otlp_event_loop()
+        except Exception:
+            pass
 
     def traceparent(self, span_id: str | None = None) -> str:
         from backend.agent.otlp_exporter import format_traceparent
