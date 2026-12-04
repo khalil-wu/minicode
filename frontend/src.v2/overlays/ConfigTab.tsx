@@ -61,6 +61,17 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const value = <K extends Field>(field: K): AgentConfigFields[K] | undefined => values?.[field] ?? effective?.[field];
 
   useEffect(() => {
+    const onApplyConfig = () => {
+      setHostInvalidationRevision((current) => ({
+        ...current,
+        [hostId]: (current[hostId] ?? 0) + 1,
+      }));
+    };
+    window.addEventListener("settings:apply-config", onApplyConfig);
+    return () => window.removeEventListener("settings:apply-config", onApplyConfig);
+  }, [hostId]);
+
+  useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
     reads.current.set(pageId, controller);

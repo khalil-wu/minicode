@@ -18,6 +18,8 @@ export interface OpenSettingsOptions {
 export interface SettingsDeepLinkIntent {
   section: Tab;
   subpath?: string;
+  sectionPath?: string;
+  app?: string;
   params?: Record<string, string>;
   hash?: string;
 }
@@ -31,11 +33,42 @@ export interface PluginDeepLinkIntent {
   mode?: string;
 }
 
+export interface McpAppDeepLinkIntent {
+  server: string;
+  toolName?: string;
+  pluginId?: string;
+  hostId?: string;
+  conversationId?: string;
+  view?: string;
+  tab?: string;
+  params?: string;
+}
+
+export interface ThreadAccessDeepLinkIntent {
+  conversationId: string;
+  threadAccess: string;
+}
+
+export interface ConnectorOAuthCallbackIntent {
+  fullRedirectUrl?: string;
+  returnTo?: string;
+  code?: string;
+  state?: string;
+  error?: string;
+  errorDescription?: string;
+  connectorId?: string;
+  provider?: string;
+  scope?: string;
+}
+
 let pendingIntegrationSearch: string | null = null;
 let pendingMarketplaceReturnFocus: SettingsReturnFocus | null = null;
 let pendingReturnFocus: SettingsReturnFocus | null = null;
 let pendingSettingsDeepLink: SettingsDeepLinkIntent | null = null;
 let pendingPluginDeepLink: PluginDeepLinkIntent | null = null;
+let pendingMcpAppDeepLink: McpAppDeepLinkIntent | null = null;
+let pendingConnectorOAuthCallback: ConnectorOAuthCallbackIntent | null = null;
+let pendingThreadAccessDeepLink: ThreadAccessDeepLinkIntent | null = null;
 
 export const publishSettingsDeepLink = (intent: SettingsDeepLinkIntent): void => {
   pendingSettingsDeepLink = intent;
@@ -60,6 +93,51 @@ export const publishPluginDeepLink = (intent: PluginDeepLinkIntent): void => {
 export const consumePendingPluginDeepLink = (): PluginDeepLinkIntent | null => {
   const next = pendingPluginDeepLink;
   pendingPluginDeepLink = null;
+  return next;
+};
+
+export const publishMcpAppDeepLink = (intent: McpAppDeepLinkIntent): void => {
+  pendingMcpAppDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("mcp-app:deep-link", { detail: intent }));
+  }
+};
+
+export const consumePendingMcpAppDeepLink = (
+  predicate?: (intent: McpAppDeepLinkIntent) => boolean,
+): McpAppDeepLinkIntent | null => {
+  if (!pendingMcpAppDeepLink) return null;
+  if (predicate && !predicate(pendingMcpAppDeepLink)) return null;
+  const next = pendingMcpAppDeepLink;
+  pendingMcpAppDeepLink = null;
+  return next;
+};
+
+export const publishConnectorOAuthCallback = (intent: ConnectorOAuthCallbackIntent): void => {
+  pendingConnectorOAuthCallback = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("connector:oauth-callback", { detail: intent }));
+  }
+};
+
+export const consumePendingConnectorOAuthCallback = (): ConnectorOAuthCallbackIntent | null => {
+  const next = pendingConnectorOAuthCallback;
+  pendingConnectorOAuthCallback = null;
+  return next;
+};
+
+export const publishThreadAccessDeepLink = (intent: ThreadAccessDeepLinkIntent): void => {
+  pendingThreadAccessDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("conversation:deep-link-access", { detail: intent }));
+  }
+};
+
+export const consumePendingThreadAccessDeepLink = (conversationId?: string | null): ThreadAccessDeepLinkIntent | null => {
+  if (!pendingThreadAccessDeepLink) return null;
+  if (conversationId && pendingThreadAccessDeepLink.conversationId !== conversationId) return null;
+  const next = pendingThreadAccessDeepLink;
+  pendingThreadAccessDeepLink = null;
   return next;
 };
 

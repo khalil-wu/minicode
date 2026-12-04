@@ -180,4 +180,52 @@ describe("PDF viewer integration", () => {
     expect(page.value).toBe("12");
     await act(async () => {});
   });
+
+  it("W10UX-02: captures PDF text selection with exact page anchor and adds quote to composer store", async () => {
+    const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selectionQuoteStore");
+    const { useAppStore } = await import("../stores");
+    useAppStore.setState({ conversationId: "pdf-conv" });
+    useSelectionQuoteStore.getState().clearOwner(selectionQuoteOwnerKey("pdf-conv", null));
+
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { cb(0); return 1; });
+    try {
+      const { container } = render(<PdfAttachmentPreview url="http://localhost/spec.pdf" name="spec.pdf" />);
+      await waitFor(() => expect((screen.getByRole("button", { name: "放大" }) as HTMLButtonElement).disabled).toBe(false));
+
+      const viewerEl = container.querySelector(".pdfViewer")!;
+      const pageEl = document.createElement("div");
+      pageEl.className = "page";
+      pageEl.dataset.pageNumber = "3";
+      const span = document.createElement("span");
+      span.textContent = "Architectural invariant paragraph on page three.";
+      pageEl.appendChild(span);
+      viewerEl.appendChild(pageEl);
+
+      const range = document.createRange();
+      range.setStart(span.firstChild!, 0);
+      range.setEnd(span.firstChild!, 23);
+      range.getBoundingClientRect = () => new DOMRect(120, 220, 180, 18);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+
+      fireEvent.mouseUp(span);
+
+      const toolbar = await screen.findByRole("toolbar", { name: "选区操作" });
+      expect(toolbar.getAttribute("data-selected-text-overlay")).toBe("pdf");
+      expect(toolbar.textContent).toContain("P.3");
+
+      fireEvent.click(screen.getByRole("button", { name: "添加到聊天" }));
+      const items = useSelectionQuoteStore.getState().byOwner[selectionQuoteOwnerKey("pdf-conv", null)] ?? [];
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({
+        kind: "pdf_quote",
+        pageNumber: 3,
+        text: "Architectural invariant",
+      });
+    } finally {
+      rafSpy.mockRestore();
+      window.getSelection()?.removeAllRanges();
+    }
+  });
 });

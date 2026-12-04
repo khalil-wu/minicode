@@ -29,6 +29,7 @@ import { normalizeAgentErrorMessage } from "./errorMessages";
 import { addInspectorPayload } from "./inspectorEntries";
 import { providerTracePayloadFromDone, type ProviderUsageSummary } from "./providerTrace";
 import { hydrateMessages, normalizeContentBlocks, type BackendTranscriptMessage } from "./transcriptHydration";
+import { markLiveTurnFailure, normalizeStructuredTurnError, recordTurnError } from "./turnErrorRegistry";
 import type { UserMessageItem } from "../protocol/streaming-types";
 import { projectArtifactPreviewEvent } from "./artifactEvents";
 import { isHiddenProviderReasoning } from "../lib/provider-reasoning";
@@ -1667,6 +1668,13 @@ const applyChatStreamEvent = (
         Number.isFinite(durationMs) ? durationMs : undefined,
         String((e as unknown as { reason?: unknown }).reason || "").trim() || undefined,
       );
+      const doneTurnError = normalizeStructuredTurnError(
+        (e as unknown as { turn_error?: unknown; turnError?: unknown }).turn_error
+          ?? (e as unknown as { turn_error?: unknown; turnError?: unknown }).turnError,
+      );
+      if (doneTurnError && (terminalMessageId || messageId)) {
+        recordTurnError(terminalMessageId || messageId!, doneTurnError, { live: true });
+      }
       const doneMemoryCitation = (e as unknown as { memory_citation?: unknown }).memory_citation
         ?? (providerRaw as Record<string, unknown> | undefined)?.memory_citation;
       if (doneMemoryCitation !== undefined) {
@@ -1792,8 +1800,36 @@ const applyChatStreamEvent = (
       if (target.stale) return true;
       const terminalMessageId = terminalMessageIdForEvent(conversationId, target.messageId);
       flushLiveBuffers(handlers);
-      const err = e as unknown as { conversation_id?: string; message_id?: string; message?: string; tool_call_id?: string; request_id?: string; error_type?: string; error_code?: string; provider_error_type?: string; recoverable?: boolean };
+      const err = e as unknown as {
+        conversation_id?: string;
+        message_id?: string;
+        message?: string;
+        tool_call_id?: string;
+        request_id?: string;
+        error_type?: string;
+        error_code?: string;
+        provider_error_type?: string;
+        recoverable?: boolean;
+        turn_error?: unknown;
+        turnError?: unknown;
+        additional_details?: string | null;
+        additionalDetails?: string | null;
+      };
       const rawMessage = err.message ?? "发生了错误。";
+      const structuredTurnError = normalizeStructuredTurnError(err.turn_error ?? err.turnError)
+        ?? (rawMessage
+          ? normalizeStructuredTurnError({
+              message: rawMessage,
+              codexErrorInfo: err.provider_error_type || err.error_type || err.error_code || undefined,
+              additionalDetails: err.additional_details ?? err.additionalDetails ?? undefined,
+            })
+          : null);
+      if (terminalMessageId || messageId) {
+        markLiveTurnFailure(terminalMessageId || messageId!);
+      }
+      if (structuredTurnError && (terminalMessageId || messageId)) {
+        recordTurnError(terminalMessageId || messageId!, structuredTurnError, { live: true });
+      }
       if (isStaleApprovalResponseError(rawMessage)) {
         return true;
       }

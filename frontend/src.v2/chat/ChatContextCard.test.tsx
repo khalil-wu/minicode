@@ -1285,4 +1285,53 @@ describe("ChatContextCard", () => {
     expect(useAppStore.getState().draft).toBe("KEEP-OWNED-DRAFT");
   });
 
+  it("W10UX-05: lists owned side chats with unread dot and reopens selected side chat on click", async () => {
+    const { markSideChatUnread, useSideChatMetaStore } = await import("./openSideChat");
+    useSideChatMetaStore.setState({ unreadIds: {}, expiredReasons: {} });
+    useAppStore.setState({
+      conversationId: "conv-active",
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+      activeSideChatId: null,
+      sideChats: {
+        "side-owned-1": {
+          id: "side-owned-1",
+          workspaceRoot: "C:\\Desktop\\MiniCode",
+          permissionMode: "confirm",
+          parentConversationId: "conv-active",
+          messages: [{ id: "su1", role: "user", content: "Inspect diff race condition", timestamp: 1, artifacts: [] }],
+          isStreaming: false,
+          draft: "",
+          attachments: [],
+          contextRefs: [],
+        },
+        "side-other-parent": {
+          id: "side-other-parent",
+          workspaceRoot: "C:\\Desktop\\MiniCode",
+          permissionMode: "confirm",
+          parentConversationId: "conv-other",
+          messages: [{ id: "su2", role: "user", content: "Foreign side chat", timestamp: 1, artifacts: [] }],
+          isStreaming: false,
+          draft: "",
+          attachments: [],
+          contextRefs: [],
+        },
+      },
+    });
+    markSideChatUnread("side-owned-1");
+
+    const { container } = render(<ChatContextCard />);
+    const section = screen.getByTestId("context-card-side-chats");
+    expect(section).toBeTruthy();
+    expect(section.textContent).toContain("Inspect diff race condition");
+    expect(section.textContent).not.toContain("Foreign side chat");
+    expect(container.querySelector('[data-side-chat-unread="true"]')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "打开侧边聊天：Inspect diff race condition" }));
+    expect(useAppStore.getState().activeSideChatId).toBe("side-owned-1");
+    expect(useAppStore.getState().rightPanelOpen).toBe(true);
+    expect(useAppStore.getState().rightStackTab).toBe("sidechat");
+    expect(useSideChatMetaStore.getState().unreadIds["side-owned-1"]).toBeUndefined();
+  });
+
 });

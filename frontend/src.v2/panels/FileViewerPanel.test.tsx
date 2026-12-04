@@ -995,3 +995,67 @@ it("FE-FILE-VIEWER-FIND-OCCURRENCE-COUNT & FE-FILE-VIEWER-FIND-REFOCUS: counts e
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "在文件中搜索" }));
   expect(useAppStore.getState().draft).toBe("keep-find-occurrence-draft");
 });
+
+it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selection and adds quote/edit to composer store", async () => {
+  const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selectionQuoteStore");
+  const owner = { scopeId: "conversation:file-sel", conversationId: "file-sel", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "file-sel" });
+  useSelectionQuoteStore.getState().clearOwner(selectionQuoteOwnerKey("file-sel", null));
+  mocks.preview.mockResolvedValue({
+    path: "src/engine.ts",
+    file_name: "engine.ts",
+    content: "line one\nconst alpha = 1;\nconst beta = 2;\nline four\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+
+  const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { cb(0); return 1; });
+  try {
+    const id = useAppStore.getState().openWorkspaceFileTab(owner, "src/engine.ts");
+    const view = render(<FileViewerPanel tabId={id} />);
+    await findFileText("const alpha = 1;", view.container);
+
+    const body = fileBody(view.container);
+    const lines = body.querySelectorAll<HTMLElement>(".mc-file-viewer-line");
+    expect(lines[1].dataset.lineNumber).toBe("2");
+    expect(lines[2].dataset.lineNumber).toBe("3");
+
+    const range = document.createRange();
+    const startText = lines[1].querySelector("code")!.firstChild!;
+    const endText = lines[2].querySelector("code")!.firstChild!;
+    range.setStart(startText, 0);
+    range.setEnd(endText, endText.textContent!.length);
+    range.getBoundingClientRect = () => new DOMRect(160, 240, 220, 36);
+
+    const shadowRoot = body.getRootNode() as ShadowRoot & { getSelection?: () => unknown };
+    shadowRoot.getSelection = () => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "const alpha = 1;\nconst beta = 2;",
+      getRangeAt: () => range,
+      removeAllRanges: vi.fn(),
+    });
+
+    fireEvent.mouseUp(view.container.querySelector(".mc-file-viewer-content")!);
+
+    const toolbar = await screen.findByRole("toolbar", { name: "选区操作" });
+    expect(toolbar.getAttribute("data-selected-text-overlay")).toBe("file");
+    expect(toolbar.textContent).toContain("engine.ts:2-3");
+    expect(within(toolbar).getByRole("button", { name: "修改" })).toBeTruthy();
+
+    fireEvent.click(within(toolbar).getByRole("button", { name: "添加到聊天" }));
+    const quotes = useSelectionQuoteStore.getState().byOwner[selectionQuoteOwnerKey("file-sel", null)] ?? [];
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0]).toMatchObject({
+      kind: "file_quote",
+      filePath: "src/engine.ts",
+      startLine: 2,
+      endLine: 3,
+      text: "const alpha = 1;\nconst beta = 2;",
+    });
+  } finally {
+    rafSpy.mockRestore();
+    window.getSelection()?.removeAllRanges();
+  }
+});

@@ -1,6 +1,6 @@
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
-import { uploadAttachment, type UploadResponse } from "../protocol/api";
+import { deleteUploadedAttachment, uploadAttachment, type UploadResponse } from "../protocol/api";
 import { useAppStore } from "../stores";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import type { ComposerAttachment, FileContextRef, MessageAttachmentRef } from "../stores/types";
@@ -17,6 +17,78 @@ import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 const activeUploads = new Map<string, AbortController>();
 const cancelledUploads = new Set<string>();
 const activeCaptures = new Map<string, () => void>();
+const deletedDraftArtifacts = new Set<string>();
+
+const isArtifactReferencedByTranscript = (
+  state: ReturnType<typeof useAppStore.getState>,
+  conversationId: string,
+  artifactId: string,
+): boolean => {
+  const lists = [
+    ...(state.conversationId === conversationId ? [state.messages] : []),
+    ...(state.conversationMessages[conversationId] ? [state.conversationMessages[conversationId]] : []),
+    ...(state.sideChats[conversationId]?.messages ? [state.sideChats[conversationId].messages] : []),
+  ];
+  for (const messages of lists) {
+    for (const message of messages) {
+      if (message.attachmentRefs?.some((ref) => ref.artifactId === artifactId)) return true;
+      if (message.artifacts?.some((art) => art.artifactId === artifactId)) return true;
+    }
+  }
+  return false;
+};
+
+const isArtifactReferencedByAnotherDraft = (
+  state: ReturnType<typeof useAppStore.getState>,
+  artifactId: string,
+  excludeAttachmentId?: string,
+): boolean => {
+  const matches = (items: readonly ComposerAttachment[] | undefined) =>
+    Boolean(items?.some((item) => item.artifactId === artifactId && item.id !== excludeAttachmentId));
+  if (matches(composerDraftAttachments(state))) return true;
+  for (const thread of Object.values(state.sideChats)) {
+    if (matches(thread.attachments)) return true;
+  }
+  for (const workbench of Object.values(state.conversationWorkbenchStates)) {
+    if (matches(composerDraftAttachments(workbench))) return true;
+  }
+  for (const draft of Object.values(state.workspaceComposerDrafts)) {
+    if (matches(composerDraftAttachments(draft))) return true;
+  }
+  return false;
+};
+
+/** Best-effort server cleanup (`DELETE /api/uploads/{artifact_id}`) for discarded/unsubmitted draft attachments. */
+export const deleteDraftUploadedAttachment = (
+  target: {
+    id?: string;
+    artifactId?: string;
+    conversationId?: string;
+    workspaceRoot?: string;
+  },
+): void => {
+  const artifactId = String(target.artifactId || "").trim();
+  if (!artifactId) return;
+  const sessionId = getWebSocket()?.sessionId?.trim() || "";
+  const state = useAppStore.getState();
+  const conversationId = String(target.conversationId || state.conversationId || "").trim();
+  if (!sessionId || !conversationId) return;
+  if (isArtifactReferencedByTranscript(state, conversationId, artifactId)) return;
+  if (isArtifactReferencedByAnotherDraft(state, artifactId, target.id)) return;
+  const dedupeKey = `${conversationId}:${artifactId}`;
+  if (deletedDraftArtifacts.has(dedupeKey)) return;
+  deletedDraftArtifacts.add(dedupeKey);
+  if (deletedDraftArtifacts.size > 512) {
+    const oldest = deletedDraftArtifacts.values().next().value;
+    if (oldest) deletedDraftArtifacts.delete(oldest);
+  }
+  const workspaceRoot = target.workspaceRoot
+    ?? conversationWorkspacePath(state.conversations.find((item) => item.id === conversationId))
+    ?? state.workingDirectory;
+  void deleteUploadedAttachment(sessionId, conversationId, artifactId, { workspaceRoot }).catch(() => {
+    deletedDraftArtifacts.delete(dedupeKey);
+  });
+};
 
 const attachmentId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -158,7 +230,17 @@ const performUpload = async (
       },
       );
     }
-    if (activeUploads.get(attachment.id) !== controller) return null;
+    if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
+      if (result.artifact_id) {
+        deleteDraftUploadedAttachment({
+          id: attachment.id,
+          artifactId: result.artifact_id,
+          conversationId: String(result.conversation_id || ownerConversationId || ""),
+          workspaceRoot,
+        });
+      }
+      return null;
+    }
     const actualOwner = String(result.conversation_id || "").trim();
     if (!actualOwner) {
       throw new Error("附件上传没有返回所属会话，请重试。");
@@ -169,7 +251,7 @@ const performUpload = async (
     activeUploads.delete(attachment.id);
     return result;
   } catch (error: unknown) {
-    if (activeUploads.get(attachment.id) !== controller) return null;
+    if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) return null;
     activeUploads.delete(attachment.id);
     if (controller.signal.aborted || cancelledUploads.has(attachment.id)) return null;
     const message = error && typeof error === "object" && "message" in error
@@ -475,12 +557,24 @@ export const uploadIsolatedFiles = (
             signal: controller.signal,
             workspaceRoot: workspace,
             onProgress: (progress, uploadPhase) => {
-              if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) return;
+              if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
+                return;
+              }
               options.onPatch(attachment.id, { progress, uploadPhase });
             },
           },
         );
-        if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) return;
+        if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
+          if (result.artifact_id) {
+            deleteDraftUploadedAttachment({
+              id: attachment.id,
+              artifactId: result.artifact_id,
+              conversationId: String(result.conversation_id || ownerConversationId || ""),
+              workspaceRoot: options.workspaceRoot,
+            });
+          }
+          return;
+        }
         activeUploads.delete(attachment.id);
         const actualOwner = String(result.conversation_id || "").trim();
         if (!actualOwner || actualOwner !== ownerConversationId) {
@@ -599,6 +693,7 @@ export const retryComposerAttachment = (id: string): boolean => {
 };
 
 export const cancelComposerUpload = (id: string): void => {
+  const existing = findComposerAttachment(id);
   activeCaptures.get(id)?.(); activeCaptures.delete(id);
   const state = useAppStore.getState();
   const pending = composerDraftAttachments(state).some((attachment) => attachment.id === id && attachment.status === "uploading")
@@ -609,6 +704,9 @@ export const cancelComposerUpload = (id: string): void => {
   if (pending || activeUploads.has(id)) cancelledUploads.add(id);
   activeUploads.get(id)?.abort();
   activeUploads.delete(id);
+  if (existing?.artifactId) {
+    deleteDraftUploadedAttachment(existing);
+  }
 };
 
 export interface CapturedComposerOwner {

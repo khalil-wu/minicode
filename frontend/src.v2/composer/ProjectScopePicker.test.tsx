@@ -687,3 +687,142 @@ it("FE-HOME-PROJECT-TITLE-TRIGGER & FE-HOME-PROJECT-TITLE-LABEL: uses the home p
   });
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("我们要构建什么？");
 });
+
+it("UI13-04: upgrades workspace location badge into an interactive Local/Worktree execution target switcher with base branch & error fallback", async () => {
+  const workspaceProto = await import("../protocol/workspace");
+  const outbox = await import("../protocol/ws-outbox");
+  const fetchWtSpy = vi.spyOn(workspaceProto, "fetchWorkspaceGitWorktree").mockResolvedValue({
+    is_git_repo: true,
+    is_worktree: false,
+    current_branch: "main",
+    main_repo_path: "C:/first",
+    current_path: "C:/first",
+    worktrees: [
+      { path: "C:/first", branch: "main", is_current: true, is_main: true },
+      { path: "C:/worktrees/feat-a", branch: "feat/a", is_current: false, is_main: false },
+    ],
+  });
+  const awaitCmdSpy = vi.spyOn(outbox, "sendClientCommandAwaitResult").mockResolvedValue({
+    type: "command.result",
+    command: "conversation.create",
+    level: "error",
+    message: "Git worktree lock busy",
+    data: {},
+  });
+
+  try {
+    useAppStore.setState({
+      appMode: "code",
+      conversationId: null,
+      workingDirectory: "C:/first",
+      workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/first" },
+    });
+
+    const { container } = render(<ProjectScopePicker />);
+    const locationBtn = container.querySelector<HTMLButtonElement>("button.composer-scope-location");
+    expect(locationBtn).toBeTruthy();
+    expect(locationBtn?.getAttribute("aria-haspopup")).toBe("dialog");
+
+    fireEvent.click(locationBtn!);
+    const menu = await screen.findByTestId("execution-target-menu");
+    await waitFor(() => expect(fetchWtSpy).toHaveBeenCalledWith("C:/first"));
+    expect(within(menu).getByLabelText("起始基线分支")).toBeTruthy();
+    expect(within(menu).getByRole("button", { name: "feat/a" })).toBeTruthy();
+
+    fireEvent.click(within(menu).getByRole("button", { name: "新建隔离 Worktree" }));
+    await waitFor(() => expect(awaitCmdSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "conversation.create",
+        git_isolated: true,
+        workspace_root: "C:/first",
+        base_branch: "main",
+      }),
+      "conversation.create",
+      expect.any(Object),
+    ));
+
+    const errorBanner = await waitFor(() => menu.querySelector('[data-worktree-error="true"]'));
+    expect(errorBanner?.textContent).toContain("Git worktree lock busy");
+    fireEvent.click(within(menu).getByRole("button", { name: "改用本地工作区" }));
+    expect(screen.queryByTestId("execution-target-menu")).toBeNull();
+  } finally {
+    fetchWtSpy.mockRestore();
+    awaitCmdSpy.mockRestore();
+  }
+});
+
+it("W10FW3-07: reports error when switchWorkspaceGitWorktree returns null, keeps popover open on handoff error, and hands off isolated threads to local even when worktreeInfo is null", async () => {
+  const workspaceProto = await import("../protocol/workspace");
+  const handoffMod = await import("../lib/handoff-worktree");
+  const fetchWtSpy = vi.spyOn(workspaceProto, "fetchWorkspaceGitWorktree");
+  const switchWtSpy = vi.spyOn(workspaceProto, "switchWorkspaceGitWorktree");
+  const handoffSpy = vi.spyOn(handoffMod, "handoffConversationWorktree");
+
+  try {
+    // 1. switchWorkspaceGitWorktree returning null surfaces error and does NOT call activateWorkspaceFolder
+    fetchWtSpy.mockResolvedValueOnce({
+      is_git_repo: true,
+      is_worktree: false,
+      current_branch: "main",
+      main_repo_path: "C:/first",
+      current_path: "C:/first",
+      worktrees: [
+        { path: "C:/first", branch: "main", is_current: true, is_main: true },
+        { path: "C:/worktrees/feat-null", branch: "feat/null", is_current: false, is_main: false },
+      ],
+    });
+    switchWtSpy.mockResolvedValueOnce(null);
+    useAppStore.setState({
+      appMode: "code",
+      conversationId: null,
+      workingDirectory: "C:/first",
+      workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/first" },
+    });
+
+    const view1 = render(<ProjectScopePicker />);
+    fireEvent.click(view1.container.querySelector("button.composer-scope-location")!);
+    const menu1 = await screen.findByTestId("execution-target-menu");
+    fireEvent.click(await within(menu1).findByRole("button", { name: "feat/null" }));
+    await waitFor(() => expect(menu1.querySelector('[data-worktree-error="true"]')).toBeTruthy());
+    expect(activateWorkspaceFolder).not.toHaveBeenCalled();
+    view1.unmount();
+
+    // 2. Isolated conversation with worktreeInfo === null still calls handoffConversationWorktree(..., "local", { throwOnError: true })
+    //    and keeps execution-target-menu open to show error when handoff throws
+    fetchWtSpy.mockResolvedValueOnce(null);
+    handoffSpy.mockRejectedValueOnce(new Error("Dirty worktree conflict"));
+    useAppStore.setState({
+      appMode: "code",
+      conversationId: "conv-isolated-wt",
+      workingDirectory: "C:/worktrees/wt-1",
+      workspaceGit: null,
+      conversations: [{
+        id: "conv-isolated-wt",
+        title: "Isolated Task",
+        updatedAt: "",
+        workspaceRoot: "C:/first",
+        worktreePath: "C:/worktrees/wt-1",
+        gitIsolated: true,
+      }],
+    });
+
+    const view2 = render(<ProjectScopePicker />);
+    fireEvent.click(view2.container.querySelector("button.composer-scope-location")!);
+    const menu2 = await screen.findByTestId("execution-target-menu");
+    fireEvent.click(within(menu2).getByRole("button", { name: /本地工作区/ }));
+    await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith(
+      "conv-isolated-wt",
+      "Isolated Task",
+      "local",
+      { throwOnError: true },
+    ));
+    expect(screen.getByTestId("execution-target-menu")).toBeTruthy();
+    const handoffErr = await waitFor(() => menu2.querySelector('[data-worktree-error="true"]'));
+    expect(handoffErr?.textContent).toContain("Dirty worktree conflict");
+    view2.unmount();
+  } finally {
+    fetchWtSpy.mockRestore();
+    switchWtSpy.mockRestore();
+    handoffSpy.mockRestore();
+  }
+});

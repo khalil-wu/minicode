@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { CornerDownLeft, Copy, ListEnd, MoreHorizontal, Pencil, Trash2 } from "../lib/icons";
+import { CornerDownLeft, Copy, ListEnd, MessageCirclePlus, MoreHorizontal, Pencil, Trash2 } from "../lib/icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -11,16 +11,20 @@ import type { ChatMessage } from "../stores/types";
 import { captureSteerTurnId } from "../lib/steer-command";
 import { pushToast } from "../overlays/ToastContainer";
 import { beginQueuedMessageEdit, deleteQueuedMessage } from "./queued-message-edit";
+import { userMessageAttachmentsForTransport } from "../chat/userMessageInput";
+import type { ComposerAttachment } from "../stores/types";
 import { artifactResourceUrl } from "../lib/artifact-resource";
 import { fileIcon } from "../lib/file-icons";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
+import { openNewSideChat } from "../chat/openSideChat";
 import { isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 const NO_MESSAGES: ChatMessage[] = [];
 
 export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { wide?: boolean; minimal?: boolean; ownerId?: string }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const queuedMessages = useAppStore(useShallow((state) => (ownerId ? state.sideChats[ownerId]?.messages ?? NO_MESSAGES : state.messages)
     .filter((message) => message.role === "user" && message.queueState === "queued")));
   const conversationId = useAppStore((state) => ownerId ?? state.conversationId);
@@ -195,9 +199,50 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
               </button>
               {menuFor === message.id ? (
                 <div className="queued-message-menu" role="menu">
-                  {!ownerId && <button type="button" role="menuitem" onClick={() => {
+                  <button type="button" role="menuitem" onClick={() => {
                     setMenuFor(null); void beginQueuedMessageEdit(conversationId, message);
-                  }}><Pencil size={14} aria-hidden="true" />{tr("编辑")}</button>}
+                  }}><Pencil size={14} aria-hidden="true" />{tr("编辑")}</button>
+                  {!ownerId && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuFor(null);
+                        void (async () => {
+                          const prompt = (message.content || label).trim();
+                          const state = useAppStore.getState();
+                          const deleted = await deleteQueuedMessage(conversationId, message, { preserveAttachments: true });
+                          if (!deleted) return;
+                          const transportPayloads = userMessageAttachmentsForTransport(message);
+                          const transferredAttachments: ComposerAttachment[] = (message.attachmentRefs ?? []).map((ref, idx) => ({
+                            id: `side-transfer-${message.id}-${idx}`,
+                            name: ref.name,
+                            type: ref.mediaType,
+                            size: ref.sizeBytes ?? 0,
+                            status: "ready",
+                            conversationId,
+                            workspaceRoot: state.workingDirectory,
+                            artifactId: ref.artifactId,
+                            docId: ref.docId,
+                            dataUrl: ref.dataUrl,
+                            attachment: transportPayloads[idx],
+                            inputSource: ref.inputSource,
+                            sourceCharCount: ref.sourceCharCount,
+                          }));
+                          openNewSideChat({
+                            conversationId,
+                            workspaceRoot: state.workingDirectory,
+                            permissionMode: state.permissionMode,
+                            initialPrompt: prompt,
+                            ...(transferredAttachments.length > 0 ? { initialAttachments: transferredAttachments } : {}),
+                          });
+                        })();
+                      }}
+                    >
+                      <MessageCirclePlus size={14} aria-hidden="true" />
+                      {isEn ? "Open in side chat" : "在侧边聊天中打开"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

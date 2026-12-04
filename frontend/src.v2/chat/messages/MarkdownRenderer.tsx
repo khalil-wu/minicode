@@ -83,6 +83,7 @@ import { useFocusTrap, useEscapeKey } from "../../hooks/useFocusTrap";
 import { Tip } from "../../components/Tooltip";
 import "../../components/image-preview/image-view-dialog.css";
 import { withoutCodeCommentDirectives } from "../../lib/code-comment";
+import { focusQuotedSourceAnchor } from "../selectionQuoteStore";
 import {
   isWindowsLikeWorkspacePath,
   normalizeWorkspacePath,
@@ -244,6 +245,17 @@ const normalizeMarkdownDetails = () => (tree: MarkdownNode, file: { toString(): 
           hName: "details",
           hProperties: { "data-md-summary": child.attributes.summary, open: child.attributes.open === "true" },
         };
+      } else if (child.type === "textDirective" && child.name === "codex-annotation") {
+        const annotationIndex = String(child.attributes?.index ?? "").trim() || "•";
+        const annotationId = String(child.attributes?.id ?? "").trim();
+        child.data = {
+          hName: "span",
+          hProperties: {
+            "data-codex-annotation-id": annotationId,
+            "data-codex-annotation-index": annotationIndex,
+          },
+        };
+        child.children = [{ type: "text", value: annotationIndex }];
       } else if (child.type?.endsWith("Directive")) {
         const value = source.slice(child.position?.start.offset ?? 0, child.position?.end.offset ?? 0);
         return child.type === "textDirective" ? { type: "text", value, position: child.position }
@@ -3596,8 +3608,37 @@ const markdownComponents: MarkdownComponents = {
   },
   div: ({ node: _node, "data-minicode-visualization": id, ...props }: MarkdownElementProps<React.HTMLAttributes<HTMLDivElement>> & { "data-minicode-visualization"?: string }) =>
     id ? <OrdinaryVisualizationElement id={id} /> : <div {...props} />,
-  span: ({ node: _node, "data-minicode-visualization": id, ...props }: MarkdownElementProps<React.HTMLAttributes<HTMLSpanElement>> & { "data-minicode-visualization"?: string }) =>
-    id ? <OrdinaryVisualizationElement id={id} /> : <span {...props} />,
+  span: ({
+    node: _node,
+    "data-minicode-visualization": id,
+    "data-codex-annotation-id": annotationId,
+    "data-codex-annotation-index": annotationIndex,
+    ...props
+  }: MarkdownElementProps<React.HTMLAttributes<HTMLSpanElement>> & {
+    "data-minicode-visualization"?: string;
+    "data-codex-annotation-id"?: string;
+    "data-codex-annotation-index"?: string;
+  }) => {
+    if (id) return <OrdinaryVisualizationElement id={id} />;
+    if (annotationIndex !== undefined) {
+      return (
+        <button
+          type="button"
+          className="mc-codex-annotation-badge"
+          data-codex-annotation-id={annotationId || undefined}
+          data-codex-annotation-index={annotationIndex}
+          title={annotationId ? `Jump to annotation ${annotationIndex}` : `Annotation ${annotationIndex}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            focusQuotedSourceAnchor({ id: annotationId || undefined });
+          }}
+        >
+          {annotationIndex}
+        </button>
+      );
+    }
+    return <span {...props} />;
+  },
 };
 
 const remarkSerializedParagraphBlankLines = () => (tree: MarkdownNode, file?: { value?: unknown }) => {

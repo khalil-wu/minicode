@@ -512,12 +512,17 @@ export interface DesktopTrayThread {
   projectLabel: string;
   isProjectless: boolean;
 }
+export interface DesktopTaskPresenceUsageLimit {
+  id?: string;
+  label: string;
+}
 export interface DesktopTaskPresence {
   hasRunningLocalTask: boolean;
   runningThreads: DesktopTrayThread[];
   unreadThreads: DesktopTrayThread[];
   pinnedThreads: DesktopTrayThread[];
   recentThreads: DesktopTrayThread[];
+  usageLimits?: DesktopTaskPresenceUsageLimit[];
 }
 export interface BrowserHistoryVisit { id: string; url: string; title: string; visitTime: number; source: "agent" | "other" }
 export interface BrowserCaptureRequest { id: string; conversationId: string; expectedUrl: string; purpose?: "annotation" | "occlusion"; rect?: { x: number; y: number; width: number; height: number }; viewport?: { width: number; height: number } }
@@ -660,6 +665,7 @@ export interface MiniCodeDesktop {
   };
   taskPresence: {
     update(snapshot: DesktopTaskPresence): Promise<void>;
+    updateThreadTitle?(conversationId: string, title: string): Promise<void>;
     clear(): Promise<void>;
   };
   power?: {
@@ -820,12 +826,16 @@ export interface MiniCodeDesktop {
   onDeepLink(callback: (payload: {
     id: string;
     target:
-      | { kind: "conversation"; conversationId: string; hostId?: string; browserUrl?: string; prompt?: string }
+      | { kind: "conversation"; conversationId: string; hostId?: string; browserUrl?: string; browserTabId?: string; browserActive?: boolean; threadAccess?: string; prompt?: string }
+      | { kind: "wake_thread"; conversationId: string }
+      | { kind: "apply_config" }
+      | { kind: "connector_oauth_callback"; fullRedirectUrl?: string; returnTo?: string; code?: string; state?: string; error?: string; errorDescription?: string; connectorId?: string; provider?: string; scope?: string }
+      | { kind: "mcp_app"; server: string; toolName?: string; pluginId?: string; hostId?: string; conversationId?: string; view?: string; tab?: string; params?: string }
       | { kind: "url"; url: string }
       | { kind: "file"; path: string; isRemote?: boolean }
       | { kind: "browser"; url: string; viewId?: string }
-      | { kind: "new_thread"; prompt?: string; path?: string; mode?: string; projectId?: string; browserUrl?: string; originUrl?: string }
-      | { kind: "settings"; section?: string; subpath?: string; params?: Record<string, string>; hash?: string }
+      | { kind: "new_thread"; prompt?: string; path?: string; mode?: string; projectId?: string; browserUrl?: string; browserTabId?: string; browserActive?: boolean; originUrl?: string }
+      | { kind: "settings"; section?: string; subpath?: string; sectionPath?: string; app?: string; params?: Record<string, string>; search?: string; hash?: string }
       | { kind: "plugins"; action?: "open" | "install"; pluginId?: string; hostId?: string; marketplace?: string; marketplacePath?: string; mode?: string }
       | { kind: "skills"; category?: string }
       | { kind: "automations"; automationId?: string; automationSource?: string; edit?: boolean }
@@ -901,6 +911,7 @@ export interface MiniCodeDesktop {
     popup(key: DesktopMenuKey): Promise<void>;
     execute(action: string): Promise<boolean>;
     setState(state: { terminalEnabled: boolean; bottomPanelToggleEnabled: boolean; newProjectEnabled: boolean; editorFocused: boolean; imagePreviewOpen: boolean;
+      terminalFocused?: boolean; editableFocused?: boolean; textInputFocused?: boolean;
       accelerators: Record<string, string | null>; acceleratorBindings: Record<string, string[]>; shortcutOverrides: string[]; shortcutRecording: boolean; workspaceRoot: string }): Promise<void>;
   };
   browserProfileImport: {

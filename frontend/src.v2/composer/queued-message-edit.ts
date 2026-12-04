@@ -11,6 +11,7 @@ import { userMessageAttachmentsForTransport as transportAttachments } from "../c
 import { pushToast } from "../overlays/ToastContainer";
 import { getDiffCommentScope, readDiffCommentState, setDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
 import { recordQueuedMessageUndo } from "./queued-message-undo";
+import { deleteDraftUploadedAttachment } from "./uploads";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { saveLocalUserMessageFormat } from "../chat/localUserMessageFormats";
 import { restoreComposerDocument, richDocumentState } from "./rich-composer-document";
@@ -58,16 +59,54 @@ const isOwnerDraftEmpty = (draft: ComposerDraft, edit: QueuedMessageEdit) => (
 
 const ownerDraft = (ownerId: string): ComposerDraft => {
   const state = useAppStore.getState();
+  const sideChat = state.sideChats[ownerId];
+  if (sideChat) {
+    const cached = state.conversationWorkbenchStates[ownerId];
+    return {
+      ...emptyComposerDraft(),
+      ...cached,
+      draft: sideChat.draft || "",
+      richDraft: sideChat.richDraft,
+      attachments: sideChat.attachments ?? [],
+    };
+  }
   return state.conversationId === ownerId ? composerDraftOf(state)
     : state.conversationWorkbenchStates[ownerId] ?? emptyComposerDraft();
 };
 
-const writeOwnerDraft = (ownerId: string, draft: ComposerDraft) => useAppStore.setState(state => ({
-  ...(state.conversationId === ownerId ? { ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } : {}),
-  conversationWorkbenchStates: { ...state.conversationWorkbenchStates,
-    [ownerId]: { ...emptyConversationWorkbenchState(), ...state.conversationWorkbenchStates[ownerId],
-      ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } },
-}));
+const writeOwnerDraft = (ownerId: string, draft: ComposerDraft) => useAppStore.setState(state => {
+  const existingSide = state.sideChats[ownerId];
+  if (existingSide) {
+    return {
+      sideChats: {
+        ...state.sideChats,
+        [ownerId]: {
+          ...existingSide,
+          draft: draft.draft,
+          richDraft: draft.richDraft,
+          attachments: draft.attachments,
+        },
+      },
+      conversationWorkbenchStates: {
+        ...state.conversationWorkbenchStates,
+        [ownerId]: {
+          ...emptyConversationWorkbenchState(),
+          ...state.conversationWorkbenchStates[ownerId],
+          ...draft,
+          richDraft: draft.richDraft,
+          queuedEdit: draft.queuedEdit,
+          retainedInputEdit: draft.retainedInputEdit,
+        },
+      },
+    };
+  }
+  return {
+    ...(state.conversationId === ownerId ? { ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } : {}),
+    conversationWorkbenchStates: { ...state.conversationWorkbenchStates,
+      [ownerId]: { ...emptyConversationWorkbenchState(), ...state.conversationWorkbenchStates[ownerId],
+        ...draft, richDraft: draft.richDraft, queuedEdit: draft.queuedEdit, retainedInputEdit: draft.retainedInputEdit } },
+  };
+});
 
 const commentScope = (edit: QueuedMessageEdit) => getDiffCommentScope(edit.ownerId, edit.workspaceRoot);
 const restoreBackup = (edit: QueuedMessageEdit) => {
@@ -91,8 +130,13 @@ const addMessage = async (ownerId: string, message: ChatMessage) => {
   if (!commandResultSucceeded(result) || result.data?.queued !== true) throw new Error(result.message);
 };
 
+const ownerMessages = (ownerId: string): ChatMessage[] => {
+  const state = useAppStore.getState();
+  return state.sideChats[ownerId]?.messages ?? state.getVisibleMessages(ownerId);
+};
+
 const restorePosition = async (edit: QueuedMessageEdit, messageId: string) => {
-  const ids = useAppStore.getState().getVisibleMessages(edit.ownerId)
+  const ids = ownerMessages(edit.ownerId)
     .filter(message => message.role === "user" && message.queueState === "queued")
     .sort((left, right) => (left.queuePosition ?? 0) - (right.queuePosition ?? 0))
     .map(message => message.queueMessageId!).filter(id => id !== messageId);
@@ -116,35 +160,80 @@ const restoreQueuedMessage = async (edit: QueuedMessageEdit) => {
   catch (error) { pushToast(error instanceof Error ? error.message : String(error), "error"); }
 };
 
-export const deleteQueuedMessage = async (ownerId: string, message: ChatMessage) => {
+export const deleteQueuedMessage = async (
+  ownerId: string,
+  message: ChatMessage,
+  options?: { preserveAttachments?: boolean },
+): Promise<boolean> => {
   const state = useAppStore.getState();
-  const messages = state.getVisibleMessages(ownerId).filter(item => item.role === "user" && item.queueState === "queued")
+  const messages = ownerMessages(ownerId).filter(item => item.role === "user" && item.queueState === "queued")
     .sort((left, right) => (left.queuePosition ?? 0) - (right.queuePosition ?? 0));
   const index = messages.findIndex(item => item.id === message.id);
   const draft = ownerDraft(ownerId);
   const edit: QueuedMessageEdit = { ownerId, workspaceRoot: ownerId === state.conversationId ? state.workingDirectory
-    : state.conversations.find(item => item.id === ownerId)?.workspaceRoot ?? "", original: message,
+    : state.sideChats[ownerId]?.workspaceRoot ?? state.conversations.find(item => item.id === ownerId)?.workspaceRoot ?? "", original: message,
     backup: draft, backupDiffComments: [], previousMessageId: messages[index - 1]?.queueMessageId,
     nextMessageId: messages[index + 1]?.queueMessageId };
   try {
     await removeQueuedMessage(ownerId, message);
-    recordQueuedMessageUndo({ ownerId, expiresAfterMs: 60_000,
-      undo: () => restoreQueuedMessage(edit), redo: () => removeQueuedMessage(ownerId, message) });
-  } catch (error) { pushToast(error instanceof Error ? error.message : String(error), "error"); }
+    let restoredByUndo = false;
+    recordQueuedMessageUndo({
+      ownerId,
+      expiresAfterMs: 60_000,
+      undo: async () => {
+        restoredByUndo = true;
+        await restoreQueuedMessage(edit);
+      },
+      redo: async () => {
+        restoredByUndo = false;
+        await removeQueuedMessage(ownerId, message);
+      },
+      onFinalize: () => {
+        if (restoredByUndo || options?.preserveAttachments) return;
+        for (const ref of message.attachmentRefs ?? []) {
+          if (ref.artifactId) {
+            deleteDraftUploadedAttachment({
+              artifactId: ref.artifactId,
+              conversationId: ownerId,
+              workspaceRoot: edit.workspaceRoot,
+            });
+          }
+        }
+      },
+    });
+    return true;
+  } catch (error) {
+    pushToast(error instanceof Error ? error.message : String(error), "error");
+    return false;
+  }
 };
 
 export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessage) => {
   const state = useAppStore.getState();
-  if (state.conversationId !== ownerId || !message.queueMessageId) return;
-  const backup = composerDraftOf(state);
-  const ordered = state.messages.filter(item => item.role === "user" && item.queueState === "queued")
+  const sideChat = state.sideChats[ownerId];
+  const isSideChatOwner = Boolean(sideChat);
+  if ((!isSideChatOwner && state.conversationId !== ownerId) || !message.queueMessageId) return;
+  const workspaceRoot = (isSideChatOwner ? sideChat!.workspaceRoot : state.workingDirectory) || "";
+  const backup = isSideChatOwner ? ownerDraft(ownerId) : composerDraftOf(state);
+  const sourceMessages = isSideChatOwner ? sideChat!.messages : state.messages;
+  const ordered = sourceMessages.filter(item => item.role === "user" && item.queueState === "queued")
     .sort((left, right) => (left.queuePosition ?? 0) - (right.queuePosition ?? 0));
   const index = ordered.findIndex(item => item.id === message.id);
-  const edit: QueuedMessageEdit = { ownerId, workspaceRoot: state.workingDirectory, original: { ...message }, backup,
+  const edit: QueuedMessageEdit = { ownerId, workspaceRoot, original: { ...message }, backup,
     previousMessageId: ordered[index - 1]?.queueMessageId, nextMessageId: ordered[index + 1]?.queueMessageId,
-    backupDiffComments: readDiffCommentState(getDiffCommentScope(ownerId, state.workingDirectory)).comments };
+    backupDiffComments: readDiffCommentState(getDiffCommentScope(ownerId, workspaceRoot)).comments };
   let changed = false;
   const unsubscribe = useAppStore.subscribe((current, previous) => {
+    if (isSideChatOwner) {
+      const nextSide = current.sideChats[ownerId];
+      const prevSide = previous.sideChats[ownerId];
+      if (!nextSide || nextSide.draft !== prevSide?.draft || nextSide.richDraft !== prevSide?.richDraft
+        || nextSide.attachments !== prevSide?.attachments
+        || current.conversationWorkbenchStates[ownerId]?.queuedEdit !== previous.conversationWorkbenchStates[ownerId]?.queuedEdit) {
+        changed = true;
+      }
+      return;
+    }
     if (current.conversationId !== previous.conversationId || current.pendingConversationSwitchId !== previous.pendingConversationSwitchId
       || current.draft !== previous.draft || current.richDraft !== previous.richDraft || current.attachments !== previous.attachments
       || current.selectedMentions !== previous.selectedMentions || current.selectedSkills !== previous.selectedSkills
@@ -214,10 +303,13 @@ export const beginQueuedMessageEdit = async (ownerId: string, message: ChatMessa
   } finally { unsubscribe(); unsubscribeComments(); }
 };
 
-export const cancelQueuedMessageEdit = async () => {
+export const cancelQueuedMessageEdit = async (ownerIdOverride?: string) => {
   const state = useAppStore.getState();
-  const edit = state.queuedEdit;
-  if (!edit || edit.completed || !state.conversationId || pendingCancelEdits.has(edit.original)) return false;
+  const edit = ownerIdOverride
+    ? state.conversationWorkbenchStates[ownerIdOverride]?.queuedEdit
+    : state.queuedEdit;
+  const targetOwnerId = ownerIdOverride || state.conversationId;
+  if (!edit || edit.completed || !targetOwnerId || pendingCancelEdits.has(edit.original)) return false;
   pendingCancelEdits.add(edit.original);
   const initialDraft = ownerDraft(edit.ownerId);
   const initialComments = readDiffCommentState(commentScope(edit)).comments;
@@ -269,6 +361,20 @@ export const submitQueuedMessageEdit = async (options: SendChatMessageOptions): 
       ...((options.codeReview ?? edit.original.codeReview) ? { code_review: options.codeReview ?? edit.original.codeReview } : {}) },
     "user_message.queue.add", { silent: true });
     if (!commandResultSucceeded(result) || result.data?.queued !== true) throw new Error(result.message);
+    const retainedArtifactIds = new Set(
+      (options.attachments ?? [])
+        .map((item) => String((item as Record<string, unknown>)?.artifact_id ?? (item as Record<string, unknown>)?.artifactId ?? "").trim())
+        .filter(Boolean),
+    );
+    for (const ref of edit.original.attachmentRefs ?? []) {
+      if (ref.artifactId && !retainedArtifactIds.has(ref.artifactId)) {
+        deleteDraftUploadedAttachment({
+          artifactId: ref.artifactId,
+          conversationId: edit.ownerId,
+          workspaceRoot: edit.workspaceRoot,
+        });
+      }
+    }
     cancelModifiedOwners.delete(edit.original);
     editUndoActions.get(edit.original)?.invalidate();
     options.onAdmission?.(result);

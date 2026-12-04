@@ -23,9 +23,21 @@ import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
 import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
 import { appendPromptHistory, clearPromptHistory, readPromptHistory } from "./prompt-history";
-import { acceptAttachmentConversationOwner, uploadComposerFiles } from "./uploads";
+import { acceptAttachmentConversationOwner, deleteDraftUploadedAttachment, uploadComposerFiles } from "./uploads";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { MessageQuote } from "../chat/components/MessageQuote";
+import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
+import {
+  clearSelectionQuotes,
+  formatSelectionQuotesForBackend,
+  getSelectionQuotes,
+  restoreSelectionQuotes,
+  selectSelectionQuotes,
+  selectionQuoteOwnerKey,
+  summarizeSelectionQuotesForDisplay,
+  transferSelectionQuotes,
+  useSelectionQuoteStore,
+} from "../chat/selectionQuoteStore";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -210,6 +222,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const currentModel = useAppStore((s) => s.currentModel);
   const conversationId = useAppStore(state => state.conversationId);
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
+  const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
+  const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
   const planMessages = useAppStore(state => state.agentMode === "plan" && !state.isStreaming ? state.messages : null);
   const agentMode = useAppStore(state => state.agentMode);
   const promptDrafts = useAppStore(state => state.promptDrafts);
@@ -432,7 +446,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     hasContent: goalMode
       ? hasRichComposerContent(richDraft, draft) || hasReadyGoalAttachment || hasGoalSelectionRef
       : hasRichComposerContent(richDraft, draft)
-        || selectedSkills.length > 0 || selectedMentions.length > 0 || hasReadyAttachment || Boolean(selectedSlashCommand) || commentState.comments.length > 0,
+        || selectedSkills.length > 0 || selectedMentions.length > 0 || hasReadyAttachment || Boolean(selectedSlashCommand) || commentState.comments.length > 0 || selectionQuotes.length > 0,
     isStreaming,
     isConnected,
     hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0,
@@ -650,12 +664,29 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     });
   };
 
-  const resetComposer = () => {
+  const resetComposer = (options?: { deleteUnreferencedUploads?: boolean }) => {
+    const shouldDeleteDraftUploads = options?.deleteUnreferencedUploads === true;
+    const discardedAttachments = shouldDeleteDraftUploads ? [...useAppStore.getState().attachments] : [];
+    const workspaceAtReset = useAppStore.getState().workingDirectory;
     setDraft("");
     historyCursorRef.current = -1;
     historySavedDraftRef.current = "";
     historySavedDocumentRef.current = undefined;
     clearAttachments();
+    if (discardedAttachments.length > 0) {
+      for (const attachment of discardedAttachments) {
+        const rawArtifactId = attachment.artifactId || attachment.attachment?.artifact_id;
+        const artifactId = typeof rawArtifactId === "string" && rawArtifactId.trim() ? rawArtifactId : undefined;
+        if (artifactId) {
+          deleteDraftUploadedAttachment({
+            id: attachment.id,
+            artifactId,
+            conversationId: attachment.conversationId,
+            workspaceRoot: workspaceAtReset,
+          });
+        }
+      }
+    }
     clearSelectedMentions();
     clearSelectedSkills();
     clearQuotedMessage();
@@ -954,10 +985,19 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     // from the blank surface to the new conversation while the original
     // submission still needs to be claimed and cleared.
     const stateBeforeSubmission = useAppStore.getState();
+    const preSubmissionSelectionOwner = selectionQuoteOwnerKey(
+      stateBeforeSubmission.conversationId,
+      stateBeforeSubmission.activeConversationDraftId,
+    );
+    const preSubmissionSelectionQuotes = [...getSelectionQuotes(preSubmissionSelectionOwner)];
     if (!stateBeforeSubmission.conversationId && !stateBeforeSubmission.activeConversationDraftId) {
       stateBeforeSubmission.startConversationDraft({ bindWorkspace: Boolean(stateBeforeSubmission.workingDirectory), appMode: stateBeforeSubmission.appMode });
     }
     const submissionState = useAppStore.getState();
+    const selectionOwnerAtSend = selectionQuoteOwnerKey(submissionState.conversationId, submissionState.activeConversationDraftId);
+    if (preSubmissionSelectionOwner !== selectionOwnerAtSend && preSubmissionSelectionQuotes.length > 0) {
+      transferSelectionQuotes(preSubmissionSelectionOwner, selectionOwnerAtSend);
+    }
     const composerStateAtSend = composerFingerprint(submissionState);
     const capturedComposer = composerDraftOf(submissionState);
     const submittedFormat: LocalUserMessageFormat = (capturedComposer.richDraft
@@ -977,8 +1017,32 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     let failureReason: string | undefined;
     let draftRestored = false;
     let draftRetained = false;
-    const quoteContext = quotedMessage ? formatQuotedMessageForBackend(quotedMessage) : "";
-    const displayContent = content;
+    const currentOwnerQuotes = getSelectionQuotes(selectionOwnerAtSend);
+    const seenQuoteIds = new Set<string>();
+    const submittedSelectionQuotes = [...currentOwnerQuotes, ...preSubmissionSelectionQuotes].filter((item) => {
+      if (seenQuoteIds.has(item.id)) return false;
+      seenQuoteIds.add(item.id);
+      return true;
+    });
+    const selectionSummary = summarizeSelectionQuotesForDisplay(submittedSelectionQuotes);
+    const effectiveQuotedMessage = quotedMessage ?? (
+      submittedSelectionQuotes.length > 0
+        ? {
+            id: submittedSelectionQuotes[0].id,
+            role: submittedSelectionQuotes[0].role ?? ("assistant" as const),
+            content: selectionSummary.quoteSummary,
+          }
+        : null
+    );
+    const quoteContext = [
+      quotedMessage ? formatQuotedMessageForBackend(quotedMessage) : "",
+      formatSelectionQuotesForBackend(submittedSelectionQuotes),
+    ].filter(Boolean).join("\n\n");
+    const displayContent = content.trim()
+      ? content
+      : submittedSelectionQuotes.length > 0
+        ? (selectionSummary.commentSummary || selectionSummary.quoteSummary)
+        : content;
 
     if (slashInput) {
       for (const mention of slashInput.mentions) addSelectedMention(mention);
@@ -1078,7 +1142,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const submittedUserMessage: ChatMessage = {
       id: submittedUserMessageId, role: "user" as const, content: displayContent, timestamp: Date.now(), artifacts: [],
       localComposerFormat: submittedFormat,
-      attachmentRefs, quotedMessage, contextRefs: submittedContextRefs, deliveryStatus: "sending" as const,
+      attachmentRefs, quotedMessage: effectiveQuotedMessage, contextRefs: submittedContextRefs, deliveryStatus: "sending" as const,
     };
     if (capturedDraft.draftId) useAppStore.setState(state => ({ conversationDrafts: { ...state.conversationDrafts,
       [capturedDraft.draftId!]: { ...state.conversationDrafts[capturedDraft.draftId!], pendingUserMessage: submittedUserMessage } } }));
@@ -1100,6 +1164,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       });
       clearSubmittedComposer(composerStateAtSend, conversationAtSend, workspaceAtSend, submittedUserMessageId,
         admittedConversationId, finalContent, submittedComments, capturedDraft);
+      if (submittedSelectionQuotes.length > 0) {
+        clearSelectionQuotes(selectionOwnerAtSend);
+        if (preSubmissionSelectionOwner !== selectionOwnerAtSend) {
+          clearSelectionQuotes(preSubmissionSelectionOwner);
+        }
+      }
       draftClaim = claimSubmittedDraft({ conversationId: conversationAtSend, draftId: capturedDraft.draftId,
         workspaceRoot: workspaceAtSend, userMessageId: submittedUserMessageId,
         selectedCommand: () => selectedSlashCommandRef.current });
@@ -1120,6 +1190,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       else useAppStore.setState(current => ({ workspaceComposerDrafts: { ...current.workspaceComposerDrafts,
         [capturedDraft.draftId || composerWorkspaceKey(workspaceAtSend)]: { ...emptyComposerDraft(), ...current.workspaceComposerDrafts[capturedDraft.draftId || composerWorkspaceKey(workspaceAtSend)], ...restored } } }));
       restoreSubmittedDiffComments(scope, submittedComments);
+      if (submittedSelectionQuotes.length > 0) {
+        const restoreSelectionOwner = selectionQuoteOwnerKey(
+          owner && !(capturedDraft.draftId && !state.conversationDrafts[capturedDraft.draftId]?.adopted) ? owner : null,
+          capturedDraft.draftId,
+        );
+        restoreSelectionQuotes(restoreSelectionOwner, submittedSelectionQuotes);
+      }
       draftRestored = true;
       return true;
     };
@@ -1170,7 +1247,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       attachmentRefs,
       conversationId: sendConversationId || undefined,
       displayContent,
-      quotedMessage,
+      quotedMessage: effectiveQuotedMessage,
       backendContent: [quoteContext, finalContent].filter(Boolean).join("\n\n"),
       allowWhileStreaming: true,
       busyBehavior,
@@ -1557,7 +1634,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         data-command-mode={commandModeActive ? "true" : "false"}
         data-goal-mode={goalMode ? "true" : "false"}
         data-drag-over={dragOver ? "true" : "false"}
-        data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !activeGoal && !activeSlashCommand && !commentState.comments.length
+        data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !selectionQuotes.length && !activeGoal && !activeSlashCommand && !commentState.comments.length
           && !hasPendingPrompt && !goalMode ? "true" : "false"}
         data-layout-mode={codeLayout ? "code" : "cowork"}
         style={{
@@ -1583,6 +1660,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         onRemove={comment => removeDiffComment(commentScope, diffCommentKey(comment))}
         onRemoveAll={() => clearSubmittedDiffComments(commentScope, commentState.comments)} />
       {quotedMessage && <MessageQuote message={quotedMessage} onRemove={clearQuotedMessage} />}
+      <SelectionQuoteStrip ownerKey={selectionQuoteOwner} />
       <ComposerTextarea
         rich
         richDocument={richDraft}

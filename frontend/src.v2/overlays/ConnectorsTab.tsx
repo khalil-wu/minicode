@@ -22,6 +22,12 @@ import { reportCommandFailure } from "./commandFeedback";
 import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { subscribeWebSocketEvents } from "../hooks/useWebSocket";
+import {
+  consumePendingConnectorOAuthCallback,
+  consumePendingMcpAppDeepLink,
+  type ConnectorOAuthCallbackIntent,
+  type McpAppDeepLinkIntent,
+} from "../lib/settings-navigation";
 import type { McpOAuthLoginCompletedEvent } from "../protocol/events";
 import "./ConnectorsTab.css";
 
@@ -153,9 +159,29 @@ export interface ConnectorsTabProps {
 }
 
 export const ConnectorsTab = ({ active = true, editorRequest = 0, search: externalSearch, onEditorChange }: ConnectorsTabProps = {}) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const mcpServers = useAppStore((s) => active ? s.mcpServers : EMPTY_MCP_SERVERS);
   const [localSearch, setSearch] = useState("");
+  const [mcpAppDeepLink, setMcpAppDeepLink] = useState<McpAppDeepLinkIntent | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const applyMcpDeepLink = (intent: McpAppDeepLinkIntent | null) => {
+      if (!intent) return;
+      setMcpAppDeepLink(intent);
+      if (externalSearch === undefined && intent.server) {
+        setSearch(intent.server);
+      }
+    };
+    applyMcpDeepLink(consumePendingMcpAppDeepLink());
+    const onMcpDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<McpAppDeepLinkIntent>).detail ?? null;
+      consumePendingMcpAppDeepLink();
+      applyMcpDeepLink(detail);
+    };
+    window.addEventListener("mcp-app:deep-link", onMcpDeepLink);
+    return () => window.removeEventListener("mcp-app:deep-link", onMcpDeepLink);
+  }, [active, externalSearch]);
   const search = externalSearch ?? localSearch;
   const query = search.trim().toLowerCase();
   const visibleServers = useMemo(() => mcpServers.filter(server =>
@@ -296,6 +322,21 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
   editorChangeCallback.current = onEditorChange;
   useEffect(() => { editorChangeCallback.current?.(editorOpen); }, [editorOpen]);
   const handledEditorRequest = useRef(0);
+  useEffect(() => {
+    if (!active) return;
+    const handleCallback = (intent: ConnectorOAuthCallbackIntent | null) => {
+      if (!intent) return;
+      wsOutbox.sendClientCommand({ type: "mcp.list" }, { silent: true });
+    };
+    handleCallback(consumePendingConnectorOAuthCallback());
+    const onCallback = (event: Event) => {
+      const detail = (event as CustomEvent<ConnectorOAuthCallbackIntent>).detail ?? null;
+      consumePendingConnectorOAuthCallback();
+      handleCallback(detail);
+    };
+    window.addEventListener("connector:oauth-callback", onCallback);
+    return () => window.removeEventListener("connector:oauth-callback", onCallback);
+  }, [active]);
   useEffect(() => {
     if (!active || editorRequest === handledEditorRequest.current) return;
     handledEditorRequest.current = editorRequest;
@@ -766,6 +807,35 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
 
   return (
     <>
+      {mcpAppDeepLink && (
+        <section
+          className="settings-group"
+          data-mcp-app-deeplink-banner="true"
+          aria-label={isEn ? "MCP App deep link" : "MCP App 深链上下文"}
+        >
+          <div className="settings-card" style={{ padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", fontSize: "12px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "3px", minWidth: 0 }}>
+              <strong>
+                {isEn
+                  ? `MCP App link: ${mcpAppDeepLink.server}${mcpAppDeepLink.toolName ? ` / ${mcpAppDeepLink.toolName}` : ""}`
+                  : `MCP App 深链：${mcpAppDeepLink.server}${mcpAppDeepLink.toolName ? ` / ${mcpAppDeepLink.toolName}` : ""}`}
+              </strong>
+              <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: "11px" }}>
+                {[
+                  mcpAppDeepLink.pluginId ? `plugin=${mcpAppDeepLink.pluginId}` : "",
+                  mcpAppDeepLink.hostId ? `host=${mcpAppDeepLink.hostId}` : "",
+                  mcpAppDeepLink.view ? `view=${mcpAppDeepLink.view}` : "",
+                  mcpAppDeepLink.tab ? `tab=${mcpAppDeepLink.tab}` : "",
+                  mcpAppDeepLink.params ? `params=${mcpAppDeepLink.params}` : "",
+                ].filter(Boolean).join(" · ") || (isEn ? "Configure or connect this MCP server below." : "请在下方配置或连接此 MCP 服务器。")}
+              </span>
+            </div>
+            <button type="button" className="settings-action-button" onClick={() => setMcpAppDeepLink(null)}>
+              {isEn ? "Dismiss" : "关闭"}
+            </button>
+          </div>
+        </section>
+      )}
       {(standaloneServers.length > 0 || pluginServers.length === 0) && <section className="settings-group settings-mcp-services" aria-label={tr("MCP 服务")}>
         <div className="settings-mcp-services-heading">
           <h3>{tr("服务器")}</h3>

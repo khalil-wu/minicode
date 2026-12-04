@@ -5,7 +5,7 @@ import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { updateMessagesForConversation } from "../stores/shared-helpers";
 import { cloneDiffComments } from "../lib/diff-comments";
 import { getDiffCommentScope, readDiffCommentState, setDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
-import { cancelComposerUpload } from "./uploads";
+import { cancelComposerUpload, deleteDraftUploadedAttachment } from "./uploads";
 
 type Owner = RetainedComposerInput["owner"];
 type InputOutcome = { ownerId: string; inputId: string; accepted: boolean; reason?: string };
@@ -163,9 +163,13 @@ export function cancelRetainedInputEdit(): boolean {
   const preservedAttachments = [...composerDraftAttachments(edit.backup),
     ...Object.values(state.retainedComposerInputs).flatMap(input => input.draft.attachments)];
   const preservedIds = new Set(preservedAttachments.map(attachment => attachment.id));
+  const preservedArtifactIds = new Set(
+    preservedAttachments.map(attachment => attachment.artifactId || attachment.attachment?.artifact_id).filter((id): id is string => Boolean(id)),
+  );
   const preservedPreviews = new Set(preservedAttachments.map(attachment => attachment.dataUrl));
-  for (const attachment of state.attachments) {
-    if (attachment.status === "uploading" && !preservedIds.has(attachment.id)) cancelComposerUpload(attachment.id);
+  const discardedAttachments = state.attachments.filter(attachment => !preservedIds.has(attachment.id));
+  for (const attachment of discardedAttachments) {
+    if (attachment.status === "uploading") cancelComposerUpload(attachment.id);
     if (attachment.dataUrl?.startsWith("blob:") && !preservedPreviews.has(attachment.dataUrl)) URL.revokeObjectURL(attachment.dataUrl);
   }
   useAppStore.setState(current => {
@@ -174,6 +178,18 @@ export function cancelRetainedInputEdit(): boolean {
     return { ...(owner.kind === "conversation" ? updateMessagesForConversation(next, owner.id,
       messages => mergeRetainedComposerMessages(next, owner.id, messages)) : {}), ...draftPatch };
   });
+  for (const attachment of discardedAttachments) {
+    const rawArtifactId = attachment.artifactId || attachment.attachment?.artifact_id;
+    const artifactId = typeof rawArtifactId === "string" && rawArtifactId.trim() ? rawArtifactId : undefined;
+    if (artifactId && !preservedArtifactIds.has(artifactId)) {
+      deleteDraftUploadedAttachment({
+        id: attachment.id,
+        artifactId,
+        conversationId: attachment.conversationId || (owner.kind === "conversation" ? owner.id : undefined),
+        workspaceRoot: owner.workspaceRoot,
+      });
+    }
+  }
   setDiffComments(getDiffCommentScope(owner.id, owner.workspaceRoot), edit.backupDiffComments);
   return true;
 }

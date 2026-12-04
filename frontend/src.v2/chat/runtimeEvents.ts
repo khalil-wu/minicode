@@ -34,7 +34,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { addInspectorPayload } from "./inspectorEntries";
 import { normalizeSkillList, normalizeSlashCommands } from "../lib/catalog-normalizers";
 import { normalizeContextLedger } from "./contextLedger";
-import { hydrateMessages, type BackendTranscriptMessage } from "./transcriptHydration";
+import { hydrateMessages, shouldProjectProgressBlock, type BackendTranscriptMessage } from "./transcriptHydration";
 import { LS, writeLS, updateMessagesForConversation, isInFlightProjection } from "../stores/shared-helpers";
 import { isTerminalToolCallStatus, isToolDelegations } from "../lib/tool-call-reducer";
 import { getToolCallsFromMessage, isCodeCellToolFact } from "../lib/content-blocks";
@@ -841,7 +841,9 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
           timestamp: ev.timestamp ? eventTimestampMs(e) : undefined,
         };
         if (ev.stage === "image_generation") {
-          s.upsertMessageProgress(progress, conversationId, messageId);
+          if (shouldProjectProgressBlock(ev)) {
+            s.upsertMessageProgress(progress, conversationId, messageId);
+          }
           addInspectorPayload("provider", progress.id, {
             event: "agent.progress",
             conversation_id: conversationId,
@@ -854,7 +856,7 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
           // assistant turn as well as the conversation activity store so the
           // user sees the live ``正在重新连接 1/N`` state in the main transcript;
           // both stores upsert by the same stable operation id.
-          if (String(ev.id || "").startsWith("provider:") || ev.subagent_id) {
+          if (shouldProjectProgressBlock(ev)) {
             s.upsertMessageProgress(progress, conversationId, messageId);
           }
           s.appendAgentProgress(progress, conversationId);

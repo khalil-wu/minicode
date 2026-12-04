@@ -17,6 +17,7 @@ import { closeAutomations } from "../lib/automations-navigation";
 import { pushToast } from "../overlays/ToastContainer";
 import { normalizeSlashCommands } from "../lib/catalog-normalizers";
 import { clearDiffCommentScope, getDiffCommentScope, transferDiffComments } from "../lib/diff-comment-storage";
+import { selectionQuoteOwnerKey, transferSelectionQuotes } from "../chat/selectionQuoteStore";
 import { draftBrowserOwnerId, readBrowserWorkbench, transferDraftBrowserWorkbench } from "./browser-workbench";
 import { transferDraftBrowserRequests } from "../chat/openWebInBrowser";
 import { releaseRetainedInputPreviews } from "../composer/retainedComposerInputs";
@@ -265,7 +266,10 @@ export const startConversationDraft = (options: ConversationDraftOptions = {}): 
   if (state.conversationId) state.snapshotAgentState(state.conversationId);
   state.snapshotWorkbenchState();
   const context = newConversationDraftContext(state, workspaceRoot, bindWorkspace, options);
-  if (!options.forceNew) transferDiffComments(getDiffCommentScope(null, workspaceRoot), getDiffCommentScope(context.id, workspaceRoot));
+  if (!options.forceNew) {
+    transferDiffComments(getDiffCommentScope(null, workspaceRoot), getDiffCommentScope(context.id, workspaceRoot));
+    transferSelectionQuotes(selectionQuoteOwnerKey(null, null), selectionQuoteOwnerKey(null, context.id));
+  }
   useAppStore.setState(current => {
     const bodies = { ...current.workspaceComposerDrafts };
     const legacyKey = composerWorkspaceKey(workspaceRoot);
@@ -287,8 +291,36 @@ export const discardConversationDraftsForOwner = (owner: string) => {
     .filter(context => (context.conversationId ?? context.requestedConversationId) === owner);
   if (!drafts.length) return;
   const ids = new Set(drafts.map(context => context.id));
+  const discardedUploads: Array<{ id: string; status: string; artifactId?: string; conversationId?: string; workspaceRoot: string }> = [];
+  for (const draft of drafts) {
+    const draftBody = before.activeConversationDraftId === draft.id
+      ? before
+      : before.workspaceComposerDrafts[draft.id];
+    for (const attachment of draftBody?.attachments ?? []) {
+      const rawArtifactId = attachment.artifactId || attachment.attachment?.artifact_id;
+      discardedUploads.push({
+        id: attachment.id,
+        status: attachment.status,
+        artifactId: typeof rawArtifactId === "string" && rawArtifactId.trim() ? rawArtifactId : undefined,
+        conversationId: attachment.conversationId || owner,
+        workspaceRoot: draft.executionCwd || draft.workspaceRoot || before.workingDirectory,
+      });
+    }
+  }
   for (const input of Object.values(before.retainedComposerInputs)) {
-    if (input.owner.kind === "draft" && ids.has(input.owner.id)) releaseRetainedInputPreviews(input);
+    if (input.owner.kind === "draft" && ids.has(input.owner.id)) {
+      for (const attachment of input.draft.attachments ?? []) {
+        const rawArtifactId = attachment.artifactId || attachment.attachment?.artifact_id;
+        discardedUploads.push({
+          id: attachment.id,
+          status: attachment.status,
+          artifactId: typeof rawArtifactId === "string" && rawArtifactId.trim() ? rawArtifactId : undefined,
+          conversationId: attachment.conversationId || owner,
+          workspaceRoot: input.owner.workspaceRoot || before.workingDirectory,
+        });
+      }
+      releaseRetainedInputPreviews(input);
+    }
   }
   const active = drafts.find(context => context.id === before.activeConversationDraftId);
   for (const draft of drafts) {
@@ -305,6 +337,21 @@ export const discardConversationDraftsForOwner = (owner: string) => {
     homeConversationDraftIds: Object.fromEntries(Object.entries(state.homeConversationDraftIds).filter(([, id]) => !ids.has(id))),
     ...(active ? { ...emptyComposerDraft(), activeConversationDraftId: null, pendingConversationSwitchId: null } : {}),
   }));
+  if (discardedUploads.length > 0) {
+    void import("../composer/uploads").then(({ cancelComposerUpload, deleteDraftUploadedAttachment }) => {
+      for (const item of discardedUploads) {
+        if (item.status === "uploading") cancelComposerUpload(item.id);
+        if (item.artifactId) {
+          deleteDraftUploadedAttachment({
+            id: item.id,
+            artifactId: item.artifactId,
+            conversationId: item.conversationId,
+            workspaceRoot: item.workspaceRoot,
+          });
+        }
+      }
+    }).catch(() => {});
+  }
   if (active) useAppStore.getState().startConversationDraft({ workspaceRoot: active.workspaceRoot || undefined,
     bindWorkspace: active.bindWorkspace, appMode: active.appMode, sidebarSectionId: active.sidebarSectionId });
 };
@@ -312,7 +359,10 @@ export const discardConversationDraftsForOwner = (owner: string) => {
 /** Move one draft body after a real resource exists; never create a sidebar fact. */
 export const adoptConversationDraftContent = (draftId: string, conversationId: string) => {
   const source = useAppStore.getState().conversationDrafts[draftId];
-  if (source && !source.adopted) transferDiffComments(getDiffCommentScope(draftId, source.workspaceRoot), getDiffCommentScope(conversationId, source.workspaceRoot));
+  if (source && !source.adopted) {
+    transferDiffComments(getDiffCommentScope(draftId, source.workspaceRoot), getDiffCommentScope(conversationId, source.workspaceRoot));
+    transferSelectionQuotes(selectionQuoteOwnerKey(null, draftId), selectionQuoteOwnerKey(conversationId, null));
+  }
   useAppStore.setState(state => {
     const context = state.conversationDrafts[draftId];
     if (!context || context.adopted) return state;

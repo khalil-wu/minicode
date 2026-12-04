@@ -250,6 +250,8 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   useLayoutEffect(() => {
     if (activeTab === "general" && contentRef.current) contentRef.current.scrollTop = licensesOpen ? 0 : generalBeforeLicenses.current;
   }, [licensesOpen]);
+  const [connectionsDeepLink, setConnectionsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
+  const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
   useEffect(() => {
     if (!settingsOpen) return;
     const applyDeepLink = (intent: SettingsDeepLinkIntent | null) => {
@@ -264,14 +266,20 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         setMarketplaceRequest(v => v + 1);
       } else if (intent.section === "connectors" && (subpath === "add" || subpath === "new")) {
         setMcpEditorRequest(v => v + 1);
+      } else if (intent.section === "connections") {
+        setConnectionsDeepLink(intent);
+      } else if (intent.section === "advanced") {
+        setEnvironmentsDeepLink(intent);
       }
-      const anchor = (intent.hash || "").trim().replace(/^#/, "");
+      const anchor = (intent.hash || intent.app || intent.params?.view || "").trim().replace(/^#/, "");
       if (anchor) {
         window.requestAnimationFrame(() => {
           const root = pageRef.current;
           if (!root) return;
           const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(anchor) : anchor.replace(/["\\]/g, "\\$&");
-          const target = root.querySelector<HTMLElement>(`#${escaped}, [data-settings-anchor="${escaped}"], [data-section="${escaped}"]`);
+          const target = root.querySelector<HTMLElement>(
+            `#${escaped}, [data-settings-anchor="${escaped}"], [data-section="${escaped}"], [data-app-id="${escaped}"]`,
+          );
           target?.scrollIntoView?.({ block: "nearest" });
         });
       }
@@ -731,7 +739,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               {tab === "appshots" && <AppshotsTab active={settingsOpen && tab === activeTab} />}
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
-              {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} />}
+              {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
               {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
@@ -741,7 +749,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                 loadInventory={settingsOpen && integrationOpen} active={settingsOpen && (tab === activeTab || activeTab === "marketplace")}
                 searchTarget={searchTarget?.tab === "plugins" ? searchTarget.sourceTitle ?? searchTarget.title : undefined}
                 onMarketplaceDialogClose={() => setSearchTarget(previous => previous?.tab === "plugins" ? null : previous)} />}
-              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab} hideIntroDescription />}
+              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab} hideIntroDescription deepLinkIntent={environmentsDeepLink} onDeepLinkHandled={() => setEnvironmentsDeepLink(null)} />}
               {tab === "pets" && <SourcePetsTab active={settingsOpen && tab === activeTab} onCreatePet={createPetChat} toolbarHost={toolbarHost} />}
               {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab} />}
               </Suspense>

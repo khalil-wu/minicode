@@ -700,3 +700,206 @@ it("Q6: keeps completed queuedEdit backup deferred while quote or diff comment r
     disposeRecovery();
   }
 });
+
+it("W10UX-05: lifts Edit lock on side-chat queued messages and exposes Open in side chat for main queued messages", () => {
+  // 1. Main queued message menu offers "在侧边聊天中打开"
+  const mainView = render(<QueuedMessageList />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "在侧边聊天中打开" })).toBeTruthy();
+  mainView.unmount();
+
+  // 2. Side chat queued message menu unlocks "编辑" (L198 lock lifted)
+  const sideId = "side-queue-owner";
+  const sideQueued: ChatMessage = {
+    id: "side-queued-1",
+    role: "user",
+    content: "Side queued follow-up",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "side-queue-msg-1",
+    queuePosition: 1,
+  };
+  useAppStore.setState({
+    sideChats: {
+      [sideId]: {
+        id: sideId,
+        workspaceRoot: root,
+        permissionMode: "confirm",
+        parentConversationId: owner,
+        messages: [sideQueued],
+        isStreaming: true,
+        draft: "",
+        attachments: [],
+        contextRefs: [],
+      },
+    },
+  });
+
+  render(<QueuedMessageList ownerId={sideId} messages={[sideQueued]} />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "编辑" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "在侧边聊天中打开" })).toBeNull();
+});
+
+it("W10FW3-06: supports real side-chat queued edit/cancel, awaits delete & preserves attachments on Open in side chat, and deletes persisted side chats after reload", async () => {
+  const { discardSideChatThread } = await import("../chat/openSideChat");
+  // 1. Real side-chat beginQueuedMessageEdit + cancelQueuedMessageEdit
+  const sideId = "side-edit-real";
+  const sideQueued: ChatMessage = {
+    id: "side-q-1",
+    role: "user",
+    content: "Side edit target",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "side-qm-1",
+    queuePosition: 1,
+  };
+  let sideQueue: ChatMessage[] = [sideQueued];
+  useAppStore.setState({
+    sideChats: {
+      [sideId]: {
+        id: sideId,
+        workspaceRoot: root,
+        permissionMode: "confirm",
+        parentConversationId: owner,
+        messages: [sideQueued],
+        isStreaming: true,
+        draft: "existing side draft",
+        attachments: [],
+        contextRefs: [],
+      },
+    },
+  });
+  registerWebSocketSender((command) => {
+    wire.commands.push(command);
+    if (command.type === "user_message.queue.cancel" && command.conversation_id === sideId) {
+      queueMicrotask(() => {
+        sideQueue = sideQueue.filter((item) => item.queueMessageId !== command.message_id);
+        useAppStore.setState((state) => ({
+          sideChats: {
+            ...state.sideChats,
+            [sideId]: { ...state.sideChats[sideId], messages: [...sideQueue] },
+          },
+        }));
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: sideId, cancelled: true },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    if (command.type === "user_message.queue.add" && command.conversation_id === sideId) {
+      queueMicrotask(() => {
+        sideQueue = [{
+          id: command.user_message_id,
+          role: "user",
+          content: command.display_content ?? command.content,
+          timestamp: 11,
+          artifacts: [],
+          queueState: "queued",
+          queueMessageId: command.message_id,
+          queuePosition: 1,
+        }];
+        useAppStore.setState((state) => ({
+          sideChats: {
+            ...state.sideChats,
+            [sideId]: { ...state.sideChats[sideId], messages: [...sideQueue] },
+          },
+        }));
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: sideId, queued: true, message_id: command.message_id },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    if (command.type === "user_message.queue.reorder" && command.conversation_id === sideId) {
+      queueMicrotask(() => {
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: sideId },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    if (command.type === "user_message.queue.cancel" && command.conversation_id === owner) {
+      queueMicrotask(() => {
+        if (!queue.some((m) => m.queueMessageId === command.message_id)) {
+          acknowledge(command, { cancelled: false }, "warning");
+          return;
+        }
+        queue = queue.filter((m) => m.queueMessageId !== command.message_id);
+        applyUserMessageQueueUpdate({
+          type: "user_message.queue.updated",
+          status: "cancelled",
+          conversation_id: owner,
+          message_id: command.message_id,
+          user_message_id: command.user_message_id,
+        });
+        acknowledge(command, { cancelled: true });
+      });
+      return true;
+    }
+    if (command.type === "conversation.delete") {
+      queueMicrotask(() => {
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: command.conversation_id, deleted: true },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    return true;
+  });
+
+  await beginQueuedMessageEdit(sideId, sideQueued);
+  expect(useAppStore.getState().sideChats[sideId].draft).toBe("Side edit target");
+  expect(useAppStore.getState().conversationWorkbenchStates[sideId]?.queuedEdit?.ownerId).toBe(sideId);
+  expect(await cancelQueuedMessageEdit(sideId)).toBe(true);
+  expect(useAppStore.getState().sideChats[sideId].draft).toBe("existing side draft");
+  expect(useAppStore.getState().conversationWorkbenchStates[sideId]?.queuedEdit).toBeUndefined();
+  expect(useAppStore.getState().sideChats[sideId].messages).toHaveLength(1);
+
+  // 2. Main "在侧边聊天中打开" awaits deleteQueuedMessage and carries attachmentRefs into new side chat
+  const beforeSideIds = new Set(Object.keys(useAppStore.getState().sideChats));
+  const mainView = render(<QueuedMessageList />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
+  await waitFor(() => {
+    const newId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds.has(id));
+    expect(newId).toBeTruthy();
+    const created = useAppStore.getState().sideChats[newId!];
+    expect(created.attachments).toHaveLength(1);
+    expect(created.attachments[0].artifactId).toBe("original-artifact");
+  });
+  mainView.unmount();
+
+  // 3. discardSideChatThread removes persisted side chat from conversations & sends conversation.delete even when not in state.sideChats
+  useAppStore.setState((state) => ({
+    conversations: [
+      ...state.conversations,
+      { id: "persisted-side-9", title: "Side after reload", updatedAt: "now", workspaceRoot: root, isSideChat: true, parentConversationId: owner },
+    ],
+  }));
+  expect(await discardSideChatThread("persisted-side-9")).toBe(true);
+  expect(useAppStore.getState().conversations.some((c) => c.id === "persisted-side-9")).toBe(false);
+  expect(wire.commands.some((cmd) => cmd.type === "conversation.delete" && cmd.conversation_id === "persisted-side-9")).toBe(true);
+});

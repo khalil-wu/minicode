@@ -12,6 +12,9 @@ import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { ChatContextCard } from "./ChatContextCard";
 import { TurnChangeSummary } from "./TurnChangeSummary";
 import { WorktreeRestoreBanner } from "./WorktreeRestoreBanner";
+import { SelectedTextOverlay } from "./SelectedTextOverlay";
+import { buildParentDiffContextSnippet, openOrReuseSideChatWithPrompt } from "./openSideChat";
+import { consumePendingThreadAccessDeepLink, type ThreadAccessDeepLinkIntent } from "../lib/settings-navigation";
 import { useAppStore } from "../stores";
 import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
@@ -93,6 +96,24 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
   const pendingConversationSwitchId = useAppStore((state) => state.pendingConversationSwitchId);
   const floating = useAppStore((state) => state.rightPanelExpanded && state.rightPanelOpen);
   useEffect(() => { if (messageContainerRef.current) messageContainerRef.current.inert = floating; }, [floating]);
+  const [threadAccessBanner, setThreadAccessBanner] = useState<string | null>(null);
+  useEffect(() => {
+    const applyAccess = (intent: ThreadAccessDeepLinkIntent | null) => {
+      if (!intent || !conversationId || intent.conversationId !== conversationId) return;
+      setThreadAccessBanner(intent.threadAccess);
+    };
+    setThreadAccessBanner(null);
+    applyAccess(consumePendingThreadAccessDeepLink(conversationId));
+    const onAccess = (event: Event) => {
+      const detail = (event as CustomEvent<ThreadAccessDeepLinkIntent>).detail ?? null;
+      if (detail && detail.conversationId === conversationId) {
+        consumePendingThreadAccessDeepLink(conversationId);
+        applyAccess(detail);
+      }
+    };
+    window.addEventListener("conversation:deep-link-access", onAccess);
+    return () => window.removeEventListener("conversation:deep-link-access", onAccess);
+  }, [conversationId]);
   const isHydrating = useAppStore((state) => Boolean(
     conversationId && state.conversationHydration[conversationId]?.isHydrating,
   ));
@@ -332,6 +353,32 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               {tr("正在恢复会话上下文、运行状态和工具记录…")}</div>
           )}
           {!previewConversationId && <WorktreeRestoreBanner />}
+          {!previewConversationId && threadAccessBanner && (
+            <div
+              role="status"
+              data-thread-access-banner={threadAccessBanner}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                padding: "6px 12px",
+                borderBottom: "1px solid var(--border-subtle)",
+                background: "var(--surface-elevated)",
+                fontSize: "12px",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span>
+                {isEn
+                  ? `Opened via deep link · Thread access mode: ${threadAccessBanner}`
+                  : `通过深链打开 · 会话访问模式：${threadAccessBanner}`}
+              </span>
+              <button type="button" className="chat-archived-banner-btn" onClick={() => setThreadAccessBanner(null)}>
+                {isEn ? "Dismiss" : "关闭"}
+              </button>
+            </div>
+          )}
           {archivedPreview && archivedPreviewError && (
             <div className="chat-archived-preview-error" role="alert" data-testid="archived-preview-error">
               <span>{archivedPreviewError}</span>
@@ -360,6 +407,31 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               </TranscriptSearchContext.Provider>
             </SafeBoundary>
           </div>
+          {!archivedPreview && (
+            <SelectedTextOverlay
+              containerRef={messageContainerRef}
+              mode="chat"
+              conversationId={conversationId}
+              disabled={!active || !panelVisible || switching || floating}
+              onAskInSideChat={(selectedText, anchor) => {
+                const state = useAppStore.getState();
+                const diffSnippet = buildParentDiffContextSnippet(state);
+                const quoted = `> ${selectedText.replace(/\r?\n/g, "\n> ")}`;
+                const prompt = [
+                  anchor.sourceLabel ? `[${anchor.sourceLabel}]` : "",
+                  quoted,
+                  diffSnippet ? `\n${diffSnippet}` : "",
+                ].filter(Boolean).join("\n");
+                openOrReuseSideChatWithPrompt({
+                  conversationId: state.conversationId || "",
+                  workspaceRoot: state.workingDirectory,
+                  permissionMode: state.permissionMode,
+                  prompt,
+                  autoSubmit: false,
+                });
+              }}
+            />
+          )}
           <div className="chat-pane-composer-region" ref={node => { setComposerRegionEl(node); if (node) node.inert = Boolean(switchPreviewId); }}
             aria-hidden={Boolean(switchPreviewId) || undefined} style={switchPreviewId ? { visibility: "hidden" } : undefined}>
             {archivedPreview ? (

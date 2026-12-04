@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ClipboardCopy, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap } from "../lib/icons";
 import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -30,7 +30,12 @@ import { useFileBrowserShell } from "./file-browser-state";
 import { PanelVisibilityContext, usePanelVisible } from "../shell/panelVisibility";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
+import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";
 import "./FileViewerPanel.css";
+
+const LazyPdfAttachmentPreview = lazy(() =>
+  import("./PdfAttachmentPreview").then((module) => ({ default: module.PdfAttachmentPreview })),
+);
 
 export interface FileViewerPanelProps { tabId: string; active?: boolean }
 const NO_COLORIZED_FILE_ROWS: ReturnType<typeof fileViewerRows> = [];
@@ -87,7 +92,7 @@ const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activ
   };
   return <div ref={codeRoot} className="mc-file-viewer-code">{rows.map((row, index) => {
     const number = row.newLine!;
-    return <div key={index} data-file-row={index} className="mc-file-viewer-line" data-search-hit={activeHit?.row === index}>
+    return <div key={index} data-file-row={index} data-line-number={number} className="mc-file-viewer-line" data-search-hit={activeHit?.row === index}>
       <span className="mc-file-viewer-number">{changes.get(number)?.map((change, changeIndex) => <span key={changeIndex}
         className="mc-file-viewer-change" aria-hidden="true" data-file-change-kind={change.kind} data-file-change-placement={change.placement}
         data-file-change-run-start={change.placement === "line" && !changes.get(number - 1)?.some(value => value.kind === change.kind && value.placement === "line") ? "" : undefined}
@@ -157,6 +162,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [mediaLoading, setMediaLoading] = useState(false);
   const [renderMarkdown, setRenderMarkdown] = useState(Boolean(tab.isPreview));
   const findInput = useRef<HTMLInputElement>(null);
+  const viewerContentRef = useRef<HTMLDivElement>(null);
   const withinComparisonRoot = workspacePathWithin(absolutePath, comparisonRoot);
   const branches = withinComparisonRoot && branchState?.key === gitOwnerKey ? branchState.value : undefined;
   const isGitRepo = Boolean(branches?.is_git_repo);
@@ -349,7 +355,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       if (event.key === "Escape") { event.stopPropagation(); setFind(false); setQuery(""); }
       if (event.key === "Enter" && hits.length) { event.preventDefault(); setHit(value => (value + (event.shiftKey ? -1 : 1) + hits.length) % hits.length); }
     }} /><span>{hits.length ? `${hit % hits.length + 1}/${hits.length}` : "0/0"}</span><button type="button" aria-label={t("上一个匹配项")} disabled={!hits.length} onClick={() => setHit(value => (value - 1 + hits.length) % hits.length)}><ChevronUp size={14} /></button><button type="button" aria-label={t("下一个匹配项")} disabled={!hits.length} onClick={() => setHit(value => (value + 1) % hits.length)}><ChevronDown size={14} /></button><button type="button" aria-label={t("关闭搜索")} onClick={() => { setFind(false); setQuery(""); }}><X size={14} /></button></div>}
-    ><div className="mc-file-viewer-content" aria-busy={comparisonLoading || loading} onMouseDownCapture={event => {
+    ><div ref={viewerContentRef} className="mc-file-viewer-content" aria-busy={comparisonLoading || loading} onMouseDownCapture={event => {
       if (event.button === 0) event.currentTarget.closest<HTMLElement>(".mc-file-viewer")!.focus({ preventScroll: true });
     }}>
       {loading && !preview || mediaLoading || nativeMedia && !previewCurrent && !error ? <div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div> : error ? <div className="mc-file-viewer-message" role="alert">{error}</div> : <>
@@ -396,7 +402,11 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
             />
           </div>
         )
-          : mediaUrl && media === "application/pdf" ? <iframe className="mc-file-viewer-media" src={mediaUrl} title={tab.title} />
+          : mediaUrl && media === "application/pdf" ? (
+            <Suspense fallback={<div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div>}>
+              <LazyPdfAttachmentPreview url={mediaUrl} name={tab.title} />
+            </Suspense>
+          )
           : mediaUrl && media.startsWith("audio/") ? <audio className="mc-file-viewer-media" controls src={mediaUrl} />
           : mediaUrl && media.startsWith("video/") ? <video className="mc-file-viewer-media" controls src={mediaUrl} />
           : preview?.kind === "binary" ? <div className="mc-file-viewer-message">{t("不支持应用内预览。此文件是二进制文件，无法提取可显示文本。")}</div>
@@ -404,6 +414,28 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           : <FileViewerRenderScope wordWrap={wordWrap} monacoTokens={sourceMonacoTokens}><FileViewerCode rows={rows} syntax={sourceSyntax} query={query}
             activeHit={activeHit} revealRow={revealRow} changes={sourceChanges} /></FileViewerRenderScope>}
       </>}
+      {!loading && !error && !mediaUrl && preview?.kind !== "binary" && (
+        <SelectedTextOverlay
+          containerRef={viewerContentRef}
+          mode="file"
+          conversationId={tab.owner.conversationId ?? undefined}
+          disabled={!active}
+          resolveAnchor={(range) => {
+            const startEl = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+            const endEl = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
+            const startLine = Number(startEl?.closest<HTMLElement>("[data-line-number]")?.dataset.lineNumber) || undefined;
+            const endLine = Number(endEl?.closest<HTMLElement>("[data-line-number]")?.dataset.lineNumber) || startLine;
+            const lineSuffix = startLine ? `:L${startLine}${endLine && endLine !== startLine ? `-L${endLine}` : ""}` : "";
+            return {
+              sourceLabel: `${tab.path}${lineSuffix}`,
+              filePath: tab.path,
+              startLine,
+              endLine,
+              editable: !tab.isDeleted,
+            };
+          }}
+        />
+      )}
     </div></FileBrowserFrame>} />
     {menu && (
       <ContextMenu

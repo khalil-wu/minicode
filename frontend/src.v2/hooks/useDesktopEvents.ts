@@ -3,7 +3,10 @@ import { useAppStore } from "../stores";
 import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type ManagedSettingsTarget } from "../desktop/runtime";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
-import { openSettings, publishPluginDeepLink, publishSettingsDeepLink } from "../lib/settings-navigation";
+import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
+import { showPrompt } from "../overlays/DialogService";
+import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
+import { getAppLocale } from "../i18n";
 import { openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
@@ -15,7 +18,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { installDesktopVoiceControl } from "../desktop/voice-control";
 import { captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
-import { bindingMatchesTerminalClear, isEditorTextFocused, isModalTarget, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
+import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
 import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
 import { commandResultSucceeded } from "../protocol/ws-outbox";
@@ -316,6 +319,39 @@ export const useDesktopEvents = () => {
         if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace();
         useAppStore.setState({ skillsMarketplaceTab: "plugins" });
       },
+      "send-feedback": (event: Event) => {
+        const isEn = getAppLocale() === "en-US";
+        const detail = (event as CustomEvent<{ params?: Record<string, string> }>).detail;
+        const defaultValue = detail?.params?.category ? `[${detail.params.category}] ` : "";
+        void showPrompt({
+          title: isEn ? "Send feedback" : "发送反馈",
+          message: isEn
+            ? "Describe your issue or suggestion. Feedback will be copied with basic session metadata."
+            : "请描述您遇到的问题或改进建议，提交后将自动复制含基础诊断信息的反馈文本。",
+          defaultValue,
+          placeholder: isEn ? "What happened?" : "请填写反馈内容…",
+          confirmLabel: isEn ? "Copy & submit" : "复制并提交",
+          cancelLabel: isEn ? "Cancel" : "取消",
+        }).then(async (value) => {
+          const text = value?.trim();
+          if (!text) return;
+          const state = useAppStore.getState();
+          const summary = [
+            "# MiniCode Feedback",
+            `- thread_id: ${state.conversationId || "none"}`,
+            `- mode: ${state.appMode}`,
+            `- model: ${state.currentModel || "default"}`,
+            "",
+            text,
+          ].join("\n");
+          try {
+            await navigator.clipboard?.writeText(summary);
+          } catch {
+            // Clipboard may be restricted in non-focused environments.
+          }
+          pushToast(isEn ? "Feedback captured and copied to clipboard" : "反馈已记录并复制到剪贴板", "success");
+        });
+      },
     };
 
     const listener = (e: Event) => {
@@ -338,6 +374,9 @@ export const useDesktopEvents = () => {
         bottomPanelToggleEnabled: workspaceVisible,
         newProjectEnabled: !state.pendingConversationSwitchId,
         editorFocused: isEditorTextFocused(),
+        terminalFocused: isVisibleTerminalFocused(),
+        textInputFocused: isTextInputFocused(),
+        editableFocused: isEditableElementFocused(),
         imagePreviewOpen: imagePreviewIsOpen(),
         accelerators: nativeMenuAccelerators(state.shortcutBindings),
         acceleratorBindings: nativeMenuBindings(state.shortcutBindings),
@@ -416,7 +455,12 @@ export const useDesktopEvents = () => {
       codereview: "codeReview",
       "code-review": "codeReview",
       worktrees: "worktrees",
-      environments: "worktrees",
+      environments: "advanced",
+      "local-environments": "advanced",
+      localenvironments: "advanced",
+      "personal-vault": "advanced",
+      personalvault: "advanced",
+      feedback: "general",
       voice: "voice",
       appearance: "appearance",
       personalization: "personalization",
@@ -444,13 +488,128 @@ export const useDesktopEvents = () => {
       advanced: "advanced",
       archived: "archived",
     };
+    let cancelPendingDeepLinkSwitch: (() => void) | null = null;
+    const whenConversationSwitchSettled = (targetConversationId: string, onSettled: () => void, timeoutMs = 10_000) => {
+      cancelPendingDeepLinkSwitch?.();
+      cancelPendingDeepLinkSwitch = null;
+      const isReady = (state: ReturnType<typeof useAppStore.getState>) =>
+        state.conversationId === targetConversationId && !state.pendingConversationSwitchId;
+      const initial = useAppStore.getState();
+      if (isReady(initial)) {
+        onSettled();
+        return;
+      }
+      initial.requestConversationSwitch(targetConversationId);
+      const afterRequest = useAppStore.getState();
+      if (isReady(afterRequest)) {
+        onSettled();
+        return;
+      }
+      let settled = false;
+      let timerId: number | undefined;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        unsubscribe();
+        if (timerId !== undefined) window.clearTimeout(timerId);
+        if (cancelPendingDeepLinkSwitch === cleanup) cancelPendingDeepLinkSwitch = null;
+      };
+      const unsubscribe = useAppStore.subscribe((next) => {
+        if (settled) return;
+        if (isReady(next)) {
+          cleanup();
+          onSettled();
+        } else if (next.pendingConversationSwitchId && next.pendingConversationSwitchId !== targetConversationId) {
+          cleanup();
+        }
+      });
+      timerId = window.setTimeout(cleanup, timeoutMs);
+      cancelPendingDeepLinkSwitch = cleanup;
+    };
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
       const target = payload.target;
       if (target.kind === "conversation" && target.conversationId) {
-        await useAppStore.getState().requestConversationSwitch(target.conversationId);
-        if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) openWebInBrowser(target.browserUrl);
-        if (target.prompt) useAppStore.setState({ draft: target.prompt });
+        const applyConversationDeepLinkActions = () => {
+          if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) {
+            openWebInBrowser(target.browserUrl, {
+              conversationId: target.conversationId,
+              ...(target.browserTabId ? { targetId: target.browserTabId } : {}),
+              ...(target.browserActive === false ? { disposition: "new-background-tab" } : {}),
+            });
+          }
+          if (target.threadAccess) {
+            publishThreadAccessDeepLink({
+              conversationId: target.conversationId,
+              threadAccess: target.threadAccess,
+            });
+          }
+          if (target.prompt) useAppStore.setState({ draft: target.prompt });
+        };
+        whenConversationSwitchSettled(target.conversationId, applyConversationDeepLinkActions);
+      } else if (target.kind === "wake_thread" && target.conversationId) {
+        whenConversationSwitchSettled(target.conversationId, () => {
+          sendClientCommand({ type: "session.sync" }, { silent: true });
+          sendClientCommand({ type: "session.status.inspect" }, { silent: true });
+          window.dispatchEvent(new Event("composer:focus"));
+        });
+      } else if (target.kind === "apply_config") {
+        sendClientCommand({ type: "session.sync" }, { silent: true });
+        sendClientCommand({ type: "runtime.capabilities.inspect" }, { silent: true });
+        sendClientCommand({ type: "mcp.list" }, { silent: true });
+        sendClientCommand({ type: "skills.list" }, { silent: true });
+        sendClientCommand({ type: "commands.list" }, { silent: true });
+        sendClientCommand({ type: "env.list" }, { silent: true });
+        window.dispatchEvent(new CustomEvent("settings:apply-config"));
+        pushToast(getAppLocale() === "en-US" ? "Configuration reloaded" : "已重新加载配置", "info");
+      } else if (target.kind === "connector_oauth_callback") {
+        publishConnectorOAuthCallback({
+          fullRedirectUrl: target.fullRedirectUrl,
+          returnTo: target.returnTo,
+          code: target.code,
+          state: target.state,
+          error: target.error,
+          errorDescription: target.errorDescription,
+          connectorId: target.connectorId,
+          provider: target.provider,
+          scope: target.scope,
+        });
+        sendClientCommand({ type: "mcp.list" }, { silent: true });
+        if (target.error) {
+          pushToast(target.errorDescription || target.error, "error", 6000);
+        } else {
+          pushToast(getAppLocale() === "en-US" ? "Connector authorization completed" : "已完成连接器授权回调", "success");
+        }
+        const searchHint = target.connectorId || target.provider || "";
+        openSettings("connectors", searchHint ? { integrationSearch: searchHint } : undefined);
+      } else if (target.kind === "mcp_app" && target.server) {
+        const routeMcpApp = () => {
+          publishMcpAppDeepLink({
+            server: target.server,
+            toolName: target.toolName,
+            pluginId: target.pluginId,
+            hostId: target.hostId,
+            conversationId: target.conversationId,
+            view: target.view,
+            tab: target.tab,
+            params: target.params,
+          });
+          const entries = useMcpAppSurfaces.getState().entries;
+          const matched = entries.find((entry) =>
+            entry.app.server.toLowerCase() === target.server.toLowerCase()
+            && (!target.toolName || entry.app.tool.toLowerCase() === target.toolName.toLowerCase()),
+          ) ?? entries.find((entry) => entry.app.server.toLowerCase() === target.server.toLowerCase());
+          if (matched) {
+            openMcpAppPanel(matched.app.id);
+          } else {
+            openSettings("connectors", { integrationSearch: target.server });
+          }
+        };
+        if (target.conversationId) {
+          whenConversationSwitchSettled(target.conversationId, routeMcpApp);
+        } else {
+          routeMcpApp();
+        }
       } else if (target.kind === "new_thread") {
         const store = useAppStore.getState();
         const mode = target.mode === "code" || target.mode === "cowork" || target.mode === "chat" ? target.mode : undefined;
@@ -460,31 +619,42 @@ export const useDesktopEvents = () => {
           ...(target.path ? { workspaceRoot: target.path, bindWorkspace: true } : {}),
         });
         if (target.prompt) useAppStore.setState({ draft: target.prompt });
-        if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) openWebInBrowser(target.browserUrl);
+        if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) {
+          openWebInBrowser(target.browserUrl, {
+            ...(target.browserTabId ? { targetId: target.browserTabId } : {}),
+            ...(target.browserActive === false ? { disposition: "new-background-tab" } : {}),
+          });
+        }
       } else if (target.kind === "settings") {
         const rawSection = String(target.section || "general").trim().toLowerCase();
-        const rawSubpath = String(target.subpath || "").trim().replace(/^\/+|\/+$/g, "");
-        const subpathFirst = rawSubpath.split("/")[0]?.toLowerCase() || "";
-        const mappedTab = SETTINGS_SECTION_MAP[rawSection]
-          || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
-          || "general";
-        if (mappedTab === "browser" && subpathFirst) {
-          const validBrowserSections = new Set(["general", "history", "downloads", "passwords", "contacts", "sites", "extensions"]);
-          if (validBrowserSections.has(subpathFirst)) {
-            useAppStore.getState().setBrowserSettingsSection(
-              subpathFirst as "general" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions",
-            );
+        if (rawSection === "feedback") {
+          window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: target.params } }));
+        } else {
+          const rawSubpath = String(target.subpath || "").trim().replace(/^\/+|\/+$/g, "");
+          const subpathFirst = rawSubpath.split("/")[0]?.toLowerCase() || "";
+          const mappedTab = SETTINGS_SECTION_MAP[rawSection]
+            || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
+            || "general";
+          if (mappedTab === "browser" && subpathFirst) {
+            const validBrowserSections = new Set(["general", "history", "downloads", "passwords", "contacts", "sites", "extensions"]);
+            if (validBrowserSections.has(subpathFirst)) {
+              useAppStore.getState().setBrowserSettingsSection(
+                subpathFirst as "general" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions",
+              );
+            }
           }
-        }
-        const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
-        openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);
-        if (rawSubpath || target.params || target.hash) {
-          publishSettingsDeepLink({
-            section: mappedTab,
-            subpath: rawSubpath || undefined,
-            params: target.params,
-            hash: target.hash,
-          });
+          const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
+          openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);
+          if (rawSubpath || target.sectionPath || target.app || target.params || target.hash) {
+            publishSettingsDeepLink({
+              section: mappedTab,
+              subpath: rawSubpath || undefined,
+              sectionPath: target.sectionPath || undefined,
+              app: target.app || undefined,
+              params: target.params,
+              hash: target.hash,
+            });
+          }
         }
       } else if (target.kind === "plugins") {
         const store = useAppStore.getState();
@@ -564,12 +734,13 @@ export const useDesktopEvents = () => {
         window.removeEventListener(event, listener);
       }
       removeDeepLinkListener?.();
+      cancelPendingDeepLinkSwitch?.();
       removeMenuState();
       removeImagePreviewContext();
       observeShortcutRecording.disconnect();
       if (desktopRuntime) {
         const state = useAppStore.getState();
-        void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, imagePreviewOpen: false,
+        void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, terminalFocused: false, textInputFocused: false, editableFocused: false, imagePreviewOpen: false,
           accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory });
       }
       document.removeEventListener("focusin", updateMenuState);

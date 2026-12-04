@@ -564,6 +564,7 @@ export interface ConversationCreateCommand {
   conversation_type?: "main" | "side_chat";
   source_conversation_id?: string;
   git_isolated?: boolean;
+  base_branch?: string;
   workspace_root?: string;
   execution_cwd?: string;
   projectless_base?: string;

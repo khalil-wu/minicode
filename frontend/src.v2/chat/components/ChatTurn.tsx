@@ -30,6 +30,11 @@ import { McpAppInlineSlot } from "../mcp-apps/app-surfaces";
 import { OrdinaryVisualizationTranscriptScope } from "../visualizations/OrdinaryVisualizationSurface";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 import { AsyncUserMessage } from "./AsyncUserMessage";
+import { sendChatMessage } from "../sendChatMessage";
+import { userMessageAttachmentsForTransport } from "../userMessageInput";
+import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../../protocol/ws-outbox";
+import { isLiveTurnFailure } from "../turnErrorRegistry";
+import { pushToast } from "../../overlays/ToastContainer";
 
 // ── ChatTurn ────────────────────────────────────────────────────────
 
@@ -43,6 +48,7 @@ export const ChatTurn = memo(function ChatTurn({
   conversationId,
   sourceThreadId,
   workspaceRoot,
+  isLatestTurn = false,
   onBeforeHistoryPrepend,
 }: {
   turn: ChatTurnState;
@@ -59,6 +65,8 @@ export const ChatTurn = memo(function ChatTurn({
   sourceThreadId?: string;
   /** Workspace that owns file paths projected into this transcript. */
   workspaceRoot?: string;
+  /** True only for the tail/latest turn in the active thread. */
+  isLatestTurn?: boolean;
   onBeforeHistoryPrepend?: () => void;
 }) {
   const committedCells = turn.committedCells;
@@ -85,6 +93,7 @@ export const ChatTurn = memo(function ChatTurn({
     ? (cell.toolCallRecords ?? []).flatMap(record => record.mcpApp ? [[record.mcpApp.id, { cell, record }] as const] : [])
     : [])).values()], [agentTurn.processCells]);
   const knownFilePaths = useMemo(() => [...new Set(agentTurn.processCells.flatMap(knownFilePathsForCell))], [resourceKey]);
+  const turnUserMessageId = turn.userCell?.id;
   const renderCell = useCallback(
     ({ key, cell, isActive = false, className, afterContent }: RenderAgentCellArgs) => (
       <div key={key} className={className} style={{ position: "relative" }}>
@@ -95,6 +104,9 @@ export const ChatTurn = memo(function ChatTurn({
           allowFileRevert={allowFileRevert}
           conversationId={conversationId}
           turnId={turn.turnId}
+          assistantMessageId={turn.id}
+          userMessageId={turnUserMessageId}
+          isLatestTurn={isLatestTurn}
           sourceThreadId={sourceThreadId}
           workspaceRoot={workspaceRoot}
           knownFilePaths={knownFilePaths}
@@ -102,7 +114,7 @@ export const ChatTurn = memo(function ChatTurn({
         />
       </div>
     ),
-    [conversationId, turn.turnId, sourceThreadId, readOnly, allowFileRevert, workspaceRoot, knownFilePaths],
+    [conversationId, turn.turnId, turn.id, turnUserMessageId, isLatestTurn, sourceThreadId, readOnly, allowFileRevert, workspaceRoot, knownFilePaths],
   );
 
   return (
@@ -140,6 +152,9 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
   allowFileRevert = !isTranscriptMode,
   conversationId,
   turnId,
+  assistantMessageId,
+  userMessageId,
+  isLatestTurn = false,
   sourceThreadId,
   workspaceRoot,
   knownFilePaths,
@@ -151,11 +166,95 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
   allowFileRevert?: boolean;
   conversationId?: string;
   turnId?: string;
+  assistantMessageId?: string;
+  userMessageId?: string;
+  isLatestTurn?: boolean;
   sourceThreadId?: string;
   workspaceRoot?: string;
   knownFilePaths?: string[];
   afterContent?: React.ReactNode;
 }) {
+  const targetConvId = conversationId || useAppStore.getState().conversationId || undefined;
+  const resolvedErrorMessageId = assistantMessageId || (cell.id.startsWith("error-") ? cell.id.slice("error-".length) : cell.id);
+
+  const retryTurn = useCallback(() => {
+    if (!targetConvId) return;
+    const live = useAppStore.getState();
+    const list = live.getVisibleMessages(targetConvId);
+    let targetUser = userMessageId
+      ? list.find((msg) => msg.role === "user" && msg.id === userMessageId)
+      : undefined;
+    if (!targetUser && resolvedErrorMessageId) {
+      const assistantIdx = list.findIndex((msg) => msg.id === resolvedErrorMessageId);
+      if (assistantIdx > 0) {
+        for (let i = assistantIdx - 1; i >= 0; i -= 1) {
+          if (list[i].role === "user") {
+            targetUser = list[i];
+            break;
+          }
+        }
+      }
+    }
+    if (!targetUser && turnId) {
+      targetUser = list.find((msg) => msg.role === "user" && msg.turnId === turnId);
+    }
+    if (!targetUser) return;
+    void sendChatMessage({
+      displayContent: targetUser.content,
+      backendContent: targetUser.backendContent ?? targetUser.content,
+      quotedMessage: targetUser.quotedMessage ?? null,
+      conversationId: targetConvId,
+      contextRefs: targetUser.contextRefs ?? [],
+      attachmentRefs: targetUser.attachmentRefs ?? [],
+      attachments: userMessageAttachmentsForTransport(targetUser),
+      retryFromMessageId: targetUser.id,
+    });
+  }, [targetConvId, userMessageId, resolvedErrorMessageId, turnId]);
+
+  const forkTurn = useCallback(() => {
+    if (!targetConvId) return;
+    const live = useAppStore.getState();
+    const conv = live.conversations.find((item) => item.id === targetConvId);
+    const list = live.getVisibleMessages(targetConvId);
+    const anchorMsg = list.find((msg) => msg.id === resolvedErrorMessageId)
+      ?? (userMessageId ? list.find((msg) => msg.id === userMessageId) : undefined)
+      ?? list.at(-1);
+    if (!anchorMsg) return;
+    const forkRoot = conv?.worktreePath || conv?.workspaceRoot || "";
+    sendClientCommand({
+      type: "context.fork",
+      conversation_id: targetConvId,
+      ...(forkRoot ? { workspace_root: forkRoot } : {}),
+      message_id: anchorMsg.id,
+      create_branch: true,
+      activate: true,
+    });
+  }, [targetConvId, resolvedErrorMessageId, userMessageId]);
+
+  const switchModelAndRetry = useCallback(async (nextModel: string) => {
+    if (!targetConvId || !nextModel) return;
+    try {
+      const result = await sendClientCommandAwaitResult(
+        {
+          type: "llm.model.set",
+          conversation_id: targetConvId,
+          model: nextModel,
+          selection_mode: "model",
+        },
+        "model.set",
+        { silent: true },
+      );
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || `切换模型 ${nextModel} 失败`, "error", 4500);
+        return;
+      }
+      useAppStore.setState({ currentModel: nextModel });
+      retryTurn();
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error", 4500);
+    }
+  }, [targetConvId, retryTurn]);
+
   switch (cell.kind) {
     case "user_message":
       return <UserMessageCell cell={cell} isTranscriptMode={isTranscriptMode} conversationId={conversationId} turnId={turnId} workspaceRoot={workspaceRoot} />;
@@ -191,8 +290,41 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
     case "diff":
       return <DiffCell cell={cell} allowRevert={allowFileRevert} conversationId={conversationId} workspaceRoot={workspaceRoot} />;
 
-    case "error":
-      return <ErrorCell cell={cell} conversationId={conversationId} />;
+    case "error": {
+      const store = useAppStore.getState();
+      const availableModels = store.availableModels;
+      const currentModel = store.currentModel;
+      const visibleMessages = targetConvId ? store.getVisibleMessages(targetConvId) : store.messages;
+      const lastVisibleMessage = visibleMessages.at(-1);
+      const isTailErrorMessage = Boolean(
+        lastVisibleMessage && (
+          lastVisibleMessage.id === resolvedErrorMessageId
+          || (turnId && lastVisibleMessage.turnId === turnId)
+        ),
+      );
+      const allowAutoRetry = Boolean(
+        !isTranscriptMode
+        && isLatestTurn
+        && isTailErrorMessage
+        && !store.isStreaming
+        && isLiveTurnFailure(resolvedErrorMessageId),
+      );
+      return (
+        <ErrorCell
+          cell={cell}
+          conversationId={conversationId}
+          turnId={turnId}
+          messageId={resolvedErrorMessageId}
+          showSelfHealing={!isTranscriptMode}
+          allowAutoRetry={allowAutoRetry}
+          onRetry={targetConvId ? retryTurn : undefined}
+          onFork={targetConvId ? forkTurn : undefined}
+          availableModels={availableModels}
+          currentModel={currentModel}
+          onSwitchModel={targetConvId ? switchModelAndRetry : undefined}
+        />
+      );
+    }
 
     case "assistant_markdown":
       return <AssistantMarkdownCell

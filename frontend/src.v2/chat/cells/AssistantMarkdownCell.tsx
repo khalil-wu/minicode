@@ -25,6 +25,8 @@ import { openArtifactPreview, openWorkspaceFilePreview } from "../openAttachment
 import { sendChatMessage } from "../sendChatMessage";
 import { userMessageAttachmentsForTransport } from "../userMessageInput";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../../lib/workspace-path";
+import { handoffConversationWorktree } from "../../lib/handoff-worktree";
+import { promptForkFromTurn } from "../ForkFromTurnDialog";
 import { mediaTypeForPath } from "../../lib/media-types";
 import { pushToast } from "../../overlays/ToastContainer";
 import { getWebSocket } from "../../hooks/useWebSocket";
@@ -288,12 +290,32 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
     const state = useAppStore.getState();
     if (!conversationId || state.conversationId !== conversationId
       || !workspaceRootsEqual(state.workingDirectory, workspaceRoot)) return;
-    setForking(true);
     // The fork owner is the conversation's own execution root. A projectless or
     // root-workspace conversation has none, and the browsing directory is not a
     // substitute: the backend compares it against the source conversation.
     const conversation = state.conversations.find(item => item.id === conversationId);
     const forkWorkspaceRoot = conversation?.worktreePath || conversation?.workspaceRoot || "";
+    const isGitRepo = Boolean(
+      forkWorkspaceRoot && (
+        ((state.workspaceGit?.branch || state.workspaceGit?.isWorktree) && workspaceRootsEqual(state.workspaceGit?.currentPath, forkWorkspaceRoot))
+        || conversation?.gitBranch
+        || conversation?.worktreePath
+      ),
+    );
+    let forkTarget: "same" | "worktree" = "same";
+    if (isGitRepo) {
+      const choice = await promptForkFromTurn({
+        isWorktree: Boolean(conversation?.worktreePath || state.workspaceGit?.isWorktree),
+        isGitRepo,
+        currentBranch: state.workspaceGit?.branch || conversation?.gitBranch || undefined,
+      });
+      if (!choice) return;
+      forkTarget = choice;
+    }
+    const latest = useAppStore.getState();
+    if (latest.conversationId !== conversationId
+      || !workspaceRootsEqual(latest.workingDirectory, workspaceRoot)) return;
+    setForking(true);
     try {
       const result = await sendClientCommandAwaitResult({
         type: "context.fork",
@@ -303,13 +325,23 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
         create_branch: true,
         activate: true,
       }, "context.fork");
-      if (!commandResultSucceeded(result)) pushToast(result.message, "error");
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message, "error");
+        return;
+      }
+      if (forkTarget === "worktree" && result.data?.branch_created === true && !result.data?.superseded) {
+        const branchId = String(result.data?.branch_conversation_id || "").trim();
+        if (branchId && branchId !== conversationId) {
+          const branchTitle = `${conversation?.title || tr("新聊天")} · ${tr("分支")}`;
+          await handoffConversationWorktree(branchId, branchTitle, "worktree");
+        }
+      }
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error");
     } finally {
       setForking(false);
     }
-  }, [cell.messageId, conversationId, workspaceRoot, forking]);
+  }, [cell.messageId, conversationId, workspaceRoot, forking, tr]);
 
   if (!cell.isStreaming && !fileMarkdown.before.markdown.trim()
     && !fileMarkdown.after.markdown.trim() && imageRows.length === 0 && otherArtifacts.length === 0
@@ -480,7 +512,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
           )}
           {cell.messageId && canEditConversation && (
             <>
-            {isChatMode && <button
+            <button
               type="button"
               onClick={quoteReply}
               title={tr("引用回复")}
@@ -488,8 +520,8 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               className="cell-action-btn"
             >
               <Quote size={14} />
-            </button>}
-            {isChatMode && <button
+            </button>
+            <button
               type="button"
               onClick={regenerate}
               title={tr("重新生成")}
@@ -497,7 +529,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               className="cell-action-btn"
             >
               <RotateCw size={14} />
-            </button>}
+            </button>
             <button
               type="button"
               onClick={forkConversation}

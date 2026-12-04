@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCell } from "./ErrorCell";
 import type { ErrorCellState } from "./cellTypes";
 
-const links = vi.hoisted(() => ({ open: vi.fn() }));
+const links = vi.hoisted(() => ({ open: vi.fn(), copy: vi.fn(async () => true) }));
 vi.mock("../../lib/open-preferred-target", () => ({ openPreferredWebLink: links.open }));
+vi.mock("../../lib/clipboard", () => ({ copyText: links.copy }));
 
 afterEach(() => {
   cleanup();
@@ -147,5 +148,130 @@ describe("ErrorCell", () => {
     render(<ErrorCell cell={base({ recoverable: false })} />);
     expect(screen.queryByText("不可恢复")).toBeNull();
     expect(screen.getByText("Something failed")).toBeTruthy();
+  });
+
+  it("W11UI-02: renders guided diagnostics attribution and redacts secrets/paths when copying diagnostic report", async () => {
+    const view = render(
+      <ErrorCell
+        cell={base({
+          source: "agent",
+          title: "认证失败",
+          message: "HTTP 401 Unauthorized with Bearer secret_token_1234567890",
+          rawError: "api_key=sk-1234567890abcdefghij at /Users/alice/workspace/secret.env",
+        })}
+        conversationId="conv-diag-1"
+        turnId="turn-9"
+        showSelfHealing
+      />,
+    );
+    const panel = view.container.querySelector(".error-self-heal-panel");
+    expect(panel?.getAttribute("data-error-category")).toBe("auth");
+    fireEvent.click(screen.getByRole("button", { name: /查看诊断信息/ }));
+    expect(view.container.querySelector('[data-error-diagnostics-panel="true"]')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "复制诊断详情" }));
+    expect(links.copy).toHaveBeenCalledTimes(1);
+    const report = String(links.copy.mock.calls[0][0]);
+    expect(report).toContain("category: auth");
+    expect(report).toContain("thread_id: conv-diag-1");
+    expect(report).toContain("turn_id: turn-9");
+    expect(report).not.toContain("secret_token_1234567890");
+    expect(report).not.toContain("sk-1234567890abcdefghij");
+    expect(report).not.toContain("/Users/alice/");
+    expect(report).toContain("[REDACTED]");
+    expect(report).toContain("/Users/<redacted>");
+  });
+
+  it("W11UI-02: renders cross-app writer conflict recovery card with Retry and Fork actions", () => {
+    const onRetry = vi.fn();
+    const onFork = vi.fn();
+    const view = render(
+      <ErrorCell
+        cell={base({ source: "agent", title: "写入冲突", message: "Thread open in another app" })}
+        turnError={{ message: "Thread open in another app", writerConflict: true }}
+        onRetry={onRetry}
+        onFork={onFork}
+        showSelfHealing
+      />,
+    );
+    expect(view.container.querySelector('[data-error-recovery="writer-conflict"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(screen.getByRole("button", { name: "分叉新聊天" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(onFork).toHaveBeenCalledOnce();
+  });
+
+  it("W11UI-02: renders overload auto-retry countdown and model-unavailable inline model switcher", () => {
+    const onRetry = vi.fn();
+    const onSwitchModel = vi.fn();
+    const overloadView = render(
+      <ErrorCell
+        cell={base({ source: "agent", title: "服务过载", message: "HTTP 529 Server is overloaded" })}
+        turnError={{ message: "HTTP 529 Server is overloaded", codexErrorInfo: "server_is_overloaded", retryAfterMs: 6000 }}
+        onRetry={onRetry}
+        allowAutoRetry
+        showSelfHealing
+      />,
+    );
+    expect(overloadView.container.querySelector('[data-error-recovery="overload-countdown"]')).toBeTruthy();
+    expect(screen.getByRole("progressbar")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "立即重试" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+    overloadView.unmount();
+
+    const modelView = render(
+      <ErrorCell
+        cell={base({ source: "agent", title: "模型不可用", message: "Model not found: gpt-deprecated" })}
+        turnError={{ message: "Model not found", codexErrorInfo: "model_not_found" }}
+        currentModel="gpt-deprecated"
+        availableModels={["gpt-deprecated", "gpt-5", "claude-sonnet-4"]}
+        onSwitchModel={onSwitchModel}
+        showSelfHealing
+      />,
+    );
+    expect(modelView.container.querySelector('[data-error-recovery="model-unavailable"]')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("选择替代模型"), { target: { value: "claude-sonnet-4" } });
+    fireEvent.click(screen.getByRole("button", { name: "切换模型并重试" }));
+    expect(onSwitchModel).toHaveBeenCalledWith("claude-sonnet-4");
+  });
+
+  it("W10FW3-03: resolves error-prefixed cell IDs from turnErrorRegistry without turnError prop, redacts expanded diagnostics, and blocks auto-retry on historical turns", async () => {
+    const { recordTurnError, clearTurnErrorsForTests } = await import("../turnErrorRegistry");
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    recordTurnError("a_lookup_1", {
+      message: "HTTP 529 Server is overloaded",
+      codexErrorInfo: "server_is_overloaded",
+      additionalDetails: "Authorization: Bearer sk-secret-abcdef1234567890 in /Users/alice/repo",
+      retryAfterMs: 2000,
+    });
+    try {
+      const view = render(
+        <ErrorCell
+          cell={base({ id: "error-a_lookup_1", source: "agent", title: "服务过载", message: "HTTP 529 Server is overloaded" })}
+          onRetry={onRetry}
+          showSelfHealing
+        />,
+      );
+      // Historical/default allowAutoRetry=false MUST NOT render countdown progressbar or auto-fire onRetry (still keeps manual Retry button)
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(screen.getByRole("button", { name: "立即重试" })).toBeTruthy();
+      vi.advanceTimersByTime(6000);
+      expect(onRetry).not.toHaveBeenCalled();
+
+      // Lookup succeeded without turnError prop -> diagnostic toggle is visible & expanded panel sanitizes secrets/paths
+      fireEvent.click(screen.getByRole("button", { name: /查看诊断信息/ }));
+      const panel = view.container.querySelector('[data-error-diagnostics-panel="true"]');
+      expect(panel).toBeTruthy();
+      expect(panel?.textContent).toContain("server_is_overloaded");
+      expect(panel?.textContent).toContain("[REDACTED]");
+      expect(panel?.textContent).toContain("/Users/<redacted>");
+      expect(panel?.textContent).not.toContain("sk-secret-abcdef1234567890");
+      expect(panel?.textContent).not.toContain("/Users/alice/");
+      view.unmount();
+    } finally {
+      clearTurnErrorsForTests();
+      vi.useRealTimers();
+    }
   });
 });

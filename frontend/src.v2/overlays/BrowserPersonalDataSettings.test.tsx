@@ -448,26 +448,41 @@ describe("clearBrowserData dialog and localization", () => {
     toastSpy.mockRestore();
   });
 
-  it("FE-BROWSER-CLEAR-DATA-SUMMARY-FAILURE-SILENT: blocks dialog open on initial summary failure, localizes error, and supports retry on range switch", async () => {
+  it("W5FE2-01: keeps dialog usable on summary failure without false clear error, preserves checks on range switch, and supports retry", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const toastSpy = vi.spyOn(toast, "pushToast");
     const langView = render(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
     try {
-      // 1. Initial summary failure in zh-CN: no dialog mounts, localized error toast fires, zero clears
+      // 1. Initial summary failure in zh-CN: dialog still opens with non-blocking warning, never says "无法清除浏览数据", and Delete remains usable
       getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: summary store unreadable"));
-      expect(await clearBrowserData()).toBe(false);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(clearBrowsingDataMock).not.toHaveBeenCalled();
-      expect(toastSpy).toHaveBeenLastCalledWith("无法清除浏览数据", "error");
+      const degradedPromise = clearBrowserData();
+      const degradedDialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
+      const warning = await within(degradedDialog).findByRole("status");
+      expect(warning.textContent).toContain("无法加载浏览数据摘要");
+      expect(warning.textContent).not.toContain("无法清除浏览数据");
+      expect((within(degradedDialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(false);
+      expect((within(degradedDialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(within(degradedDialog).getByRole("button", { name: "删除数据" }));
+      expect(await degradedPromise).toBe(true);
+      expect(clearBrowsingDataMock).toHaveBeenLastCalledWith({
+        dataTypes: ["history", "cookies", "siteData", "cache", "downloads"],
+        timeRange: "lastHour",
+      });
 
-      // 2. Initial summary failure in en-US: exact Codex localized error string, still no dialog
+      // 2. Initial summary failure in en-US: localized non-blocking summary warning + Retry recovers counts cleanly
       langView.rerender(<LanguageProvider locale="en-US"><div /></LanguageProvider>);
       getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: summary store unreadable"));
-      expect(await clearBrowserData()).toBe(false);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(toastSpy).toHaveBeenLastCalledWith("Unable to clear browsing data", "error");
+      const enPromise = clearBrowserData();
+      const enDialog = await screen.findByRole("dialog", { name: "Clear browsing data" });
+      const enWarning = await within(enDialog).findByRole("status");
+      expect(enWarning.textContent).toContain("Could not load browsing data summary");
+      expect(enWarning.textContent).not.toContain("Unable to clear browsing data");
+      fireEvent.click(within(enDialog).getByRole("button", { name: "Retry" }));
+      await within(enDialog).findByText("From hour.example");
+      fireEvent.click(within(enDialog).getByRole("button", { name: "Cancel" }));
+      expect(await enPromise).toBe(false);
 
-      // 3. Recovery opens dialog with real counts; switching range into a failure disables submit and offers Retry
+      // 3. Switching range into a summary failure keeps Delete button & checkboxes usable and offers Retry
       langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
       const openPromise = clearBrowserData();
       const dialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
@@ -475,18 +490,18 @@ describe("clearBrowserData dialog and localization", () => {
 
       getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: allTime summary failed"));
       fireEvent.click(within(dialog).getByRole("button", { name: "所有时间" }));
-      const rangeAlert = await within(dialog).findByRole("alert");
-      expect(rangeAlert.textContent).toBe("无法清除浏览数据");
-      expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(true);
-      expect((within(dialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(true);
+      const rangeStatus = await within(dialog).findByRole("status");
+      expect(rangeStatus.textContent).toContain("无法加载浏览数据摘要");
+      expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((within(dialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(false);
 
-      // 4. Retry reloads summary, re-enables submit, and Cancel still performs zero clears
+      // 4. Retry reloads summary cleanly, and Cancel performs zero extra clears
+      const clearCallsBeforeCancel = clearBrowsingDataMock.mock.calls.length;
       fireEvent.click(within(dialog).getByRole("button", { name: "重试" }));
       await within(dialog).findByText("来自 hour.example + 另外 2 个网站");
-      await waitFor(() => expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
       expect(await openPromise).toBe(false);
-      expect(clearBrowsingDataMock).not.toHaveBeenCalled();
+      expect(clearBrowsingDataMock).toHaveBeenCalledTimes(clearCallsBeforeCancel);
     } finally {
       langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
       toastSpy.mockRestore();

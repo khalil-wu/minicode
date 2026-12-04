@@ -6,6 +6,7 @@ import {
   Square,
   SquarePlus,
   SquareTerminal,
+  Trash2,
 } from "../lib/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
@@ -30,7 +31,13 @@ import { useTurnChanges } from "./useTurnChanges";
 import { useConversationResources } from "./useConversationResources";
 import { ConversationResourcesSection } from "./ConversationResourcesSection";
 import { threadSummaryDisplayMode, threadSummarySurface } from "./thread-summary-layout";
-import { openNewSideChat } from "./openSideChat";
+import {
+  discardSideChatThread,
+  listOwnedSideChatThreads,
+  openNewSideChat,
+  reopenSideChatThread,
+  useSideChatMetaStore,
+} from "./openSideChat";
 import "./ChatContextCard.css";
 
 const SUMMARY_MOTION = {
@@ -272,6 +279,40 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", escape); };
   }, [popover, setCollapsed]);
+  const sideChatsMap = useAppStore(state => state.sideChats);
+  const allConversations = useAppStore(state => state.conversations);
+  const activeSideChatId = useAppStore(state => state.activeSideChatId);
+  const sideChatUnreadIds = useSideChatMetaStore(state => state.unreadIds);
+  const [sideChatsExpanded, setSideChatsExpanded] = useState(true);
+  const ownedSideChats = useMemo(() => {
+    if (!conversationId) return [];
+    const byId = new Map<string, { id: string; title: string; isStreaming: boolean; unread: boolean; messageCount: number }>();
+    for (const thread of listOwnedSideChatThreads({ sideChats: sideChatsMap }, workingDirectory, conversationId)) {
+      if (!thread.messages.length && !thread.draft.trim() && !thread.isStreaming && !thread.hasHistory) continue;
+      const firstUser = thread.messages.find((msg) => msg.role === "user")?.content?.trim() || "";
+      byId.set(thread.id, {
+        id: thread.id,
+        title: firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : tr("侧边聊天"),
+        isStreaming: Boolean(thread.isStreaming),
+        unread: Boolean(sideChatUnreadIds[thread.id]),
+        messageCount: thread.messages.length,
+      });
+    }
+    for (const conv of allConversations) {
+      if (conv.archived) continue;
+      const belongs = conv.attachedToThreadId === conversationId
+        || (conv.parentConversationId === conversationId && conv.conversationType === "side_chat");
+      if (!belongs || byId.has(conv.id)) continue;
+      byId.set(conv.id, {
+        id: conv.id,
+        title: conv.title?.trim() || tr("侧边聊天"),
+        isStreaming: conv.sessionStatus === "running",
+        unread: Boolean(conv.hasUnreadTurn || sideChatUnreadIds[conv.id]),
+        messageCount: conv.messageCount ?? 0,
+      });
+    }
+    return [...byId.values()];
+  }, [allConversations, conversationId, sideChatUnreadIds, sideChatsMap, tr, workingDirectory]);
   const agentViews = useMemo(() => projectAgentViews(subagents), [subagents]);
   const { sources, outputs } = useConversationResources(conversationId, surface !== null);
 
@@ -433,6 +474,72 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
           </button>}
           </div>
         </section>}
+        {ownedSideChats.length > 0 && (
+          <section
+            className="mc-chat-context-card-section"
+            data-expanded={sideChatsExpanded}
+            data-testid="context-card-side-chats"
+            aria-label={locale === "en-US" ? "Side chats" : "侧边聊天列表"}
+          >
+            <header className="mc-chat-context-section-header">
+              <button
+                type="button"
+                className="mc-chat-context-section-title"
+                aria-expanded={sideChatsExpanded}
+                onClick={() => setSideChatsExpanded((value) => !value)}
+              >
+                <span>{locale === "en-US" ? "Side chats" : "侧边聊天"}</span>
+                <span className="mc-chat-context-section-count">
+                  <span aria-hidden="true">·</span>
+                  <span>{new Intl.NumberFormat(locale).format(ownedSideChats.length)}</span>
+                </span>
+                <ResourceSectionChevron size={14} className="mc-chat-context-source-disclosure" data-expanded={sideChatsExpanded} aria-hidden="true" />
+              </button>
+            </header>
+            {sideChatsExpanded && (
+              <div className="mc-chat-context-section-content">
+                {ownedSideChats.map((sc) => (
+                  <div
+                    key={sc.id}
+                    className="mc-chat-context-environment-row"
+                    data-side-chat-id={sc.id}
+                    data-active={activeSideChatId === sc.id ? "true" : undefined}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
+                  >
+                    <button
+                      type="button"
+                      aria-label={locale === "en-US" ? `Open side chat: ${sc.title}` : `打开侧边聊天：${sc.title}`}
+                      style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "6px", background: "transparent", border: "none", color: "inherit", textAlign: "left", padding: 0, cursor: "pointer" }}
+                      onClick={() => reopenSideChatThread(sc.id)}
+                    >
+                      {sc.isStreaming ? (
+                        <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                      ) : sc.unread ? (
+                        <span
+                          aria-label={locale === "en-US" ? "Unread reply" : "未读回复"}
+                          data-side-chat-unread="true"
+                          style={{ width: "7px", height: "7px", borderRadius: "50%", background: "var(--accent-primary)", flexShrink: 0 }}
+                        />
+                      ) : (
+                        <MessageCirclePlus size={13} aria-hidden="true" />
+                      )}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sc.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mc-icon-btn"
+                      aria-label={locale === "en-US" ? `Archive side chat ${sc.title}` : `归档侧边聊天 ${sc.title}`}
+                      title={locale === "en-US" ? "Close side chat" : "关闭并清理侧边聊天"}
+                      onClick={() => void discardSideChatThread(sc.id)}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
         {agentViews.length > 0 && <section
           className="mc-chat-context-card-section"
           data-expanded={effectiveSubagentsExpanded}

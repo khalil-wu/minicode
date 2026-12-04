@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   sessionId: "session-1" as string | null,
   uploadAttachment: vi.fn(),
+  deleteUploadedAttachment: vi.fn(async () => ({ deleted: true })),
   importRemoteFile: vi.fn(),
   pushToast: vi.fn(),
   command: vi.fn(), send: vi.fn(), createdOwner: "conv-upload-1", ownerRoots: new Map<string, string>(), listeners: new Set<(data: unknown) => void>(),
@@ -38,6 +39,7 @@ vi.mock("../hooks/useWebSocket", () => ({
 
 vi.mock("../protocol/api", () => ({
   uploadAttachment: mocks.uploadAttachment,
+  deleteUploadedAttachment: mocks.deleteUploadedAttachment,
   fetchDraftModelSelection: vi.fn(async (root: string) => ({ provider: "custom", current_model: "fixture", model: "fixture",
     available_models: ["fixture"], models_source: "configured", config_version: "fixture", config_cwd: root, effective_reasoning_effort: "off", available_permission_modes: ["confirm", "auto", "bypass"],
     feature_flags: {}, composer_commands: [], default_model_selection: { provider: "custom", model: "fixture", reasoning_effort: "off", conversation_id: "", working_directory: root } })),
@@ -72,7 +74,8 @@ afterEach(() => { useAppStore.setState({ isConnected: false }); });
 afterEach(() => { delete window.__MINICODE_RUNTIME__; vi.unstubAllGlobals(); });
 import { buildPastedTextFile } from "./pastedText";
 import { addPickedComposerAttachments, applyComposerAppshotEvent, cancelComposerUpload, captureComposerOwner, completeComposerAppshot,
-  failComposerAppshot, reserveComposerAppshot, retryComposerAttachment, uploadComposerFiles, uploadComposerRemoteFiles } from "./uploads";
+  failComposerAppshot, reserveComposerAppshot, retryComposerAttachment, uploadComposerFiles, uploadComposerRemoteFiles, uploadIsolatedFiles } from "./uploads";
+import { discardConversationDraftsForOwner } from "../stores/conversation-drafts";
 
 const appshot = { processId: 101, windowNumber: 22, appName: "Browser", bundleIdentifier: "fixture.browser", windowTitle: "Original window",
   axTree: "Original accessible text", imageName: "original.png", imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6wAAAABJRU5ErkJggg==" };
@@ -292,6 +295,7 @@ describe("composer uploads", () => {
   beforeEach(() => {
     mocks.sessionId = "session-1";
     mocks.uploadAttachment.mockReset();
+    mocks.deleteUploadedAttachment.mockReset().mockResolvedValue({ deleted: true });
     mocks.importRemoteFile.mockReset();
     mocks.pushToast.mockReset();
     mocks.createdOwner = "conv-upload-1"; mocks.ownerRoots.clear();
@@ -626,5 +630,158 @@ describe("composer uploads", () => {
     );
     expect(useAppStore.getState().attachments).toEqual([]);
     expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("WSSTREAM-08: deletes server-side uploaded attachment when draft attachment is cancelled or late upload completes after cancel", async () => {
+    useAppStore.setState({
+      conversationId: "conv-delete-attach",
+      workingDirectory: "/repo/delete-attach",
+      attachments: [],
+      messages: [],
+    });
+    mocks.uploadAttachment.mockResolvedValueOnce({
+      conversation_id: "conv-delete-attach",
+      file_name: "secret.png",
+      artifact_id: "art-secret-1",
+      doc_id: "doc-secret-1",
+      attachment: { artifact_id: "art-secret-1", file_name: "secret.png", kind: "image", media_type: "image/png" },
+    });
+    uploadComposerFiles([new File(["png"], "secret.png", { type: "image/png" })]);
+    await waitFor(() => expect(useAppStore.getState().attachments[0]?.status).toBe("ready"));
+    const readyAttachment = useAppStore.getState().attachments[0];
+
+    cancelComposerUpload(readyAttachment.id);
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "conv-delete-attach",
+      "art-secret-1",
+      { workspaceRoot: "/repo/delete-attach" },
+    ));
+
+    // Late-settling upload after cancel also cleans up its server artifact
+    mocks.deleteUploadedAttachment.mockClear();
+    let resolveLate!: (value: unknown) => void;
+    mocks.uploadAttachment.mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve; }));
+    uploadComposerFiles([new File(["late"], "late.txt", { type: "text/plain" })]);
+    await waitFor(() => expect(useAppStore.getState().attachments.length).toBe(2));
+    const lateAttachment = useAppStore.getState().attachments[1];
+    cancelComposerUpload(lateAttachment.id);
+    resolveLate({
+      conversation_id: "conv-delete-attach",
+      file_name: "late.txt",
+      artifact_id: "art-late-2",
+      attachment: { artifact_id: "art-late-2", file_name: "late.txt", kind: "document" },
+    });
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "conv-delete-attach",
+      "art-late-2",
+      { workspaceRoot: "/repo/delete-attach" },
+    ));
+  });
+
+  it("W10FW3-01: avoids TDZ crash in uploadIsolatedFiles onProgress cancel and deletes ready draft uploads on retained cancel / draft discard", async () => {
+    // 1. uploadIsolatedFiles cancelled during onProgress must NOT throw ReferenceError and must still delete late artifact_id
+    let resolveIsolated!: (value: unknown) => void;
+    let triggerProgress: ((progress: number) => void) | undefined;
+    mocks.uploadAttachment.mockImplementationOnce((_session, _owner, _file, options) => {
+      triggerProgress = options.onProgress;
+      return new Promise((resolve) => { resolveIsolated = resolve; });
+    });
+    const isolatedItems: Array<{ id: string; status?: string }> = [];
+    uploadIsolatedFiles(
+      [new File(["side"], "side.txt", { type: "text/plain" })],
+      {
+        conversationId: "side-owner-tdz",
+        workspaceRoot: "/repo/side-tdz",
+        onAdd: (items) => {
+          for (const item of items) isolatedItems.push({ id: item.id, status: item.status });
+        },
+        onUpdate: (id, patch) => {
+          const hit = isolatedItems.find((entry) => entry.id === id);
+          if (hit && patch.status) hit.status = patch.status;
+        },
+      },
+    );
+    await waitFor(() => expect(mocks.uploadAttachment).toHaveBeenCalledOnce());
+    expect(isolatedItems).toHaveLength(1);
+    cancelComposerUpload(isolatedItems[0].id);
+    expect(() => triggerProgress?.(45)).not.toThrow();
+    resolveIsolated({
+      conversation_id: "side-owner-tdz",
+      file_name: "side.txt",
+      artifact_id: "art-isolated-late",
+      attachment: { artifact_id: "art-isolated-late", file_name: "side.txt", kind: "document" },
+    });
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "side-owner-tdz",
+      "art-isolated-late",
+      { workspaceRoot: "/repo/side-tdz" },
+    ));
+
+    // 2. cancelRetainedInputEdit deletes newly uploaded ready attachments without deleting backup attachments
+    mocks.deleteUploadedAttachment.mockClear();
+    useAppStore.setState({
+      conversationId: "conv-retained-cleanup",
+      workingDirectory: "/repo/retained",
+      activeConversationDraftId: null,
+      draft: "backup draft",
+      attachments: [
+        { id: "backup-att", name: "keep.txt", type: "text/plain", size: 4, status: "ready", artifactId: "art-backup-keep", conversationId: "conv-retained-cleanup" },
+      ],
+      retainedComposerInputs: {},
+      retainedInputEdit: undefined,
+    });
+    retainFailedComposerInput({
+      owner: { kind: "conversation", id: "conv-retained-cleanup", workspaceRoot: "/repo/retained" },
+      message: { id: "failed-ret-1", role: "user", content: "old", timestamp: 1, artifacts: [] },
+      draft: { ...emptyComposerDraft(), draft: "old" },
+      comments: [],
+    });
+    restoreRetainedComposerInput("failed-ret-1");
+    useAppStore.getState().addAttachment({
+      id: "new-ready-during-edit",
+      name: "discarded.txt",
+      type: "text/plain",
+      size: 9,
+      status: "ready",
+      artifactId: "art-discarded-ready",
+      conversationId: "conv-retained-cleanup",
+    });
+    cancelRetainedInputEdit();
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "conv-retained-cleanup",
+      "art-discarded-ready",
+      { workspaceRoot: "/repo/retained" },
+    ));
+    expect(mocks.deleteUploadedAttachment).not.toHaveBeenCalledWith(
+      "session-1",
+      "conv-retained-cleanup",
+      "art-backup-keep",
+      expect.anything(),
+    );
+
+    // 3. discardConversationDraftsForOwner cleans up ready draft attachments
+    mocks.deleteUploadedAttachment.mockClear();
+    useAppStore.setState({
+      conversationId: null,
+      activeConversationDraftId: "draft-discard-1",
+      workingDirectory: "/repo/discard-draft",
+      attachments: [
+        { id: "draft-ready-att", name: "orphan.txt", type: "text/plain", size: 5, status: "ready", artifactId: "art-draft-orphan", conversationId: "owner-discard-1" },
+      ],
+      conversationDrafts: {
+        "draft-discard-1": { id: "draft-discard-1", conversationId: "owner-discard-1", workspaceRoot: "/repo/discard-draft" } as never,
+      },
+    });
+    discardConversationDraftsForOwner("owner-discard-1");
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "owner-discard-1",
+      "art-draft-orphan",
+      { workspaceRoot: "/repo/discard-draft" },
+    ));
   });
 });
