@@ -1488,6 +1488,7 @@ ipcHandlers.init({
     history: browserHistory,
     bookmarks: browserBookmarks,
     isImportAllowed: () => isExternalBrowserImportAllowed({ preferences: desktopPreferences.getPreferences() }),
+    getChromeHistoryDecision: () => embeddedBrowserManager.getChromeHistoryDecision(),
   }),
   createNewWindow: windowManager.createNewWindow,
   focusMainWindow: windowManager.focusMainWindow,

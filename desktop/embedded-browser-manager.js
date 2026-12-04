@@ -407,6 +407,11 @@ function saveBrowserSettings(settings) {
   }
 }
 
+function getChromeHistoryDecision() {
+  loadBrowserSettings();
+  return browserUseDecision(permissionDocument(browserSettings), "", "chromeHistory", getBrowserUseRequirements());
+}
+
 function getBrowserSettings(url = "") {
   loadBrowserSettings();
   const origin = normalizeOrigin(url);
@@ -2437,11 +2442,33 @@ function captureControlRequest(payload, control) {
   if (!owner) browserAgentControlOwners.set(ownerKey, { turnId: control.agentControl.turnId, active: true });
   if (!browserSettings.browserEnabled && action !== "discover") throw new Error("Browser control is disabled in Browser settings.");
   const addSubject = (url, resource) => {
-    const subject = { url, resource, origin: resource === "history" ? "" : normalizeOrigin(url), pageUrl: capture.target?.url || url };
+    const subject = { url, resource, origin: ["history", "chromeHistory"].includes(resource) ? "" : normalizeOrigin(url), pageUrl: capture.target?.url || url };
     subject.decision = capturedBrowserDecision(document, capture, subject);
     capture.subjects.push(subject);
   };
-  if (action === "history_search") addSubject("", "history");
+  if (action === "history_search") {
+    const requestedSource = String(command.source || "all").trim().toLowerCase();
+    if (requestedSource === "chrome" || requestedSource === "external") {
+      addSubject("", "chromeHistory");
+    } else if (requestedSource === "iab" || requestedSource === "agent") {
+      addSubject("", "history");
+    } else {
+      const requirements = getBrowserUseRequirements();
+      const iabDecision = browserUseDecision(document, "", "history", requirements);
+      const chromeDecision = browserUseDecision(document, "", "chromeHistory", requirements);
+      if (iabDecision === "deny" && chromeDecision === "deny") {
+        addSubject("", "history");
+        addSubject("", "chromeHistory");
+      } else if (iabDecision === "deny") {
+        addSubject("", "chromeHistory");
+      } else if (chromeDecision === "deny") {
+        addSubject("", "history");
+      } else {
+        addSubject("", "history");
+        addSubject("", "chromeHistory");
+      }
+    }
+  }
   else if (action === "create_tab") {
     if (typeof command.target_id === "string" && command.target_id.trim()) {
       throw new Error("create_tab creates a new tab and does not accept target_id.");
@@ -2614,7 +2641,23 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     return { ok: true, action, value: listDownloads().filter(record => record.conversationId === conversationId
       && record.windowInstanceId === windowInstanceId && record.isUserInitiated === false) };
   }
-  if (action === "history_search") return { ok: true, action, value: browserHistory.search({ text: payload.query ?? "", source: payload.source ?? "all" }) };
+  if (action === "history_search") {
+    loadBrowserSettings();
+    const document = permissionDocument(browserSettings);
+    const requirements = getBrowserUseRequirements();
+    const includeIab = browserUseDecision(document, "", "history", requirements) !== "deny";
+    const includeExternal = browserUseDecision(document, "", "chromeHistory", requirements) !== "deny";
+    return {
+      ok: true,
+      action,
+      value: browserHistory.search({
+        text: payload.query ?? "",
+        source: payload.source ?? "all",
+        includeIab,
+        includeExternal,
+      }),
+    };
+  }
 
   if (action === "create_tab") {
     const requestedTargetId = control.capturedTargetId || `agent_${randomUUID().replaceAll("-", "")}`;
@@ -3338,6 +3381,7 @@ module.exports = {
   normalizeViewBounds,
   listTargets,
   executeControlCommand,
+  getChromeHistoryDecision,
   getBrowserSettings,
   setBrowserSettings,
   getSitePolicy,

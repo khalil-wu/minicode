@@ -181,6 +181,7 @@ function createBrowserProfileImporter({
   roots = null,
   temporaryRoot = os.tmpdir(),
   isImportAllowed = () => true,
+  getChromeHistoryDecision = null,
 }) {
   function resolvedRoots() {
     if (Array.isArray(roots)) return roots;
@@ -257,7 +258,13 @@ function createBrowserProfileImporter({
     const response = { source: profile.source, profilePath: profile.profilePath };
 
     if (wantHistory) {
-      if (!profile.hasHistory) {
+      const chromeHistoryDecision = typeof getChromeHistoryDecision === "function" ? getChromeHistoryDecision() : "ask";
+      if (chromeHistoryDecision === "deny") {
+        if (!wantBookmarks && !wantCookies && !wantPasswords && !wantExtensions) {
+          throw new Error("External browser history access is disabled in Browser Use permissions.");
+        }
+        response.history = { status: "skipped", reason: "chrome_history_disabled", discovered: 0, imported: 0, skippedInvalid: 0, failed: 0 };
+      } else if (!profile.hasHistory) {
         response.history = { status: "skipped", reason: "no_history_database", discovered: 0, imported: 0, skippedInvalid: 0, failed: 0 };
       } else {
         const directory = await fs.promises.mkdtemp(path.join(temporaryRoot, "minicode-browser-import-"));
@@ -285,7 +292,7 @@ function createBrowserProfileImporter({
             }
             entries.push({ url: url.href, title: row.title, visitTime });
           }
-          const result = history.importVisits(entries);
+          const result = history.importVisits(entries, { originBrowser: profile.source });
           response.history = { status: "completed", discovered: rows.length, ...result, skippedInvalid, failed: 0 };
         } finally { await fs.promises.rm(directory, { recursive: true }); }
       }

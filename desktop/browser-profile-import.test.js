@@ -204,3 +204,42 @@ test("owned native IPC reaches persisted history and blocks a foreign frame", as
   assert.equal(handlers.get("minicode:browser:history")(event, { text: "IPC import" })[0].source, "other");
   assert.throws(() => handlers.get("minicode:browserProfileImport:import")({ sender: contents, senderFrame: {} }, request), { code: "ERR_UNTRUSTED_IPC_SENDER" });
 });
+
+test("browser profile importer enforces chromeHistoryApprovalMode disabled gate without blocking bookmarks", async t => {
+  const { directory, rootPath, profilePath, addVisit, request } = fixture(t);
+  addVisit(1, "https://blocked-chrome.example/", "Blocked Chrome Visit", Date.now());
+  fs.writeFileSync(path.join(profilePath, "Bookmarks"), JSON.stringify({
+    roots: {
+      bookmark_bar: {
+        type: "folder",
+        children: [{ type: "url", name: "MiniCode", url: "https://minicode.example/" }],
+      },
+    },
+  }));
+  const bookmarks = require("./browser-bookmarks");
+  bookmarks.init(path.join(directory, "browser-bookmarks-gated.json"));
+  const gatedHistory = require("./browser-history");
+  gatedHistory.init(path.join(directory, "browser-history-gated.json"));
+  const importer = createBrowserProfileImporter({
+    history: gatedHistory,
+    bookmarks,
+    rootPath,
+    temporaryRoot: directory,
+    getChromeHistoryDecision: () => "deny",
+  });
+
+  // History-only import fails closed when chromeHistoryApprovalMode is disabled
+  await assert.rejects(
+    () => importer.importBrowserProfile({ ...request, importHistory: true }),
+    /External browser history access is disabled/,
+  );
+  assert.equal(gatedHistory.search({ text: "" }).length, 0);
+
+  // Combined import skips history cleanly with reason chrome_history_disabled while still importing bookmarks
+  const combined = await importer.importBrowserProfile({ ...request, importHistory: true, importBookmarks: true });
+  assert.equal(combined.history.status, "skipped");
+  assert.equal(combined.history.reason, "chrome_history_disabled");
+  assert.equal(combined.bookmarks.status, "completed");
+  assert.equal(combined.bookmarks.imported, 1);
+  assert.equal(gatedHistory.search({ text: "" }).length, 0);
+});

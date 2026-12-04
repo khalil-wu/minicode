@@ -528,11 +528,24 @@ test("remote hook and remote config targets never query the local backend or fal
   assert.deepEqual(fixture.opened, []);
   assert.deepEqual(fixture.preferredOpened, []);
 
-  // 4. Remote window trying to open local hook cannot trigger local file manager
-  await assert.rejects(
-    fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "local" }),
-    /Remote settings paths cannot be opened/,
+  // 4. Remote window switching host back to "local" opens a local window for the hook without invoking local shell.openPath/openInTarget
+  fixture.state.fileTarget = "cursor";
+  const createdBeforeLocal = fixture.createdWindows.length;
+  const focusedBeforeLocal = fixture.focusedWindows.length;
+  assert.equal(
+    await fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "local" }),
+    true,
   );
+  assert.equal(fixture.requests.at(-1).host, undefined);
+  assert.equal(fixture.requests.at(-1).token, "owned-runtime-token");
+  assert.equal(fixture.requests.at(-1).url.searchParams.get("kind"), "hook");
+  assert.equal(fixture.requests.at(-1).url.searchParams.get("hook_key"), "profile-key");
+  assert.equal(fixture.requests.at(-1).url.searchParams.has("editor_workspace_root"), false);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(fixture.createdWindows.slice(createdBeforeLocal))),
+    [{ remoteHostId: null, runtime: null, initialSettingsTarget: { kind: "hook", hookKey: "profile-key" } }],
+  );
+  assert.equal(fixture.focusedWindows.length, focusedBeforeLocal + 1);
   assert.deepEqual(fixture.opened, []);
   assert.deepEqual(fixture.preferredOpened, []);
 

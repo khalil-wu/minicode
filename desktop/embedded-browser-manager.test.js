@@ -1171,3 +1171,79 @@ test("H-CUA-BROWSER-TAB-LIFECYCLE-MISSING: create_tab and close_tab preserve exi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("chromeHistoryApprovalMode gates history_search capture and filters imported Chrome history independently from IAB history", async (t) => {
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-chrome-history-gate-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+  const historyFile = path.join(root, "browser-history.json");
+  const history = require("./browser-history");
+  history.init(historyFile);
+  history.recordVisit("https://iab.example/docs", "IAB Docs", "other");
+  history.importVisits([{ url: "https://chrome.example/work", title: "Chrome Work", visitTime: Date.now() - 1000 }], { originBrowser: "chrome" });
+  const win = { isDestroyed: () => false, webContents: { send() {} } };
+  const manager = require("./embedded-browser-manager");
+  manager.init({
+    browserSettingsPath: settingsFile,
+    browserHistory: history,
+    getMainWindows: () => [win],
+    getWindowByInstanceId: id => (id === "win-hist" ? win : null),
+    getBrowserUseRequirements: () => ({ allowGlobalPersistentApproval: true, allowFullCdp: true }),
+  });
+  t.after(() => {
+    manager.disposeAll();
+    history.init("");
+  });
+
+  const agentControl = { id: "ctrl-hist", turnId: "turn-hist" };
+  const runSearch = async (source) => {
+    const payload = {
+      action: "history_search",
+      query: "",
+      ...(source !== undefined ? { source } : {}),
+      conversation_id: "conv-hist",
+      window_instance_id: "win-hist",
+    };
+    const capture = manager.captureControlRequest(payload, { agentControl });
+    if (capture.decision === "deny") return { capture, result: null };
+    const result = await manager.executeControlCommand(payload, { agentControl, browserCapture: capture });
+    return { capture, result };
+  };
+
+  // 1) Disable external Chrome history while allowing IAB history
+  manager.setBrowserSettings({ browserUse: { operation: "preferences", iabHistoryApprovalMode: "neverAsk", chromeHistoryApprovalMode: "disabled" } });
+  assert.equal(manager.getChromeHistoryDecision(), "deny");
+  const deniedChrome = await runSearch("chrome");
+  assert.equal(deniedChrome.capture.decision, "deny");
+  assert.deepEqual(deniedChrome.capture.subjects.map(s => s.resource), ["chromeHistory"]);
+  const iabOnlyAll = await runSearch("all");
+  assert.equal(iabOnlyAll.capture.decision, "allow");
+  assert.deepEqual(iabOnlyAll.capture.subjects.map(s => s.resource), ["history"]);
+  assert.deepEqual(iabOnlyAll.result.value.map(v => v.url), ["https://iab.example/docs"]);
+
+  // 2) Allow external Chrome history while disabling IAB history
+  manager.setBrowserSettings({ browserUse: { operation: "preferences", iabHistoryApprovalMode: "disabled", chromeHistoryApprovalMode: "neverAsk" } });
+  assert.equal(manager.getChromeHistoryDecision(), "allow");
+  const chromeOnlyAll = await runSearch("all");
+  assert.equal(chromeOnlyAll.capture.decision, "allow");
+  assert.deepEqual(chromeOnlyAll.capture.subjects.map(s => s.resource), ["chromeHistory"]);
+  assert.deepEqual(chromeOnlyAll.result.value.map(v => v.url), ["https://chrome.example/work"]);
+  const chromeExplicit = await runSearch("chrome");
+  assert.equal(chromeExplicit.capture.decision, "allow");
+  assert.deepEqual(chromeExplicit.result.value.map(v => v.url), ["https://chrome.example/work"]);
+
+  // 3) chromeHistoryApprovalMode === "alwaysAsk" prevents "all" search from bypassing approval even when IAB is "neverAsk"
+  manager.setBrowserSettings({ browserUse: { operation: "preferences", iabHistoryApprovalMode: "neverAsk", chromeHistoryApprovalMode: "alwaysAsk" } });
+  assert.equal(manager.getChromeHistoryDecision(), "ask");
+  const mixedAsk = manager.captureControlRequest(
+    { action: "history_search", query: "", source: "all", conversation_id: "conv-hist", window_instance_id: "win-hist" },
+    { agentControl },
+  );
+  assert.equal(mixedAsk.decision, "ask");
+  assert.deepEqual(mixedAsk.subjects.map(s => s.resource), ["history", "chromeHistory"]);
+  const iabExplicit = manager.captureControlRequest(
+    { action: "history_search", query: "", source: "iab", conversation_id: "conv-hist", window_instance_id: "win-hist" },
+    { agentControl },
+  );
+  assert.equal(iabExplicit.decision, "allow");
+  assert.deepEqual(iabExplicit.subjects.map(s => s.resource), ["history"]);
+});

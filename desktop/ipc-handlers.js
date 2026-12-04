@@ -1242,10 +1242,7 @@ function registerIpcHandlers() {
     if (request.kind === "hook" && hostId !== "local" && sameHost && !request.editorWorkspaceRoot) {
       throw new Error("Remote settings paths cannot be opened by the local file manager.");
     }
-    if (request.kind === "hook" && hostId === "local" && record.remoteHostId) {
-      throw new Error("Remote settings paths cannot be opened by the local file manager.");
-    }
-    const runtime = request.kind === "config" || (request.kind === "hook" && hostId !== "local")
+    const runtime = request.kind === "config" || (request.kind === "hook" && (!sameHost || hostId !== "local"))
       ? ctx.getRemoteDesktop().settingsRuntime(hostId, ctx.getBackendRuntimeConfig())
       : ctx.getRuntimeConfig(window);
     const url = new URL("/api/settings/open-target", runtime.apiBaseUrl);
@@ -1278,7 +1275,9 @@ function registerIpcHandlers() {
       throw new Error("The settings service did not return an absolute registered path.");
     }
     if (["config", "import-item", "hook"].includes(request.kind) && target.workspace_root !== undefined) {
-      const targetId = hostId === "local" ? ctx.desktopPreferences.preferredFileOpenTarget(target.workspace_root || undefined) : "minicode";
+      const targetId = hostId === "local" && sameHost
+        ? ctx.desktopPreferences.preferredFileOpenTarget(target.workspace_root || undefined)
+        : "minicode";
       if (targetId === "minicode") {
         if (sameHost) {
           if ((request.kind === "config" && request.editorWorkspaceRoot === undefined) || (request.kind === "hook" && !request.editorWorkspaceRoot)) {
