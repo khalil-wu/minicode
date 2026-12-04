@@ -225,7 +225,7 @@ export {
   FlaskIcon as FlaskConical,
 } from "./codex-source-icons";
 
-export { Activity, Ban, CheckCheck, ClipboardPaste, Cookie, Crosshair, FileOutput, FilePenLine, FilePlus2, FoldVertical, GitCommitHorizontal, Github, GripVertical, ListFilter, ListOrdered, Network, PanelBottom, PlugZap, Presentation, SaveAll, Scan, ScanLine, Scissors, Server, Sheet, Smartphone, UnfoldVertical, WrapText, Zap } from "lucide-react";
+export { Activity, Ban, Bold, CheckCheck, ClipboardPaste, Cookie, Crosshair, FileOutput, FilePenLine, FilePlus2, FoldVertical, GitCommitHorizontal, Github, GripVertical, Italic, ListFilter, ListOrdered, Move, Network, PanelBottom, PlugZap, Presentation, SaveAll, Scan, ScanLine, Scissors, Server, Sheet, Smartphone, Table2, UnfoldVertical, Unlink, WrapText, Zap, ZoomIn, ZoomOut } from "lucide-react";
 
 export type { LucideIcon, LucideProps } from "lucide-react";
 

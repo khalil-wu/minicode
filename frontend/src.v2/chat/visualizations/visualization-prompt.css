@@ -25,7 +25,7 @@
 }
 .mc-visualization-link-popup {
   position: fixed;
-  z-index: 100;
+  z-index: var(--z-context-menu, 1250);
   display: flex;
   width: fit-content;
   max-width: calc(100vw - 16px);

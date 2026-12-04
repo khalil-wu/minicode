@@ -113,6 +113,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
       if (!isCurrentHost()) return;
       setSnapshotState({ hostId: requestHostId, data: next });
       setError("", requestHostId);
+      window.dispatchEvent(new CustomEvent("minicode:hooks-settings-updated"));
     } catch (reason) {
       if (isCurrentHost()) setError(String(reason), requestHostId);
     } finally {

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HooksTab } from "./HooksTab";
+import { ComposerHooksReviewBanner } from "../composer/ComposerHooksReviewBanner";
 import { useAppStore } from "../stores";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), openTarget: vi.fn() }));
@@ -339,5 +340,74 @@ it("clears stale host snapshot on host switch, blocks cross-host late writes, an
     window.__MINICODE_RUNTIME__ = prevRuntime;
     useSettingsHostStore.setState({ hosts: [localHost], selectedHostId: "local", error: "" });
   }
+});
+
+it("renders ComposerHooksReviewBanner with pending count, config-layer warning, single/all allow, and settings navigation (W11UI-10)", async () => {
+  const pendingHooks = [
+    {
+      ...hook,
+      key: "project:pre_tool_use:0",
+      event: "pre_tool_use",
+      command: "npm run lint",
+      source: "project",
+      source_path: "C:/project-A/.minicode/hooks.json",
+      current_hash: "hash-a",
+      trust_status: "untrusted",
+      enabled: false,
+    },
+    {
+      ...hook,
+      key: "project:session_start:1",
+      event: "session_start",
+      command: "echo hello",
+      source: "project",
+      source_path: "C:/project-A/.minicode/hooks.json",
+      current_hash: "hash-b",
+      trust_status: "modified",
+      enabled: false,
+    },
+  ];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      const approvedKeys = new Set(body.updates.map((u: { key: string }) => u.key));
+      return response({
+        hooks: pendingHooks.map((item) =>
+          approvedKeys.has(item.key) ? { ...item, trust_status: "trusted", enabled: true } : item,
+        ),
+        warnings: ["Managed config layer overrides workspace hooks"],
+      });
+    }
+    expect(String(url)).toContain("workspace_root=C%3A%2Fproject-A");
+    return response({ hooks: pendingHooks, warnings: ["Managed config layer overrides workspace hooks"] });
+  });
+
+  useAppStore.setState({ isConnected: true, workingDirectory: "C:/project-A", settingsOpen: false, settingsTab: "general" });
+  render(<ComposerHooksReviewBanner />);
+  expect((await screen.findByTestId("composer-hooks-pending-count")).textContent).toBe("2 个待批准");
+
+  fireEvent.click(screen.getByRole("button", { name: "审查" }));
+  const popover = screen.getByRole("dialog", { name: "项目钩子审查详情" });
+  expect(popover.getAttribute("data-composer-overlay")).toBe("true");
+  expect(within(popover).getByTestId("composer-hooks-override-warning").textContent).toContain("Managed config layer");
+  expect(within(popover).getByText("npm run lint")).toBeTruthy();
+
+  // Navigate to Settings -> Hooks
+  fireEvent.click(within(popover).getByRole("button", { name: "在设置中管理" }));
+  expect(useAppStore.getState().settingsOpen).toBe(true);
+  expect(useAppStore.getState().settingsTab).toBe("hooks");
+
+  // Reopen popover and allow all pending hooks
+  fireEvent.click(screen.getByRole("button", { name: "审查" }));
+  fireEvent.click(screen.getByRole("button", { name: "全部允许" }));
+  await waitFor(() => expect(screen.queryByTestId("composer-hooks-pending-count")).toBeNull());
+  const putCall = mocks.fetch.mock.calls.find(([, init]) => init?.method === "PUT");
+  expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+    workspace_root: "C:/project-A",
+    updates: [
+      { key: "project:pre_tool_use:0", enabled: true, trusted_hash: "hash-a" },
+      { key: "project:session_start:1", enabled: true, trusted_hash: "hash-b" },
+    ],
+  });
 });
 

@@ -914,8 +914,39 @@ export const ConversationsTab = memo(function ConversationsTab({
     }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
   }, [tr]);
   const setProject = useCallback((id: string, projectId: string) => {
+    const state = useAppStore.getState();
+    const conversation = state.conversations.find((item) => item.id === id);
+    const targetKey = projectId ? canonicalWorkspacePath(projectId) : "";
+    const targetProject = targetKey
+      ? state.recentWorkspaces.find((workspace) => canonicalWorkspacePath(workspace.path) === targetKey)
+      : undefined;
+    const currentWorkspace = conversation?.workspaceRoot || "";
+    const sameProject = Boolean(
+      projectId
+      && targetProject
+      && currentWorkspace
+      && projectOwnsWorkspace(targetProject, currentWorkspace),
+    );
+    if (projectId && !sameProject) {
+      const isEn = locale === "en-US";
+      const sourceLabel = currentWorkspace ? workspaceDisplayName(currentWorkspace) : (isEn ? "No project" : "未关联项目");
+      const targetLabel = targetProject?.name || workspaceDisplayName(projectId) || projectId;
+      const folderCount = targetProject?.sourceFolders?.length || 1;
+      void showConfirm({
+        title: isEn ? "Move conversation to project?" : "将对话移至项目？",
+        message: isEn
+          ? `Move "${conversation?.title || id}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))\n\nModels and tools in this conversation will gain read/write and configuration access (AGENTS.md, rules, hooks) to the target project.`
+          : `确认将「${conversation?.title || id}」从「${sourceLabel}」移至项目「${targetLabel}」？（目标路径：${projectId}，共 ${folderCount} 个来源文件夹）\n\n移入后，此对话中的模型与工具将获得目标项目目录的读写与配置访问权限（包括项目 AGENTS.md、规则与钩子）。`,
+        confirmLabel: isEn ? "Move to project" : "移至项目",
+        cancelLabel: tr("取消"),
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        void runMenuCommand({ type: "conversation.project.set", conversation_id: id, project_id: projectId });
+      });
+      return;
+    }
     void runMenuCommand({ type: "conversation.project.set", conversation_id: id, project_id: projectId });
-  }, []);
+  }, [locale, tr]);
   const copyConversationMarkdown = useCallback(async (id: string) => {
     const state = useAppStore.getState();
     const owner = state.conversations.find((conversation) => conversation.id === id)!;

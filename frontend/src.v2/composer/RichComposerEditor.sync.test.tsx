@@ -58,3 +58,93 @@ it("updates empty placeholders and applies deferred input changes after IME comp
   expect(input.textContent).toBe("恢复输入");
   expect(input.getAttribute("aria-disabled")).toBe("true");
 });
+
+it("provides floating selection formatting, safe link protocol validation, link editing popover, and searchable code block language detection (W11UI-09)", async () => {
+  const onChange = vi.fn();
+  const ref = createRef<ComposerInputHandle>();
+  render(
+    <RichComposerEditor
+      ref={ref}
+      value="Hello rich world"
+      disabled={false}
+      placeholder="Write"
+      ariaLabel="Rich prompt"
+      enterBehavior="enter"
+      plainTextMode={false}
+      initialSelection={{ start: 0, end: 0 }}
+      initialFocus={true}
+      onChange={onChange}
+      onSelectionChange={vi.fn()}
+      onFocusChange={vi.fn()}
+      onKeyDown={vi.fn()}
+      onPaste={vi.fn()}
+      onDrop={vi.fn()}
+      onCompositionChange={vi.fn()}
+    />,
+  );
+
+  // Select "rich" and verify floating format toolbar appears
+  act(() => ref.current!.setSelectionRange(6, 10));
+  const toolbar = await screen.findByRole("toolbar", { name: "富文本格式工具栏" });
+  fireEvent.click(screen.getByRole("button", { name: "加粗" }));
+  expect(onChange.mock.calls.at(-1)?.[0]).toContain("**rich**");
+
+  fireEvent.click(screen.getByRole("button", { name: "标题 2" }));
+  expect(onChange.mock.calls.at(-1)?.[0]).toContain("## ");
+
+  // Insert link with dangerous protocol -> blocked with alert
+  fireEvent.click(screen.getByRole("button", { name: "插入链接" }));
+  const urlInput = screen.getByRole("textbox", { name: "链接地址" });
+  fireEvent.change(urlInput, { target: { value: "javascript:alert(1)" } });
+  fireEvent.click(screen.getByRole("button", { name: "应用" }));
+  expect(screen.getByRole("alert").textContent).toContain("http://");
+  expect(onChange.mock.calls.at(-1)?.[0]).not.toContain("javascript:");
+
+  // Insert valid https link
+  fireEvent.change(urlInput, { target: { value: "https://example.com/docs" } });
+  fireEvent.click(screen.getByRole("button", { name: "应用" }));
+  expect(onChange.mock.calls.at(-1)?.[0]).toContain("https://example.com/docs");
+  expect(toolbar).toBeTruthy();
+
+  // Click the rendered anchor -> open link popover -> edit text & remove link
+  const anchor = document.querySelector(".composer-rich-text a[href]") as HTMLAnchorElement;
+  expect(anchor).toBeTruthy();
+  fireEvent.click(anchor);
+  const linkDialog = await screen.findByRole("dialog", { name: "编辑链接" });
+  expect(linkDialog).toBeTruthy();
+  const editHref = screen.getByRole("textbox", { name: "编辑链接地址" });
+  fireEvent.change(editHref, { target: { value: "data:text/html,evil" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存链接" }));
+  expect(screen.getByRole("alert").textContent).toContain("http://");
+  fireEvent.click(screen.getByRole("button", { name: "移除链接" }));
+  expect(onChange.mock.calls.at(-1)?.[0]).not.toContain("https://example.com/docs");
+
+  // Render code block -> auto-detects TypeScript and allows searching & switching language
+  cleanup();
+  const codeChange = vi.fn();
+  render(
+    <RichComposerEditor
+      value={"```\ninterface User { id: string; }\n```"}
+      disabled={false}
+      placeholder="Write"
+      ariaLabel="Code prompt"
+      enterBehavior="enter"
+      plainTextMode={false}
+      initialSelection={{ start: 0, end: 0 }}
+      initialFocus={false}
+      onChange={codeChange}
+      onSelectionChange={vi.fn()}
+      onFocusChange={vi.fn()}
+      onKeyDown={vi.fn()}
+      onPaste={vi.fn()}
+      onDrop={vi.fn()}
+      onCompositionChange={vi.fn()}
+    />,
+  );
+  const langBtn = await screen.findByRole("button", { name: /代码块语言：自动检测：TypeScript/ });
+  fireEvent.click(langBtn);
+  const search = screen.getByRole("searchbox", { name: "搜索编程语言" });
+  fireEvent.change(search, { target: { value: "rust" } });
+  fireEvent.click(screen.getByRole("option", { name: "Rust" }));
+  expect(codeChange.mock.calls.at(-1)?.[0]).toContain("```rust");
+});
