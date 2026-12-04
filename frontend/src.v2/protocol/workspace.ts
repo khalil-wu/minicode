@@ -447,3 +447,54 @@ export const removeWorkspaceGitWorktree = async (
   );
   return readWorkspaceGitResponse<{ removed: boolean; path: string; branch?: string; error?: string }>(r);
 };
+
+export interface WorktreeSnapshotEntry {
+  id: string;
+  conversation_id: string;
+  branch: string;
+  original_path: string;
+  snapshot_sha: string;
+  snapshot_ref: string;
+  label: string;
+  created_at: string;
+}
+
+export interface WorkspaceGitWorktreeSnapshotsResponse {
+  snapshots: WorktreeSnapshotEntry[];
+  error?: string | null;
+}
+
+export interface WorkspaceGitWorktreeRestoreResponse {
+  restored: boolean;
+  snapshot_id: string;
+  path: string;
+  branch: string;
+  error?: string | null;
+}
+
+export const fetchWorkspaceGitWorktreeSnapshots = async (
+  workspaceRoot: string,
+  conversationId?: string,
+): Promise<WorkspaceGitWorktreeSnapshotsResponse> => {
+  const r = await fetchWithTimeout(
+    ws("/git/worktree/snapshots", workspaceRoot, conversationId ? { conversation_id: conversationId } : {}),
+    { headers: authHeaders() },
+  );
+  return readWorkspaceGitResponse<WorkspaceGitWorktreeSnapshotsResponse>(r);
+};
+
+export const restoreWorkspaceGitWorktree = async (
+  workspaceRoot: string,
+  snapshotId: string,
+  dest?: string,
+): Promise<WorkspaceGitWorktreeRestoreResponse> => {
+  const r = await fetchWithTimeout(
+    ws("/git/worktree/restore", workspaceRoot),
+    {
+      method: "POST",
+      headers: authHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify({ snapshot_id: snapshotId, ...(dest ? { dest } : {}) }),
+    },
+  );
+  return readWorkspaceGitResponse<WorkspaceGitWorktreeRestoreResponse>(r);
+};

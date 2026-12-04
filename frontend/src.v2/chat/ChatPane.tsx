@@ -11,6 +11,7 @@ import { ComposerErrorFallback } from "../components/ComposerErrorFallback";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { ChatContextCard } from "./ChatContextCard";
 import { TurnChangeSummary } from "./TurnChangeSummary";
+import { WorktreeRestoreBanner } from "./WorktreeRestoreBanner";
 import { useAppStore } from "../stores";
 import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
@@ -261,6 +262,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
             >
               {tr("正在恢复会话上下文、运行状态和工具记录…")}</div>
           )}
+          {!previewConversationId && <WorktreeRestoreBanner />}
           <div ref={messageContainerRef} className="chat-pane-message-transition" data-hydrating={isHydrating ? "true" : "false"}>
             <SafeBoundary fallback={<ChatErrorFallback />}>
               <TranscriptSearchContext.Provider value={showSearch}>

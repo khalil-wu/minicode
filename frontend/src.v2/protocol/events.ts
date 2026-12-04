@@ -1426,6 +1426,7 @@ export const CLIENT_COMMAND_TYPES: ReadonlySet<ClientCommandType> = new Set<Clie
   "diff.git_revert_all",
   // MCP / Environment / Git status
   "diff.git_revert_patch",
+  "diff.git_reapply_patch",
   "mcp.list",
   "mcp.inventory.list",
   "mcp.inventory.cancel",

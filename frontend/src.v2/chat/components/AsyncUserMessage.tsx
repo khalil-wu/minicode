@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { AsyncUserQuestion, TextContentBlock, UserInputQuestionDraft } from "../../stores/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AsyncUserQuestion, ChatMessage, TextContentBlock, UserInputQuestionDraft } from "../../stores/types";
 import { useAppStore } from "../../stores";
 import { promptDraftKey } from "../../stores/prompt-drafts";
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { sendChatMessage } from "../sendChatMessage";
 import { useI18n } from "../../i18n";
+import {
+  ASYNC_QUESTION_REPLY_CLOSE,
+  ASYNC_QUESTION_REPLY_OPEN,
+  buildAsyncQuestionItemId,
+  hydrateQuestionDraftFromAnswer,
+  resolveAsyncQuestionState,
+  type AsyncUserInputDraftWithSkips,
+} from "../asyncQuestionReplies";
 import "./AsyncUserMessage.css";
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
 const CHOICE_CONFIRM_DELAY_MS = 180;
-const ASYNC_QUESTION_REPLY_OPEN = "<send_user_message_question_reply>";
-const ASYNC_QUESTION_REPLY_CLOSE = "</send_user_message_question_reply>";
 const MAX_ASYNC_QUESTION_BYTES = 512;
 const utf8Encoder = new TextEncoder();
 
@@ -102,12 +110,24 @@ export function AsyncUserMessage({
     inputOwner: { turnId, messageId: itemId },
   };
   const ownerKey = promptDraftKey(draftRequest);
-  const savedDraft = useAppStore(state => state.promptDrafts[ownerKey]?.userInputDraft);
+  const savedDraft = useAppStore(state => state.promptDrafts[ownerKey]?.userInputDraft) as AsyncUserInputDraftWithSkips | undefined;
   const storeTurnActive = useAppStore(state => isOwningTurnStillStreaming(state, conversationId, turnId));
-  const pending = useAppStore(state => state.getVisibleMessages(conversationId).some(item => item.role === "user"
-    && item.asyncRequestId === itemId && item.deliveryStatus === "sending"));
-  const answered = useAppStore(state => state.getVisibleMessages(conversationId).some(item => item.role === "user"
-    && item.asyncRequestId === itemId && (item.deliveryStatus === "sent" || item.deliveryStatus === undefined)));
+  const activeConversationId = useAppStore(state => state.conversationId);
+  const activeMessages = useAppStore(state => state.messages);
+  const cachedConversationMessages = useAppStore(state => state.conversationMessages[conversationId]);
+  const visibleMessages = useMemo(
+    () => (activeConversationId === conversationId ? activeMessages : cachedConversationMessages ?? EMPTY_MESSAGES),
+    [activeConversationId, conversationId, activeMessages, cachedConversationMessages],
+  );
+
+  const resolution = useMemo(
+    () => resolveAsyncQuestionState(questions, itemId, visibleMessages, savedDraft),
+    [questions, itemId, visibleMessages, savedDraft],
+  );
+  const questionIds = useMemo(
+    () => questions.map((_, index) => buildAsyncQuestionItemId(itemId, index)),
+    [questions, itemId],
+  );
 
   const [submittingOwner, setSubmittingOwner] = useState<string | null>(null);
   const [advancingChoice, setAdvancingChoice] = useState<string | null>(null);
@@ -124,9 +144,15 @@ export function AsyncUserMessage({
   readOnlyRef.current = readOnly;
 
   const canAnswer = Boolean(turnId?.trim()) && turnActive && storeTurnActive && !readOnly;
-  const sending = submittingOwner === ownerKey || pending;
+  const activeIndex = Math.max(0, Math.min(Math.max(0, questions.length - 1), savedDraft?.questionIndex ?? 0));
+  const activeQuestionId = questionIds[activeIndex] ?? "";
+  const activeQuestionAnswered = Boolean(activeQuestionId && activeQuestionId in resolution.answeredByQuestionId);
+  const activeQuestionSending = Boolean(activeQuestionId && resolution.sendingQuestionIds.has(activeQuestionId));
+  const activeQuestionSkipped = Boolean(activeQuestionId && resolution.skippedByQuestionId[activeQuestionId]);
+
+  const sending = submittingOwner === ownerKey || activeQuestionSending || resolution.sendingQuestionIds.size > 0;
   const busy = sending || advancingChoice !== null;
-  const controlsDisabled = readOnly || answered || busy || !canAnswer;
+  const activeControlsDisabled = readOnly || activeQuestionAnswered || busy || !canAnswer;
 
   const cancelPendingAdvance = useCallback(() => {
     if (timerRef.current !== null) {
@@ -149,46 +175,63 @@ export function AsyncUserMessage({
   }, [ownerKey, cancelPendingAdvance]);
 
   useEffect(() => {
-    if (!canAnswer || answered || readOnly) {
+    if (!canAnswer || activeQuestionAnswered || readOnly) {
       cancelPendingAdvance();
     }
-  }, [canAnswer, answered, readOnly, cancelPendingAdvance]);
+  }, [canAnswer, activeQuestionAnswered, readOnly, cancelPendingAdvance]);
 
-  const canContinueSubmission = useCallback((expectedOwnerKey = ownerKeyRef.current) => {
+  const canContinueSubmission = useCallback((expectedOwnerKey = ownerKeyRef.current, targetQuestionIds?: string[]) => {
     if (!mountedRef.current || ownerKeyRef.current !== expectedOwnerKey) return false;
     if (!turnActiveRef.current || readOnlyRef.current) return false;
     const state = useAppStore.getState();
     if (!isOwningTurnStillStreaming(state, conversationId, turnId)) return false;
-    const related = state.getVisibleMessages(conversationId).filter(
-      item => item.role === "user" && item.asyncRequestId === itemId,
-    );
-    const alreadyAdmitted = related.some(
-      item => item.deliveryStatus === "sent" || item.deliveryStatus === undefined,
-    );
-    return !alreadyAdmitted;
-  }, [conversationId, itemId, turnId]);
+    const latestDraft = state.promptDrafts[expectedOwnerKey]?.userInputDraft;
+    const latest = resolveAsyncQuestionState(questions, itemId, state.getVisibleMessages(conversationId), latestDraft);
+    if (targetQuestionIds && targetQuestionIds.length > 0) {
+      return targetQuestionIds.some(qId => !(qId in latest.answeredByQuestionId));
+    }
+    return !latest.allQuestionsAnswered;
+  }, [conversationId, itemId, questions, turnId]);
 
   if (!questions.length) return <div className="async-user-message">{message.content}</div>;
-  if (!answered && !canAnswer) return null;
+  // ASYNC-01: Hide card when every question was explicitly skipped (no accepted answer).
+  if (resolution.allQuestionsSkipped && !resolution.hasAnyAcceptedAnswer) return null;
+  if (!resolution.hasAnyAcceptedAnswer && !canAnswer) return null;
 
-  const questionIds = questions.map((_, index) => JSON.stringify(["request_user_input_async", itemId, index]));
-  const questionDrafts = questions.map((question, index) => savedDraft?.answers[questionIds[index]]
-    ?? defaultQuestionDraft(question));
-  const activeIndex = Math.max(0, Math.min(questions.length - 1, savedDraft?.questionIndex ?? 0));
+  const questionDrafts = questions.map((question, index) => {
+    const qId = questionIds[index];
+    const saved = savedDraft?.answers[qId];
+    if (saved) return saved;
+    // ASYNC-03: Cold-hydrate per-question answer from accepted history frames without clobbering local unsent drafts.
+    const accepted = resolution.answeredByQuestionId[qId];
+    if (accepted !== undefined) return hydrateQuestionDraftFromAnswer(question, accepted);
+    return defaultQuestionDraft(question);
+  });
+
   const activeQuestion = questions[activeIndex];
-  const activeQuestionId = questionIds[activeIndex];
   const currentDraft = questionDrafts[activeIndex];
   const hasOptions = Boolean(activeQuestion.options && activeQuestion.options.length > 0);
   const isLastQuestion = activeIndex === questions.length - 1;
   const currentAnswer = questionAnswerValue(currentDraft);
-  const hasAnyAnswer = questionDrafts.some(draft => questionAnswerValue(draft).length > 0);
 
-  const saveDraft = (nextQuestionIndex: number, nextAnswers: UserInputQuestionDraft["answers"]) => {
+  const unansweredIndices = questions
+    .map((_, idx) => idx)
+    .filter(idx => !(questionIds[idx] in resolution.answeredByQuestionId) && !resolution.skippedByQuestionId[questionIds[idx]]);
+  const hasPendingUnansweredWithValue = unansweredIndices.some(idx => questionAnswerValue(questionDrafts[idx]).length > 0);
+
+  const saveDraft = (
+    nextQuestionIndex: number,
+    nextAnswers: UserInputQuestionDraft["answers"],
+    nextSkippedQuestionIds?: string[],
+  ) => {
+    const resolvedSkips = nextSkippedQuestionIds ?? savedDraft?.skippedQuestionIds;
+    const nextDraft: AsyncUserInputDraftWithSkips = {
+      questionIndex: nextQuestionIndex,
+      answers: nextAnswers,
+      ...(resolvedSkips && resolvedSkips.length > 0 ? { skippedQuestionIds: resolvedSkips } : {}),
+    };
     useAppStore.getState().updatePromptDraft(draftRequest, {
-      userInputDraft: {
-        questionIndex: nextQuestionIndex,
-        answers: nextAnswers,
-      },
+      userInputDraft: nextDraft,
     });
   };
 
@@ -197,7 +240,8 @@ export function AsyncUserMessage({
       ...savedDraft?.answers,
       [activeQuestionId]: { ...currentDraft, ...patch },
     };
-    saveDraft(activeIndex, nextAnswers);
+    const nextSkips = savedDraft?.skippedQuestionIds?.filter(id => id !== activeQuestionId);
+    saveDraft(activeIndex, nextAnswers, nextSkips);
     return nextAnswers;
   };
 
@@ -207,24 +251,57 @@ export function AsyncUserMessage({
     saveDraft(clampedIndex, savedDraft?.answers ?? {});
   };
 
+  const findNextUnresolvedIndex = (fromIndex: number, skippedSet: Set<string>): number => {
+    for (let i = fromIndex + 1; i < questions.length; i += 1) {
+      const qId = questionIds[i];
+      if (!(qId in resolution.answeredByQuestionId) && !skippedSet.has(qId)) return i;
+    }
+    for (let i = 0; i < fromIndex; i += 1) {
+      const qId = questionIds[i];
+      if (!(qId in resolution.answeredByQuestionId) && !skippedSet.has(qId)) return i;
+    }
+    return -1;
+  };
+
+  const skipCurrentQuestion = () => {
+    if (activeControlsDisabled) return;
+    cancelPendingAdvance();
+    const existingSkips = new Set(savedDraft?.skippedQuestionIds ?? []);
+    existingSkips.add(activeQuestionId);
+    const nextSkips = Array.from(existingSkips);
+    const nextIdx = findNextUnresolvedIndex(activeIndex, existingSkips);
+    saveDraft(nextIdx >= 0 ? nextIdx : activeIndex, savedDraft?.answers ?? {}, nextSkips);
+  };
+
   const submitAnswers = async (
     answersToSubmit: UserInputQuestionDraft["answers"],
     capturedOwnerKey = ownerKey,
   ) => {
-    const alreadySending = useAppStore.getState().getVisibleMessages(conversationId).some(
-      item => item.role === "user" && item.asyncRequestId === itemId && item.deliveryStatus === "sending",
+    const state = useAppStore.getState();
+    const latestDraft = state.promptDrafts[capturedOwnerKey]?.userInputDraft as AsyncUserInputDraftWithSkips | undefined;
+    const latestResolution = resolveAsyncQuestionState(
+      questions,
+      itemId,
+      state.getVisibleMessages(conversationId),
+      latestDraft,
     );
-    if (!canContinueSubmission(capturedOwnerKey) || submittingOwnerRef.current !== null || alreadySending) return;
     const answeredEntries = questions.flatMap((question, index) => {
-      const entry = answersToSubmit[questionIds[index]] ?? defaultQuestionDraft(question);
+      const qId = questionIds[index];
+      // ASYNC-01 / ASYNC-02: Never re-submit already-accepted or skipped questions.
+      if (qId in latestResolution.answeredByQuestionId || latestResolution.skippedByQuestionId[qId]) return [];
+      const entry = answersToSubmit[qId] ?? defaultQuestionDraft(question);
       const answer = questionAnswerValue(entry);
       return answer ? [{
-        questionItemId: questionIds[index],
+        questionItemId: qId,
         question: question.title,
         answer,
       }] : [];
     });
     if (!answeredEntries.length) return;
+    const targetIds = answeredEntries.map(entry => entry.questionItemId);
+    const anyTargetSending = targetIds.some(qId => latestResolution.sendingQuestionIds.has(qId));
+    if (!canContinueSubmission(capturedOwnerKey, targetIds) || submittingOwnerRef.current !== null || anyTargetSending) return;
+
     const displayContent = answeredEntries.map(entry => `${entry.question}\n${entry.answer}`).join("\n\n");
     const backendContent = formatAsyncQuestionReply(answeredEntries);
 
@@ -240,7 +317,7 @@ export function AsyncUserMessage({
         busyBehavior: "steer",
         expectedTurnId: turnId ?? null,
         awaitAdmission: true,
-        active: () => canContinueSubmission(capturedOwnerKey),
+        active: () => canContinueSubmission(capturedOwnerKey, targetIds),
       });
     } finally {
       if (submittingOwnerRef.current === capturedOwnerKey) submittingOwnerRef.current = null;
@@ -254,15 +331,25 @@ export function AsyncUserMessage({
     capturedOwnerKey = ownerKey,
   ) => {
     if (!canContinueSubmission(capturedOwnerKey)) return;
-    if (capturedIndex < questions.length - 1) {
-      saveDraft(capturedIndex + 1, answersMap);
+    const skippedSet = new Set(savedDraft?.skippedQuestionIds ?? []);
+    // Find next remaining unanswered/unskipped question after capturedIndex
+    let nextUnresolved = -1;
+    for (let i = capturedIndex + 1; i < questions.length; i += 1) {
+      const qId = questionIds[i];
+      if (!(qId in resolution.answeredByQuestionId) && !skippedSet.has(qId)) {
+        nextUnresolved = i;
+        break;
+      }
+    }
+    if (nextUnresolved >= 0) {
+      saveDraft(nextUnresolved, answersMap);
       return;
     }
     void submitAnswers(answersMap, capturedOwnerKey);
   };
 
   const selectOption = (option: string) => {
-    if (timerRef.current !== null || busy || answered || !canAnswer) return;
+    if (timerRef.current !== null || activeControlsDisabled) return;
     const nextAnswers = updateCurrentQuestion({ selectedOptionId: option });
     const capturedOwnerKey = ownerKey;
     const capturedIndex = activeIndex;
@@ -277,7 +364,7 @@ export function AsyncUserMessage({
   };
 
   const selectOther = () => {
-    if (busy || answered || !canAnswer) return;
+    if (activeControlsDisabled) return;
     cancelPendingAdvance();
     updateCurrentQuestion({ selectedOptionId: null });
     queueMicrotask(() => {
@@ -286,9 +373,9 @@ export function AsyncUserMessage({
   };
 
   const handleConfirmStep = () => {
-    if (busy || answered || !canAnswer) return;
+    if (activeControlsDisabled) return;
     if (isLastQuestion) {
-      if (!hasAnyAnswer) return;
+      if (!hasPendingUnansweredWithValue) return;
       void submitAnswers(savedDraft?.answers ?? {}, ownerKey);
       return;
     }
@@ -304,35 +391,38 @@ export function AsyncUserMessage({
         handleConfirmStep();
       }}
     >
-      <fieldset disabled={readOnly || answered || sending || !canAnswer}>
-        <div className="async-user-header">
-          <legend>{activeQuestion.title}</legend>
-          {questions.length > 1 && (
-            <div className="async-user-navigation">
-              <button
-                type="button"
-                aria-label={t("上一题")}
-                title={t("上一题")}
-                disabled={controlsDisabled || activeIndex === 0}
-                onClick={() => goToQuestion(activeIndex - 1)}
-              >
-                ‹
-              </button>
-              <span className="async-user-progress">
-                {t("第 {v0} 题，共 {v1} 题", { v0: activeIndex + 1, v1: questions.length })}
-              </span>
-              <button
-                type="button"
-                aria-label={t("下一题")}
-                title={t("下一题")}
-                disabled={controlsDisabled || isLastQuestion}
-                onClick={() => goToQuestion(activeIndex + 1)}
-              >
-                ›
-              </button>
-            </div>
-          )}
-        </div>
+      <div className="async-user-header">
+        <div className="async-user-title">{activeQuestion.title}</div>
+        {questions.length > 1 && (
+          <div className="async-user-navigation">
+            <button
+              type="button"
+              aria-label={t("上一题")}
+              title={t("上一题")}
+              disabled={busy || activeIndex === 0}
+              onClick={() => goToQuestion(activeIndex - 1)}
+            >
+              ‹
+            </button>
+            <span className="async-user-progress">
+              {t("第 {v0} 题，共 {v1} 题", { v0: activeIndex + 1, v1: questions.length })}
+            </span>
+            <button
+              type="button"
+              aria-label={t("下一题")}
+              title={t("下一题")}
+              disabled={busy || isLastQuestion}
+              onClick={() => goToQuestion(activeIndex + 1)}
+            >
+              ›
+            </button>
+          </div>
+        )}
+      </div>
+      <fieldset disabled={readOnly || activeQuestionAnswered || sending || !canAnswer}>
+        {activeQuestionSkipped && !activeQuestionAnswered && (
+          <div className="async-user-skipped-badge" role="status">{t("已跳过")}</div>
+        )}
         {hasOptions && (
           <div className="async-user-options" role="radiogroup" aria-label={activeQuestion.title}>
             {activeQuestion.options?.map((option, optionIndex) => {
@@ -345,7 +435,7 @@ export function AsyncUserMessage({
                   role="radio"
                   aria-checked={checked}
                   data-advancing={advancing || undefined}
-                  disabled={controlsDisabled}
+                  disabled={activeControlsDisabled}
                   className="async-user-option"
                   onClick={() => selectOption(option)}
                 >
@@ -358,7 +448,7 @@ export function AsyncUserMessage({
               type="button"
               role="radio"
               aria-checked={currentDraft.selectedOptionId === null}
-              disabled={controlsDisabled}
+              disabled={activeControlsDisabled}
               className="async-user-option"
               onClick={selectOther}
             >
@@ -373,7 +463,7 @@ export function AsyncUserMessage({
             aria-label={activeQuestion.title}
             value={currentDraft.freeformText}
             rows={2}
-            disabled={readOnly || answered || sending || !canAnswer}
+            disabled={readOnly || activeQuestionAnswered || sending || !canAnswer}
             onChange={(event) => updateCurrentQuestion({ selectedOptionId: null, freeformText: event.target.value })}
             onKeyDown={(event) => {
               if (isImeComposingEvent(event) || event.defaultPrevented) return;
@@ -386,19 +476,31 @@ export function AsyncUserMessage({
         )}
       </fieldset>
       {!readOnly && (
-        <button
-          type="submit"
-          className="async-user-submit"
-          disabled={answered || busy || (isLastQuestion ? !hasAnyAnswer : !currentAnswer)}
-        >
-          {answered
-            ? t("已回答")
-            : sending
-              ? t("发送中…")
-              : isLastQuestion
-                ? t("发送回答")
-                : t("下一步")}
-        </button>
+        <div className="async-user-actions">
+          {!activeQuestionAnswered && canAnswer && (
+            <button
+              type="button"
+              className="async-user-skip"
+              disabled={activeControlsDisabled}
+              onClick={skipCurrentQuestion}
+            >
+              {t("跳过")}
+            </button>
+          )}
+          <button
+            type="submit"
+            className="async-user-submit"
+            disabled={activeQuestionAnswered || busy || !canAnswer || (isLastQuestion ? !hasPendingUnansweredWithValue : !currentAnswer)}
+          >
+            {activeQuestionAnswered
+              ? t("已回答")
+              : sending
+                ? t("发送中…")
+                : isLastQuestion
+                  ? t("发送回答")
+                  : t("下一步")}
+          </button>
+        </div>
       )}
     </form>
   );

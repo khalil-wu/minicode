@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { DiffFileChevron, DiffResourceIcon, DiffUndoIcon } from "../../lib/output-file-source-icons";
 import { DiffHoverPreview } from "./DiffHoverPreview";
 import type { DiffCellState, DiffFileChange } from "./cellTypes";
@@ -14,18 +14,47 @@ import { showConfirm } from "../../overlays/DialogService";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../../lib/workspace-path";
 import "./cells.css";
 import "./DiffCell.css";
-import { useTranscriptReadingPreference } from "../transcriptReadingState";
+import { TranscriptReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
 import { loadMessageTurnDiff } from "../loadMessageTurnDiff";
 import { summarizeTurnDiff } from "../../lib/turn-diff";
 import { openWorkspaceFilePreview } from "../openAttachmentPreview";
 
+interface PatchConflictEntry {
+  path: string;
+  reason: string;
+}
+
+interface PatchOutcomeDialogState {
+  action: "revert" | "reapply";
+  status: string;
+  message: string;
+  applied: string[];
+  skipped: string[];
+  conflicts: PatchConflictEntry[];
+}
+
+function hashUnifiedDiff(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+function turnDiffStateKey(conversationId: string | null | undefined, workspaceRoot: string, patch: string): string {
+  return `diff-reverted:${conversationId || ""}\0${normalizeWorkspaceRoot(workspaceRoot)}\0${hashUnifiedDiff(patch)}`;
+}
+
 export function DiffCell({ cell, showActions = true, allowRevert = true, conversationId, workspaceRoot }: { cell: DiffCellState; showActions?: boolean; allowRevert?: boolean; conversationId?: string; workspaceRoot?: string }) {
   const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
+  const turnReading = useContext(TranscriptReadingContext);
   const [showAllFiles, setShowAllFiles, userChangedFiles] = useTranscriptReadingPreference(`diff-files:${cell.id}`, false);
   const [reverting, setReverting] = useState(false);
-  const [reverted, setReverted] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [diffError, setDiffError] = useState("");
+  const [outcomeDialog, setOutcomeDialog] = useState<PatchOutcomeDialogState | null>(null);
   const diffRequest = useRef<AbortController | null>(null);
   const activeWorkspace = useAppStore((state) => state.workingDirectory);
   const activeConversationId = useAppStore((state) => state.conversationId);
@@ -33,13 +62,6 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
   const ownerConversationId = conversationId ?? activeConversationId;
   const visibleScope = useRef({ id: cell.id, conversationId: ownerConversationId, workspaceRoot: workingDirectory });
   visibleScope.current = { id: cell.id, conversationId: ownerConversationId, workspaceRoot: workingDirectory };
-  useEffect(() => {
-    setReverting(false);
-    setReverted(false);
-    setLoadingDiff(false);
-    setDiffError("");
-    return () => { diffRequest.current?.abort(); diffRequest.current = null; };
-  }, [cell.id, ownerConversationId, activeConversationId, normalizeWorkspaceRoot(workingDirectory)]);
   const files = useMemo(() => cell.files.map((file) => ({
     ...file,
     path: workspaceRelativeDiffPath(file.path, workingDirectory) || file.path,
@@ -47,6 +69,20 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       ? workspaceRelativeDiffPath(file.oldPath, workingDirectory) || file.oldPath
       : undefined,
   })), [cell.files, workingDirectory]);
+  const unifiedPatch = useMemo(() => files.map((file) => file.patch ?? "").join("\n"), [files]);
+  const revertStateKey = useMemo(
+    () => turnDiffStateKey(ownerConversationId, workingDirectory, unifiedPatch),
+    [ownerConversationId, workingDirectory, unifiedPatch],
+  );
+  const [reverted, setReverted] = useState(() => turnReading?.get(revertStateKey) === true);
+  useEffect(() => {
+    setReverting(false);
+    setReverted(turnReading?.get(revertStateKey) === true);
+    setLoadingDiff(false);
+    setDiffError("");
+    setOutcomeDialog(null);
+    return () => { diffRequest.current?.abort(); diffRequest.current = null; };
+  }, [cell.id, ownerConversationId, activeConversationId, normalizeWorkspaceRoot(workingDirectory), revertStateKey, turnReading]);
   const title = cell.historical || cell.source === "workspace_snapshot"
     ? `${diffCellTitle(cell)} ${cell.files.length} 个文件`
     : files.length === 1
@@ -131,7 +167,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
     void openDiffReview(path);
   };
 
-  const revertDiffFiles = async () => {
+  const toggleTurnPatch = async (mode: "revert" | "reapply") => {
     const isSameCell = () => {
       const scope = visibleScope.current;
       return scope.id === cell.id && scope.conversationId === ownerConversationId
@@ -142,39 +178,81 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       return isSameCell() && state.conversationId === ownerConversationId
         && workspaceRootsEqual(state.workingDirectory, workingDirectory);
     };
-    if (!canRevert || reverting || reverted || !isCurrent()) return;
-    const patch = files.map((file) => file.patch).join("\n");
+    if (!canRevert || reverting || !isCurrent()) return;
+    const isRevert = mode === "revert";
+    if (isRevert && reverted) return;
+    if (!isRevert && !reverted) return;
+    const patch = unifiedPatch;
+    const targetStateKey = revertStateKey;
     const ownerTitle = useAppStore.getState().conversations.find((conversation) => conversation.id === ownerConversationId)?.title || "原任务";
     setReverting(true);
     try {
       const confirmed = await showConfirm({
-        title: "撤销更改",
-        message: `撤销 ${ownerTitle} 中显示的 ${files.length} 个文件更改？\n工作区：${workingDirectory}`,
-        confirmLabel: "撤销",
+        title: isRevert ? "撤销更改" : "重新应用更改",
+        message: isRevert
+          ? `撤销 ${ownerTitle} 中显示的 ${files.length} 个文件更改？\n工作区：${workingDirectory}`
+          : `重新应用 ${ownerTitle} 中显示的 ${files.length} 个文件更改？\n工作区：${workingDirectory}`,
+        confirmLabel: isRevert ? "撤销" : "重新应用",
         cancelLabel: "取消",
-        danger: true,
+        danger: isRevert,
       });
       if (!confirmed) return;
       if (!isCurrent()) {
-        pushToast(`任务或工作区已切换，未撤销 ${ownerTitle} 中的更改。返回原任务后重试。`, "info", 5000);
+        pushToast(
+          isRevert
+            ? `任务或工作区已切换，未撤销 ${ownerTitle} 中的更改。返回原任务后重试。`
+            : `任务或工作区已切换，未重新应用 ${ownerTitle} 中的更改。返回原任务后重试。`,
+          "info",
+          5000,
+        );
         return;
       }
+      const commandType = isRevert ? "diff.git_revert_patch" : "diff.git_reapply_patch";
       const result = await sendClientCommandAwaitResult({
-        type: "diff.git_revert_patch",
+        type: commandType,
         conversation_id: ownerConversationId,
         workspace_root: workingDirectory,
         patch,
         confirmed: true,
-      }, "diff.git_revert_patch");
-      if (!commandResultSucceeded(result)) throw new Error(result.message || "撤销更改失败");
-      if (isSameCell()) setReverted(true);
+      }, commandType);
+      if (!commandResultSucceeded(result)) {
+        const resultData = (result.data ?? {}) as {
+          status?: string;
+          applied?: string[];
+          skipped?: string[];
+          conflicts?: PatchConflictEntry[];
+        };
+        const applied = Array.isArray(resultData.applied) ? resultData.applied : [];
+        const skipped = Array.isArray(resultData.skipped) ? resultData.skipped : [];
+        const conflicts = Array.isArray(resultData.conflicts) ? resultData.conflicts : [];
+        if (isSameCell() && (applied.length > 0 || skipped.length > 0 || conflicts.length > 0)) {
+          setOutcomeDialog({
+            action: mode,
+            status: resultData.status || "conflict",
+            message: result.message || (isRevert ? "撤销更改失败" : "重新应用更改失败"),
+            applied,
+            skipped,
+            conflicts,
+          });
+        }
+        throw new Error(result.message || (isRevert ? "撤销更改失败" : "重新应用更改失败"));
+      }
+      turnReading?.set(targetStateKey, isRevert);
+      if (isSameCell()) {
+        setReverted(isRevert);
+        setOutcomeDialog(null);
+      }
       if (isCurrent()) {
         useAppStore.getState().requestGitChanges();
         useAppStore.getState().invalidateGitOverview(workingDirectory);
       }
-      pushToast(`${ownerTitle} 中的更改已撤销。`, "success", 3000);
+      pushToast(isRevert ? `${ownerTitle} 中的更改已撤销。` : `${ownerTitle} 中的更改已重新应用。`, "success", 3000);
     } catch (error) {
-      pushToast(`${ownerTitle} 撤销失败：${error instanceof Error ? error.message : "撤销更改失败"}`, "error", 5000);
+      pushToast(
+        `${ownerTitle} ${isRevert ? "撤销失败" : "重新应用失败"}：${error instanceof Error ? error.message : (isRevert ? "撤销更改失败" : "重新应用更改失败")}`,
+        "error",
+        5000,
+      );
     } finally {
       if (isSameCell()) setReverting(false);
     }
@@ -201,12 +279,13 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           <div className="diff-cell-header-actions">
             {allowRevert && activeConversationId === ownerConversationId && workspaceRootsEqual(activeWorkspace, workingDirectory) && <button
               type="button"
-              className="diff-cell-action-button diff-cell-action-button-danger"
-              onClick={() => void revertDiffFiles()}
-              disabled={!canRevert || reverting || reverted}
-              title="撤销这些更改"
+              className={reverted ? "diff-cell-action-button diff-cell-action-button-accent" : "diff-cell-action-button diff-cell-action-button-danger"}
+              onClick={() => void toggleTurnPatch(reverted ? "reapply" : "revert")}
+              disabled={!canRevert || reverting}
+              data-reverted={reverted ? "true" : undefined}
+              title={reverted ? pick("重新应用这些更改", "Reapply these changes") : pick("撤销这些更改", "Undo these changes")}
             >
-              <span>{reverted ? "已撤销" : reverting ? "正在撤销" : "撤销"}</span>
+              <span>{reverting ? (reverted ? pick("正在重新应用", "Reapplying") : pick("正在撤销", "Undoing")) : reverted ? pick("重新应用", "Reapply") : pick("撤销", "Undo")}</span>
               <DiffUndoIcon size={16} aria-hidden="true" />
             </button>}
             <button
@@ -223,6 +302,59 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       </div>
       {cell.truncated && <span className="diff-cell-history-note">不完整历史Diff：保存的差异已截断，无法撤销。</span>}
       {diffError && <span className="diff-cell-history-error" role="alert">{diffError}</span>}
+      {outcomeDialog && (
+        <div
+          role="dialog"
+          aria-modal="false"
+          aria-label={outcomeDialog.action === "revert" ? pick("撤销结果详情", "Undo result details") : pick("重新应用结果详情", "Reapply result details")}
+          className="diff-cell-outcome-dialog"
+          style={{
+            marginTop: 8,
+            padding: "10px 12px",
+            borderRadius: 8,
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-elevated)",
+            fontSize: "var(--text-xs)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <strong>{outcomeDialog.action === "revert" ? pick("部分文件存在撤销冲突", "Undo completed with conflicts") : pick("部分文件存在重新应用冲突", "Reapply completed with conflicts")}</strong>
+            <button type="button" onClick={() => setOutcomeDialog(null)} aria-label={tr("关闭")} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-muted)" }}>×</button>
+          </div>
+          {outcomeDialog.applied.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 600, color: "var(--state-success)" }}>{pick(`已干净应用 (${outcomeDialog.applied.length})`, `Applied cleanly (${outcomeDialog.applied.length})`)}</div>
+              {outcomeDialog.applied.map((filePath) => (
+                <button key={`applied:${filePath}`} type="button" onClick={() => openWorkspaceFilePreview({ path: filePath, workspaceRoot: workingDirectory, conversationId: ownerConversationId ?? null, isPreview: false })} style={{ display: "block", background: "none", border: "none", padding: "2px 0", color: "var(--accent-primary)", cursor: "pointer", textAlign: "left" }}>{filePath}</button>
+              ))}
+            </div>
+          )}
+          {outcomeDialog.skipped.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 600, color: "var(--text-muted)" }}>{pick(`已跳过 (${outcomeDialog.skipped.length})`, `Skipped (${outcomeDialog.skipped.length})`)}</div>
+              {outcomeDialog.skipped.map((filePath) => (
+                <div key={`skipped:${filePath}`}>{filePath}</div>
+              ))}
+            </div>
+          )}
+          {outcomeDialog.conflicts.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 600, color: "var(--state-danger)" }}>{pick(`冲突 (${outcomeDialog.conflicts.length})`, `Conflicts (${outcomeDialog.conflicts.length})`)}</div>
+              {outcomeDialog.conflicts.map((entry, idx) => (
+                <div key={`conflict:${entry.path || idx}`} style={{ marginTop: 2 }}>
+                  {entry.path ? (
+                    <button type="button" onClick={() => openWorkspaceFilePreview({ path: entry.path, workspaceRoot: workingDirectory, conversationId: ownerConversationId ?? null, isPreview: false })} style={{ background: "none", border: "none", padding: 0, color: "var(--accent-primary)", cursor: "pointer", textDecoration: "underline" }}>{entry.path}</button>
+                  ) : null}
+                  {entry.reason ? <div style={{ color: "var(--text-muted)", whiteSpace: "pre-wrap" }}>{entry.reason}</div> : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {files.length > 1 && <div className="diff-cell-files">
         {visibleFiles.map((file, index) => <DiffFileSection key={`${ownerConversationId}:${cell.id}:${file.path || index}`} file={file} disabled={loadingDiff}
           readingKey={`diff-file:${cell.id}:${file.path || index}`}
@@ -255,14 +387,26 @@ function DiffFileSection({ file, onOpen, disabled, readingKey }: {
   file: DiffFileChange; onOpen?: (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void; disabled?: boolean; readingKey: string;
 }) {
   const { locale } = useI18n();
+  const renamed = Boolean(file.oldPath && file.oldPath !== file.path);
+  const fullLabel = renamed ? `${file.oldPath} → ${file.path}` : file.path;
   const contents = <>
-    <span className="diff-cell-file-path" title={file.path}><DiffFilePath path={file.path} /></span>
+    <span className="diff-cell-file-path" title={fullLabel}>
+      {renamed ? (
+        <>
+          <DiffFilePath path={file.oldPath!} />
+          <span className="diff-cell-rename-arrow" aria-hidden="true"> → </span>
+          <DiffFilePath path={file.path} />
+        </>
+      ) : (
+        <DiffFilePath path={file.path} />
+      )}
+    </span>
     <span className="diff-cell-stats"><span className="diff-cell-added">+{file.additions.toLocaleString(locale)}</span><span className="diff-cell-removed">-{file.deletions.toLocaleString(locale)}</span></span>
   </>;
   return <section className="diff-file-section">
-    <DiffHoverPreview file={file} displayPath={file.path} disabled={disabled} onOpen={onOpen} readingKey={readingKey}>
+    <DiffHoverPreview file={file} displayPath={fullLabel} disabled={disabled} onOpen={onOpen} readingKey={readingKey}>
       {onOpen
-        ? <button type="button" className="diff-file-section-header" aria-label={file.path} onClick={onOpen} disabled={disabled}>{contents}</button>
+        ? <button type="button" className="diff-file-section-header" aria-label={fullLabel} onClick={onOpen} disabled={disabled}>{contents}</button>
         : <div className="diff-file-section-header">{contents}</div>}
     </DiffHoverPreview>
   </section>;

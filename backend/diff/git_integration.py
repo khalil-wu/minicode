@@ -479,8 +479,38 @@ async def revert_file(workspace_root: str, path: str, *, service=None) -> bool:
         service=service)
 
 
-async def revert_patch(workspace_root: str, patch: str, *, service=None) -> bool:
-    """Undo the displayed edit while Git checks its context and preserves other edits."""
+def _split_patch_by_file(patch: str) -> list[tuple[str, str]]:
+    """Split a multi-file unified diff into (display_path, file_patch) chunks."""
+    chunks: list[tuple[str, str]] = []
+    current_lines: list[str] = []
+    current_path = ""
+    for line in patch.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            if current_lines:
+                chunks.append((current_path or "unknown", "".join(current_lines)))
+                current_lines = []
+            parts = line.strip().split()
+            candidate = parts[-1] if len(parts) >= 4 else ""
+            if candidate.startswith(("a/", "b/")):
+                candidate = candidate[2:]
+            current_path = candidate.strip('"')
+        elif not current_path and line.startswith("+++ "):
+            raw = line[4:].strip().split("\t", 1)[0].strip('"')
+            if raw != "/dev/null":
+                current_path = raw[2:] if raw.startswith(("a/", "b/")) else raw
+        current_lines.append(line)
+    if current_lines:
+        chunks.append((current_path or "unknown", "".join(current_lines)))
+    return chunks
+
+
+async def _run_turn_patch_apply(
+    workspace_root: str,
+    patch: str,
+    *,
+    reverse: bool,
+    service=None,
+) -> bool:
     try:
         prefix = (await _read_git(workspace_root, "rev-parse", "--show-prefix", service=service)).removesuffix("\n")
     except GitCommandError as error:
@@ -489,10 +519,86 @@ async def revert_patch(workspace_root: str, patch: str, *, service=None) -> bool
         prefix = ""
     directory = (f"--directory={prefix}",) if prefix else ()
     async with _patch_argument(patch, service) as (argument, input_data):
-        args = ("apply", "--reverse", "--whitespace=nowarn", *directory, argument)
+        args = (
+            "apply",
+            *(("--reverse",) if reverse else ()),
+            "--whitespace=nowarn",
+            *directory,
+            argument,
+        )
         if service is None:
             return await _run_git_ok(workspace_root, *args, input_data=input_data)
         return await _write_git(workspace_root, *args, service=service)
+
+
+async def revert_patch(workspace_root: str, patch: str, *, service=None) -> bool:
+    """Undo the displayed edit while Git checks its context and preserves other edits."""
+    return await _run_turn_patch_apply(workspace_root, patch, reverse=True, service=service)
+
+
+async def reapply_patch(workspace_root: str, patch: str, *, service=None) -> bool:
+    """Re-apply a previously undone displayed edit while Git checks its context."""
+    return await _run_turn_patch_apply(workspace_root, patch, reverse=False, service=service)
+
+
+async def apply_turn_patch_with_diagnostics(
+    workspace_root: str,
+    patch: str,
+    *,
+    reverse: bool,
+    service=None,
+) -> dict:
+    """Apply or revert a Turn Diff patch, returning structured per-file outcomes on partial/conflict."""
+    sections = _split_patch_by_file(patch)
+    all_paths = [p for p, _ in sections if p and p != "unknown"]
+    try:
+        await _run_turn_patch_apply(workspace_root, patch, reverse=reverse, service=service)
+        return {
+            "status": "success",
+            "ok": True,
+            "applied": all_paths,
+            "skipped": [],
+            "conflicts": [],
+        }
+    except GitCommandError as atomic_error:
+        if len(sections) <= 1:
+            conflict_path = all_paths[0] if all_paths else ""
+            return {
+                "status": "conflict",
+                "ok": False,
+                "message": str(atomic_error),
+                "exit_code": atomic_error.exit_code,
+                "stderr": atomic_error.stderr,
+                "applied": [],
+                "skipped": [],
+                "conflicts": [{"path": conflict_path, "reason": (atomic_error.stderr or str(atomic_error)).strip()}],
+            }
+        applied: list[str] = []
+        skipped: list[str] = []
+        conflicts: list[dict[str, str]] = []
+        for file_path, file_patch in sections:
+            if not file_patch.strip():
+                skipped.append(file_path)
+                continue
+            try:
+                await _run_turn_patch_apply(workspace_root, file_patch, reverse=reverse, service=service)
+                applied.append(file_path)
+            except GitCommandError as file_error:
+                conflicts.append({
+                    "path": file_path,
+                    "reason": (file_error.stderr or str(file_error)).strip(),
+                })
+        status = "partial" if applied and conflicts else "conflict" if conflicts else "success"
+        return {
+            "status": status,
+            "ok": not conflicts,
+            "message": str(atomic_error),
+            "exit_code": atomic_error.exit_code,
+            "stderr": atomic_error.stderr,
+            "applied": applied,
+            "skipped": skipped,
+            "conflicts": conflicts,
+        }
 
 
 async def apply_review_patch(workspace_root: str, patch: str, *, action: str, source: str, service=None) -> dict:

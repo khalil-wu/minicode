@@ -225,6 +225,35 @@ class SessionApprovalRuntimeMixin:
         while len(self._session_approval_cache) > self._approval_cache_max:
             self._session_approval_cache.popitem(last=False)
 
+    def _diff_review_session_key(self, payload: dict[str, Any] | None = None) -> str:
+        """Build a conversation-scoped session approval key for 'Allow all edits'."""
+        request_payload = payload or {}
+        session_id = str(getattr(self, "session_id", "") or "").strip()
+        conversation_id = str(
+            request_payload.get("conversation_id")
+            or getattr(self, "active_conversation_id", "")
+            or ""
+        ).strip()
+        workspace_root = str(request_payload.get("workspace_root") or "").strip()
+        permission_mode = str(request_payload.get("permission_mode") or "").strip()
+        workspace_scope = str(request_payload.get("workspace_scope") or "").strip()
+        return (
+            f"diff_review::{session_id}::{conversation_id}::{workspace_root}::"
+            f"{permission_mode}::{workspace_scope}"
+        )
+
+    def _is_diff_review_session_approved(self, payload: dict[str, Any] | None = None) -> bool:
+        self._init_approval_cache()
+        return self._diff_review_session_key(payload) in self._session_approval_cache
+
+    def _mark_diff_review_session_approved(self, payload: dict[str, Any] | None = None) -> None:
+        self._init_approval_cache()
+        key = self._diff_review_session_key(payload)
+        self._session_approval_cache[key] = None
+        self._session_approval_cache.move_to_end(key)
+        while len(self._session_approval_cache) > self._approval_cache_max:
+            self._session_approval_cache.popitem(last=False)
+
     def _resolve_pending_approval(
         self,
         request_id: str,
@@ -571,7 +600,34 @@ class SessionApprovalRuntimeMixin:
         try:
             # Native MCP approvals are remembered by the thread's issuing
             # execution owner, not this generic request/argument cache.
-            cacheable = args is not None and request.get("subtype") == "can_use_tool" and tool_name != "exit_plan_mode" and not request.get("strict_auto_review") and "mcp_approval" not in request and "available_decisions" not in request
+            subtype = str(request.get("subtype") or "").strip()
+            is_diff_review = (
+                subtype == "diff_review"
+                and not request.get("strict_auto_review")
+                and "mcp_approval" not in request
+                and "available_decisions" not in request
+            )
+            cacheable = (
+                args is not None
+                and subtype == "can_use_tool"
+                and tool_name != "exit_plan_mode"
+                and not request.get("strict_auto_review")
+                and "mcp_approval" not in request
+                and "available_decisions" not in request
+            )
+            if is_diff_review and self._is_diff_review_session_approved(payload):
+                logger.debug("Session-approved diff_review: %s %s", tool_name, tool_call_id)
+                await self.emit_approval_cancelled_once(
+                    [tool_call_id],
+                    reason="session_approved",
+                    conversation_id=str(payload.get("conversation_id") or "").strip(),
+                    notification_claims={tool_call_id: notification_claim},
+                )
+                return {
+                    "action": "approve",
+                    "session_approved": True,
+                    "request_digest": self._pending_request_digest(payload),
+                }
             if cacheable and tool_name and self._is_session_approved(tool_name, args, payload=payload):
                 logger.debug("Session-approved: %s %s", tool_name, tool_call_id)
                 return {
@@ -601,8 +657,11 @@ class SessionApprovalRuntimeMixin:
                 result = queued_response
             # Remember approval for session if user opted in
             if isinstance(result, dict) and result.get("action") == "approve":
-                if result.get("remember_for_session") and tool_name and cacheable:
-                    self._mark_session_approved(tool_name, args, payload=payload)
+                if result.get("remember_for_session"):
+                    if is_diff_review:
+                        self._mark_diff_review_session_approved(payload)
+                    elif tool_name and cacheable:
+                        self._mark_session_approved(tool_name, args, payload=payload)
             return result
         except asyncio.TimeoutError:
             if not future.done():

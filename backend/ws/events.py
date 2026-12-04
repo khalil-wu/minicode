@@ -388,6 +388,7 @@ ClientCommandType = Literal[
     "diff.git_revert_all",
     # MCP / Environment / Git status
     "diff.git_revert_patch",
+    "diff.git_reapply_patch",
     "diff.git_file_contents",
     "diff.git_review_options",
     "diff.git_review_patch",

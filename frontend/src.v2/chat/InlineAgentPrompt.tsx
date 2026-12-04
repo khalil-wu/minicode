@@ -480,7 +480,7 @@ const ApprovalActions = ({ responding, onDeny, onAllow, onAllowConversation, onA
   onAllowConversation?: () => void;
   onAllowFuture?: () => void;
   prefixApproval?: { onAllow: () => void; prefixLabel: string };
-  nativeScopeApproval?: { label: string; onAllow: () => void };
+  nativeScopeApproval?: { label: string; onAllow: () => void; tooltip?: string };
   leadingApproval?: { label: string; onAllow: () => void };
   denyLabel?: string;
   allowLabel?: string;
@@ -789,7 +789,8 @@ function normalizeCommandPrompts(value: unknown): Array<{ tool: "run_command"; p
 }
 
 const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const diffReview = useAppStore((s) => s.diffReview);
   const stats = useMemo(() => diffStats(request.diff), [request.diff]);
   const expiry = useApprovalExpiry(request.expiresAt);
@@ -798,7 +799,7 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
   const [error, setError] = useState("");
   const displayedError = error || request.reviewState?.error;
 
-  const respond = async (allowed: boolean) => {
+  const respond = async (allowed: boolean, rememberForSession = false) => {
     if (responding) return;
     setResponding(true);
     setError("");
@@ -807,7 +808,7 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
       const command = buildApprovalResponseCommand(
         request.requestId,
         allowed ? "approve" : "reject",
-        { owner: request },
+        { rememberForSession, owner: request },
       );
       const result = await sendPromptResponseCommand(command);
       if (!commandResultSucceeded(result)) throw new Error(result.message || tr("审批未被后端接受"));
@@ -864,6 +865,11 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
         <Button variant="ghost" size="sm" onClick={openDiff}>
           <ExternalLink size={14} />{tr("打开差异")}</Button>
         <ApprovalActions responding={responding} onDeny={() => void respond(false)} onAllow={() => void respond(true)}
+          nativeScopeApproval={{
+            label: pick("允许所有编辑", "Allow all edits"),
+            tooltip: pick("允许此对话中的本次及后续文件编辑，不再询问", "Allow this and future file edits in this conversation without asking again"),
+            onAllow: () => void respond(true, true),
+          }}
           denyLabel={tr("拒绝文件更改")} allowLabel={tr("允许文件更改")} />
       </div>
     </section>
@@ -891,6 +897,7 @@ const useApprovalExpiry = (expiresAt?: number): { label: string; urgent: boolean
 
 const AskUserCard = ({ request }: { request: PendingAskUser }) => {
   const { t: tr } = useI18n();
+  const mcpServers = useAppStore((s) => s.mcpServers);
   const draftRequest = { requestId: request.requestId, conversationId: request.conversationId,
     inputOwner: { turnId: request.turnId, messageId: request.messageId, taskId: request.taskId } };
   const draft = useAppStore((s) => s.promptDrafts[promptDraftKey(draftRequest)]);
@@ -904,6 +911,19 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
   const requiredFields = (request.inputSchema?.required ?? []) as string[];
   const defaultValues = elicitationDefaults(fields, requiredFields);
   const fieldValues = { ...defaultValues, ...(persistDraft ? draft?.elicitationValues : transientValues) };
+  const rawServerName = request.elicitation?.serverName?.trim() || "";
+  const serverRecord = rawServerName ? mcpServers.find((server) => server.name === rawServerName) : undefined;
+  const metaRecord = request.elicitation?.meta as {
+    serverInfo?: { title?: unknown; name?: unknown };
+    server_info?: { title?: unknown; name?: unknown };
+  } | undefined;
+  const metaServerInfo = metaRecord?.serverInfo ?? metaRecord?.server_info;
+  const pickNonEmpty = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : "";
+  const elicitationRequester = pickNonEmpty(metaServerInfo?.title)
+    || pickNonEmpty(serverRecord?.title)
+    || pickNonEmpty(metaServerInfo?.name)
+    || pickNonEmpty(serverRecord?.name)
+    || rawServerName;
   const updateField = (name: string, value: string | boolean | string[] | undefined) => {
     const elicitationValues = { ...fieldValues, [name]: value };
     if (persistDraft) updatePromptDraft(draftRequest, { elicitationValues });
@@ -949,6 +969,20 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
     }
   };
 
+  const decline = async () => {
+    if (responding || !structured) return;
+    useAppStore.getState().updateAskUserStatus(request.requestId, { status: "submitted", error: undefined }, request);
+    try {
+      const command = buildElicitationResponseCommand(request.requestId, "decline", undefined, request);
+      const result = await sendPromptResponseCommand(command);
+      if (!commandResultSucceeded(result)) throw new Error(result.message || tr("回答未被后端接受"));
+      useAppStore.getState().clearAskUser(request.requestId, request.conversationId, request);
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : tr("回答发送失败，请重试。");
+      useAppStore.getState().updateAskUserStatus(request.requestId, { status: "error", error: message }, request);
+    }
+  };
+
   const cancel = async () => {
     if (responding) return;
     useAppStore.getState().updateAskUserStatus(request.requestId, { status: "submitted", error: undefined }, request);
@@ -979,12 +1013,24 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
         event.preventDefault();
         if (canSubmit) void respond(selectedOption === null ? answer : request.options![selectedOption].value);
       }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !responding && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          event.stopPropagation();
+          void cancel();
+        }
+      }}
     >
       <div className="inline-prompt-header">
         <MessageSquare size={16} color="var(--accent-primary)" />
         <div className="inline-prompt-header-copy">
           <div className="inline-prompt-title">{request.provider ? tr("提供商需要认证输入") : tr("Agent 需要你的输入")}</div>
           {request.provider && <div className="inline-prompt-subtitle">{tr("认证提供商：")}{request.provider}</div>}
+          {elicitationRequester && (
+            <div className="inline-prompt-context inline-mcp-url-requester">
+              {tr("由 {serverName} 请求", { serverName: elicitationRequester })}
+            </div>
+          )}
           {request.prompt && request.prompt.trim() !== request.question.trim() && (
             <div className="inline-prompt-context">{request.prompt}</div>
           )}
@@ -1042,6 +1088,13 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
         const label = field.title || name;
         const value = fieldValues[name];
         const choices = elicitationChoices(field);
+        const stringInputType = field.format === "date" ? "date"
+          : field.format === "date-time" ? "datetime-local"
+          : field.format === "uri" || field.format === "url" ? "url"
+          : field.format === "email" ? "email"
+          : null;
+        const useTextarea = field.type === "string" && !choices && !stringInputType
+          && (field.maxLength === undefined || field.maxLength >= 160);
         return <label className="inline-prompt-input-row" key={name}>
           <div className="inline-prompt-input-wrap">
             <div className="inline-prompt-input-label">{label}{requiredFields.includes(name) ? " *" : ""}</div>
@@ -1054,8 +1107,13 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
                   : event.target.value === "" ? undefined : choices[Number(event.target.value)].const)}>
                 {field.type !== "array" && <option value="">{tr("请选择")}</option>}
                 {choices.map((choice, index) => <option key={choice.const} value={field.type === "array" ? choice.const : String(index)}>{choice.title}</option>)}
-              </select> : <input className="inline-prompt-input" aria-label={label}
-                type={field.type === "number" || field.type === "integer" ? "number" : field.format === "email" ? "email" : "text"}
+              </select> : useTextarea ? <textarea className="inline-prompt-input" aria-label={label}
+                rows={field.maxLength !== undefined && field.maxLength >= 160 ? 3 : 2}
+                value={String(value ?? "")} disabled={responding}
+                minLength={field.minLength} maxLength={field.maxLength}
+                onChange={(event) => updateField(name, event.target.value)} />
+              : <input className="inline-prompt-input" aria-label={label}
+                type={field.type === "number" || field.type === "integer" ? "number" : (stringInputType ?? "text")}
                 value={String(value ?? "")} disabled={responding}
                 min={field.minimum} max={field.maximum} step={field.type === "integer" ? 1 : "any"}
                 onChange={(event) => updateField(name, event.target.value)} />}
@@ -1098,6 +1156,10 @@ const AskUserCard = ({ request }: { request: PendingAskUser }) => {
         <span className="inline-prompt-response-status" role="status">
           {responding ? <><LoaderCircle size={13} className="animate-spin" aria-hidden="true" />{tr("正在提交…")}</> : hasOptions ? tr("选好后点击继续") : null}
         </span>
+        {structured && (
+          <Button variant="secondary" size="sm" disabled={responding} onClick={() => void decline()}>
+            {tr("拒绝")}</Button>
+        )}
         <Button variant="secondary" size="sm" disabled={responding} onClick={() => void cancel()}>
           <X size={14} />
           {tr("取消")}</Button>

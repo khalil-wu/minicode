@@ -27,6 +27,35 @@ export function elicitationDefaults(fields: [string, ElicitationField][], requir
   }));
 }
 
+function isValidDateString(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+function isValidElicitationStringFormat(value: string, format?: string): boolean {
+  if (!format) return true;
+  if (format === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  if (format === "uri" || format === "url") {
+    try {
+      const parsed = new URL(value);
+      return Boolean(parsed.protocol && (parsed.host || parsed.pathname));
+    } catch {
+      return false;
+    }
+  }
+  if (format === "date") return isValidDateString(value);
+  if (format === "date-time") {
+    return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(value)
+      && !Number.isNaN(Date.parse(value));
+  }
+  return true;
+}
+
 // `required` means present. Empty text/selection is valid unless its actual
 // field constraints exclude it; numeric input stays absent until it is entered.
 export function elicitationContent(fields: [string, ElicitationField][], required: string[], values: ElicitationValues):
@@ -59,9 +88,12 @@ export function elicitationContent(fields: [string, ElicitationField][], require
       content[name] = value;
     } else {
       const length = typeof value === "string" ? Array.from(value).length : 0;
+      const formatValid = typeof value === "string"
+        && (value.length === 0 ? (!field.format || !required.includes(name)) : isValidElicitationStringFormat(value, field.format));
       valid = typeof value === "string" && (!choices || choices.includes(value))
         && (field.minLength === undefined || length >= field.minLength)
-        && (field.maxLength === undefined || length <= field.maxLength);
+        && (field.maxLength === undefined || length <= field.maxLength)
+        && formatValid;
       content[name] = value;
     }
     if (!valid) return { content, error: `${label}不符合输入要求` };

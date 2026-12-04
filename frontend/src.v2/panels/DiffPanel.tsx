@@ -494,6 +494,68 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
   }, []);
   const chooseSource = (source: GitDiffSource, commitSha?: string) => setSelection(current => ({ ...current, source, commitSha }), true);
   const selectedCommit = selection.source === "commit" ? options?.commits.find(commit => commit.sha === selection.commitSha) : undefined;
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const pendingActionRef = useRef<string | null>(null);
+  const canModify = selection.source === "unstaged" || selection.source === "staged";
+  const isConflict = (file: GitChangeFile) => file.status === "U";
+  const actionableFiles = files.filter(file => !isConflict(file));
+  const hasConflicts = actionableFiles.length < files.length;
+  const actionBusy = Boolean(pendingAction || loading || !connected);
+  const runStandaloneAction = async (
+    type:
+      | "diff.git_stage_file"
+      | "diff.git_unstage_file"
+      | "diff.git_stage_hunk"
+      | "diff.git_unstage_hunk"
+      | "diff.git_stage_all"
+      | "diff.git_unstage_all"
+      | "diff.git_revert_file"
+      | "diff.git_revert_hunk"
+      | "diff.git_revert_all",
+    path?: string,
+    hunk?: { hunkIndex?: number; hunkHeader?: string },
+  ) => {
+    if (!canModify || !connected || pendingActionRef.current) return;
+    pendingActionRef.current = type;
+    setPendingAction(type);
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type,
+        path,
+        source: selection.source,
+        snapshot_generation: "standalone",
+        hide_whitespace: hideWhitespace,
+        confirmed: type === "diff.git_revert_file" || type === "diff.git_revert_hunk" || type === "diff.git_revert_all" ? true : undefined,
+        ...(hunk?.hunkIndex !== undefined ? {
+          hunk_index: hunk.hunkIndex,
+          ...(hunk.hunkHeader ? { hunk_header: hunk.hunkHeader } : {}),
+        } : {}),
+        workspace: comparisonRoot,
+        workspace_root: comparisonRoot,
+      }, type, { silent: true });
+      if (!commandResultSucceeded(result)) throw new Error(result.message || tr("Git 操作失败"));
+      setRefresh(value => value + 1);
+      useAppStore.getState().invalidateGitOverview(comparisonRoot);
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : tr("Git 操作失败"), "error", 5000);
+    } finally {
+      pendingActionRef.current = null;
+      setPendingAction(null);
+    }
+  };
+  const revertStandalone = async (path?: string, hunk?: { hunkIndex: number; hunkHeader: string }) => {
+    const { showConfirm } = await import("../overlays/DialogService");
+    const confirmed = await showConfirm({
+      title: tr("放弃更改"),
+      message: hunk ? tr("确定放弃 {v0} 的此修改块吗？此操作无法撤销。", { v0: path! })
+        : path ? tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: path })
+        : tr("确定放弃此范围内的全部更改吗？此操作无法撤销。"),
+      confirmLabel: tr("放弃"),
+      cancelLabel: tr("取消"),
+      danger: true,
+    });
+    if (confirmed) await runStandaloneAction(hunk ? "diff.git_revert_hunk" : path ? "diff.git_revert_file" : "diff.git_revert_all", path, hunk);
+  };
   return <DiffReaderOwnerContext.Provider value={readerId}><DiffOpenPreferencesContext.Provider value={{ preferences, targets }}>
     <FileWorkspaceReviewContext.Provider value={{ owner, root: comparisonRoot, selection, revision: comparisonKey }}>
     <ChangesNavigationContext.Provider value={{ openPaths, setFileOpen: expansion.setFileOpen, jump, onActivate: expansion.setActivePath, visiblePath: singleFile ? activePath : undefined, viewed: { isViewed: reviewViewed.isViewed, toggleViewed: toggleFileViewed } }}>
@@ -544,9 +606,44 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
             : comparison?.isGitRepo === false ? <div className="mc-diff-file-loading">{tr("当前文件夹未启用 Git")}</div>
             : comparison?.status === "expected" ? <div className="mc-diff-file-loading">{tr(comparison.reason === "default_branch_unavailable" ? "没有可用的默认基准分支" : "无法找到所选分支的共同祖先")}</div>
             : !files.length ? <div className="mc-diff-file-loading">{tr("没有可显示的更改。")}</div> : null}
-          {files.filter(file => !singleFile || file.path === activePath).map(file => <GitFileDiff key={`${selection.source}:${singleFile ? "page" : `file:${file.path}`}`} file={file} source={selection.source} viewMode={viewMode}
-            open={openPaths.has(file.path)} onToggle={() => expansion.setFileOpen(file.path, !openPaths.has(file.path))} actions={null} />)}
-        </div></div><ChangedFilesTree open={filesVisible} entries={files} activePath={activePath} parentWidth={width} onSelect={jumpToFile} onClose={() => setFilesVisible(false)} />
+          {files.filter(file => !singleFile || file.path === activePath).map(file => {
+            const conflict = isConflict(file);
+            const supportsHunkActions = canModify && !conflict && !file.isBinary && file.status !== "T"
+              && file.oldMode !== "160000" && file.newMode !== "160000";
+            return <GitFileDiff key={`${selection.source}:${singleFile ? "page" : `file:${file.path}`}`} file={file} source={selection.source} viewMode={viewMode}
+              open={openPaths.has(file.path)} onToggle={() => expansion.setFileOpen(file.path, !openPaths.has(file.path))}
+              hunkActions={supportsHunkActions ? (hunkIndex, hunkHeader) => <>
+                <button type="button" className="mc-diff-hunk-action-btn" disabled={actionBusy}
+                  onClick={() => void revertStandalone(file.path, { hunkIndex, hunkHeader })}
+                  title={tr("放弃此修改块")} aria-label={tr("放弃 {v0} 第 {v1} 处修改", { v0: file.path, v1: hunkIndex + 1 })}>
+                  <RotateCcw size={13} />
+                </button>
+                <button type="button" className="mc-diff-hunk-action-btn" disabled={actionBusy}
+                  onClick={() => void runStandaloneAction(selection.source === "staged" ? "diff.git_unstage_hunk" : "diff.git_stage_hunk", file.path, { hunkIndex, hunkHeader })}
+                  title={tr(selection.source === "staged" ? "取消暂存此修改块" : "暂存此修改块")}
+                  aria-label={tr(selection.source === "staged" ? "取消暂存 {v0} 第 {v1} 处修改" : "暂存 {v0} 第 {v1} 处修改", { v0: file.path, v1: hunkIndex + 1 })}>
+                  {selection.source === "staged" ? <><Minus size={13} /><span>{tr("取消暂存")}</span></> : <><Plus size={13} /><span>{tr("暂存")}</span></>}
+                </button>
+              </> : undefined}
+              actions={canModify ? (conflict
+                ? <span className="mc-diff-conflict-badge" role="status">{tr("存在合并冲突")}</span>
+                : <>
+                  <button type="button" disabled={actionBusy} onClick={() => void revertStandalone(file.path)} title={tr("放弃更改")} aria-label={tr("放弃 {v0} 的更改", { v0: file.path })}><RotateCcw size={14} /></button>
+                  <button type="button" disabled={actionBusy} onClick={() => void runStandaloneAction(selection.source === "staged" ? "diff.git_unstage_file" : "diff.git_stage_file", file.path)}
+                    title={tr(selection.source === "staged" ? "取消暂存" : "暂存")} aria-label={tr(selection.source === "staged" ? "取消暂存 {v0}" : "暂存 {v0}", { v0: file.path })}>
+                    {selection.source === "staged" ? <Minus size={14} /> : <Plus size={14} />}
+                  </button>
+                </>) : null} />;
+          })}
+        </div>
+        {canModify && actionableFiles.length > 0 && <div className="mc-diff-git-actions">
+          {selection.source === "unstaged" && <button type="button" disabled={actionBusy || hasConflicts} title={hasConflicts ? tr("请先解决合并冲突后再执行全部操作") : undefined}
+            onClick={() => void revertStandalone()}><RotateCcw size={14} />{tr("全部放弃")}</button>}
+          <button type="button" disabled={actionBusy || hasConflicts} title={hasConflicts ? tr("请先解决合并冲突后再执行全部操作") : undefined}
+            onClick={() => void runStandaloneAction(selection.source === "staged" ? "diff.git_unstage_all" : "diff.git_stage_all")}>
+            {selection.source === "staged" ? <Minus size={14} /> : <Plus size={14} />}{tr(selection.source === "staged" ? "全部取消暂存" : "全部暂存")}</button>
+        </div>}
+        </div><ChangedFilesTree open={filesVisible} entries={files} activePath={activePath} parentWidth={width} onSelect={jumpToFile} onClose={() => setFilesVisible(false)} />
       </div>
       {jumpAnchor && <ChangesFileJump anchor={jumpAnchor} entries={files} activePath={activePath} onSelect={path => { jumpToFile(path); setJumpAnchor(null); }} onClose={() => setJumpAnchor(null)} />}
     </div></ChangesNavigationContext.Provider></FileWorkspaceReviewContext.Provider></DiffOpenPreferencesContext.Provider></DiffReaderOwnerContext.Provider>;
